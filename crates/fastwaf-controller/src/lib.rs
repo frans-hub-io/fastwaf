@@ -2,6 +2,7 @@
 
 pub mod crd;
 pub mod entitlements;
+pub mod freeze;
 pub mod lower;
 pub mod merge;
 
@@ -18,13 +19,17 @@ pub mod metrics;
 pub mod model;
 pub mod plan;
 pub mod plugin;
+pub mod rbac;
 pub mod sources;
 pub mod status;
 
 pub use config::ControllerConfig;
-pub use controller::{ControllerOptions, run_controller, run_controller_with};
+pub use controller::{
+    ControllerOptions, run_controller, run_controller_with, run_controller_with_options,
+};
 pub use crd::{FastWafPolicy, FastWafPolicySpec, FastWafPolicyStatus, crd_yaml};
 pub use entitlements::{
-    CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseStatus,
+    CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseStateStore,
+    LicenseStatus,
 };
-pub use plugin::{ControllerPlugins, PolicyExtension, PolicySource, SourceKind};
+pub use plugin::{ControllerPlugins, ExtensionObject, PolicyExtension, PolicySource, SourceKind};

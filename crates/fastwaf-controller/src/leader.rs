@@ -10,8 +10,12 @@
 //!   `last successful renew start + renewSeconds`; `renewSeconds < leaseSeconds` leaves a margin
 //!   in which nobody leads, so two leaders never overlap.
 //! - Each acquisition (including re-acquisition by the same process after stepping down)
-//!   increments `leaseTransitions`; that value is the snapshot epoch (§5.1), so a new leader's
-//!   manifests always outrank the previous leader's.
+//!   increments `leaseTransitions`. The snapshot epoch (§5.1) must survive a deleted Lease
+//!   (§14), so the leader keeps a high-water mark in ConfigMap [`STATE_CONFIG_MAP`]: on each
+//!   acquisition the epoch is `max(leaseTransitions, stored + 1)` ([`next_epoch`]), stored with a
+//!   `resourceVersion` precondition before the candidate considers itself leader
+//!   ([`EpochStore`]). A new leader's manifests therefore always outrank the previous leader's,
+//!   even after the Lease was deleted and recreated with `leaseTransitions: 0`.
 //! - On shutdown the leader releases the Lease (empty holder, 1 s duration) so a standby takes
 //!   over at once.
 //!
@@ -23,10 +27,97 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use k8s_openapi::api::coordination::v1::{Lease, LeaseSpec};
+use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{MicroTime, ObjectMeta};
 use kube::api::{Api, PostParams};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+
+/// ConfigMap (controller namespace) holding the controller's persisted state: the epoch
+/// high-water mark (§14).
+pub const STATE_CONFIG_MAP: &str = "fastwaf-controller-state";
+/// Key of the epoch high-water mark in [`STATE_CONFIG_MAP`].
+pub const EPOCH_KEY: &str = "epoch";
+
+/// The epoch of a new leadership: `max(leaseTransitions, stored + 1)`, or `leaseTransitions`
+/// when nothing is stored yet.
+pub fn next_epoch(lease_transitions: u64, stored: Option<u64>) -> u64 {
+    match stored {
+        Some(s) => lease_transitions.max(s.saturating_add(1)),
+        None => lease_transitions,
+    }
+}
+
+/// Stores the epoch high-water mark in [`STATE_CONFIG_MAP`] (§14).
+#[derive(Clone)]
+pub struct EpochStore {
+    api: Api<ConfigMap>,
+    name: String,
+}
+
+impl EpochStore {
+    /// A store over the ConfigMap `name` (normally [`STATE_CONFIG_MAP`]) of `api`'s namespace.
+    pub fn new(api: Api<ConfigMap>, name: impl Into<String>) -> Self {
+        EpochStore {
+            api,
+            name: name.into(),
+        }
+    }
+
+    /// Reads the stored mark, computes [`next_epoch`] and stores it atomically (create, or
+    /// replace with the read `resourceVersion`; a conflict re-reads). Returns the new epoch.
+    pub async fn advance(&self, lease_transitions: u64) -> Result<u64, kube::Error> {
+        let mut tries = 0u32;
+        loop {
+            tries += 1;
+            match self.api.get_opt(&self.name).await? {
+                None => {
+                    let epoch = next_epoch(lease_transitions, None);
+                    let cm = ConfigMap {
+                        metadata: ObjectMeta {
+                            name: Some(self.name.clone()),
+                            labels: Some(
+                                [(
+                                    "app.kubernetes.io/managed-by".to_owned(),
+                                    "fastwaf".to_owned(),
+                                )]
+                                .into(),
+                            ),
+                            ..ObjectMeta::default()
+                        },
+                        data: Some([(EPOCH_KEY.to_owned(), epoch.to_string())].into()),
+                        ..ConfigMap::default()
+                    };
+                    match self.api.create(&PostParams::default(), &cm).await {
+                        Ok(_) => return Ok(epoch),
+                        Err(kube::Error::Api(e)) if e.code == 409 && tries < 5 => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Some(mut cm) => {
+                    let stored = cm
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get(EPOCH_KEY))
+                        .and_then(|v| v.trim().parse::<u64>().ok());
+                    let epoch = next_epoch(lease_transitions, stored);
+                    cm.data
+                        .get_or_insert_with(Default::default)
+                        .insert(EPOCH_KEY.to_owned(), epoch.to_string());
+                    match self
+                        .api
+                        .replace(&self.name, &PostParams::default(), &cm)
+                        .await
+                    {
+                        Ok(_) => return Ok(epoch),
+                        Err(kube::Error::Api(e)) if e.code == 409 && tries < 5 => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Time source (monotonic + wall clock), replaceable in tests.
 pub trait Clock: Send + Sync + 'static {
@@ -214,6 +305,13 @@ impl<C: Clock> Elector<C> {
         }
     }
 
+    /// The write of `written`, started at monotonic time `started`, succeeded and acquired the
+    /// Lease with the given epoch (from [`EpochStore::advance`]).
+    pub fn succeeded_with_epoch(&mut self, written: &LeaseRecord, started: Duration, epoch: u64) {
+        self.succeeded(written, started);
+        self.epoch = epoch;
+    }
+
     /// The write of `written`, started at monotonic time `started`, succeeded.
     pub fn succeeded(&mut self, written: &LeaseRecord, started: Duration) {
         if !self.is_leader() {
@@ -297,6 +395,7 @@ pub fn identity_for(pod_name: &str) -> String {
 pub async fn run<C: Clock>(
     api: Api<Lease>,
     name: String,
+    epochs: Option<EpochStore>,
     mut elector: Elector<C>,
     status: watch::Sender<LeaderStatus>,
     shutdown: CancellationToken,
@@ -307,7 +406,7 @@ pub async fn run<C: Clock>(
         let started = elector.clock().mono();
         let attempt = tokio::time::timeout(
             elector.timing.renew_deadline,
-            attempt(&api, &name, &mut elector, started),
+            attempt(&api, &name, epochs.as_ref(), &mut elector, started),
         )
         .await;
         if attempt.is_err() {
@@ -367,9 +466,11 @@ fn publish(
 async fn attempt<C: Clock>(
     api: &Api<Lease>,
     name: &str,
+    epochs: Option<&EpochStore>,
     elector: &mut Elector<C>,
     started: Duration,
 ) {
+    let acquiring = !elector.is_leader();
     let current = match api.get_opt(name).await {
         Ok(c) => c,
         Err(e) => {
@@ -402,6 +503,19 @@ async fn attempt<C: Clock>(
         (Plan::Update(_), None) => return,
     };
     match result {
+        Ok(rec) if acquiring && epochs.is_some() => {
+            let lt = u64::try_from(rec.lease_transitions).unwrap_or(0);
+            match epochs.map(|s| s.advance(lt)) {
+                Some(f) => match f.await {
+                    Ok(epoch) => elector.succeeded_with_epoch(&rec, started, epoch),
+                    Err(e) => {
+                        tracing::warn!(lease = %name, error = %e, "storing the epoch high-water mark failed; not leading");
+                        elector.failed();
+                    }
+                },
+                None => elector.succeeded(&rec, started),
+            }
+        }
         Ok(rec) => elector.succeeded(&rec, started),
         Err(e) => {
             tracing::debug!(lease = %name, error = %e, "leader lease write lost");
@@ -617,6 +731,16 @@ mod tests {
         clock.advance(Duration::from_secs(2));
         step(&mut a, &mut store);
         assert_eq!(a.epoch(), 1, "renewals keep the epoch");
+    }
+
+    #[test]
+    fn epoch_high_water_mark() {
+        assert_eq!(next_epoch(0, None), 0);
+        assert_eq!(next_epoch(3, None), 3);
+        assert_eq!(next_epoch(0, Some(7)), 8, "a deleted Lease restarts at 0");
+        assert_eq!(next_epoch(9, Some(7)), 9);
+        assert_eq!(next_epoch(8, Some(7)), 8);
+        assert_eq!(next_epoch(u64::MAX, Some(u64::MAX)), u64::MAX);
     }
 
     #[test]

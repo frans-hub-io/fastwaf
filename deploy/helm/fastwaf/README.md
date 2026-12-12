@@ -236,14 +236,14 @@ the cluster-scoped RBAC objects are fixed.
 | `networkPolicy.kubeApiCIDRs` | `[]` | API server CIDRs for controller egress |
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
-| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) for an OTLP collector, both components |
+| `networkPolicy.otelEgress` | `[]` | reserved with `otel.endpoint`: egress rules (`to`, `ports`) for an OTLP collector, both components; unused until OTLP export ships |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
 | `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` | `false` / `{}` / `10m` | |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
-| `otel.endpoint` | `""` | sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components |
+| `otel.endpoint` | `""` | reserved: only sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components; 0.1 binaries do not export traces or logs over OTLP yet, so it has no effect |
 | `crds.install` / `crds.keep` | `true` / `true` | |
 
 YAML 1.1 reads unquoted `on` and `off` as booleans; the chart accepts both spellings in

@@ -9,14 +9,24 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fastwaf_controller::ControllerPlugins;
 use fastwaf_controller::config::RouteAttachment;
 use fastwaf_core::{Digest, RouteKind};
+use fastwaf_snapshot::ObjectKind;
+use k8s_openapi::api::coordination::v1::Lease;
+use k8s_openapi::api::core::v1::ConfigMap;
+use kube::api::DeleteParams;
 use serde_json::{Value, json};
+use support::licensing::{
+    NOOP, NoopExtension, TestClock, TestEntitlements, TestUrlSource, UrlDocs, noop_registry,
+};
 use support::*;
 
 const EG: &str = "gateway.envoyproxy.io/gatewayclass-controller";
@@ -27,6 +37,9 @@ const GW: &str = "gateway.networking.k8s.io/v1";
 const FWP: &str = "fastwaf.franshub.io/v1alpha1";
 const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
 const RESOLVED: &str = "fastwaf.franshub.io/ResolvedRefs";
+const LICENSED: &str = "fastwaf.franshub.io/Licensed";
+const ORDERS_URL: &str = "https://example.com/specs/orders.json";
+const ORDERS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
 
 struct Env {
     cluster: Cluster,
@@ -176,6 +189,62 @@ async fn cleanup(e: &Env) {
     .await;
 }
 
+async fn license_secret(e: &Env, content: Option<&[u8]>) {
+    let c = &e.cluster.client;
+    match content {
+        Some(bytes) => {
+            apply(
+                c,
+                json!({"apiVersion": "v1", "kind": "Secret",
+                       "metadata": {"name": "fastwaf-license", "namespace": CONTROLLER_NS},
+                       "data": {"license.json": base64_encode(bytes)}}),
+            )
+            .await
+        }
+        None => delete(c, "v1", "Secret", CONTROLLER_NS, "fastwaf-license").await,
+    }
+}
+
+async fn config_map(e: &Env, name: &str) -> Option<ConfigMap> {
+    kube::Api::<ConfigMap>::namespaced(e.cluster.client.clone(), CONTROLLER_NS)
+        .get_opt(name)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn policy_uid(e: &Env, ns: &str, name: &str) -> String {
+    policy(&e.cluster.client, ns, name)
+        .await
+        .and_then(|p| p.metadata.uid)
+        .unwrap()
+}
+
+fn ee_setup(ent: Arc<TestEntitlements>, docs: &UrlDocs, clock: &TestClock) -> Setup {
+    let mut plugins = ControllerPlugins::community(std::env::temp_dir());
+    plugins
+        .sources
+        .push(Arc::new(TestUrlSource { docs: docs.clone() }));
+    plugins.extensions.push(Arc::new(NoopExtension));
+    let clock = clock.clone();
+    Setup {
+        plugins,
+        entitlements: ent.clone(),
+        license_state: Some(ent),
+        clock: Some(Arc::new(move || clock.now())),
+    }
+}
+
+fn orders_remote(extra: Value) -> Value {
+    let mut v = json!({"openapi": {"sources": [{"name": "orders", "url": {"url": ORDERS_URL}}]}});
+    if let (Some(m), Some(x)) = (v.as_object_mut(), extra.as_object()) {
+        for (k, val) in x {
+            m.insert(k.clone(), val.clone());
+        }
+    }
+    v
+}
+
 macro_rules! step {
     ($name:expr, $body:expr) => {{
         let started = std::time::Instant::now();
@@ -210,12 +279,7 @@ async fn envtest_suite() {
     for ns in ["shop", "infra", CONTROLLER_NS] {
         cluster.namespace(ns).await;
     }
-    let rbac = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rbac.yaml"),
-    )
-    .unwrap();
-    let docs: Vec<Value> = serde_saphyr::from_str_multiple(&rbac).unwrap();
-    for doc in docs {
+    for doc in rbac_objects() {
         apply(&cluster.client, doc).await;
     }
     let e = Env { cluster, host };
@@ -977,7 +1041,461 @@ async fn envtest_suite() {
         p.stop().await;
     });
 
+    step!("the epoch survives a deleted Lease", {
+        let stored: u64 = config_map(&e, "fastwaf-controller-state")
+            .await
+            .and_then(|cm| cm.data)
+            .and_then(|d| d.get("epoch").cloned())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let leases: kube::Api<Lease> = kube::Api::namespaced(c.clone(), CONTROLLER_NS);
+        leases
+            .delete("fastwaf-controller", &DeleteParams::default())
+            .await
+            .unwrap();
+        let d = Controller::start(&cc, "ctl-d", RouteAttachment::Manual).await;
+        gateway(&e, "public-eg", "eg").await;
+        route(&e, "orders", "public-eg", EG, &["main"], None).await;
+        fwp(
+            &e,
+            "shop",
+            "orders-api",
+            route_target("orders"),
+            json!({"mode": "monitor"}),
+        )
+        .await;
+        let epoch = eventually("the sink applies the new leader's manifest", || async {
+            let (_, ir, ep, _) = sink_route_policy(&sink, "orders")?;
+            (ir.mode == fastwaf_core::Mode::Monitor).then_some(ep)
+        })
+        .await;
+        assert_eq!(
+            epoch,
+            stored + 1,
+            "epoch = max(leaseTransitions, stored + 1) after the Lease was deleted"
+        );
+        let lease = leases.get("fastwaf-controller").await.unwrap();
+        assert_eq!(lease.spec.unwrap().lease_transitions, Some(0));
+        let now_stored = config_map(&e, "fastwaf-controller-state")
+            .await
+            .and_then(|cm| cm.data)
+            .and_then(|d| d.get("epoch").cloned())
+            .unwrap();
+        assert_eq!(now_stored, (stored + 1).to_string());
+        cleanup(&e).await;
+        d.stop().await;
+    });
+
     sink.stop(&c).await;
+
+    let clock = TestClock::at("2026-12-12T00:00:00Z");
+    let docs: UrlDocs = Arc::new(Mutex::new(HashMap::new()));
+    docs.lock()
+        .unwrap()
+        .insert(ORDERS_URL.into(), Some(ORDERS_SPEC.as_bytes().to_vec()));
+    let mut ee_sink = Sink::start_with_registry(&c, e.host, "dp-ee", noop_registry()).await;
+    let valid = TestEntitlements::license(
+        "lic-test-1",
+        &["openapi.remoteSources", "response.validation"],
+        "2027-01-01T00:00:00Z",
+    );
+    let mut x = Controller::start_with(
+        &cc,
+        "ctl-ee",
+        RouteAttachment::Manual,
+        ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
+    )
+    .await;
+    let api1;
+
+    step!(
+        "licensed Enterprise fields, extension objects, then frozen after expiry",
+        {
+            license_secret(&e, Some(&valid)).await;
+            gateway(&e, "public-eg", "eg").await;
+            route(&e, "orders", "public-eg", EG, &["main"], None).await;
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"responseInspection": {"noop": {"level": 1}}})),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                "True",
+                "Licensed",
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            let (_, ir, _, _) = eventually("the sink has the Enterprise policy", || async {
+                let (d, ir, ep, seq) = sink_route_policy(&ee_sink, "orders")?;
+                (ir.api.is_some() && ir.extensions.len() == 1).then_some((d, ir, ep, seq))
+            })
+            .await;
+            assert_eq!(ir.extensions[0].plugin, NOOP);
+            let ext1 = ir.extensions[0].digest;
+            api1 = ir.api.unwrap();
+            let snap = ee_sink.snapshot().unwrap();
+            let obj = snap
+                .manifest
+                .objects
+                .iter()
+                .find(|o| o.digest == ext1)
+                .expect("EXTENSION object in the manifest");
+            assert_eq!(obj.kind, ObjectKind::Extension);
+            assert_eq!(obj.plugin.as_deref(), Some(NOOP));
+            let uid = policy_uid(&e, "shop", "orders-api").await;
+            let cm_name = format!("fastwaf-ee-accepted-{uid}");
+            let cm = eventually("the accepted subset is stored", || async {
+                config_map(&e, &cm_name).await
+            })
+            .await;
+            let data = cm.data.unwrap();
+            assert!(data["subset.json"].contains("responseInspection"));
+            assert!(data["subset.json"].contains(ORDERS_URL));
+            assert!(data["recovery.json"].contains(&api1.to_string()));
+            assert_eq!(
+                cm.metadata.labels.unwrap()["fastwaf.franshub.io/policy-uid"],
+                uid
+            );
+            eventually("the license state is persisted", || async {
+                let cm = config_map(&e, "fastwaf-license-state").await?;
+                cm.data?
+                    .get("state.json")?
+                    .contains("\"seenValid\":true")
+                    .then_some(())
+            })
+            .await;
+
+            clock.set("2027-02-01T00:00:00Z");
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                "False",
+                "LicenseExpired",
+            )
+            .await;
+            let accepted = condition(&c, "shop", "orders-api", "public-eg", "Accepted")
+                .await
+                .unwrap();
+            assert_eq!(
+                accepted.1, "Accepted",
+                "unchanged Enterprise subset applies"
+            );
+            let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders").unwrap();
+            assert_eq!(ir.extensions[0].digest, ext1);
+            assert_eq!(ir.api, Some(api1));
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"responseInspection": {"noop": {"level": 2}},
+                                     "bodyLimits": {"maxBodyBytes": "4Mi"}})),
+            )
+            .await;
+            let (_, _, generation, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "False",
+                "LicenseRequired",
+            )
+            .await;
+            assert_eq!(generation, 2);
+            assert!(msg.contains("spec.defaults.responseInspection"), "{msg}");
+            assert!(msg.contains("last accepted"), "{msg}");
+            eventually(
+                "Community change applies, stored extension config keeps applying",
+                || async {
+                    let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders")?;
+                    (ir.body.max_body_bytes == 4 * 1024 * 1024
+                        && ir.extensions.len() == 1
+                        && ir.extensions[0].digest == ext1
+                        && ir.api == Some(api1))
+                    .then_some(())
+                },
+            )
+            .await;
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"bodyLimits": {"maxBodyBytes": "4Mi"}})),
+            )
+            .await;
+            let (_, _, generation, _) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+            assert_eq!(
+                generation, 3,
+                "removing Enterprise fields applies while frozen"
+            );
+            eventually(
+                "the removed extension is gone from the data plane",
+                || async {
+                    let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders")?;
+                    (ir.extensions.is_empty() && ir.api == Some(api1)).then_some(())
+                },
+            )
+            .await;
+            eventually("the stored subset shrinks", || async {
+                let cm = config_map(&e, &cm_name).await?;
+                (!cm.data?.get("subset.json")?.contains("responseInspection")).then_some(())
+            })
+            .await;
+        }
+    );
+
+    step!(
+        "an invalid license after a valid one freezes, across restarts",
+        {
+            clock.set("2026-12-20T00:00:00Z");
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                "True",
+                "Licensed",
+            )
+            .await;
+            license_secret(&e, Some(b"{not a license")).await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                "False",
+                "LicenseInvalid",
+            )
+            .await;
+            x.stop().await;
+            x = Controller::start_with(
+                &cc,
+                "ctl-ee2",
+                RouteAttachment::Manual,
+                ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
+            )
+            .await;
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"bodyLimits": {"maxBodyBytes": "3Mi"}})),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                "False",
+                "LicenseInvalid",
+            )
+            .await;
+            eventually(
+                "the restored state keeps the freeze: the unchanged url source still applies",
+                || async {
+                    let (st, reason, generation, _) =
+                        condition(&c, "shop", "orders-api", "public-eg", "Accepted").await?;
+                    (st == "True" && reason == "Accepted" && generation == 4).then_some(())
+                },
+            )
+            .await;
+            eventually("the restarted leader serves the frozen source", || async {
+                let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders")?;
+                (ir.body.max_body_bytes == 3 * 1024 * 1024 && ir.api == Some(api1)).then_some(())
+            })
+            .await;
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"bodyLimits": {"maxBodyBytes": "3Mi"},
+                                     "openapi": {"sources": [{"name": "orders", "url": {"url": ORDERS_URL}}],
+                                                 "violationActions": {"undefinedEndpoint": "block"}}})),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "False",
+                "LicenseRequired",
+            )
+            .await;
+            assert!(msg.contains("frozen"), "{msg}");
+            assert!(msg.contains("violationActions"), "{msg}");
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"bodyLimits": {"maxBodyBytes": "3Mi"}})),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+        }
+    );
+
+    step!(
+        "frozen objects are recovered from the data plane, else EnterpriseStateLost",
+        {
+            let (_, _, epoch_before, _) = sink_route_policy(&ee_sink, "orders").unwrap();
+            x.stop().await;
+            docs.lock().unwrap().insert(ORDERS_URL.into(), None);
+            x = Controller::start_with(
+                &cc,
+                "ctl-ee3",
+                RouteAttachment::Manual,
+                ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            eventually("the recovered model is reported", || async {
+                let p = policy(&c, "shop", "orders-api").await?;
+                p.status?
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("recovered from the data plane"))
+                    .then_some(())
+            })
+            .await;
+            eventually("the new leader publishes the recovered model", || async {
+                let (_, ir, ep, _) = sink_route_policy(&ee_sink, "orders")?;
+                (ep > epoch_before && ir.api == Some(api1)).then_some(())
+            })
+            .await;
+
+            x.stop().await;
+            ee_sink.stop(&c).await;
+            ee_sink = Sink::start_with_registry(&c, e.host, "dp-ee-new", noop_registry()).await;
+            x = Controller::start_with(
+                &cc,
+                "ctl-ee4",
+                RouteAttachment::Manual,
+                ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "False",
+                "EnterpriseStateLost",
+            )
+            .await;
+            assert!(msg.contains("no longer fetchable"), "{msg}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(
+                ee_sink.snapshot().is_none(),
+                "publishing is held instead of silently dropping the frozen settings"
+            );
+            docs.lock()
+                .unwrap()
+                .insert(ORDERS_URL.into(), Some(ORDERS_SPEC.as_bytes().to_vec()));
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            eventually("the source is fetchable again", || async {
+                let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders")?;
+                (ir.api == Some(api1)).then_some(())
+            })
+            .await;
+            let uid = policy_uid(&e, "shop", "orders-api").await;
+            cleanup(&e).await;
+            eventually(
+                "the accepted subset of the deleted policy is removed",
+                || async {
+                    config_map(&e, &format!("fastwaf-ee-accepted-{uid}"))
+                        .await
+                        .is_none()
+                        .then_some(())
+                },
+            )
+            .await;
+            license_secret(&e, None).await;
+        }
+    );
+
+    x.stop().await;
+    ee_sink.stop(&c).await;
 }
 
 fn base64_encode(data: &[u8]) -> String {

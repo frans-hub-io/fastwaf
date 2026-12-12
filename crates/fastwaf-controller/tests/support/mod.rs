@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod licensing;
+
 use std::net::{IpAddr, SocketAddr, TcpListener as StdListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,7 +16,8 @@ use fastwaf_controller::config::{
     SnapshotTls,
 };
 use fastwaf_controller::{
-    CommunityEntitlements, ControllerOptions, ControllerPlugins, FastWafPolicy,
+    CommunityEntitlements, ControllerOptions, ControllerPlugins, Entitlements, FastWafPolicy,
+    LicenseStateStore,
 };
 use fastwaf_snapshot::{
     SinkConfig, SinkServer, SinkServerConfig, SnapshotSinkService, TlsFiles, serve_sink,
@@ -51,7 +54,7 @@ pub struct Cluster {
     apiserver: Child,
     pub dir: PathBuf,
     pub client: Client,
-    /// Client of the `fastwaf-controller` user (RBAC from `tests/data/rbac.yaml` only).
+    /// Client of the `fastwaf-controller` user (RBAC from `fastwaf_controller::rbac` only).
     pub controller_client: Client,
 }
 
@@ -457,14 +460,25 @@ pub struct Sink {
 
 impl Sink {
     pub async fn start(client: &Client, host: IpAddr, name: &str) -> Sink {
+        Self::start_with_registry(client, host, name, fastwaf_core::PluginRegistry::new()).await
+    }
+
+    pub async fn start_with_registry(
+        client: &Client,
+        host: IpAddr,
+        name: &str,
+        registry: fastwaf_core::PluginRegistry,
+    ) -> Sink {
         let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let dir = certs();
-        let service = SnapshotSinkService::new(SinkConfig::new(
+        let mut sink_cfg = SinkConfig::new(
             name,
             format!("uid-{name}"),
             "fastwaf-controller.fastwaf-system.svc",
-        ));
+        );
+        sink_cfg.registry = registry;
+        let service = SnapshotSinkService::new(sink_cfg);
         let server = serve_sink(
             service.clone(),
             listener,
@@ -529,8 +543,50 @@ pub struct Controller {
     pub admin: Arc<Mutex<Option<SocketAddr>>>,
 }
 
+/// Plugins, licensing and clock of a controller under test.
+#[derive(Clone)]
+pub struct Setup {
+    pub plugins: ControllerPlugins,
+    pub entitlements: Arc<dyn Entitlements>,
+    pub license_state: Option<Arc<dyn LicenseStateStore>>,
+    pub clock: Option<fastwaf_controller::controller::ClockFn>,
+}
+
+impl Setup {
+    pub fn community() -> Setup {
+        Setup {
+            plugins: ControllerPlugins::community(std::env::temp_dir()),
+            entitlements: Arc::new(CommunityEntitlements::new()),
+            license_state: None,
+            clock: None,
+        }
+    }
+}
+
+/// The controller RBAC from the generator, bound to the `fastwaf-controller` user.
+pub fn rbac_objects() -> Vec<Value> {
+    fastwaf_controller::rbac::rbac_objects(&fastwaf_controller::rbac::RbacOptions {
+        namespace: CONTROLLER_NS.into(),
+        subject: fastwaf_controller::rbac::RbacSubject::User("fastwaf-controller".into()),
+        watch_namespaces: Vec::new(),
+        license_secret: Some("fastwaf-license".into()),
+        traefik_patch: true,
+        service_account: false,
+        lease_name: "fastwaf-controller".into(),
+    })
+}
+
 impl Controller {
     pub async fn start(client: &Client, name: &str, attach: RouteAttachment) -> Controller {
+        Self::start_with(client, name, attach, Setup::community()).await
+    }
+
+    pub async fn start_with(
+        client: &Client,
+        name: &str,
+        attach: RouteAttachment,
+        setup: Setup,
+    ) -> Controller {
         let dir = certs();
         let mut cfg = ControllerConfig {
             pod: PodIdentity {
@@ -565,12 +621,15 @@ impl Controller {
             builtin_rules: None,
             serve_admin: true,
             on_admin: Some(Arc::new(move |addr| *a2.lock().unwrap() = Some(addr))),
+            license_state: setup.license_state,
+            clock: setup.clock,
+            ..ControllerOptions::default()
         };
         let token = CancellationToken::new();
         let task = tokio::spawn(fastwaf_controller::run_controller_with(
             client.clone(),
-            ControllerPlugins::community(std::env::temp_dir()),
-            Arc::new(CommunityEntitlements::new()),
+            setup.plugins,
+            setup.entitlements,
             cfg,
             token.clone(),
             options,

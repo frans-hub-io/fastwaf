@@ -434,7 +434,7 @@
     "otel": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"endpoint": {"type": "string"}}
+      "properties": {"endpoint": {"type": "string", "description": "Reserved: sets OTEL_EXPORTER_OTLP_ENDPOINT, but the 0.1 binaries do not export over OTLP yet."}}
     },
     "crds": {
       "type": "object",

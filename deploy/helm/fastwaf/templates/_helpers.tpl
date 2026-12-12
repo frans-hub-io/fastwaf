@@ -216,3 +216,26 @@ seccompProfile:
 {{- fail "license.existingSecret is used only with edition: enterprise" -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "fastwaf.watchRules" }}
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes, grpcroutes]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways/status]
+    verbs: [patch]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafpolicies/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+  {{- if .traefikPatch }}
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [patch]
+  {{- end }}
+{{- end }}

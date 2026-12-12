@@ -1,0 +1,76 @@
+site_name: FastWAF
+site_description: Web application firewall for Kubernetes Gateway API
+site_url: https://github.com/frans-hub-io/fastwaf
+repo_url: https://github.com/frans-hub-io/fastwaf
+repo_name: frans-hub-io/fastwaf
+docs_dir: docs
+exclude_docs: |
+  tools/
+
+theme:
+  name: material
+  palette:
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - tables
+  - fenced_code
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: getting-started/install.md
+      - First policy: getting-started/first-policy.md
+      - Verify a block: getting-started/verify-block.md
+      - Uninstall: getting-started/uninstall.md
+  - Concepts:
+      - Architecture: concepts/architecture.md
+      - Request pipeline: concepts/pipeline.md
+      - Positive model from OpenAPI: concepts/positive-model.md
+      - Signatures and paranoia levels: concepts/signatures.md
+      - Scoring: concepts/scoring.md
+      - Fail open and fail closed: concepts/failure-modes.md
+      - Request id: concepts/request-id.md
+      - WebSocket, HTTP/2 and HTTP/3: concepts/protocols.md
+      - Policy merging: concepts/merging.md
+  - Gateways:
+      - Overview: gateways/index.md
+      - Envoy Gateway: gateways/envoy-gateway.md
+      - kgateway: gateways/kgateway.md
+      - Istio: gateways/istio.md
+      - Traefik: gateways/traefik.md
+      - Gateway API ExternalAuth: gateways/external-auth.md
+  - Reference:
+      - FastWafPolicy: reference/fastwafpolicy.md
+      - Conditions and reasons: reference/conditions.md
+      - Helm values: reference/helm-values.md
+      - Metrics: reference/metrics.md
+      - Audit log: reference/audit-log.md
+      - CLI: reference/cli.md
+      - Native rule format: reference/rule-format.md
+  - Operations:
+      - Sizing and limits: operations/sizing.md
+      - Upgrades: operations/upgrades.md
+      - Observability: operations/observability.md
+      - Tuning false positives: operations/tuning-exclusions.md
+      - CRS conformance harness: operations/crs-ftw.md
+      - Security notes for operators: operations/security.md
+  - Editions: editions.md

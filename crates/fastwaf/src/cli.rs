@@ -179,7 +179,7 @@ pub async fn shutdown_signal(token: CancellationToken) {
     token.cancel();
 }
 
-fn run_dataplane(args: &DataplaneArgs) -> ExitCode {
+fn run_dataplane(args: &DataplaneArgs, wiring: &crate::Wiring) -> ExitCode {
     let cfg = match load_dataplane_config(args) {
         Ok(c) => c,
         Err(e) => {
@@ -201,7 +201,7 @@ fn run_dataplane(args: &DataplaneArgs) -> ExitCode {
     rt.block_on(async {
         let token = CancellationToken::new();
         tokio::spawn(shutdown_signal(token.clone()));
-        match fastwaf_dataplane::run_dataplane(crate::community_registry(), cfg, token).await {
+        match fastwaf_dataplane::run_dataplane((wiring.registry)(), cfg, token).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!(error = %e, "data plane failed");
@@ -211,16 +211,22 @@ fn run_dataplane(args: &DataplaneArgs) -> ExitCode {
     })
 }
 
-/// Entry point of the binary.
+/// Entry point of the Community binary.
 pub fn main() -> ExitCode {
+    main_with(&crate::Wiring::community())
+}
+
+/// Entry point of a binary with the given wiring (same subcommands and configuration for every
+/// edition).
+pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Dataplane(args) => run_dataplane(&args),
-        Command::Controller(args) => crate::controller_cmd::run_controller(&args),
+        Command::Dataplane(args) => run_dataplane(&args, wiring),
+        Command::Controller(args) => crate::controller_cmd::run_controller_wired(&args, wiring),
         Command::Crd => crate::controller_cmd::print_crd(),
         Command::Version => {
             println!("fastwaf {}", env!("CARGO_PKG_VERSION"));
-            println!("edition: {}", crate::EDITION);
+            println!("edition: {}", wiring.edition);
             ExitCode::SUCCESS
         }
         Command::Snapshot {

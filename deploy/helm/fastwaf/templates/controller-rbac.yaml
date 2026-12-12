@@ -10,27 +10,8 @@ metadata:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
 rules:
   - apiGroups: [gateway.networking.k8s.io]
-    resources: [gatewayclasses, gateways, httproutes, grpcroutes, referencegrants]
+    resources: [gatewayclasses, referencegrants]
     verbs: [get, list, watch]
-  - apiGroups: [gateway.networking.k8s.io]
-    resources: [gateways/status]
-    verbs: [patch]
-  {{- if $traefikPatch }}
-  - apiGroups: [gateway.networking.k8s.io]
-    resources: [httproutes]
-    verbs: [patch]
-  {{- end }}
-  - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies]
-    verbs: [get, list, watch]
-  - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies/status]
-    verbs: [patch]
-  {{- if not $watchNamespaces }}
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [get, list, watch]
-  {{- end }}
   {{- if include "fastwaf.gatewayOn" (dict "root" . "kind" "envoyGateway") }}
   - apiGroups: [gateway.envoyproxy.io]
     resources: [envoyextensionpolicies, clienttrafficpolicies, backendtrafficpolicies]
@@ -58,6 +39,9 @@ rules:
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]
+  {{- if not $watchNamespaces }}
+  {{- include "fastwaf.watchRules" (dict "traefikPatch" $traefikPatch) }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -92,25 +76,12 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, delete]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [referencegrants]
     verbs: [create, update, patch, delete]
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [create]
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [fastwaf-controller-state]
-    verbs: [get, update, patch]
-  {{- if eq .Values.edition "enterprise" }}
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [update, patch, delete]
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [{{ include "fastwaf.licenseSecretName" . | quote }}]
-    verbs: [get]
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -127,31 +98,60 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "fastwaf.controllerName" . }}
     namespace: {{ .Release.Namespace }}
-{{- range $ns := $watchNamespaces }}
+{{- if eq .Values.edition "enterprise" }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "fastwaf.controllerName" $ }}-sources
-  namespace: {{ $ns }}
+  name: {{ include "fastwaf.controllerName" . }}-license
+  namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "fastwaf.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [configmaps]
+    resources: [secrets]
+    resourceNames: [{{ include "fastwaf.licenseSecretName" . | quote }}]
     verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "fastwaf.controllerName" $ }}-sources
+  name: {{ include "fastwaf.controllerName" . }}-license
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.controllerName" . }}-license
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- range $ns := $watchNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.controllerName" $ }}-watch
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
+rules:
+  {{- include "fastwaf.watchRules" (dict "traefikPatch" $traefikPatch) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.controllerName" $ }}-watch
   namespace: {{ $ns }}
   labels:
     {{- include "fastwaf.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "fastwaf.controllerName" $ }}-sources
+  name: {{ include "fastwaf.controllerName" $ }}-watch
 subjects:
   - kind: ServiceAccount
     name: {{ include "fastwaf.controllerName" $ }}

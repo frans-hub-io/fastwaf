@@ -1,0 +1,48 @@
+# WebSocket, HTTP/2 and HTTP/3
+
+## HTTP versions
+
+FastWAF inspects what the gateway hands to it, so the client-facing protocol does not matter. HTTP/1.1, HTTP/2 and
+HTTP/3 requests are all decided the same way.
+
+- Whether a request has a body comes from the gateway's end-of-stream flag, not from `Content-Length` or
+  `Transfer-Encoding`. HTTP/2 and HTTP/3 bodies without a length are inspected.
+- Pseudo-headers (`:authority`) are mapped to `host` for rules. A request with both `host` and `:authority`
+  that differ is a protocol violation.
+- gRPC over HTTP/2 passes through the same pipeline. `GRPCRoute` targets are supported by the policy API; see the
+  [gateway pages](../gateways/index.md) for what each gateway supports.
+- The gateway terminates TLS. FastWAF sees decrypted requests; the traffic between gateway and data plane is
+  inside the cluster and limited by NetworkPolicy (TLS on the gateway-to-data-plane ports is not available in 0.1).
+
+## Request bodies
+
+| Body mode | Behaviour |
+|---|---|
+| `bufferedPartial` (default) | the gateway buffers up to a limit and sends the buffered part; the gateway buffer is sized from `maxBodyBytes` by the generated glue |
+| `streamed` | chunks are sent as they arrive; earlier chunks reach the backend before a later chunk is judged. Supported only where the gateway supports it |
+
+If the delivered body is partial (larger than `maxBodyBytes`), the policy's `oversizeAction` applies: `block`
+(default, 413) or `allowUninspected` (the request passes uninspected and the decision is logged; the policy must
+carry a comment explaining why). Without such a rule, a large request could hide a payload in its tail.
+
+Compressed request bodies are handled by `bodyLimits.decompression`: `decompress` (with `maxBytes` and
+`maxRatio` limits), `block`, or `passThrough`.
+
+## WebSocket
+
+The WebSocket **handshake** is a normal HTTP request. It goes through the full header pipeline: path, query,
+headers (you can write static rules on headers such as `Origin`), and limits. After the handshake succeeds, the data plane tells
+the gateway to stop sending the body (`mode_override`), so frames after `101 Switching Protocols` never reach
+FastWAF and the connection is not broken by body buffering.
+
+- The generated glue enables processing-mode override on every gateway where FastWAF generates `ext_proc`
+  configuration.
+- Frames are not inspected in 0.1. Inspecting WebSocket frames needs a streamed mode and frame unmasking and is
+  not part of this release.
+- If a gateway cannot honour the override, a route that carries WebSocket traffic would break, so the controller
+  reports `GatewayUnsupported` for it rather than create a broken connection.
+
+## Server-Sent Events and long-lived responses
+
+Response phases are off unless an effective policy needs response processing (Enterprise, later release), so
+streaming responses are not buffered or delayed by FastWAF.

@@ -1,0 +1,70 @@
+//! What a binary built on the FastWAF crates wires in (contract §2.2: both editions expose the
+//! same subcommands and configuration; only the plugins, licensing and edition name differ).
+//!
+//! The Community `fastwaf` binary runs [`crate::cli::main_with`] with [`Wiring::community`].
+//! Another edition builds its own binary on this library: it starts from
+//! [`Wiring::community`], adds its plugins to the registry and the controller plugins, supplies
+//! its `Entitlements` (and, when it evaluates real licenses, a `LicenseStateStore`), sets its
+//! edition name and calls [`crate::cli::main_with`]. This crate never names such an edition.
+
+use std::sync::Arc;
+
+use fastwaf_controller::{
+    CommunityEntitlements, ControllerConfig, ControllerPlugins, Entitlements, LicenseStateStore,
+};
+use fastwaf_core::PluginRegistry;
+
+/// Builds the data-plane plugin registry.
+pub type RegistryFn = Arc<dyn Fn() -> PluginRegistry + Send + Sync>;
+/// Builds the controller plugins for a configuration.
+pub type ControllerPluginsFn = Arc<dyn Fn(&ControllerConfig) -> ControllerPlugins + Send + Sync>;
+/// Builds the controller's licensing for a configuration.
+pub type LicensingFn = Arc<dyn Fn(&ControllerConfig) -> Licensing + Send + Sync>;
+
+/// The controller's licensing: the entitlements and, for an evaluator of real licenses, its
+/// persisted state (the controller then watches the license Secret).
+#[derive(Clone)]
+pub struct Licensing {
+    /// Passed to `run_controller`.
+    pub entitlements: Arc<dyn Entitlements>,
+    /// Persisted license state (`ControllerOptions::license_state`).
+    pub state: Option<Arc<dyn LicenseStateStore>>,
+}
+
+/// The wiring of one binary.
+#[derive(Clone)]
+pub struct Wiring {
+    /// Edition name: printed by `fastwaf version`, used as the metrics `edition` label.
+    pub edition: &'static str,
+    /// Data-plane plugins.
+    pub registry: RegistryFn,
+    /// Controller plugins.
+    pub controller_plugins: ControllerPluginsFn,
+    /// Controller licensing.
+    pub licensing: LicensingFn,
+}
+
+impl Wiring {
+    /// Community: built-in plugins, [`CommunityEntitlements`], no license state.
+    pub fn community() -> Self {
+        Wiring {
+            edition: crate::EDITION,
+            registry: Arc::new(crate::community_registry),
+            controller_plugins: Arc::new(|cfg: &ControllerConfig| {
+                ControllerPlugins::community(cfg.sources.file_root.clone())
+            }),
+            licensing: Arc::new(|_: &ControllerConfig| Licensing {
+                entitlements: Arc::new(CommunityEntitlements::new()),
+                state: None,
+            }),
+        }
+    }
+}
+
+impl std::fmt::Debug for Wiring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wiring")
+            .field("edition", &self.edition)
+            .finish_non_exhaustive()
+    }
+}

@@ -76,6 +76,38 @@ reject "network policy without gateway selectors" --set networkPolicy.enabled=tr
 echo "== security defaults"
 "$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml
 
+echo "== controller RBAC equals the generated deploy/rbac"
+rbac_values="$work/rbac-values"
+mkdir -p "$rbac_values"
+cat > "$rbac_values/enterprise-cluster-wide.yaml" <<'YAML'
+controller:
+  config:
+    watchNamespaces: []
+    gateways:
+      envoyGateway: auto
+      kgateway: auto
+      istio: auto
+      traefik: auto
+    traefik:
+      routeAttachment: manual
+YAML
+cat > "$rbac_values/watch-namespaces.yaml" <<'YAML'
+controller:
+  config:
+    watchNamespaces: [shop, infra]
+YAML
+check_rbac() {
+  local name="$1" generated="$2"
+  shift 2
+  "$helm" "${render[@]}" "$@" > "$out/rbac-$name.yaml"
+  "$python" "$root/scripts/chart-rbac-check.py" "$out/rbac-$name.yaml" "$root/deploy/rbac/$generated" \
+    || fail "chart RBAC differs from deploy/rbac/$generated ($name)"
+  echo "rbac ok: $name"
+}
+check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml"
+check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml"
+check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml"
+
 echo "== schemas"
 if [ ! -d "$k8s_schemas/v$k8s_version-standalone-strict" ]; then
   mkdir -p "$k8s_schemas/v$k8s_version-standalone-strict"
