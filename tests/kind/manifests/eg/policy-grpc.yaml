@@ -1,0 +1,20 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: grpc
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
+      name: grpc
+  defaults:
+    mode: enforce-known
+    staticRules:
+      - name: deny-admin-service
+        action: deny
+        comment: kind matrix GRPCRoute mapping check
+        match:
+          paths:
+            - type: PathPrefix
+              value: /admin.v1.Admin/

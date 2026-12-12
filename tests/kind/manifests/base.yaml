@@ -1,0 +1,133 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-openapi
+  namespace: shop
+data:
+  openapi.yaml: |
+    openapi: 3.0.3
+    info:
+      title: orders
+      version: 1.0.0
+    paths:
+      /orders:
+        get:
+          operationId: listOrders
+          parameters:
+            - name: limit
+              in: query
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 100
+          responses:
+            "200":
+              description: ok
+        post:
+          operationId: createOrder
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  type: object
+                  additionalProperties: false
+                  required: [item, qty]
+                  properties:
+                    item:
+                      type: string
+                      maxLength: 64
+                    qty:
+                      type: integer
+                      minimum: 1
+          responses:
+            "200":
+              description: ok
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: shop
+spec:
+  selector:
+    app: echo
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: echo
+  template:
+    metadata:
+      labels:
+        app: echo
+    spec:
+      containers:
+        - name: echo
+          image: ECHO_IMAGE
+          ports:
+            - containerPort: 3000
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: curl
+  namespace: shop
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: curl
+      image: CURL_IMAGE
+      command: ["sleep", "infinity"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loadgen
+  namespace: shop
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: fortio
+      image: FORTIO_IMAGE
+      args: ["server", "-http-port", "8079", "-grpc-port", "disabled", "-redirect-port", "disabled"]
+      resources:
+        requests:
+          cpu: 200m
+          memory: 64Mi

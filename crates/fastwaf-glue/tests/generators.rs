@@ -10,7 +10,7 @@ use fastwaf_core::{GatewayKind, RouteKind};
 use fastwaf_glue::envoy_gateway::EnvoyGatewayGlue;
 use fastwaf_glue::istio::IstioGlue;
 use fastwaf_glue::kgateway::KgatewayGlue;
-use fastwaf_glue::traefik::{TraefikGlue, attachment_patch, extension_ref_filter};
+use fastwaf_glue::traefik::{STRIP_REGEX, TraefikGlue, attachment_patch, extension_ref_filter};
 use fastwaf_glue::{
     DataPlaneEndpoint, GatewayGlueInput, GlueError, GlueGenerator, GlueInput, GlueSettings,
     GlueTarget, TargetRef, UserListenerPolicy, codes, community_generators,
@@ -56,7 +56,7 @@ fn registry_covers_every_gateway() {
 }
 
 #[test]
-fn eg_grpcroute_targets_are_unsupported_until_e4() {
+fn eg_grpcroute_targets_bind_by_route_name_after_e4() {
     let input = GlueInput::new(
         GlueTarget {
             policy: shop_policy(),
@@ -65,9 +65,21 @@ fn eg_grpcroute_targets_are_unsupported_until_e4() {
         GlueSettings::default(),
         DataPlaneEndpoint::default(),
     );
-    let err = EnvoyGatewayGlue::default().generate(&input).unwrap_err();
-    assert!(matches!(err, GlueError::Unsupported { .. }));
-    assert_eq!(err.condition_reason(), "GatewayUnsupported");
+    let out = EnvoyGatewayGlue::default().generate(&input).unwrap();
+    assert_eq!(
+        out.binding_keys,
+        vec![fastwaf_core::BindingKey::Route {
+            kind: RouteKind::GrpcRoute,
+            namespace: "shop".into(),
+            name: "orders-grpc".into(),
+            rule: None,
+        }]
+    );
+    assert_eq!(
+        out.objects[0].data["spec"]["targetRefs"][0]["kind"],
+        "GRPCRoute"
+    );
+    assert_eq!(out.reference_grants.len(), 1);
 }
 
 #[test]
@@ -232,8 +244,8 @@ fn kgateway_writes_explicit_modes_and_widens_rule_targets() {
         .as_array()
         .unwrap();
     assert_eq!(targets.len(), 2);
-    assert!(targets.iter().all(|t| t.get("sectionName").is_none()));
-    assert_eq!(codes_of(&out.warnings), vec![codes::SECTION_NAME_WIDENED]);
+    assert!(targets.iter().any(|t| t.get("sectionName").is_some()));
+    assert!(codes_of(&out.warnings).is_empty());
 
     let dup = GlueInput::new(
         GlueTarget {
@@ -244,13 +256,13 @@ fn kgateway_writes_explicit_modes_and_widens_rule_targets() {
         DataPlaneEndpoint::default(),
     );
     let out = g.generate(&dup).unwrap();
-    assert_eq!(
-        out.objects[1].data["spec"]["targetRefs"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let sections: Vec<&str> = out.objects[1].data["spec"]["targetRefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["sectionName"].as_str())
+        .collect();
+    assert_eq!(sections, vec!["a", "b"]);
 
     let listener = GlueInput::new(
         GlueTarget {
@@ -291,6 +303,24 @@ fn istio_route_targets_are_unsupported_until_i1() {
         .generate(&route_level_input(GlueSettings::default()))
         .unwrap_err();
     assert!(matches!(err, GlueError::Unsupported { .. }));
+}
+
+#[test]
+fn istio_grpc_authority_is_a_valid_host() {
+    let out = IstioGlue
+        .generate(&gateway_level_input(GlueSettings::default()))
+        .unwrap();
+    let grpc = &out.objects[0].data["spec"]["configPatches"][0]["patch"]["value"]["typed_config"]["grpc_service"]
+        ["envoy_grpc"];
+    assert!(grpc["cluster_name"].as_str().unwrap().contains('|'));
+    let authority = grpc["authority"].as_str().unwrap();
+    assert_eq!(authority, DataPlaneEndpoint::default().fqdn());
+    assert!(
+        authority
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-'),
+        "{authority}"
+    );
 }
 
 #[test]
@@ -361,19 +391,51 @@ fn traefik_warns_about_what_forward_auth_cannot_do() {
     );
     let fa = &out.objects[0].data["spec"]["forwardAuth"];
     assert_eq!(fa["trustForwardHeader"], false);
-    assert_eq!(fa["authResponseHeaders"], json!(["X-Request-Id"]));
-
-    let tags = TraefikGlue {
-        forward_tags: true,
-        ..TraefikGlue::default()
-    };
-    let out = tags
-        .generate(&route_level_input(GlueSettings::default()))
-        .unwrap();
     assert_eq!(
-        out.objects[0].data["spec"]["forwardAuth"]["authResponseHeaders"],
+        fa["authResponseHeaders"],
         json!(["X-Request-Id", "X-Fastwaf-Tags"])
     );
+    assert_eq!(fa["authResponseHeadersRegex"], "^X-Fastwaf-");
+}
+
+#[test]
+fn traefik_strips_client_fastwaf_headers_in_every_middleware() {
+    for settings in [
+        GlueSettings::default(),
+        GlueSettings {
+            request_body: false,
+            ..GlueSettings::default()
+        },
+    ] {
+        let out = TraefikGlue::default()
+            .generate(&route_level_input(settings))
+            .unwrap();
+        for o in &out.objects {
+            let fa = &o.data["spec"]["forwardAuth"];
+            let listed: Vec<&str> = fa["authResponseHeaders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert!(listed.contains(&"X-Fastwaf-Tags"), "{listed:?}");
+            assert_eq!(fa["authResponseHeadersRegex"], "^X-Fastwaf-");
+            let prefix = STRIP_REGEX.strip_prefix('^').unwrap();
+            assert!(
+                prefix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            );
+            for (name, stripped) in [
+                ("X-Fastwaf-Tags", true),
+                ("X-Fastwaf-Binding", true),
+                ("X-Request-Id", false),
+                ("X-Forwarded-For", false),
+            ] {
+                assert_eq!(name.starts_with(prefix), stripped, "{name}");
+            }
+        }
+    }
 }
 
 #[test]

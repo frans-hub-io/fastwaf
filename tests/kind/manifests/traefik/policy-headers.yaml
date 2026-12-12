@@ -1,0 +1,44 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: headers
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: other
+  defaults:
+    mode: enforce-known
+    signatures:
+      enabled: false
+    staticRules:
+      - name: deny-admin
+        action: deny
+        comment: kind matrix headers-only check
+        match:
+          paths:
+            - type: PathPrefix
+              value: /admin
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: other
+  namespace: shop
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - other.example.com
+  rules:
+    - name: main
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: fastwaf-headers
+      backendRefs:
+        - name: echo
+          port: 8080

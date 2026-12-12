@@ -4,7 +4,10 @@
 //! Gateway's proxies by `gateway.networking.k8s.io/gateway-name`, inserting the ext_proc HTTP
 //! filter before the router and raising the listener buffer. The filter sets gRPC initial
 //! metadata `x-fastwaf-binding: <ns>/<name>` naming the EnvoyFilter, which is the binding key
-//! (`Glue{ns, name}`). Listener targets match by port.
+//! (`Glue{ns, name}`). Listener targets match by port. `envoy_grpc.authority` is the data-plane
+//! Service name: without it Envoy sends the cluster name `outbound|9002||…` as `:authority`, which
+//! the data plane's HTTP/2 server rejects as a malformed authority (every request then fails
+//! closed; seen on kind with Istio 1.32).
 //!
 //! Route-level policies are `GatewayUnsupported` until §12 I1 confirms Istio's route names.
 //! Per installation: a `DestinationRule` with passive outlier detection on the data-plane host
@@ -89,7 +92,7 @@ pub fn ext_proc_filter(
     let mut config = json!({
         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
         "grpc_service": {
-            "envoy_grpc": {"cluster_name": dp.istio_grpc_cluster()},
+            "envoy_grpc": {"cluster_name": dp.istio_grpc_cluster(), "authority": dp.fqdn()},
             "timeout": timeout,
             "initial_metadata": [{"key": BINDING_METADATA_KEY, "value": binding}],
         },

@@ -117,6 +117,8 @@ spec:
         set:
         - name: cache-control
           value: no-store
+        - name: x-request-id
+          value: "%REQ(x-request-id)%"
     source: Local
   - match:
       statusCodes:
@@ -131,6 +133,8 @@ spec:
         set:
         - name: cache-control
           value: no-store
+        - name: x-request-id
+          value: "%REQ(x-request-id)%"
     source: Local
   - match:
       statusCodes:
@@ -145,6 +149,8 @@ spec:
         set:
         - name: cache-control
           value: no-store
+        - name: x-request-id
+          value: "%REQ(x-request-id)%"
     source: Local
   - match:
       statusCodes:
@@ -159,6 +165,8 @@ spec:
         set:
         - name: cache-control
           value: no-store
+        - name: x-request-id
+          value: "%REQ(x-request-id)%"
     source: Local
   targetRefs:
   - group: gateway.networking.k8s.io

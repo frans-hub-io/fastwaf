@@ -1,0 +1,43 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: extauth
+  namespace: shop
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - ext.example.com
+  rules:
+    - filters:
+        - type: ExternalAuth
+          externalAuth:
+            protocol: HTTP
+            backendRef:
+              name: fastwaf-dataplane
+              namespace: fastwaf-system
+              port: 8081
+            http:
+              path: /v1/check/shop/fastwaf-web
+              allowedResponseHeaders:
+                - x-request-id
+            forwardBody:
+              maxSize: 65535
+      backendRefs:
+        - name: echo
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: extauth
+  namespace: fastwaf-system
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: shop
+  to:
+    - group: ""
+      kind: Service
+      name: fastwaf-dataplane

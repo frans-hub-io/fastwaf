@@ -176,8 +176,11 @@ Data plane:
   required while `networkPolicy.enabled` is true: the install fails with a clear message when it is
   empty, so the data plane is never open to every namespace by accident. Set it to the namespaces
   and pod labels of your gateway proxies;
+- ingress on 9090 (`/readyz`) from the same `gatewaySelectors`: the generated glue configures active
+  health checks on `/readyz` for Envoy Gateway proxies, and without this rule every data-plane host
+  fails its health check and Envoy load-balances in panic mode;
 - ingress on 9444 only from the controller pods;
-- ingress on 9090 (metrics, health) only from `networkPolicy.metricsFrom`; kubelet probes are not
+- ingress on 9090 (metrics, health) from `networkPolicy.metricsFrom`; kubelet probes are not
   subject to NetworkPolicy in common CNIs;
 - no egress; with `networkPolicy.otelEgress` set, those rules plus DNS.
 

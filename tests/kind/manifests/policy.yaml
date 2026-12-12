@@ -1,0 +1,26 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: web
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: TARGET_KIND
+      name: TARGET_NAME
+  defaults:
+    mode: enforce-known
+    failureMode: failClosed
+    bodyLimits:
+      maxBodyBytes: 64Ki
+      oversizeAction: block
+    signatures:
+      enabled: true
+      ruleSet: crs-v4
+    openapi:
+      sources:
+        - name: orders
+          configMapRef:
+            name: orders-openapi
+            key: openapi.yaml
+          basePath: /api

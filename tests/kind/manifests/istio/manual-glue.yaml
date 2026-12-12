@@ -1,0 +1,78 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: aux
+  namespace: shop
+  annotations:
+    networking.istio.io/service-type: ClusterIP
+spec:
+  gatewayClassName: istio
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: aux
+  namespace: shop
+spec:
+  parentRefs:
+    - name: aux
+  hostnames:
+    - aux.example.com
+  rules:
+    - backendRefs:
+        - name: echo
+          port: 8080
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: manual-aux
+  namespace: shop
+spec:
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: aux
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            grpc_service:
+              envoy_grpc:
+                cluster_name: outbound|9002||fastwaf-dataplane.fastwaf-system.svc.cluster.local
+                authority: fastwaf-dataplane.fastwaf-system.svc.cluster.local
+              timeout: 0.2s
+              initial_metadata:
+                - key: x-fastwaf-binding
+                  value: shop/manual-aux
+            failure_mode_allow: false
+            message_timeout: 0.2s
+            allow_mode_override: true
+            processing_mode:
+              request_header_mode: SEND
+              response_header_mode: SKIP
+              request_body_mode: BUFFERED_PARTIAL
+              response_body_mode: NONE
+              request_trailer_mode: SKIP
+              response_trailer_mode: SKIP
+            request_attributes:
+              - xds.route_name
+              - source.address

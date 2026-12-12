@@ -16,6 +16,10 @@ pub struct EnvoyGatewayAdapter;
 /// Largest route name accepted (EG names are far shorter; the bound keeps parsing cheap).
 const MAX_ROUTE_NAME: usize = 1024;
 
+/// Match segment EG writes for a rule without `matches` (seen on kind for a GRPCRoute rule
+/// without matches: `grpcroute/<ns>/<name>/rule/0/match/-1/<host>`, §12 E4).
+const NO_MATCH: &str = "-1";
+
 /// Parses an EG route name `httproute/<ns>/<name>/rule/<i>/match/<j>/<host>` (or `grpcroute/…`).
 ///
 /// Returns `Ok(None)` when the name does not start with an EG route prefix (another gateway's
@@ -41,7 +45,9 @@ pub fn parse_route_name(s: &str) -> Result<Option<(RouteKind, String, String, u3
         return Err(MappingError::RouteName("invalid namespace or name"));
     }
     let rule = index(rule)?;
-    index(m)?;
+    if *m != NO_MATCH {
+        index(m)?;
+    }
     let host_ok = !host.is_empty()
         && host.len() <= 253
         && host

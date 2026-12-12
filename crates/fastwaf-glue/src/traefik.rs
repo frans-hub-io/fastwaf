@@ -9,8 +9,11 @@
 //! 401 above it, spike) only when the effective policy inspects the body; otherwise it is
 //! headers-only (§7.3). Traefik has no fail-open, timeout, shadow or response hook on
 //! ForwardAuth: failOpen, shadow and response processing produce warnings; the data plane
-//! enforces its own time budget. `X-Request-Id` comes back to the backend through
-//! `authResponseHeaders`; `X-Fastwaf-Tags` only with [`TraefikGlue::forward_tags`] (§12 T1).
+//! enforces its own time budget. `X-Request-Id` and `X-Fastwaf-Tags` come back to the backend
+//! through `authResponseHeaders`, and `authResponseHeadersRegex` ([`STRIP_REGEX`]) covers every
+//! other `X-Fastwaf-*` name: Traefik deletes listed and matching headers from the client request
+//! before copying the data plane's values (§12 T1, confirmed on kind), so a client-sent
+//! `X-Fastwaf-Tags` never reaches the backend even when the data plane answers no tags.
 //!
 //! Attachment is manual by default (the user adds the [`extension_ref_filter`] to route rules);
 //! in patch mode the controller server-side applies [`attachment_patch`] to the HTTPRoute.
@@ -34,6 +37,9 @@ pub const API_VERSION: &str = "traefik.io/v1alpha1";
 pub const REQUEST_ID_HEADER: &str = "X-Request-Id";
 /// Header carrying Tag action values back to the backend.
 pub const TAGS_HEADER: &str = "X-Fastwaf-Tags";
+/// `authResponseHeadersRegex`: client-sent `X-Fastwaf-*` headers are removed (Traefik matches
+/// canonical header names), as the ext_proc path does.
+pub const STRIP_REGEX: &str = "^X-Fastwaf-";
 /// Largest `filters` list of an HTTPRoute rule (Gateway API v1.7 CRD `maxItems`).
 pub const MAX_RULE_FILTERS: usize = 16;
 
@@ -61,9 +67,6 @@ pub enum AttachMode {
 pub struct TraefikGlue {
     /// Attachment mode (the generator's output is the same; the controller acts on it).
     pub attach: AttachMode,
-    /// Return `X-Fastwaf-Tags` to the backend. Off until §12 T1 confirms that
-    /// `authResponseHeaders` replaces client-sent headers of the same name.
-    pub forward_tags: bool,
 }
 
 /// The HTTPRoute filter that attaches a Middleware (manual mode: printed by `fastwaf glue`).
@@ -200,15 +203,13 @@ impl GlueGenerator for TraefikGlue {
                 "bodyMode streamed: Traefik ForwardAuth buffers the body up to maxBodySize",
             ));
         }
-        let mut response_headers = vec![REQUEST_ID_HEADER];
-        if self.forward_tags {
-            response_headers.push(TAGS_HEADER);
-        }
+        let response_headers = [REQUEST_ID_HEADER, TAGS_HEADER];
         for ns in namespaces {
             let mut forward_auth = json!({
                 "address": input.data_plane.forward_auth_address(&ns, &input.glue_name),
                 "trustForwardHeader": false,
                 "authResponseHeaders": response_headers,
+                "authResponseHeadersRegex": STRIP_REGEX,
             });
             if s.request_body {
                 forward_auth["forwardBody"] = json!(true);

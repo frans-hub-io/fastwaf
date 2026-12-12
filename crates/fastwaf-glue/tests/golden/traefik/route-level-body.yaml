@@ -19,6 +19,8 @@ spec:
       http://fastwaf-dataplane.fastwaf-system.svc:8081/v1/check/shop/fastwaf-orders-api
     authResponseHeaders:
     - X-Request-Id
+    - X-Fastwaf-Tags
+    authResponseHeadersRegex: ^X-Fastwaf-
     forwardBody: true
     maxBodySize: 2097152
     trustForwardHeader: false

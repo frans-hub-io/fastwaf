@@ -30,7 +30,9 @@ pub const GROUP: &str = "gateway.envoyproxy.io";
 pub const API_VERSION: &str = "gateway.envoyproxy.io/v1alpha1";
 /// ext_proc attributes EG sends (§7.1: route name for mapping, client address).
 pub const ATTRIBUTES: [&str; 2] = ["xds.route_name", "source.address"];
-/// Gateway-generated statuses whose bodies are replaced (§9.3).
+/// Gateway-generated statuses whose bodies are replaced (§9.3). The override also sets
+/// `x-request-id`: EG's `lateResponseHeaders` do not reach local replies (seen on kind, §12 E5),
+/// while `responseOverride` header values accept command operators.
 pub const LOCAL_ERROR_STATUSES: [(u16, &str); 4] = [
     (500, "Internal Server Error"),
     (502, "Bad Gateway"),
@@ -189,16 +191,14 @@ impl GlueGenerator for EnvoyGatewayGlue {
         let mut target_refs = Vec::new();
         for t in &input.target.targets {
             match t.kind {
-                TargetKind::GrpcRoute => {
-                    return Err(GlueError::Unsupported {
-                        target: t.display(),
-                        reason: "GRPCRoute route names on Envoy Gateway are unconfirmed (§12 E4)"
-                            .into(),
-                    });
-                }
-                TargetKind::HttpRoute => {
+                TargetKind::HttpRoute | TargetKind::GrpcRoute => {
+                    let kind = if t.kind == TargetKind::GrpcRoute {
+                        fastwaf_core::RouteKind::GrpcRoute
+                    } else {
+                        fastwaf_core::RouteKind::HttpRoute
+                    };
                     keys.insert(BindingKey::Route {
-                        kind: fastwaf_core::RouteKind::HttpRoute,
+                        kind,
                         namespace: ns.clone(),
                         name: t.name.clone(),
                         rule: t.rule_index,
@@ -322,7 +322,10 @@ impl GlueGenerator for EnvoyGatewayGlue {
                             "response": {
                                 "contentType": "application/problem+json",
                                 "body": {"type": "Inline", "inline": local_error_body(*status, title)},
-                                "header": {"set": [{"name": "cache-control", "value": "no-store"}]},
+                                "header": {"set": [
+                                    {"name": "cache-control", "value": "no-store"},
+                                    {"name": "x-request-id", "value": "%REQ(x-request-id)%"},
+                                ]},
                             },
                         })
                     })
