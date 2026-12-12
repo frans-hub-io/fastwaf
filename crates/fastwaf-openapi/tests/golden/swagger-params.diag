@@ -1,0 +1,11 @@
+warning spec.invalid: openapi:swagger-params /securityDefinitions/broken apiKey scheme needs in and name
+warning spec.invalid: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get/parameters/1/required path parameters are always required
+warning spec.invalid: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get/parameters/10/multipleOf multipleOf must be greater than 0; ignored
+warning spec.unsupported: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get/parameters/6/collectionFormat collectionFormat not supported here; using csv
+warning spec.unsupported: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get/parameters/7/collectionFormat collectionFormat not supported here; using csv
+warning spec.invalid: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get path parameter stray is not in the template; dropped
+warning spec.invalid: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get path parameter extra is not declared; accepting any value
+warning spec.invalid: openapi:swagger-params /paths/~1search~1{term}~1{extra}/get/security/1/undefined undefined security scheme; this alternative is dropped
+warning spec.invalid: openapi:swagger-params /paths/~1upload/put/consumes/2 invalid media range
+warning spec.invalid: openapi:swagger-params /paths/~1upload/put/parameters/0 body and formData parameters together; formData ignored
+warning spec.invalid: openapi:swagger-params /paths/~1upload/post/operationId duplicate operationId; using METHOD template

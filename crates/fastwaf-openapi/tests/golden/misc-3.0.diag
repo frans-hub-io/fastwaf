@@ -1,0 +1,13 @@
+warning spec.invalid: openapi:misc-3.0 /paths/~1broken~1{id malformed path template; path skipped
+warning spec.unsupported: openapi:misc-3.0 /paths/~1things~1{thingId}/servers path-level servers are ignored
+warning spec.unsupported: openapi:misc-3.0 /paths/~1things~1{thingId}/get/servers operation-level servers are ignored
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/get/parameters/0/required path parameters are always required
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/get/parameters/0/style style not allowed for this location; using the default
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/get/parameters/5 parameter without schema or content; accepting any value
+warning spec.unknownFormat: openapi:misc-3.0 /paths/~1things~1{thingId}/get/parameters/2/schema/format unknown format ulid; ignored
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/get/parameters/6/in unknown parameter location; parameter skipped
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/post path parameter thingId is not declared; accepting any value
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/post/requestBody/content/application~1json; charset=utf-8 duplicate media range; skipped
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/post/requestBody/content/not a media type invalid media range; skipped
+warning spec.invalid: openapi:misc-3.0 /paths/~1things~1{thingId}/trace path parameter thingId is not declared; accepting any value
+warning spec.invalid: openapi:misc-3.0 /paths/relative~1path path must start with /

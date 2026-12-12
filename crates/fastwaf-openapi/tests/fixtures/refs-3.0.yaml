@@ -1,0 +1,56 @@
+openapi: 3.0.3
+info:
+  title: Refs 3.0
+  version: '1'
+paths:
+  /items:
+    post:
+      operationId: createItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Item'
+components:
+  schemas:
+    Item:
+      type: object
+      properties:
+        price:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 1000
+        discount:
+          type: number
+          exclusiveMaximum: 50
+        nickname:
+          $ref: '#/components/schemas/Name'
+          nullable: true
+        secret:
+          $ref: '#/components/schemas/Name'
+          x-fastwaf-sensitive: true
+          x-fastwaf-skip-signatures: true
+        note:
+          type: string
+          nullable: true
+        code:
+          const: X
+        multi:
+          type: [string, integer]
+        extra:
+          type: object
+          patternProperties:
+            '^a$':
+              type: string
+        legacy: true
+        tags:
+          type: array
+          items:
+            - type: string
+            - type: integer
+          additionalItems: false
+    Name:
+      type: string
+      maxLength: 32

@@ -1,0 +1,6 @@
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/2/schema/pattern pattern dropped: back-references need backtracking
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/14/schema/pattern pattern dropped: unsupported syntax: unknown escape
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/13/schema/pattern pattern dropped: does not compile: compiled size over 1048576 bytes
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/0/schema/pattern pattern dropped: look-around needs backtracking
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/1/schema/pattern pattern dropped: look-around needs backtracking
+warning spec.patternRejected: openapi:patterns-3.0 /paths/~1p/get/parameters/3/schema/pattern pattern dropped: pattern longer than 4096 bytes

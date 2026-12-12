@@ -1,0 +1,18 @@
+openapi: 3.0.3
+info:
+  title: Ref cycle
+  version: '1'
+paths:
+  /a:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/A'
+components:
+  schemas:
+    A:
+      $ref: '#/components/schemas/B'
+    B:
+      $ref: '#/components/schemas/A'

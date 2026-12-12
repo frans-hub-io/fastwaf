@@ -1,0 +1,30 @@
+[package]
+name = "fastwaf-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fastwaf-openapi = { path = "../crates/fastwaf-openapi" }
+libfuzzer-sys = "=0.4.13"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "openapi_json"
+path = "fuzz_targets/openapi_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openapi_yaml"
+path = "fuzz_targets/openapi_yaml.rs"
+test = false
+doc = false
+bench = false

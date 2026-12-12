@@ -1,0 +1,29 @@
+openapi: 3.0.3
+info:
+  title: Servers
+  version: '1'
+servers:
+  - url: https://{region}.api.example.com:8443/{version}/base
+    variables:
+      region:
+        default: eu
+        enum: [eu, us]
+      version:
+        default: v1
+  - url: https://{tenant}.example.com/v2
+    variables:
+      tenant:
+        default: acme
+  - url: /relative
+  - url: http://API.example.com/v1/
+  - url: https://api-{env}.example.com/{undeclared}x
+    variables:
+      env:
+        default: prod
+  - url: //198.51.100.7:8080/raw
+paths:
+  /ping:
+    get:
+      responses:
+        '200':
+          description: ok
