@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::names::{gateway_labels, managed_labels, object, policy_object, truncate_name};
 use crate::types::{
     ApiResourceRef, DataPlaneEndpoint, GatewayGlueInput, GlueError, GlueInput, GlueOutput,
-    GrantFrom, TargetKind,
+    GrantFrom,
 };
 use crate::units::{KGATEWAY_DEFAULT_BUFFER, buffer_for, k8s_duration};
 use crate::{GlueGenerator, codes, target_ref_json, validate, validate_gateway};
