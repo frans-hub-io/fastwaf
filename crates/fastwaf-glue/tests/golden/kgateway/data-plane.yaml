@@ -1,0 +1,19 @@
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: BackendConfigPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+  name: fastwaf-dataplane
+  namespace: fastwaf-system
+spec:
+  outlierDetection:
+    baseEjectionTime: 30s
+    consecutiveGatewayFailure: 5
+    consecutiveLocalOriginFailure: 5
+    interval: 5s
+    maxEjectionPercent: 50
+    splitExternalLocalOriginErrors: true
+  targetRefs:
+  - group: ""
+    kind: Service
+    name: fastwaf-dataplane

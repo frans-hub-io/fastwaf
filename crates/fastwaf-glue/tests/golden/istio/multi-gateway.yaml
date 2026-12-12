@@ -1,0 +1,125 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: edge-policy
+    fastwaf.franshub.io/policy-uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+  name: fastwaf-edge-policy-internal
+  namespace: infra
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: edge-policy
+    uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+spec:
+  configPatches:
+  - applyTo: HTTP_FILTER
+    match:
+      context: GATEWAY
+      listener:
+        filterChain:
+          filter:
+            name: envoy.filters.network.http_connection_manager
+            subFilter:
+              name: envoy.filters.http.router
+    patch:
+      operation: INSERT_BEFORE
+      value:
+        name: envoy.filters.http.ext_proc
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+          allow_mode_override: true
+          failure_mode_allow: false
+          grpc_service:
+            envoy_grpc:
+              cluster_name: outbound|9002||fastwaf-dataplane.fastwaf-system.svc.cluster.local
+            initial_metadata:
+            - key: x-fastwaf-binding
+              value: infra/fastwaf-edge-policy-internal
+            timeout: 0.2s
+          message_timeout: 0.2s
+          processing_mode:
+            request_body_mode: BUFFERED_PARTIAL
+            request_header_mode: SEND
+            request_trailer_mode: SKIP
+            response_body_mode: NONE
+            response_header_mode: SKIP
+            response_trailer_mode: SKIP
+          request_attributes:
+          - xds.route_name
+          - source.address
+  - applyTo: LISTENER
+    match:
+      context: GATEWAY
+    patch:
+      operation: MERGE
+      value:
+        per_connection_buffer_limit_bytes: 3145728
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: internal
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: edge-policy
+    fastwaf.franshub.io/policy-uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+  name: fastwaf-edge-policy-public
+  namespace: infra
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: edge-policy
+    uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+spec:
+  configPatches:
+  - applyTo: HTTP_FILTER
+    match:
+      context: GATEWAY
+      listener:
+        filterChain:
+          filter:
+            name: envoy.filters.network.http_connection_manager
+            subFilter:
+              name: envoy.filters.http.router
+    patch:
+      operation: INSERT_BEFORE
+      value:
+        name: envoy.filters.http.ext_proc
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+          allow_mode_override: true
+          failure_mode_allow: false
+          grpc_service:
+            envoy_grpc:
+              cluster_name: outbound|9002||fastwaf-dataplane.fastwaf-system.svc.cluster.local
+            initial_metadata:
+            - key: x-fastwaf-binding
+              value: infra/fastwaf-edge-policy-public
+            timeout: 0.2s
+          message_timeout: 0.2s
+          processing_mode:
+            request_body_mode: BUFFERED_PARTIAL
+            request_header_mode: SEND
+            request_trailer_mode: SKIP
+            response_body_mode: NONE
+            response_header_mode: SKIP
+            response_trailer_mode: SKIP
+          request_attributes:
+          - xds.route_name
+          - source.address
+  - applyTo: LISTENER
+    match:
+      context: GATEWAY
+    patch:
+      operation: MERGE
+      value:
+        per_connection_buffer_limit_bytes: 3145728
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: public

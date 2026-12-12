@@ -1,0 +1,98 @@
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: orders-api
+    fastwaf.franshub.io/policy-uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+  name: fastwaf-orders-api
+  namespace: shop
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: orders-api
+    uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+spec:
+  extProc:
+    allowProcessingModeOverride: true
+    failOpen: false
+    grpcService:
+      backendRef:
+        name: fastwaf-dataplane
+        namespace: fastwaf-system
+        port: 9002
+    messageTimeout: 2s
+    processingMode:
+      requestBodyMode: BUFFERED_PARTIAL
+      requestHeaderMode: SEND
+      requestTrailerMode: SKIP
+      responseBodyMode: NONE
+      responseHeaderMode: SKIP
+      responseTrailerMode: SKIP
+    requestAttributes:
+    - xds.route_metadata
+    - source.address
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: orders-api
+    fastwaf.franshub.io/policy-uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+  name: fastwaf-orders-api
+  namespace: shop
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: orders-api
+    uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+spec:
+  extProc:
+    extensionRef:
+      name: fastwaf-orders-api
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: orders
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: orders-admin
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+  name: fastwaf-glue
+  namespace: fastwaf-system
+spec:
+  from:
+  - group: gateway.kgateway.dev
+    kind: GatewayExtension
+    namespace: shop
+  to:
+  - group: ""
+    kind: Service
+    name: fastwaf-dataplane
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: ListenerPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/gateway: public
+  name: fastwaf-public
+  namespace: infra
+spec:
+  default:
+    httpSettings:
+      generateRequestId: true
+      preserveExternalRequestId: false
+    perConnectionBufferLimitBytes: 17825792
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: public

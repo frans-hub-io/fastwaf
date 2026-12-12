@@ -1,0 +1,249 @@
+//! FastWAF gateway glue generators (contract §2.3, §7).
+//!
+//! The controller turns every `FastWafPolicy` into gateway-specific objects that make the
+//! gateway call the FastWAF data plane. This crate holds the [`GlueGenerator`] trait, its
+//! input and output types, and one generator per gateway:
+//!
+//! | Gateway | Per policy ([`GlueGenerator::generate`]) | Per Gateway ([`GlueGenerator::generate_gateway`]) | Per installation ([`GlueGenerator::generate_data_plane`]) | Binding keys |
+//! |---|---|---|---|---|
+//! | Envoy Gateway ([`envoy_gateway`]) | `EnvoyExtensionPolicy` | `ClientTrafficPolicy` (buffer, request id), `BackendTrafficPolicy` (gateway-local 5xx) | — (health checks inline) | `Route{kind, ns, name, rule}` |
+//! | kgateway ([`kgateway`]) | `GatewayExtension` + `TrafficPolicy` | `ListenerPolicy` | `BackendConfigPolicy` (outlier detection) | `Glue{ns, TrafficPolicy}` |
+//! | Istio ([`istio`]) | `EnvoyFilter` (Gateway and listener targets) | — (buffer in the EnvoyFilter) | `DestinationRule` (outlier detection) | `Glue{ns, EnvoyFilter}` |
+//! | Traefik ([`traefik`]) | `Middleware` per namespace (+ HTTPRoute filter patch in patch mode) | — | — | `Glue{ns, Middleware}` |
+//!
+//! Cross-namespace references to the data-plane Service are collected in
+//! [`GlueOutput::reference_grants`] and merged by the controller with [`reference_grants`].
+//!
+//! Generators are pure functions: they return [`kube::core::DynamicObject`] values (the same type
+//! as `kube::api::DynamicObject`) and never call the Kubernetes API. Names, labels and owner
+//! references follow §7.3 ([`names`]); settings of glue that covers several targets are the
+//! strictest union (ADR-19, [`GlueSettings::strictest_union`]).
+//!
+//! The trait and types were planned under `fastwaf-controller::plugin` (§2.3); they live here so
+//! the controller and Enterprise generators depend on this crate only.
+
+pub mod envoy_gateway;
+pub mod istio;
+pub mod kgateway;
+pub mod names;
+pub mod traefik;
+mod types;
+mod union;
+pub mod units;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use fastwaf_core::GatewayKind;
+use kube::core::DynamicObject;
+use serde_json::json;
+
+pub use names::{glue_name, truncate_name};
+pub use types::{
+    ApiResourceRef, DataPlaneEndpoint, GATEWAY_API_GROUP, GatewayGlueInput, GlueError, GlueInput,
+    GlueOutput, GlueSettings, GlueTarget, GrantFrom, PolicyRef, RouteRef, TargetKind, TargetRef,
+    UserListenerPolicy,
+};
+
+/// Generates gateway glue for one gateway kind (contract §2.3).
+pub trait GlueGenerator: Send + Sync + 'static {
+    /// The gateway kind.
+    fn gateway_kind(&self) -> GatewayKind;
+
+    /// `GatewayClass.spec.controllerName` values this generator handles.
+    fn controller_names(&self) -> &[&'static str];
+
+    /// API resources the generator writes; disabled with a warning if one is absent.
+    fn required_crds(&self) -> &[ApiResourceRef];
+
+    /// Glue for one policy.
+    fn generate(&self, input: &GlueInput) -> Result<GlueOutput, GlueError>;
+
+    /// Gateway-level glue for one Gateway that has at least one policy at any level (buffer
+    /// sizing, request id, gateway-local error bodies). Default: nothing.
+    fn generate_gateway(&self, _input: &GatewayGlueInput) -> Result<GlueOutput, GlueError> {
+        Ok(GlueOutput::default())
+    }
+
+    /// Installation-level glue for the data-plane Service (health checks the gateway reads from
+    /// a separate object). Default: nothing.
+    fn generate_data_plane(&self, _data_plane: &DataPlaneEndpoint) -> GlueOutput {
+        GlueOutput::default()
+    }
+}
+
+/// The built-in generators with default options, in the order the controller tries them.
+pub fn community_generators() -> Vec<Arc<dyn GlueGenerator>> {
+    vec![
+        Arc::new(envoy_gateway::EnvoyGatewayGlue::default()),
+        Arc::new(kgateway::KgatewayGlue::default()),
+        Arc::new(istio::IstioGlue),
+        Arc::new(traefik::TraefikGlue::default()),
+    ]
+}
+
+/// Stable codes of glue diagnostics (`Diagnostic::code`).
+pub mod codes {
+    /// `shadow: true` on a gateway without a shadow mode: inline monitor instead (§7.5).
+    pub const SHADOW_UNSUPPORTED: &str = "glue.shadowUnsupported";
+    /// `shadow: true` forces streamed body processing (Envoy `observability_mode`).
+    pub const SHADOW_STREAMED: &str = "glue.shadowStreamed";
+    /// A route-rule `sectionName` the gateway cannot express: the glue covers the whole route (ADR-19).
+    pub const SECTION_NAME_WIDENED: &str = "glue.sectionNameWidened";
+    /// The user's listener buffer is smaller than the largest body limit (`BufferLimitTooSmall`).
+    pub const BUFFER_LIMIT_TOO_SMALL: &str = "glue.bufferLimitTooSmall";
+    /// A user-owned policy occupies the slot of a gateway-level glue object; it is not generated.
+    pub const USER_POLICY_PRESENT: &str = "glue.userPolicyPresent";
+    /// `failureMode: failOpen` cannot be expressed: the gateway fails closed when the data plane is unreachable.
+    pub const FAIL_OPEN_UNSUPPORTED: &str = "glue.failOpenUnsupported";
+    /// Response processing cannot be expressed on this gateway.
+    pub const RESPONSE_UNSUPPORTED: &str = "glue.responseUnsupported";
+    /// The body mode cannot be expressed on this gateway.
+    pub const BODY_MODE_UNSUPPORTED: &str = "glue.bodyModeUnsupported";
+    /// The gateway has no active health check on the data-plane admin port: passive only.
+    pub const ACTIVE_HEALTH_UNSUPPORTED: &str = "glue.activeHealthUnsupported";
+}
+
+/// Name of the controller-managed ReferenceGrant (§7.3).
+pub const REFERENCE_GRANT_NAME: &str = "fastwaf-glue";
+/// Largest `spec.from` list of a ReferenceGrant (Gateway API v1.7 CRD `maxItems`).
+pub const REFERENCE_GRANT_MAX_FROM: usize = 16;
+
+/// The ReferenceGrants that let glue in other namespaces reference the data-plane Service.
+/// Entries from the data plane's own namespace are dropped, duplicates merged, and the list is
+/// split into objects of at most [`REFERENCE_GRANT_MAX_FROM`] entries: `fastwaf-glue`,
+/// `fastwaf-glue-2`, ... Empty when nothing crosses namespaces.
+pub fn reference_grants<I>(data_plane: &DataPlaneEndpoint, from: I) -> Vec<DynamicObject>
+where
+    I: IntoIterator<Item = GrantFrom>,
+{
+    let set: BTreeSet<GrantFrom> = from
+        .into_iter()
+        .filter(|f| f.namespace != data_plane.namespace)
+        .collect();
+    let all: Vec<GrantFrom> = set.into_iter().collect();
+    all.chunks(REFERENCE_GRANT_MAX_FROM)
+        .enumerate()
+        .map(|(i, chunk)| {
+            let name = if i == 0 {
+                REFERENCE_GRANT_NAME.to_owned()
+            } else {
+                format!("{REFERENCE_GRANT_NAME}-{}", i + 1)
+            };
+            let from: Vec<_> = chunk
+                .iter()
+                .map(|f| json!({"group": f.group, "kind": f.kind, "namespace": f.namespace}))
+                .collect();
+            names::object(
+                "gateway.networking.k8s.io/v1beta1",
+                "ReferenceGrant",
+                &data_plane.namespace,
+                &name,
+                names::managed_labels(),
+                None,
+                json!({"spec": {
+                    "from": from,
+                    "to": [{"group": "", "kind": "Service", "name": data_plane.service}],
+                }}),
+            )
+        })
+        .collect()
+}
+
+/// Checks shared by every generator.
+pub(crate) fn validate(input: &GlueInput) -> Result<(), GlueError> {
+    let t = &input.target;
+    if t.targets.is_empty() || t.targets.len() > 16 {
+        return Err(GlueError::Invalid(format!(
+            "expected 1 to 16 targets, got {}",
+            t.targets.len()
+        )));
+    }
+    if !names::is_valid_glue_name(&input.glue_name) {
+        return Err(GlueError::Invalid(format!(
+            "glue name {:?} is not a DNS-1123 subdomain of at most 63 characters",
+            input.glue_name
+        )));
+    }
+    if t.policy.namespace.is_empty() || t.policy.name.is_empty() {
+        return Err(GlueError::Invalid(
+            "policy namespace and name are required".into(),
+        ));
+    }
+    let s = &input.settings;
+    if s.message_timeout.is_zero() {
+        return Err(GlueError::Invalid("message timeout is zero".into()));
+    }
+    if s.max_body_bytes == 0 || units::buffer_for(s.max_body_bytes) > i32::MAX as u64 {
+        return Err(GlueError::Invalid(format!(
+            "max body bytes {} out of range",
+            s.max_body_bytes
+        )));
+    }
+    for target in &t.targets {
+        if target.kind != TargetKind::Gateway
+            && target.section_name.is_some()
+            && target.rule_index.is_none()
+        {
+            return Err(GlueError::Invalid(format!(
+                "{}: rule index not resolved",
+                target.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_gateway(input: &GatewayGlueInput) -> Result<(), GlueError> {
+    if input.namespace.is_empty() || input.name.is_empty() {
+        return Err(GlueError::Invalid(
+            "gateway namespace and name are required".into(),
+        ));
+    }
+    if input.max_body_bytes == 0 || units::buffer_for(input.max_body_bytes) > i32::MAX as u64 {
+        return Err(GlueError::Invalid(format!(
+            "max body bytes {} out of range",
+            input.max_body_bytes
+        )));
+    }
+    Ok(())
+}
+
+/// A Gateway API `targetRefs[]` entry.
+pub(crate) fn target_ref_json(t: &TargetRef, with_section: bool) -> serde_json::Value {
+    let mut v = json!({"group": GATEWAY_API_GROUP, "kind": t.kind.as_str(), "name": t.name});
+    if with_section && let Some(s) = &t.section_name {
+        v["sectionName"] = json!(s);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_grants_split_at_max_items() {
+        let dp = DataPlaneEndpoint::default();
+        let mut from: Vec<GrantFrom> = (0..20)
+            .map(|i| GrantFrom {
+                group: "gateway.envoyproxy.io".into(),
+                kind: "EnvoyExtensionPolicy".into(),
+                namespace: format!("ns{i:02}"),
+            })
+            .collect();
+        from.push(from[0].clone());
+        from.push(GrantFrom {
+            group: "gateway.envoyproxy.io".into(),
+            kind: "EnvoyExtensionPolicy".into(),
+            namespace: dp.namespace.clone(),
+        });
+        let grants = reference_grants(&dp, from);
+        assert_eq!(grants.len(), 2);
+        assert_eq!(grants[0].metadata.name.as_deref(), Some("fastwaf-glue"));
+        assert_eq!(grants[1].metadata.name.as_deref(), Some("fastwaf-glue-2"));
+        assert_eq!(grants[0].data["spec"]["from"].as_array().unwrap().len(), 16);
+        assert_eq!(grants[1].data["spec"]["from"].as_array().unwrap().len(), 4);
+        assert!(reference_grants(&dp, Vec::new()).is_empty());
+    }
+}

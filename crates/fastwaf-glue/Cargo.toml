@@ -1,0 +1,26 @@
+[package]
+name = "fastwaf-glue"
+description = "FastWAF gateway glue generators: Envoy Gateway, kgateway, Istio and Traefik objects for FastWafPolicy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastwaf-core.workspace = true
+fastwaf-ir.workspace = true
+k8s-openapi = { workspace = true, features = ["v1_35"] }
+kube = { workspace = true, default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+envoy-types.workspace = true
+fastwaf-dataplane.workspace = true
+serde-saphyr.workspace = true
+tonic.workspace = true
+
+[lints]
+workspace = true
