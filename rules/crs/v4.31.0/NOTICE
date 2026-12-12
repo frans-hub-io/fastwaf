@@ -1,0 +1,23 @@
+FastWAF CRS rule set 4.31.0-fw.1
+
+The rule files in this directory are translated from the OWASP CRS (Core Rule Set)
+version 4.31.0 (https://github.com/coreruleset/coreruleset, tag v4.31.0, commit af4996c059bb1bdfc269f685b5c816d33027f242)
+into the FastWAF native rule format by the fastwaf-crs tool. Rule ids, messages, tags,
+regular expressions and the phrase lists of the CRS data files are copied as CRS ships
+them; FastWAF adds regex flags, maps variables, operators and transforms onto native
+targets, and lists every rule it did not translate or translated with a difference in
+testoverride.yaml.
+
+Copyright (c) 2006-2020 Trustwave and contributors. All rights reserved.
+Copyright (c) 2021-2026 CRS project. All rights reserved.
+
+The OWASP CRS is licensed under the Apache License, Version 2.0. You may obtain a copy
+of the License at https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed under
+the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied. See the License for the specific language governing
+permissions and limitations under the License.
+
+The translation and the FastWAF additions are Copyright FransHub and licensed under the
+Apache License, Version 2.0, like the rest of FastWAF.

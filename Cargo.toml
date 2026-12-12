@@ -8,10 +8,11 @@ members = [
     "crates/fastwaf-libinjection",
     "crates/fastwaf-rules",
     "crates/fastwaf-engine",
+    "crates/fastwaf-crs",
     "crates/fastwaf-dataplane",
     "crates/fastwaf",
 ]
-exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-dataplane/fuzz"]
+exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,6 +31,7 @@ fastwaf-engine = { path = "crates/fastwaf-engine" }
 fastwaf-rules = { path = "crates/fastwaf-rules" }
 fastwaf-openapi = { path = "crates/fastwaf-openapi" }
 fastwaf-dataplane = { path = "crates/fastwaf-dataplane" }
+fastwaf-crs = { path = "crates/fastwaf-crs" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"

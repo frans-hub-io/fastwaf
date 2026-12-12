@@ -1,0 +1,286 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-934-application-attack-generic"
+  version: "4.31.0-fw.2"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-934-APPLICATION-ATTACK-GENERIC.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "934100"
+    description: "Node.js Injection Attack 1/2"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode", "removeWhitespace"]
+    match:
+      rx: "(?sm-u)_(?:\\$\\$ND_FUNC\\$\\$_|_js_function)|(?:\\beval|new[\\s\\x0b]+Function[\\s\\x0b]*)\\(|(?:String\\.fromCharCod|Module:prototyp)e|function\\(\\)\\{|this\\.constructor|module\\.exports=|\\([\\s\\x0b]*[^0-9A-Z_a-z]child_process[^0-9A-Z_a-z][\\s\\x0b]*\\)|cons(?:tructor:constructor|ole(?:\\.(?:(?:debu|lo)g|error|info|trace|warn)(?:\\.call)?\\(|\\[[\"'`](?:(?:debu|lo)g|error|info|trace|warn)[\"'`]\\]))|process(?:\\.(?:(?:a(?:ccess|ppendfile|rgv|vailability)|c(?:aveats|h(?:mod|own)|(?:los|opyfil)e|p|reate(?:read|write)stream)|ex(?:ec(?:file)?|ists)|f(?:ch(?:mod|own)|data(?:sync)?|s(?:tat|ync)|utimes)|inodes|l(?:chmod|ink|stat|utimes)|mkd(?:ir|temp)|open(?:dir)?|r(?:e(?:ad(?:dir|file|link|v)?|name)|m)|s(?:pawn(?:file)?|tat|ymlink)|truncate|u(?:n(?:link|watchfile)|times)|w(?:atchfile|rite(?:file|v)?))(?:sync)?(?:\\.call)?\\(|binding|constructor|env|global|main(?:Module)?|process|require)|\\[[\"'`](?:(?:a(?:ccess|ppendfile|rgv|vailability)|c(?:aveats|h(?:mod|own)|(?:los|opyfil)e|p|reate(?:read|write)stream)|ex(?:ec(?:file)?|ists)|f(?:ch(?:mod|own)|data(?:sync)?|s(?:tat|ync)|utimes)|inodes|l(?:chmod|ink|stat|utimes)|mkd(?:ir|temp)|open(?:dir)?|r(?:e(?:ad(?:dir|file|link|v)?|name)|m)|s(?:pawn(?:file)?|tat|ymlink)|truncate|u(?:n(?:link|watchfile)|times)|w(?:atchfile|rite(?:file|v)?))(?:sync)?|binding|constructor|env|global|main(?:Module)?|process|require)[\"'`]\\])|(?:binding|constructor|env|global|main(?:Module)?|process|require)\\[|require(?:\\.(?:resolve(?:\\.call)?\\(|main|extensions|cache)|\\[[\"'`](?:(?:resolv|cach)e|main|extensions)[\"'`]\\])"
+    tags: ["application-multi", "language-javascript", "platform-multi", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934100.full"
+    description: "Node.js Injection Attack 1/2"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode", "removeWhitespace", "base64Decode", "urlDecodeUni", "jsDecode", "removeWhitespace"]
+    match:
+      rx: "(?sm-u)_(?:\\$\\$ND_FUNC\\$\\$_|_js_function)|(?:\\beval|new[\\s\\x0b]+Function[\\s\\x0b]*)\\(|(?:String\\.fromCharCod|Module:prototyp)e|function\\(\\)\\{|this\\.constructor|module\\.exports=|\\([\\s\\x0b]*[^0-9A-Z_a-z]child_process[^0-9A-Z_a-z][\\s\\x0b]*\\)|cons(?:tructor:constructor|ole(?:\\.(?:(?:debu|lo)g|error|info|trace|warn)(?:\\.call)?\\(|\\[[\"'`](?:(?:debu|lo)g|error|info|trace|warn)[\"'`]\\]))|process(?:\\.(?:(?:a(?:ccess|ppendfile|rgv|vailability)|c(?:aveats|h(?:mod|own)|(?:los|opyfil)e|p|reate(?:read|write)stream)|ex(?:ec(?:file)?|ists)|f(?:ch(?:mod|own)|data(?:sync)?|s(?:tat|ync)|utimes)|inodes|l(?:chmod|ink|stat|utimes)|mkd(?:ir|temp)|open(?:dir)?|r(?:e(?:ad(?:dir|file|link|v)?|name)|m)|s(?:pawn(?:file)?|tat|ymlink)|truncate|u(?:n(?:link|watchfile)|times)|w(?:atchfile|rite(?:file|v)?))(?:sync)?(?:\\.call)?\\(|binding|constructor|env|global|main(?:Module)?|process|require)|\\[[\"'`](?:(?:a(?:ccess|ppendfile|rgv|vailability)|c(?:aveats|h(?:mod|own)|(?:los|opyfil)e|p|reate(?:read|write)stream)|ex(?:ec(?:file)?|ists)|f(?:ch(?:mod|own)|data(?:sync)?|s(?:tat|ync)|utimes)|inodes|l(?:chmod|ink|stat|utimes)|mkd(?:ir|temp)|open(?:dir)?|r(?:e(?:ad(?:dir|file|link|v)?|name)|m)|s(?:pawn(?:file)?|tat|ymlink)|truncate|u(?:n(?:link|watchfile)|times)|w(?:atchfile|rite(?:file|v)?))(?:sync)?|binding|constructor|env|global|main(?:Module)?|process|require)[\"'`]\\])|(?:binding|constructor|env|global|main(?:Module)?|process|require)\\[|require(?:\\.(?:resolve(?:\\.call)?\\(|main|extensions|cache)|\\[[\"'`](?:(?:resolv|cach)e|main|extensions)[\"'`]\\])"
+    tags: ["application-multi", "language-javascript", "platform-multi", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934110"
+    description: "Possible Server Side Request Forgery (SSRF) Attack: Cloud provider metadata URL in Parameter"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "path.raw", "path.normalized", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      pm:
+        - "http://instance-data/latest/"
+        - "http://169.254.169.254/latest/"
+        - "http://2852039166/latest/"
+        - "http://025177524776/latest/"
+        - "http://0251.0376.0251.0376/latest/"
+        - "http://0xA9.0xFE.0xA9.0xFE/latest/"
+        - "http://0xA9FEA9FE/latest/"
+        - "http://0251.254.169.254/latest/"
+        - "http://[::ffff:a9fe:a9fe]/latest/"
+        - "http://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/"
+        - "http://[0:0:0:0:0:ffff:169.254.169.254]/latest/"
+        - "http://169.254.169.254.nip.io/latest/"
+        - "http://nicob.net/redir-http-169.254.169.254:80-"
+        - "http://2130706433/"
+        - "http://3232235521/"
+        - "http://3232235777/"
+        - "http://2852039166/"
+        - "http://[::]:"
+        - "http://localtest.me"
+        - "http://127.0.0.1.nip.io"
+        - "http://127.127.127.127"
+        - "http://127.0.1.3"
+        - "http://127.0.0.0"
+        - "http://127.0.0.1"
+        - "http://0.0.0.0"
+        - "http://localhost"
+        - "http://0177.0.0.1/"
+        - "http://[::1]"
+        - "http://[0000::1]"
+        - "http://[::ffff:127.0.0.1]"
+        - "http://[0:0:0:0:0:ffff:127.0.0.1]"
+        - "http://0/"
+        - "http://127.1"
+        - "http://127.0.1"
+        - "http:127.0.0.1"
+        - "http://169.254.170.2/v2"
+        - "http://169.254.169.254/computeMetadata/v1/"
+        - "http://metadata.google.internal/computeMetadata/v1/"
+        - "http://metadata/computeMetadata/v1/"
+        - "http://2852039166/computeMetadata/v1/"
+        - "http://025177524776/computeMetadata/v1/"
+        - "http://0251.0376.0251.0376/computeMetadata/v1/"
+        - "http://[::ffff:a9fe:a9fe]/computeMetadata/v1/"
+        - "http://[0:0:0:0:0:ffff:a9fe:a9fe]/computeMetadata/v1/"
+        - "http://[0:0:0:0:0:ffff:169.254.169.254]/computeMetadata/v1/"
+        - "http://169.254.169.254.nip.io/computeMetadata/v1/"
+        - "http://0xA9.0xFE.0xA9.0xFE/computeMetadata/v1/"
+        - "http://0xA9FEA9FE/computeMetadata/v1/"
+        - "http://0251.254.169.254/computeMetadata/v1/"
+        - "gopher://metadata.google.internal"
+        - "http://metadata.google.internal/computeMetadata/v1/instance/disks/?recursive=true"
+        - "http://metadata.google.internal/computeMetadata/v1beta1/"
+        - "http://169.254.169.254/metadata/v1.json"
+        - "https://metadata.packet.net/userdata"
+        - "http://169.254.169.254/metadata/v1/"
+        - "http://169.254.169.254/metadata/instance?api-version=2017-04-02"
+        - "http://169.254.169.254/metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2017-04-02&format=text"
+        - "http://2852039166/metadata/v1/"
+        - "http://025177524776/metadata/v1/"
+        - "http://0251.0376.0251.0376/metadata/v1/"
+        - "http://[::ffff:a9fe:a9fe]/metadata/v1/"
+        - "http://[0:0:0:0:0:ffff:a9fe:a9fe]/metadata/v1/"
+        - "http://[0:0:0:0:0:ffff:169.254.169.254]/metadata/v1/"
+        - "http://169.254.169.254.nip.io/metadata/v1/"
+        - "http://0xA9.0xFE.0xA9.0xFE/metadata/v1/"
+        - "http://0xA9FEA9FE/metadata/v1/"
+        - "http://0251.254.169.254/metadata/v1/"
+        - "http://169.254.169.254/openstack"
+        - "http://169.254.169.254/2009-04-04/meta-data/"
+        - "http://192.0.0.192/latest/"
+        - "http://100.100.100.200/latest/meta-data/"
+        - "http://rancher-metadata/"
+        - "http://127.0.0.1:2375"
+        - "http://2130706433:2375/"
+        - "http://[::]:2375/"
+        - "http://[0000::1]:2375/"
+        - "http://[0:0:0:0:0:ffff:127.0.0.1]:2375/"
+        - "http://017700000001:2375/"
+        - "http://0x7f000001:2375/"
+        - "http://0xc0a80014:2375/"
+        - "http://127.0.0.1:2379"
+        - "http://169。254。169。254"
+        - "http://169｡254｡169｡254"
+        - "http://⑯⑨。②⑤④。⑯⑨｡②⑤④"
+        - "http://⓪ⓧⓐ⑨｡⓪ⓧⓕⓔ｡⓪ⓧⓐ⑨｡⓪ⓧⓕⓔ"
+        - "http://⓪ⓧⓐ⑨ⓕⓔⓐ⑨ⓕⓔ"
+        - "http://②⑧⑤②⓪③⑨①⑥⑥"
+        - "http://④②⑤｡⑤①⓪｡④②⑤｡⑤①⓪"
+        - "http://⓪②⑤①。⓪③⑦⑥。⓪②⑤①。⓪③⑦⑥"
+        - "http://⓪⓪②⑤①｡⓪⓪⓪③⑦⑥｡⓪⓪⓪⓪②⑤①｡⓪⓪⓪⓪⓪③⑦⑥"
+        - "http://[::①⑥⑨｡②⑤④｡⑯⑨｡②⑤④]"
+        - "http://[::ⓕⓕⓕⓕ:①⑥⑨。②⑤④。⑯⑨。②⑤④]"
+        - "http://⓪ⓧⓐ⑨。⓪③⑦⑥。④③⑤①⑧"
+        - "http://⓪ⓧⓐ⑨｡⑯⑥⑧⑨⑥⑥②"
+        - "http://⓪⓪②⑤①。⑯⑥⑧⑨⑥⑥②"
+        - "http://⓪⓪②⑤①｡⓪ⓧⓕⓔ｡④③⑤①⑧"
+        - "jar:http://127.0.0.1!/"
+        - "jar:https://127.0.0.1!/"
+        - "jar:ftp://127.0.0.1!/"
+        - "gopher://127.0.0.1"
+        - "gopher://localhost"
+        - "http://localhost:9001/2018-06-01/runtime/"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-ssrf", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/225/664"]
+  - id: "934190"
+    description: "Possible Server Side Request Forgery (SSRF) Attack: Scheme-less localhost or internal hostname detected"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "path.raw", "path.normalized", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      pm:
+        - "localhost/"
+        - "localhost.localdomain/"
+        - "localhost4/"
+        - "localhost4.localdomain4/"
+        - "ipv6-localhost/"
+        - "ip6-loopback/"
+        - "host.docker.internal/"
+        - "gateway.docker.internal/"
+        - "kubernetes.docker.internal/"
+        - "host.containers.internal/"
+        - "kubernetes.default.svc.cluster.local/"
+        - "localtest.me/"
+        - "lvh.me/"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-ssrf", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/225/664"]
+  - id: "934130"
+    description: "JavaScript Prototype Pollution"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode"]
+    match:
+      rx: "(?sm-u)__proto__|constructor[\\s\\x0b]*(?:\\.|\\]?\\[)[\\s\\x0b]*prototype"
+    tags: ["application-multi", "language-javascript", "platform-multi", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1/180/77"]
+  - id: "934150"
+    description: "Ruby Injection Attack"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)Process[\\s\\x0b]*\\.[\\s\\x0b]*spawn[\\s\\x0b]*\\("
+    tags: ["application-multi", "language-ruby", "platform-multi", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934160"
+    description: "Node.js DoS attack"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode"]
+    match:
+      rx: "(?sm-u)while[\\s\\x0b]*\\([\\s\\x0b\\(]*(?:!+(?:false|null|undefined|NaN|[\\+\\-]?0|\"{2}|'{2}|`{2})|(?:!!)*(?:(?:t(?:rue|his)|[\\+\\-]?(?:Infinity|[1-9][0-9]*)|new [A-Za-z][0-9A-Z_a-z]*|window|String|(?:Boolea|Functio)n|Object|Array)\\b|\\{[^\\}]*\\}|\\[[^\\]]*\\]|\"[^\"]+\"|'[^']+'|`[^`]+`)).*\\)"
+    tags: ["application-multi", "language-javascript", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934160.full"
+    description: "Node.js DoS attack"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode", "base64Decode", "urlDecodeUni", "jsDecode", "replaceComments"]
+    match:
+      rx: "(?sm-u)while[\\s\\x0b]*\\([\\s\\x0b\\(]*(?:!+(?:false|null|undefined|NaN|[\\+\\-]?0|\"{2}|'{2}|`{2})|(?:!!)*(?:(?:t(?:rue|his)|[\\+\\-]?(?:Infinity|[1-9][0-9]*)|new [A-Za-z][0-9A-Z_a-z]*|window|String|(?:Boolea|Functio)n|Object|Array)\\b|\\{[^\\}]*\\}|\\[[^\\]]*\\]|\"[^\"]+\"|'[^']+'|`[^`]+`)).*\\)"
+    tags: ["application-multi", "language-javascript", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934170"
+    description: "PHP data scheme attack"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)^(?:json\\.)?data:(?:(?:\\*|[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]+)/(?:\\*|[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]+)|\\*)(?:[\\s\\x0b]*;[\\s\\x0b]*(?:charset[\\s\\x0b]*=[\\s\\x0b]*\"?(?:iso-8859-15?|utf-8|windows-1252)\\b\"?|(?:[^\\s\\x0b-\"\\(\\),/:-\\?\\[-\\]c\\{\\}]|c(?:[^!\"\\(\\),/:-\\?\\[-\\]h\\{\\}]|h(?:[^!\"\\(\\),/:-\\?\\[-\\]a\\{\\}]|a(?:[^!\"\\(\\),/:-\\?\\[-\\]r\\{\\}]|r(?:[^!\"\\(\\),/:-\\?\\[-\\]s\\{\\}]|s(?:[^!\"\\(\\),/:-\\?\\[-\\]e\\{\\}]|e[^!\"\\(\\),/:-\\?\\[-\\]t\\{\\}]))))))[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]*[\\s\\x0b]*=[\\s\\x0b]*[^!\\(\\),/:-\\?\\[-\\]\\{\\}]+);?)*(?:[\\s\\x0b]*,[\\s\\x0b]*(?:(?:\\*|[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]+)/(?:\\*|[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]+)|\\*)(?:[\\s\\x0b]*;[\\s\\x0b]*(?:charset[\\s\\x0b]*=[\\s\\x0b]*\"?(?:iso-8859-15?|utf-8|windows-1252)\\b\"?|(?:[^\\s\\x0b-\"\\(\\),/:-\\?\\[-\\]c\\{\\}]|c(?:[^!\"\\(\\),/:-\\?\\[-\\]h\\{\\}]|h(?:[^!\"\\(\\),/:-\\?\\[-\\]a\\{\\}]|a(?:[^!\"\\(\\),/:-\\?\\[-\\]r\\{\\}]|r(?:[^!\"\\(\\),/:-\\?\\[-\\]s\\{\\}]|s(?:[^!\"\\(\\),/:-\\?\\[-\\]e\\{\\}]|e[^!\"\\(\\),/:-\\?\\[-\\]t\\{\\}]))))))[^!\"\\(\\),/:-\\?\\[-\\]\\{\\}]*[\\s\\x0b]*=[\\s\\x0b]*[^!\\(\\),/:-\\?\\[-\\]\\{\\}]+);?)*)*"
+    tags: ["application-multi", "language-php", "platform-multi", "attack-ssrf", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934200"
+    description: "Server-Side Template Injection (SSTI) Attack"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)\\{\\{[^\\}]*?(?:[\\(\\*]|__)[^\\}]*?\\}\\}|#(?:\\{[^\\}]*?(?:[\\(\\*]|__)[^\\}]*?\\}|[0-9A-Z_a-z]+[\\s\\x0b]*\\([\\s\\x0b]*\\$[^\\)]*?(?:[\\(\\*]|__)[^\\)]*?\\))|<(?:%=?[\\s\\x0b]*[^%]*?(?:[\\(\\*]|__)[^%]*?%|[#@][0-9A-Z_a-z]+[^>]*?(?:[\\(\\*]|__)[^>]*?)>"
+    tags: ["application-multi", "platform-multi", "attack-ssti", "attack-injection-generic", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934101"
+    description: "Node.js Injection Attack 2/2"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode"]
+    match:
+      rx: "(?sm-u)(?:close|exists|fork|(?:ope|spaw)n|re(?:ad|quire)|w(?:atch|rite))[\\s\\x0b]*\\("
+    tags: ["application-multi", "language-javascript", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934101.full"
+    description: "Node.js Injection Attack 2/2"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni", "jsDecode", "base64Decode", "urlDecodeUni", "jsDecode"]
+    match:
+      rx: "(?sm-u)(?:close|exists|fork|(?:ope|spaw)n|re(?:ad|quire)|w(?:atch|rite))[\\s\\x0b]*\\("
+    tags: ["application-multi", "language-javascript", "platform-nodejs", "attack-rce", "attack-injection-generic", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934120"
+    description: "Possible Server Side Request Forgery (SSRF) Attack: URL Parameter using IP Address"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "path.raw", "path.normalized", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)(?i)(?:a(?:cap|f[ps]|ttachment)|b(?:eshare|itcoin|lob)|c(?:a(?:llto|p)|id|vs|ompress.(?:zlib|bzip2))|d(?:a(?:v|ta)|ict|n(?:s|tp))|e(?:d2k|xpect)|f(?:(?:ee)?d|i(?:le|nger|sh)|tps?)|g(?:it|o(?:pher)?|lob)|h(?:323|ttps?)|i(?:ax|cap|(?:ma|p)ps?|rc[6s]?)|ja(?:bbe)?r|l(?:dap[is]?|ocal_file)|m(?:a(?:ilto|ven)|ms|umble)|n(?:e(?:tdoc|ws)|fs|ntps?)|ogg|p(?:aparazzi|h(?:ar|p)|op(?:2|3s?)|r(?:es|oxy)|syc)|r(?:mi|sync|tm(?:f?p)?|ar)|s(?:3|ftp|ips?|m(?:[bs]|tps?)|n(?:ews|mp)|sh(?:2(?:.(?:s(?:hell|(?:ft|c)p)|exec|tunnel))?)?|vn(?:\\+ssh)?)|t(?:e(?:amspeak|lnet)|ftp|urns?)|u(?:dp|nreal|t2004)|v(?:entrilo|iew-source|nc)|w(?:ebcal|ss?)|x(?:mpp|ri)|zip):/?/?(?:[0-9]{7,10}|(?:0x[0-9a-f]{2}\\.){3}0x[0-9a-f]{2}|0x(?:[0-9a-f]{8}|[0-9a-f]{16})|(?:0{1,4}[0-9]{1,3}\\.){3}0{1,4}[0-9]{1,3}|[0-9]{1,3}\\.(?:[0-9]{1,3}\\.[0-9]{5}|[0-9]{8})|(?:\\x5c\\x5c[\\-0-9a-z]\\.?_?)+|\\[[0-:a-f]+(?:[\\.0-9]+|%[0-9A-Z_a-z]+)?\\]|[a-z][\\-\\.0-9A-Z_a-z]{1,255}:[0-9]{1,5}(?:#?[\\s\\x0b]*&?@(?:(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[a-z][\\-\\.0-9A-Z_a-z]{1,255}):[0-9]{1,5}/?)+|[\\.0-9]{0,11}(?:\\xe2(?:\\x91[\\xa0-\\xbf]|\\x92[\\x80-\\xbf]|\\x93[\\x80-\\xa9\\xab-\\xbf])|\\xe3\\x80\\x82)+)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-ssrf", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/225/664"]
+  - id: "934140"
+    description: "Perl Injection Attack"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)@+\\{[\\s\\x0b]*\\["
+    tags: ["application-multi", "language-perl", "platform-multi", "attack-rce", "attack-injection-generic", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934180"
+    description: "SSTI Attack"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)(?:\\{%[^%}]*%}|<%=?[^%>]*%>)"
+    tags: ["application-multi", "platform-multi", "attack-ssti", "attack-injection-generic", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/242"]
+  - id: "934220"
+    description: "ORM Lookup Operator Injection via Nested Traversal"
+    family: generic
+    paranoia: 2
+    severity: critical
+    targets: ["query.names", "body.names", "body.raw"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)__[^\"&=]*__(?:i?(?:startswith|e(?:ndswith|xact)|contains|regex)|i(?:snull|n)|range|[gl]te?|has_(?:keys?|any_keys)|contained_by)(?:$|\"[\\s\\x0b]*:)"
+    tags: ["application-multi", "platform-multi", "attack-injection-generic", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/248/66/109"]
+  - id: "934210"
+    description: "ORM Lookup Operator Injection"
+    family: generic
+    paranoia: 3
+    severity: critical
+    targets: ["query.names", "body.names", "body.raw"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)__(?:i?(?:startswith|e(?:ndswith|xact)|contains|regex)|i(?:snull|n)|range|[gl]te?|has_(?:keys?|any_keys)|contained_by)(?:$|\"[\\s\\x0b]*:)"
+    tags: ["application-multi", "platform-multi", "attack-injection-generic", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/ATTACK-GENERIC", "capec/1000/152/248/66/109"]

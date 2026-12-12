@@ -18,6 +18,10 @@ pub enum Location {
     Cookie,
     /// Body (JSON, form, multipart, raw).
     Body,
+    /// The client address (`client.ip` rule target, CRS `REMOTE_ADDR`). Serialized as
+    /// `"clientIp"`.
+    #[serde(rename = "clientIp")]
+    ClientIp,
 }
 
 /// OpenAPI violation class (FW-R13). Also the `class` metric label.
@@ -215,5 +219,21 @@ mod tests {
             json,
             r#"{"kind":"signature","rule":"942100","family":"sqli","paranoia":1,"score":5,"counted":true,"location":"body","field":"/comment","transforms":["urlDecodeUni"]}"#
         );
+    }
+
+    #[test]
+    fn location_spellings() {
+        for (l, s) in [
+            (Location::Method, "\"method\""),
+            (Location::Path, "\"path\""),
+            (Location::Query, "\"query\""),
+            (Location::Header, "\"header\""),
+            (Location::Cookie, "\"cookie\""),
+            (Location::Body, "\"body\""),
+            (Location::ClientIp, "\"clientIp\""),
+        ] {
+            assert_eq!(serde_json::to_string(&l).unwrap(), s);
+            assert_eq!(serde_json::from_str::<Location>(s).unwrap(), l);
+        }
     }
 }

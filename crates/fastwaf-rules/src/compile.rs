@@ -3,8 +3,10 @@
 //! Rules are expanded into groups keyed by (target, header selector, transform chain). Inside a
 //! group:
 //!
-//! - linear `rx` rules with a required literal (the rule's `prefilter` list, else literals
-//!   extracted with `regex-syntax`) sit behind one Aho-Corasick prefilter and are run one by one
+//! - linear `rx` rules with a required literal (the rule's `prefilter` list when every
+//!   alternative of the pattern provably contains one of its literals, else literals extracted
+//!   with `regex-syntax`, see [`crate::prefilter`]) sit behind one Aho-Corasick prefilter and
+//!   are run one by one
 //!   only when one of their literals occurs in the transformed value;
 //! - linear `rx` rules without a required literal form one `RegexSet` (a multi-pattern
 //!   `regex-automata` meta regex) that runs on every value;
@@ -48,6 +50,7 @@ pub struct CompiledRuleSet {
     pub(crate) targets: Vec<Vec<GroupRef>>,
     pub(crate) matchers: Vec<GroupMatcher>,
     pub(crate) detectors: Vec<(String, Box<dyn CompiledDetector>)>,
+    pub(crate) selectors: Vec<NameSel>,
     pub(crate) max_set_len: usize,
     pub(crate) max_prefiltered: usize,
     memory: usize,
@@ -99,6 +102,81 @@ pub(crate) struct CompiledRule {
     pub(crate) tags: Vec<String>,
     pub(crate) transforms: Vec<String>,
     pub(crate) op: Op,
+    /// Exclusions (`!kind:selector`): target kind and selector index.
+    pub(crate) exclusions: Vec<(TargetKind, u32)>,
+}
+
+/// A compiled field-name selector (`kind:<name>` or `kind:/regex/`).
+pub(crate) enum NameSel {
+    Exact { name: Vec<u8>, ci: bool },
+    Regex(meta::Regex),
+}
+
+impl NameSel {
+    /// Bytes and regex calls one test of `name` costs.
+    pub(crate) fn cost(&self, name: &[u8]) -> (u64, u64) {
+        match self {
+            NameSel::Exact { name: n, .. } => (n.len().min(name.len()) as u64, 0),
+            NameSel::Regex(_) => (name.len() as u64, 1),
+        }
+    }
+
+    pub(crate) fn matches(&self, name: &[u8]) -> bool {
+        match self {
+            NameSel::Exact { name: n, ci: true } => name.eq_ignore_ascii_case(n),
+            NameSel::Exact { name: n, ci: false } => name == n.as_slice(),
+            NameSel::Regex(re) => re.is_match(regex_automata::Input::new(name)),
+        }
+    }
+
+    fn memory(&self) -> usize {
+        match self {
+            NameSel::Exact { name, .. } => name.len(),
+            NameSel::Regex(re) => re.memory_usage(),
+        }
+    }
+}
+
+/// Selectors shared by groups and exclusions, deduplicated by spelling.
+#[derive(Default)]
+struct SelectorTable {
+    list: Vec<NameSel>,
+    ids: HashMap<(bool, bool, String), u32>,
+}
+
+impl SelectorTable {
+    fn intern(
+        &mut self,
+        t: &Target,
+        limits: &CompileLimits,
+        syn: &syntax::Config,
+    ) -> Result<Option<u32>, String> {
+        let Some(sel) = &t.selector else {
+            return Ok(None);
+        };
+        let ci = t.selector_is_regex || t.kind.selector_case_insensitive();
+        let key = (t.selector_is_regex, ci, sel.clone());
+        if let Some(id) = self.ids.get(&key) {
+            return Ok(Some(*id));
+        }
+        let compiled = if t.selector_is_regex {
+            let re = meta::Builder::new()
+                .configure(meta_config(limits, 1, false))
+                .syntax(syn.case_insensitive(true))
+                .build(sel)
+                .map_err(|e| regex_diag(&e).1)?;
+            NameSel::Regex(re)
+        } else {
+            NameSel::Exact {
+                name: sel.as_bytes().to_vec(),
+                ci,
+            }
+        };
+        self.list.push(compiled);
+        let id = (self.list.len() - 1) as u32;
+        self.ids.insert(key, id);
+        Ok(Some(id))
+    }
 }
 
 pub(crate) enum Op {
@@ -115,7 +193,7 @@ pub(crate) enum Op {
 }
 
 pub(crate) struct GroupRef {
-    pub(crate) selector: Option<String>,
+    pub(crate) selector: Option<u32>,
     pub(crate) chain: u32,
     pub(crate) matcher: u32,
 }
@@ -147,7 +225,7 @@ pub(crate) struct PmPart {
 
 struct Pending {
     rule: CompiledRule,
-    targets: Vec<Target>,
+    targets: Vec<(Target, Option<u32>)>,
     chain: Vec<Transform>,
     rx_pattern: Option<String>,
     literals: Option<Vec<Vec<u8>>>,
@@ -229,6 +307,7 @@ impl CompiledRuleSet {
         let mut seen: HashMap<String, ()> = HashMap::new();
         let mut memory = 0usize;
         let syn = syntax_config(limits);
+        let mut selectors = SelectorTable::default();
 
         for (i, rule) in set.rules.iter().enumerate() {
             let ptr = format!("/rules/{i}");
@@ -240,7 +319,15 @@ impl CompiledRuleSet {
                 );
                 continue;
             }
-            match compile_rule(rule, &ptr, detectors, &mut compiled_detectors, limits, &syn) {
+            match compile_rule(
+                rule,
+                &ptr,
+                detectors,
+                &mut compiled_detectors,
+                &mut selectors,
+                limits,
+                &syn,
+            ) {
                 Ok((p, warns)) => {
                     seen.insert(rule.id.clone(), ());
                     memory = memory.saturating_add(op_memory(&p.rule.op));
@@ -261,16 +348,14 @@ impl CompiledRuleSet {
 
         let mut chain_ids: HashMap<Vec<Transform>, u32> = HashMap::new();
         let mut chains: Vec<Vec<Transform>> = Vec::new();
-        let mut keys: BTreeMap<(usize, u32, Option<String>), Vec<u32>> = BTreeMap::new();
+        let mut keys: BTreeMap<(usize, u32, Option<u32>), Vec<u32>> = BTreeMap::new();
         for (idx, p) in pending.iter().enumerate() {
             let chain = *chain_ids.entry(p.chain.clone()).or_insert_with(|| {
                 chains.push(p.chain.clone());
                 (chains.len() - 1) as u32
             });
-            for t in &p.targets {
-                let members = keys
-                    .entry((t.kind.index(), chain, t.selector.clone()))
-                    .or_default();
+            for (t, sel) in &p.targets {
+                let members = keys.entry((t.kind.index(), chain, *sel)).or_default();
                 if members.last() != Some(&(idx as u32)) {
                     members.push(idx as u32);
                 }
@@ -313,6 +398,7 @@ impl CompiledRuleSet {
             });
         }
 
+        memory = memory.saturating_add(selectors.list.iter().map(NameSel::memory).sum());
         if memory > limits.max_compiled_bytes {
             return Err(CompileError {
                 diagnostics: {
@@ -348,6 +434,7 @@ impl CompiledRuleSet {
                 targets,
                 matchers,
                 detectors: compiled_detectors,
+                selectors: selectors.list,
                 max_set_len,
                 max_prefiltered,
                 memory,
@@ -421,6 +508,7 @@ fn compile_rule(
     ptr: &str,
     detectors: &[Arc<dyn Detector>],
     compiled_detectors: &mut Vec<(String, Box<dyn CompiledDetector>)>,
+    selectors: &mut SelectorTable,
     limits: &CompileLimits,
     syn: &syntax::Config,
 ) -> Result<(Pending, Vec<Err3>), Vec<Err3>> {
@@ -441,14 +529,28 @@ fn compile_rule(
             "paranoia must be 1-4; rule rejected".into(),
         ));
     }
-    let mut targets = Vec::new();
+    let mut targets: Vec<(Target, Option<u32>)> = Vec::new();
+    let mut exclusions: Vec<(TargetKind, u32)> = Vec::new();
     for (j, t) in rule.targets.iter().enumerate() {
         match Target::parse(t) {
-            Some(t) => {
-                if !targets.contains(&t) {
-                    targets.push(t);
+            Some(t) => match selectors.intern(&t, limits, syn) {
+                Ok(sel) => {
+                    if t.negated {
+                        if let Some(sel) = sel
+                            && !exclusions.contains(&(t.kind, sel))
+                        {
+                            exclusions.push((t.kind, sel));
+                        }
+                    } else if !targets.iter().any(|(x, _)| *x == t) {
+                        targets.push((t, sel));
+                    }
                 }
-            }
+                Err(m) => errs.push((
+                    codes::RULE_REGEX_INVALID,
+                    at(&format!("targets/{j}")),
+                    format!("selector regex: {m}"),
+                )),
+            },
             None => errs.push((
                 codes::RULE_UNKNOWN_TARGET,
                 at(&format!("targets/{j}")),
@@ -461,6 +563,12 @@ fn compile_rule(
             codes::RULE_INVALID,
             at("targets"),
             "no targets; rule rejected".into(),
+        ));
+    } else if targets.is_empty() && errs.is_empty() {
+        errs.push((
+            codes::RULE_INVALID,
+            at("targets"),
+            "only exclusions, no positive target; rule rejected".into(),
         ));
     }
     let mut chain = Vec::new();
@@ -562,9 +670,21 @@ fn compile_rule(
                     literals = if rule.r#match.prefilter.is_empty() {
                         prefilter::extract(p, syn)
                     } else {
-                        Some(prefilter::normalize(
+                        let explicit = prefilter::normalize(
                             rule.r#match.prefilter.iter().map(|s| s.as_bytes()),
-                        ))
+                        );
+                        if prefilter::covers(p, syn, &explicit) {
+                            Some(explicit)
+                        } else {
+                            warns.push((
+                                codes::RULE_INVALID,
+                                at("match/prefilter"),
+                                "prefilter literals are not required by every alternative of \
+                                 the pattern; replaced by extracted literals"
+                                    .into(),
+                            ));
+                            prefilter::extract(p, syn)
+                        }
                     };
                 }
                 if literals.is_some() {
@@ -650,6 +770,7 @@ fn compile_rule(
                 tags: rule.tags.clone(),
                 transforms: chain.iter().map(|t| t.name().to_owned()).collect(),
                 op,
+                exclusions,
             },
             targets,
             chain,
