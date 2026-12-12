@@ -1,0 +1,960 @@
+//! One request's lifecycle shared by every adapter: policy selection from the snapshot taken
+//! once per request, phase calls with panics caught (FW-R92), per-message deadlines, the
+//! failure modes, and on finish the metrics and the audit event (§9.1, §9.2).
+
+use std::net::IpAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fastwaf_core::names::labels;
+use fastwaf_core::{
+    Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditOrigin,
+    AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse, BodyChunk, BodyFlavor,
+    Enforcement, Finding, FindingKind, Findings, GatewayKind, HeaderList, Mode, PendingOutcome,
+    Phases, Reason, RequestHead, RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta,
+    Verdict,
+};
+use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
+use fastwaf_ir::FailureMode;
+use fastwaf_snapshot::EngineSnapshot;
+use tokio::task::JoinHandle;
+
+use crate::config::NoSnapshotAction;
+use crate::mapping::Resolved;
+use crate::metrics::{
+    AdapterGatewayLabels, AdapterLabels, AdapterPhaseLabels, FailureLabels, KindLabels,
+    LimitLabels, ParserLabels, PolicyClassLabels, PolicyLabels, RequestLabels, RuleLabels,
+    StreamResultLabels,
+};
+use crate::state::Shared;
+
+/// Body chunks at least this large run on the blocking pool under the message deadline.
+const BLOCKING_THRESHOLD: usize = 64 * 1024;
+/// Most `Step::Pending` rounds per phase call.
+const MAX_PENDING_ROUNDS: usize = 16;
+/// Message budget when no policy is selected (ms).
+const DEFAULT_MESSAGE_TIMEOUT_MS: u64 = 200;
+/// Longest query-name list and name written to the audit event.
+const MAX_QUERY_NAMES: usize = 64;
+const MAX_QUERY_NAME_CHARS: usize = 128;
+
+/// What the engine exposes for the audit event, besides [`Phases`].
+pub trait Inspect: Phases + Send + 'static {
+    /// Findings so far.
+    fn findings(&self) -> &Findings;
+    /// Matched operation id.
+    fn operation_id(&self) -> Option<&str>;
+    /// Normalized path without the query.
+    fn canonical_path(&self) -> Option<&str>;
+    /// Query argument names.
+    fn query_names(&self) -> Vec<String>;
+    /// Effective mode.
+    fn mode(&self) -> Mode;
+    /// Stable code of the hard reason or notable condition.
+    fn detail(&self) -> Option<&'static str>;
+}
+
+impl Inspect for Transaction {
+    fn findings(&self) -> &Findings {
+        Transaction::findings(self)
+    }
+    fn operation_id(&self) -> Option<&str> {
+        Transaction::operation_id(self)
+    }
+    fn canonical_path(&self) -> Option<&str> {
+        self.normalized_path().map(|p| p.canonical.as_str())
+    }
+    fn query_names(&self) -> Vec<String> {
+        self.query()
+            .iter()
+            .take(MAX_QUERY_NAMES)
+            .map(|a| {
+                String::from_utf8_lossy(&a.name)
+                    .chars()
+                    .take(MAX_QUERY_NAME_CHARS)
+                    .collect()
+            })
+            .collect()
+    }
+    fn mode(&self) -> Mode {
+        Transaction::mode(self)
+    }
+    fn detail(&self) -> Option<&'static str> {
+        Transaction::detail(self)
+    }
+}
+
+/// Request facts for the audit event (never values beyond the contract's list).
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// Method.
+    pub method: String,
+    /// Host (≤ 256 bytes).
+    pub host: String,
+    /// Raw path, normalized for the audit event when the engine did not.
+    pub raw_path: Vec<u8>,
+    /// Client IP.
+    pub client_ip: Option<IpAddr>,
+    /// Media type of `content-type`, without parameters.
+    pub content_type: Option<String>,
+    /// The gateway's `x-request-id` when it is a printable token (≤ 128 bytes).
+    pub gateway_request_id: Option<String>,
+    /// Trace id from `traceparent`.
+    pub trace_id: Option<String>,
+    /// `X-CRS-Test` marker (test mode only).
+    pub ftw_marker: Option<String>,
+    /// `Accept` (block page flavor).
+    pub accept: Option<Vec<u8>>,
+}
+
+fn printable_token(v: &[u8], max: usize) -> Option<String> {
+    (!v.is_empty()
+        && v.len() <= max
+        && v.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':')))
+    .then(|| String::from_utf8_lossy(v).into_owned())
+}
+
+impl Facts {
+    /// Collects facts from a request head.
+    pub fn from_head(head: &RequestHead<'_>, ftw_markers: bool) -> Self {
+        let lossy = |b: &[u8]| AuditRequest::truncate_path(&String::from_utf8_lossy(b));
+        let content_type = head.headers.first(b"content-type").map(|v| {
+            let media = v.split(|c| *c == b';').next().unwrap_or(&[]);
+            let s = String::from_utf8_lossy(media).trim().to_ascii_lowercase();
+            s.chars().take(128).collect()
+        });
+        let trace_id = head.trace_parent.and_then(|t| {
+            let parts: Vec<&[u8]> = t.split(|c| *c == b'-').collect();
+            match parts.as_slice() {
+                [v, id, span, flags]
+                    if v.len() == 2
+                        && id.len() == 32
+                        && span.len() == 16
+                        && flags.len() == 2
+                        && id
+                            .iter()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                        && id.iter().any(|c| *c != b'0') =>
+                {
+                    Some(String::from_utf8_lossy(id).into_owned())
+                }
+                _ => None,
+            }
+        });
+        Facts {
+            method: lossy(head.method).chars().take(32).collect(),
+            host: lossy(head.authority),
+            raw_path: head.path_and_query.to_vec(),
+            client_ip: head.client_ip,
+            content_type,
+            gateway_request_id: head
+                .gateway_request_id
+                .and_then(|v| printable_token(v, RequestHead::MAX_GATEWAY_REQUEST_ID_LEN)),
+            trace_id,
+            ftw_marker: if ftw_markers {
+                head.headers
+                    .first(fastwaf_core::names::FTW_MARKER_HEADER.as_bytes())
+                    .and_then(|v| printable_token(v, 128))
+            } else {
+                None
+            },
+            accept: head.headers.first(b"accept").map(<[u8]>::to_vec),
+        }
+    }
+}
+
+enum Slot {
+    Idle(Box<dyn Inspect>),
+    Running(JoinHandle<(Box<dyn Inspect>, bool)>),
+    Gone,
+}
+
+/// One request.
+pub struct Exchange {
+    shared: Arc<Shared>,
+    adapter: AdapterKind,
+    gateway: GatewayKind,
+    request_id: RequestId,
+    snapshot: Option<Arc<EngineSnapshot>>,
+    policy: Option<Arc<CompiledPolicy>>,
+    binding: AuditBinding,
+    slot: Slot,
+    verdict: Option<Verdict>,
+    facts: Facts,
+    waf_time: Duration,
+    body_bytes: u64,
+    message_timeout: Duration,
+}
+
+/// The `fastwaf.franshub.io` binding reference written to the audit event.
+pub fn binding_ref(resolved: &Resolved) -> AuditBinding {
+    let key = match &resolved.resolution {
+        BindingResolution::Bound { key, .. } => resolved.named.as_ref().unwrap_or(key),
+        BindingResolution::Unmapped { .. } => {
+            return AuditBinding {
+                kind: AuditBindingKind::Unmapped,
+                reference: None,
+            };
+        }
+    };
+    match key {
+        BindingKey::Route {
+            kind,
+            namespace,
+            name,
+            rule,
+        } => {
+            let k = match kind {
+                RouteKind::HttpRoute => "httproute",
+                RouteKind::GrpcRoute => "grpcroute",
+            };
+            AuditBinding {
+                kind: AuditBindingKind::Route,
+                reference: Some(match rule {
+                    Some(r) => format!("{k}/{namespace}/{name}/rule/{r}"),
+                    None => format!("{k}/{namespace}/{name}"),
+                }),
+            }
+        }
+        BindingKey::Glue { namespace, name } => AuditBinding {
+            kind: AuditBindingKind::Glue,
+            reference: Some(format!(
+                "{}/{namespace}/{name}",
+                resolved
+                    .glue_kind
+                    .as_deref()
+                    .unwrap_or("glue")
+                    .to_ascii_lowercase()
+            )),
+        },
+    }
+}
+
+fn policy_label(policy: Option<&Arc<CompiledPolicy>>) -> String {
+    policy
+        .and_then(|p| p.ir.origins.first())
+        .map_or_else(|| labels::POLICY_UNMAPPED.to_owned(), |o| o.key.to_string())
+}
+
+impl Exchange {
+    /// Starts a request on `snapshot` (taken once by the adapter) with the engine.
+    pub fn begin(
+        shared: Arc<Shared>,
+        adapter: AdapterKind,
+        snapshot: Option<Arc<EngineSnapshot>>,
+        resolved: Option<&Resolved>,
+        request_id: RequestId,
+        facts: Facts,
+    ) -> Self {
+        let gateway = resolved.map_or(GatewayKind::Unknown, |r| r.gateway);
+        let meta = TxMeta {
+            request_id: request_id.clone(),
+            adapter,
+            gateway,
+            started: Instant::now(),
+        };
+        let (policy, slot) = match (&snapshot, resolved) {
+            (Some(s), Some(r)) => {
+                let selection = s.select(&r.resolution);
+                let policy = match &selection {
+                    PolicySelection::Policy(p) => Some(Arc::clone(p)),
+                    _ => None,
+                };
+                let tx: Box<dyn Inspect> = Box::new(Transaction::from_selection(selection, meta));
+                (policy, Slot::Idle(tx))
+            }
+            _ => (None, Slot::Gone),
+        };
+        Self::assemble(
+            shared, adapter, gateway, request_id, snapshot, policy, resolved, slot, facts,
+        )
+    }
+
+    /// Starts a request with a given transaction (tests).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_phases(
+        shared: Arc<Shared>,
+        adapter: AdapterKind,
+        gateway: GatewayKind,
+        request_id: RequestId,
+        snapshot: Option<Arc<EngineSnapshot>>,
+        policy: Option<Arc<CompiledPolicy>>,
+        tx: Box<dyn Inspect>,
+        facts: Facts,
+    ) -> Self {
+        Self::assemble(
+            shared,
+            adapter,
+            gateway,
+            request_id,
+            snapshot,
+            policy,
+            None,
+            Slot::Idle(tx),
+            facts,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        shared: Arc<Shared>,
+        adapter: AdapterKind,
+        gateway: GatewayKind,
+        request_id: RequestId,
+        snapshot: Option<Arc<EngineSnapshot>>,
+        policy: Option<Arc<CompiledPolicy>>,
+        resolved: Option<&Resolved>,
+        slot: Slot,
+        facts: Facts,
+    ) -> Self {
+        let ms = policy
+            .as_ref()
+            .map_or(DEFAULT_MESSAGE_TIMEOUT_MS, |p| {
+                p.ir.timeouts.message_timeout_ms
+            })
+            .max(1);
+        let binding = resolved.map_or(
+            AuditBinding {
+                kind: AuditBindingKind::Unmapped,
+                reference: None,
+            },
+            binding_ref,
+        );
+        let mut ex = Exchange {
+            shared,
+            adapter,
+            gateway,
+            request_id,
+            snapshot,
+            policy,
+            binding,
+            slot,
+            verdict: None,
+            facts,
+            waf_time: Duration::ZERO,
+            body_bytes: 0,
+            message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
+        };
+        if ex.snapshot.is_none() {
+            ex.shared
+                .metrics
+                .internal_errors
+                .get_or_create(&KindLabels {
+                    kind: labels::INTERNAL_NO_SNAPSHOT,
+                })
+                .inc();
+            let v = ex.no_snapshot_verdict();
+            ex.verdict = Some(v);
+        }
+        ex
+    }
+
+    /// The request id.
+    pub fn request_id(&self) -> &RequestId {
+        &self.request_id
+    }
+
+    /// The selected policy.
+    pub fn policy(&self) -> Option<&Arc<CompiledPolicy>> {
+        self.policy.as_ref()
+    }
+
+    /// The gateway kind.
+    pub fn gateway(&self) -> GatewayKind {
+        self.gateway
+    }
+
+    /// The verdict, once decided.
+    pub fn verdict(&self) -> Option<&Verdict> {
+        self.verdict.as_ref()
+    }
+
+    /// Deadline for answering a message that arrived at `at` (75 % of the message timeout).
+    pub fn message_deadline(&self, at: Instant) -> Instant {
+        at + self.message_timeout
+    }
+
+    /// Whether the selected policy needs the request body.
+    pub fn needs_body(&self) -> bool {
+        self.policy.as_ref().is_none_or(|p| p.needs.request_body)
+    }
+
+    fn enforced(&self) -> bool {
+        self.policy
+            .as_ref()
+            .is_none_or(|p| !p.ir.shadow && p.ir.mode != Mode::Monitor)
+    }
+
+    fn flavor(&self) -> BodyFlavor {
+        BodyFlavor::from_accept(self.facts.accept.as_deref())
+    }
+
+    fn closed_verdict(&self, reason: Reason) -> Verdict {
+        BlockResponse::fail_closed(reason, &self.request_id, self.flavor())
+            .and_then(|r| Verdict::fail_closed(reason, r))
+            .unwrap_or_else(|_| Verdict::suppressed_block(reason, 0, 0))
+    }
+
+    /// The verdict of an internal failure under the policy's failure mode.
+    pub fn failure_verdict(&self, reason: Reason) -> Verdict {
+        let mode = self
+            .policy
+            .as_ref()
+            .map_or(FailureMode::FailClosed, |p| p.ir.failure_mode);
+        match mode {
+            FailureMode::FailOpen => Verdict::log(reason, 0, 0),
+            FailureMode::FailClosed if !self.enforced() => Verdict::suppressed_block(reason, 0, 0),
+            FailureMode::FailClosed => self.closed_verdict(reason),
+        }
+    }
+
+    fn no_snapshot_verdict(&self) -> Verdict {
+        match self.shared.cfg.snapshot.no_snapshot_action {
+            NoSnapshotAction::FailClosed => self.closed_verdict(Reason::NoSnapshot),
+            NoSnapshotAction::Allow => Verdict::log(Reason::NoSnapshot, 0, 0),
+        }
+    }
+
+    fn decided(&mut self, step: Step) -> Step {
+        if let Step::Done(v) = &step {
+            self.verdict = Some(v.clone());
+        }
+        step
+    }
+
+    fn panicked(&mut self) -> Step {
+        self.shared
+            .metrics
+            .internal_errors
+            .get_or_create(&KindLabels {
+                kind: labels::INTERNAL_PANIC,
+            })
+            .inc();
+        self.slot = Slot::Gone;
+        let v = self.failure_verdict(Reason::InternalError);
+        self.verdict = Some(v.clone());
+        Step::Done(v)
+    }
+
+    fn phase_time(&mut self, phase: &'static str, started: Instant) {
+        let d = started.elapsed();
+        self.waf_time += d;
+        self.shared
+            .metrics
+            .phase_duration
+            .get_or_create(&AdapterPhaseLabels {
+                adapter: self.adapter.as_str(),
+                phase,
+            })
+            .observe(d.as_secs_f64());
+    }
+
+    fn run_sync<F>(&mut self, phase: &'static str, f: F) -> Step
+    where
+        F: FnOnce(&mut dyn Inspect) -> Step,
+    {
+        if let Some(v) = &self.verdict {
+            return Step::Done(v.clone());
+        }
+        let Slot::Idle(tx) = &mut self.slot else {
+            return Step::Continue;
+        };
+        let started = Instant::now();
+        let r = catch_unwind(AssertUnwindSafe(|| f(tx.as_mut())));
+        self.phase_time(phase, started);
+        match r {
+            Ok(step) => self.decided(step),
+            Err(_) => self.panicked(),
+        }
+    }
+
+    /// Request headers.
+    pub fn headers(&mut self, head: &RequestHead<'_>) -> Step {
+        self.run_sync(labels::PHASE_REQUEST_HEADERS, |tx| {
+            tx.on_request_headers(head)
+        })
+    }
+
+    /// Request trailers.
+    pub fn trailers(&mut self, trailers: &HeaderList) -> Step {
+        self.run_sync(labels::PHASE_REQUEST_BODY, |tx| {
+            tx.on_request_trailers(trailers)
+        })
+    }
+
+    /// Resolves `Step::Pending` by awaiting the work (bounded by its own deadline and the
+    /// message deadline) and resuming.
+    pub async fn settle(&mut self, mut step: Step, deadline: Instant) -> Step {
+        let mut rounds = 0;
+        while let Step::Pending(p) = step {
+            rounds += 1;
+            if rounds > MAX_PENDING_ROUNDS {
+                let v = self.failure_verdict(Reason::BudgetExceeded);
+                self.verdict = Some(v.clone());
+                return Step::Done(v);
+            }
+            let until = tokio::time::Instant::from_std(p.deadline.min(deadline));
+            let outcome = tokio::time::timeout_at(until, p.work)
+                .await
+                .unwrap_or(PendingOutcome::DeadlineExceeded);
+            step = self.run_sync(labels::PHASE_REQUEST_HEADERS, |tx| tx.resume(outcome));
+        }
+        step
+    }
+
+    /// A request body chunk. Large chunks run on the blocking pool; when the message deadline
+    /// passes first the request gets `budget_exceeded` under the failure mode and the
+    /// transaction finishes in the background.
+    pub async fn body(
+        &mut self,
+        data: Vec<u8>,
+        end_of_stream: bool,
+        last_delivery: bool,
+        deadline: Instant,
+    ) -> Step {
+        self.body_bytes = self.body_bytes.saturating_add(data.len() as u64);
+        if data.len() < BLOCKING_THRESHOLD {
+            let step = self.run_sync(labels::PHASE_REQUEST_BODY, |tx| {
+                tx.on_request_body(BodyChunk {
+                    data: &data,
+                    end_of_stream,
+                    last_delivery,
+                })
+            });
+            return self.settle(step, deadline).await;
+        }
+        if let Some(v) = &self.verdict {
+            return Step::Done(v.clone());
+        }
+        let Slot::Idle(mut tx) = std::mem::replace(&mut self.slot, Slot::Gone) else {
+            return Step::Continue;
+        };
+        let started = Instant::now();
+        let handle = tokio::task::spawn_blocking(move || {
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                tx.on_request_body(BodyChunk {
+                    data: &data,
+                    end_of_stream,
+                    last_delivery,
+                })
+            }));
+            match r {
+                Ok(step) => {
+                    let ok = !matches!(step, Step::Pending(_));
+                    (tx, ok, Some(step))
+                }
+                Err(_) => (tx, false, None),
+            }
+        });
+        let mut handle = handle;
+        let until = tokio::time::Instant::from_std(deadline);
+        match tokio::time::timeout_at(until, &mut handle).await {
+            Ok(Ok((tx, _, Some(step)))) => {
+                self.slot = Slot::Idle(tx);
+                self.phase_time(labels::PHASE_REQUEST_BODY, started);
+                let step = self.decided(step);
+                self.settle(step, deadline).await
+            }
+            Ok(Ok((_, _, None))) | Ok(Err(_)) => {
+                self.phase_time(labels::PHASE_REQUEST_BODY, started);
+                self.panicked()
+            }
+            Err(_) => {
+                self.phase_time(labels::PHASE_REQUEST_BODY, started);
+                self.shared
+                    .metrics
+                    .internal_errors
+                    .get_or_create(&KindLabels {
+                        kind: labels::INTERNAL_BUDGET,
+                    })
+                    .inc();
+                let mapped = tokio::spawn(async move {
+                    match handle.await {
+                        Ok((tx, ok, _)) => (tx, ok),
+                        Err(e) => std::panic::resume_unwind(e.into_panic()),
+                    }
+                });
+                self.slot = Slot::Running(mapped);
+                let v = self.failure_verdict(Reason::BudgetExceeded);
+                self.verdict = Some(v.clone());
+                Step::Done(v)
+            }
+        }
+    }
+
+    /// Ends the request: finishes the transaction exactly once (in the background when it is
+    /// still running), then records metrics and the audit event.
+    pub fn finish(self, end: StreamEnd) {
+        let Exchange {
+            shared,
+            adapter,
+            gateway,
+            request_id,
+            snapshot,
+            policy,
+            binding,
+            slot,
+            verdict,
+            facts,
+            waf_time,
+            body_bytes,
+            ..
+        } = self;
+        let rec = Record {
+            adapter,
+            gateway,
+            request_id,
+            snapshot_ref: snapshot.as_ref().map(|s| SnapshotRef {
+                epoch: s.manifest.epoch,
+                sequence: s.manifest.sequence,
+            }),
+            allow_sample_permille: policy
+                .as_ref()
+                .map(|p| p.ir.audit.allow_sample_permille)
+                .or_else(|| snapshot.as_ref().map(|s| s.settings.allow_sample_permille))
+                .unwrap_or(0),
+            test_mode: snapshot
+                .as_ref()
+                .is_some_and(|s| s.settings.test_mode.enabled),
+            policy,
+            binding,
+            verdict,
+            facts,
+            waf_time,
+            body_bytes,
+        };
+        match slot {
+            Slot::Idle(tx) => finish_tx(&shared, rec, tx, end),
+            Slot::Gone => rec.emit(&shared, None, end),
+            Slot::Running(handle) => {
+                tokio::spawn(async move {
+                    match handle.await {
+                        Ok((tx, _)) => finish_tx(&shared, rec, tx, StreamEnd::Timeout),
+                        Err(_) => rec.emit(&shared, None, StreamEnd::Timeout),
+                    }
+                });
+            }
+        }
+    }
+}
+
+struct TxFacts {
+    findings: Vec<Finding>,
+    operation_id: Option<String>,
+    path: Option<String>,
+    query_names: Vec<String>,
+    mode: Mode,
+    detail: Option<&'static str>,
+    summary: Option<(Action, Reason, u32, Enforcement)>,
+}
+
+fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: StreamEnd) {
+    let r = catch_unwind(AssertUnwindSafe(move || {
+        let mut facts = TxFacts {
+            findings: tx.findings().iter().cloned().collect(),
+            operation_id: tx.operation_id().map(str::to_owned),
+            path: tx.canonical_path().map(str::to_owned),
+            query_names: tx.query_names(),
+            mode: tx.mode(),
+            detail: tx.detail(),
+            summary: None,
+        };
+        let s = tx.finish(end);
+        facts.summary = Some((s.action, s.reason, s.score, s.enforcement));
+        facts
+    }));
+    match r {
+        Ok(facts) => rec.emit(shared, Some(facts), end),
+        Err(_) => {
+            shared
+                .metrics
+                .internal_errors
+                .get_or_create(&KindLabels {
+                    kind: labels::INTERNAL_PANIC,
+                })
+                .inc();
+            rec.emit(shared, None, end);
+        }
+    }
+}
+
+struct Record {
+    adapter: AdapterKind,
+    gateway: GatewayKind,
+    request_id: RequestId,
+    snapshot_ref: Option<SnapshotRef>,
+    allow_sample_permille: u16,
+    test_mode: bool,
+    policy: Option<Arc<CompiledPolicy>>,
+    binding: AuditBinding,
+    verdict: Option<Verdict>,
+    facts: Facts,
+    waf_time: Duration,
+    body_bytes: u64,
+}
+
+fn end_label(end: StreamEnd) -> &'static str {
+    match end {
+        StreamEnd::Completed => "completed",
+        StreamEnd::ClientAborted => "client_aborted",
+        StreamEnd::GatewayError => "gateway_error",
+        StreamEnd::Timeout => "timeout",
+    }
+}
+
+fn sampled(id: &RequestId, permille: u16) -> bool {
+    if permille == 0 {
+        return false;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in id.as_str().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h % 1000 < u64::from(permille)
+}
+
+impl Record {
+    fn emit(self, shared: &Shared, tx: Option<TxFacts>, end: StreamEnd) {
+        let metrics = &shared.metrics;
+        let policy_label = policy_label(self.policy.as_ref());
+        let (action, would_be, status, reason, score, threshold) = match &self.verdict {
+            Some(v) => (
+                v.action,
+                v.would_be,
+                (v.action == Action::Block).then_some(v.status),
+                v.reason,
+                v.score,
+                v.threshold,
+            ),
+            None => match tx.as_ref().and_then(|t| t.summary) {
+                Some((a, r, s, _)) => (
+                    a,
+                    None,
+                    None,
+                    r,
+                    s,
+                    self.policy
+                        .as_ref()
+                        .map_or(0, |p| p.ir.signatures.threshold),
+                ),
+                None => (Action::Allow, None, None, Reason::Allowed, 0, 0),
+            },
+        };
+        let enforcement = tx
+            .as_ref()
+            .and_then(|t| t.summary.map(|s| s.3))
+            .unwrap_or_else(|| match &self.policy {
+                Some(p) if p.ir.shadow => Enforcement::Shadow,
+                Some(p) if p.ir.mode == Mode::Monitor => Enforcement::Monitor,
+                _ => Enforcement::Enforced,
+            });
+        metrics
+            .requests
+            .get_or_create(&RequestLabels {
+                adapter: self.adapter.as_str(),
+                gateway: self.gateway.as_str(),
+                policy: policy_label.clone(),
+                action: action.as_str(),
+                reason: reason.as_str(),
+                enforcement: enforcement.as_str(),
+            })
+            .inc();
+        metrics
+            .request_duration
+            .get_or_create(&AdapterGatewayLabels {
+                adapter: self.adapter.as_str(),
+                gateway: self.gateway.as_str(),
+            })
+            .observe(self.waf_time.as_secs_f64());
+        metrics
+            .streams_total
+            .get_or_create(&StreamResultLabels {
+                adapter: self.adapter.as_str(),
+                result: end_label(end),
+            })
+            .inc();
+        if self.body_bytes > 0 {
+            metrics
+                .body_bytes
+                .get_or_create(&AdapterLabels {
+                    adapter: self.adapter.as_str(),
+                })
+                .inc_by(self.body_bytes);
+        }
+        if self.policy.is_some() {
+            metrics
+                .anomaly_score
+                .get_or_create(&PolicyLabels {
+                    policy: policy_label.clone(),
+                })
+                .observe(f64::from(score));
+        }
+        if reason.is_failure_mode() {
+            let mode = match self.policy.as_ref().map(|p| p.ir.failure_mode) {
+                Some(FailureMode::FailOpen) => "failOpen",
+                _ => "failClosed",
+            };
+            metrics
+                .failure_mode_applied
+                .get_or_create(&FailureLabels {
+                    policy: policy_label.clone(),
+                    failure_mode: mode,
+                    reason: reason.as_str(),
+                })
+                .inc();
+        }
+        let detail = tx.as_ref().and_then(|t| t.detail);
+        if let Some(code) = detail {
+            match reason {
+                Reason::LimitExceeded | Reason::BodyOversize | Reason::HeaderLimit => {
+                    metrics
+                        .limit_exceeded
+                        .get_or_create(&LimitLabels { limit: code })
+                        .inc();
+                }
+                Reason::ParseError => {
+                    let prefix = code.split('.').next().unwrap_or("");
+                    let parser = labels::PARSERS
+                        .iter()
+                        .copied()
+                        .find(|p| *p == prefix)
+                        .unwrap_or("other");
+                    metrics
+                        .parse_errors
+                        .get_or_create(&ParserLabels {
+                            parser,
+                            reason: code,
+                        })
+                        .inc();
+                }
+                _ => {}
+            }
+        }
+        let empty = Vec::new();
+        let findings = tx.as_ref().map_or(&empty, |t| &t.findings);
+        for f in findings {
+            if f.excluded_by.is_some() {
+                metrics
+                    .exclusion_hits
+                    .get_or_create(&PolicyLabels {
+                        policy: policy_label.clone(),
+                    })
+                    .inc();
+            }
+            match f.kind {
+                FindingKind::Signature | FindingKind::Detector => {
+                    if let Some(rule) = &f.rule {
+                        metrics
+                            .rule_hits
+                            .get_or_create(&RuleLabels {
+                                rule: rule.clone(),
+                                family: f.family.clone().unwrap_or_default(),
+                                counted: if f.counted { "true" } else { "false" },
+                            })
+                            .inc();
+                    }
+                }
+                FindingKind::Openapi => {
+                    if let Some(class) = f.class {
+                        metrics
+                            .openapi_violations
+                            .get_or_create(&PolicyClassLabels {
+                                policy: policy_label.clone(),
+                                class: class.as_str(),
+                            })
+                            .inc();
+                    }
+                }
+                FindingKind::Normalization => {}
+            }
+        }
+
+        let test_mode = self.test_mode || shared.cfg.test_mode.enabled;
+        if action == Action::Allow
+            && !test_mode
+            && !sampled(&self.request_id, self.allow_sample_permille)
+        {
+            return;
+        }
+        let path = tx.as_ref().and_then(|t| t.path.clone()).unwrap_or_else(|| {
+            let (raw, _) = fastwaf_engine::normalize::split_path_query(&self.facts.raw_path);
+            fastwaf_engine::normalize::normalize_path(raw).canonical
+        });
+        let operation_id = tx.as_ref().and_then(|t| t.operation_id.clone());
+        let route = operation_id.as_ref().and_then(|id| {
+            self.policy
+                .as_ref()
+                .and_then(|p| p.api.as_ref())
+                .and_then(|api| api.operations.iter().find(|o| o.id == *id))
+                .map(|o| o.template.clone())
+        });
+        let event = AuditEvent {
+            schema: fastwaf_core::names::AUDIT_SCHEMA,
+            event: fastwaf_core::names::audit::DECISION,
+            request_id: self.request_id.clone(),
+            gateway_request_id: self.facts.gateway_request_id.clone(),
+            trace_id: self.facts.trace_id.clone(),
+            adapter: self.adapter,
+            gateway: self.gateway,
+            binding: self.binding.clone(),
+            policy: match (&self.policy, self.snapshot_ref) {
+                (Some(p), Some(snapshot)) => Some(AuditPolicy {
+                    name: policy_label.clone(),
+                    digest: p.digest,
+                    origins: p
+                        .ir
+                        .origins
+                        .iter()
+                        .map(|o| AuditOrigin {
+                            name: o.key.to_string(),
+                            generation: o.generation,
+                        })
+                        .collect(),
+                    snapshot,
+                }),
+                _ => None,
+            },
+            request: AuditRequest {
+                method: self.facts.method.clone(),
+                host: self.facts.host.clone(),
+                path: AuditRequest::truncate_path(&path),
+                route,
+                operation_id,
+                client_ip: self.facts.client_ip,
+                content_type: self.facts.content_type.clone(),
+                body_bytes: self.body_bytes,
+                query_names: tx
+                    .as_ref()
+                    .map(|t| t.query_names.clone())
+                    .unwrap_or_default(),
+            },
+            decision: AuditDecision {
+                action,
+                enforcement,
+                would_be,
+                status,
+                reason,
+                score,
+                threshold,
+                mode: tx
+                    .as_ref()
+                    .map(|t| t.mode)
+                    .or_else(|| self.policy.as_ref().map(|p| p.ir.mode)),
+            },
+            findings: findings.clone(),
+            duration_micros: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
+            ftw_marker: if test_mode {
+                self.facts.ftw_marker.clone()
+            } else {
+                None
+            },
+        };
+        shared.audit.emit(&event);
+    }
+}
+
+#[cfg(test)]
+mod tests;

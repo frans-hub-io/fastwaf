@@ -1,0 +1,19 @@
+//! The FastWAF Community binary (contract §2.1, §10.4): wires the built-in plugins and exposes
+//! the subcommands. This library half holds what the subcommands share and what tests reuse.
+//!
+//! - `fastwaf dataplane`: configuration from `FASTWAF_CONFIG` (default
+//!   `/etc/fastwaf/dataplane.yaml`), environment and flags; runs [`fastwaf_dataplane::run_dataplane`].
+//! - `fastwaf version`: version and edition (`community`).
+//! - `fastwaf snapshot build`: [`devsnap::build_snapshot`].
+
+pub mod cli;
+pub mod devsnap;
+
+/// The edition this binary reports.
+pub const EDITION: &str = "community";
+
+/// The plugin registry of the Community edition: the engine's built-in `sqli` and `xss`
+/// detectors are always available to rules, so no extra plugins are registered.
+pub fn community_registry() -> fastwaf_core::PluginRegistry {
+    fastwaf_core::PluginRegistry::new()
+}

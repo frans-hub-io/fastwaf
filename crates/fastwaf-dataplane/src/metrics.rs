@@ -1,0 +1,405 @@
+//! Data-plane metrics (contract §9.1) with `prometheus-client`. Labels are bounded: never
+//! request ids, paths, hosts or client IPs.
+
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
+
+use fastwaf_core::names::metrics as m;
+use prometheus_client::encoding::EncodeLabelSet;
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::histogram::Histogram;
+use prometheus_client::registry::Registry;
+
+use fastwaf_snapshot::{EngineSnapshot, ObjectKind};
+
+fn base(name: &str) -> &str {
+    name.strip_suffix("_total").unwrap_or(name)
+}
+
+macro_rules! labels {
+    ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
+        /// Label set.
+        #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+        pub struct $name { $(
+            /// Label.
+            pub $field: $ty,
+        )* }
+    };
+}
+
+labels!(RequestLabels { adapter: &'static str, gateway: &'static str, policy: String, action: &'static str, reason: &'static str, enforcement: &'static str });
+labels!(AdapterGatewayLabels { adapter: &'static str, gateway: &'static str });
+labels!(AdapterPhaseLabels { adapter: &'static str, phase: &'static str });
+labels!(PolicyLabels { policy: String });
+labels!(RuleLabels { rule: String, family: String, counted: &'static str });
+labels!(PolicyClassLabels { policy: String, class: &'static str });
+labels!(AdapterLabels { adapter: &'static str });
+labels!(ParserLabels { parser: &'static str, reason: &'static str });
+labels!(LimitLabels { limit: &'static str });
+labels!(FailureLabels { policy: String, failure_mode: &'static str, reason: &'static str });
+labels!(KindLabels { kind: &'static str });
+labels!(UnmappedLabels { gateway: &'static str, reason: &'static str });
+labels!(StreamResultLabels { adapter: &'static str, result: &'static str });
+labels!(SnapshotInfoLabels {
+    epoch: String,
+    sequence: String
+});
+labels!(ResultLabels { result: &'static str });
+labels!(ExporterLabels { exporter: String });
+labels!(BuildLabels { version: &'static str, edition: String, role: &'static str });
+
+type HistFn = fn() -> Histogram;
+
+fn duration_buckets() -> Histogram {
+    Histogram::new([
+        0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
+        1.0,
+    ])
+}
+
+fn score_buckets() -> Histogram {
+    Histogram::new(m::ANOMALY_SCORE_BUCKETS)
+}
+
+fn apply_buckets() -> Histogram {
+    Histogram::new([0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0])
+}
+
+/// Every data-plane metric family.
+pub struct Metrics {
+    registry: Registry,
+    /// `fastwaf_requests_total`.
+    pub requests: Family<RequestLabels, Counter>,
+    /// `fastwaf_request_duration_seconds`.
+    pub request_duration: Family<AdapterGatewayLabels, Histogram, HistFn>,
+    /// `fastwaf_phase_duration_seconds`.
+    pub phase_duration: Family<AdapterPhaseLabels, Histogram, HistFn>,
+    /// `fastwaf_anomaly_score`.
+    pub anomaly_score: Family<PolicyLabels, Histogram, HistFn>,
+    /// `fastwaf_rule_hits_total`.
+    pub rule_hits: Family<RuleLabels, Counter>,
+    /// `fastwaf_exclusion_hits_total`.
+    pub exclusion_hits: Family<PolicyLabels, Counter>,
+    /// `fastwaf_openapi_violations_total`.
+    pub openapi_violations: Family<PolicyClassLabels, Counter>,
+    /// `fastwaf_body_bytes_inspected_total`.
+    pub body_bytes: Family<AdapterLabels, Counter>,
+    /// `fastwaf_parse_errors_total`.
+    pub parse_errors: Family<ParserLabels, Counter>,
+    /// `fastwaf_limit_exceeded_total`.
+    pub limit_exceeded: Family<LimitLabels, Counter>,
+    /// `fastwaf_failure_mode_applied_total`.
+    pub failure_mode_applied: Family<FailureLabels, Counter>,
+    /// `fastwaf_internal_errors_total`.
+    pub internal_errors: Family<KindLabels, Counter>,
+    /// `fastwaf_unmapped_requests_total`.
+    pub unmapped: Family<UnmappedLabels, Counter>,
+    /// `fastwaf_streams_active`.
+    pub streams_active: Family<AdapterLabels, Gauge>,
+    /// `fastwaf_streams_total`.
+    pub streams_total: Family<StreamResultLabels, Counter>,
+    /// `fastwaf_shed_total`.
+    pub shed: Family<AdapterLabels, Counter>,
+    /// `fastwaf_snapshot_info`.
+    pub snapshot_info: Family<SnapshotInfoLabels, Gauge>,
+    /// `fastwaf_snapshot_age_seconds`.
+    pub snapshot_age: Gauge<f64, AtomicU64>,
+    /// `fastwaf_snapshot_apply_total`.
+    pub snapshot_apply: Family<ResultLabels, Counter>,
+    /// `fastwaf_snapshot_apply_duration_seconds`.
+    pub snapshot_apply_duration: Family<ResultLabels, Histogram, HistFn>,
+    /// `fastwaf_snapshot_bytes`.
+    pub snapshot_bytes: Family<KindLabels, Gauge>,
+    /// `fastwaf_controller_connected`.
+    pub controller_connected: Gauge,
+    /// `fastwaf_audit_dropped_total`.
+    pub audit_dropped: Family<ExporterLabels, Counter>,
+    /// `fastwaf_build_info`.
+    pub build_info: Family<BuildLabels, Gauge>,
+    applied_at: Mutex<Option<Instant>>,
+}
+
+impl Metrics {
+    /// Registers every family. `edition` is `community` or `enterprise`.
+    pub fn new(edition: &str) -> Self {
+        let mut registry = Registry::default();
+        let requests = Family::default();
+        let request_duration = Family::new_with_constructor(duration_buckets as HistFn);
+        let phase_duration = Family::new_with_constructor(duration_buckets as HistFn);
+        let anomaly_score = Family::new_with_constructor(score_buckets as HistFn);
+        let rule_hits = Family::default();
+        let exclusion_hits = Family::default();
+        let openapi_violations = Family::default();
+        let body_bytes = Family::default();
+        let parse_errors = Family::default();
+        let limit_exceeded = Family::default();
+        let failure_mode_applied = Family::default();
+        let internal_errors = Family::default();
+        let unmapped = Family::default();
+        let streams_active = Family::default();
+        let streams_total = Family::default();
+        let shed = Family::default();
+        let snapshot_info = Family::default();
+        let snapshot_age = Gauge::<f64, AtomicU64>::default();
+        let snapshot_apply = Family::default();
+        let snapshot_apply_duration = Family::new_with_constructor(apply_buckets as HistFn);
+        let snapshot_bytes = Family::default();
+        let controller_connected = Gauge::default();
+        let audit_dropped = Family::default();
+        let build_info: Family<BuildLabels, Gauge> = Family::default();
+
+        registry.register(
+            base(m::REQUESTS_TOTAL),
+            "Requests decided by FastWAF",
+            requests.clone(),
+        );
+        registry.register(
+            base(m::REQUEST_DURATION_SECONDS),
+            "WAF time per request",
+            request_duration.clone(),
+        );
+        registry.register(
+            base(m::PHASE_DURATION_SECONDS),
+            "WAF time per phase",
+            phase_duration.clone(),
+        );
+        registry.register(
+            base(m::ANOMALY_SCORE),
+            "Final anomaly score",
+            anomaly_score.clone(),
+        );
+        registry.register(
+            base(m::RULE_HITS_TOTAL),
+            "Signature rule hits",
+            rule_hits.clone(),
+        );
+        registry.register(
+            base(m::EXCLUSION_HITS_TOTAL),
+            "Findings suppressed by exclusions",
+            exclusion_hits.clone(),
+        );
+        registry.register(
+            base(m::OPENAPI_VIOLATIONS_TOTAL),
+            "OpenAPI violations",
+            openapi_violations.clone(),
+        );
+        registry.register(
+            base(m::BODY_BYTES_INSPECTED_TOTAL),
+            "Request body bytes inspected",
+            body_bytes.clone(),
+        );
+        registry.register(
+            base(m::PARSE_ERRORS_TOTAL),
+            "Parse errors",
+            parse_errors.clone(),
+        );
+        registry.register(
+            base(m::LIMIT_EXCEEDED_TOTAL),
+            "Limits exceeded",
+            limit_exceeded.clone(),
+        );
+        registry.register(
+            base(m::FAILURE_MODE_APPLIED_TOTAL),
+            "Failure mode applied",
+            failure_mode_applied.clone(),
+        );
+        registry.register(
+            base(m::INTERNAL_ERRORS_TOTAL),
+            "Internal errors",
+            internal_errors.clone(),
+        );
+        registry.register(
+            base(m::UNMAPPED_REQUESTS_TOTAL),
+            "Requests without a binding",
+            unmapped.clone(),
+        );
+        registry.register(
+            base(m::STREAMS_ACTIVE),
+            "Active adapter streams",
+            streams_active.clone(),
+        );
+        registry.register(
+            base(m::STREAMS_TOTAL),
+            "Adapter streams",
+            streams_total.clone(),
+        );
+        registry.register(
+            base(m::SHED_TOTAL),
+            "Requests shed over the data plane's own limits",
+            shed.clone(),
+        );
+        registry.register(
+            base(m::SNAPSHOT_INFO),
+            "Current snapshot position",
+            snapshot_info.clone(),
+        );
+        registry.register(
+            base(m::SNAPSHOT_AGE_SECONDS),
+            "Seconds since the current snapshot was applied",
+            snapshot_age.clone(),
+        );
+        registry.register(
+            base(m::SNAPSHOT_APPLY_TOTAL),
+            "Snapshot applies",
+            snapshot_apply.clone(),
+        );
+        registry.register(
+            base(m::SNAPSHOT_APPLY_DURATION_SECONDS),
+            "Snapshot apply duration",
+            snapshot_apply_duration.clone(),
+        );
+        registry.register(
+            base(m::SNAPSHOT_BYTES),
+            "Snapshot object bytes by kind",
+            snapshot_bytes.clone(),
+        );
+        registry.register(
+            base(m::CONTROLLER_CONNECTED),
+            "Controller stream connected",
+            controller_connected.clone(),
+        );
+        registry.register(
+            base(m::AUDIT_DROPPED_TOTAL),
+            "Audit events dropped",
+            audit_dropped.clone(),
+        );
+        registry.register(base(m::BUILD_INFO), "Build information", build_info.clone());
+        build_info
+            .get_or_create(&BuildLabels {
+                version: env!("CARGO_PKG_VERSION"),
+                edition: edition.to_owned(),
+                role: "dataplane",
+            })
+            .set(1);
+        Metrics {
+            registry,
+            requests,
+            request_duration,
+            phase_duration,
+            anomaly_score,
+            rule_hits,
+            exclusion_hits,
+            openapi_violations,
+            body_bytes,
+            parse_errors,
+            limit_exceeded,
+            failure_mode_applied,
+            internal_errors,
+            unmapped,
+            streams_active,
+            streams_total,
+            shed,
+            snapshot_info,
+            snapshot_age,
+            snapshot_apply,
+            snapshot_apply_duration,
+            snapshot_bytes,
+            controller_connected,
+            audit_dropped,
+            build_info,
+            applied_at: Mutex::new(None),
+        }
+    }
+
+    /// OpenMetrics text of every family.
+    pub fn encode(&self) -> String {
+        if let Ok(guard) = self.applied_at.lock()
+            && let Some(at) = *guard
+        {
+            self.snapshot_age.set(at.elapsed().as_secs_f64());
+        }
+        let mut out = String::new();
+        if prometheus_client::encoding::text::encode(&mut out, &self.registry).is_err() {
+            out.clear();
+        }
+        out
+    }
+
+    pub(crate) fn snapshot_applied(&self, s: &EngineSnapshot, elapsed: Duration) {
+        let result = "ok";
+        self.snapshot_apply
+            .get_or_create(&ResultLabels { result })
+            .inc();
+        self.snapshot_apply_duration
+            .get_or_create(&ResultLabels { result })
+            .observe(elapsed.as_secs_f64());
+        self.snapshot_info.clear();
+        self.snapshot_info
+            .get_or_create(&SnapshotInfoLabels {
+                epoch: s.manifest.epoch.to_string(),
+                sequence: s.manifest.sequence.to_string(),
+            })
+            .set(1);
+        self.snapshot_bytes.clear();
+        for kind in [
+            ObjectKind::Settings,
+            ObjectKind::Bindings,
+            ObjectKind::Policy,
+            ObjectKind::Ruleset,
+            ObjectKind::ApiModel,
+            ObjectKind::Extension,
+        ] {
+            let total: u64 = s
+                .manifest
+                .objects
+                .iter()
+                .filter(|o| o.kind == kind)
+                .map(|o| o.size)
+                .sum();
+            self.snapshot_bytes
+                .get_or_create(&KindLabels {
+                    kind: kind_label(kind),
+                })
+                .set(i64::try_from(total).unwrap_or(i64::MAX));
+        }
+        if let Ok(mut guard) = self.applied_at.lock() {
+            *guard = Some(Instant::now());
+        }
+        self.snapshot_age.set(0.0);
+    }
+
+    pub(crate) fn snapshot_apply_failed(&self, elapsed: Duration) {
+        let labels = ResultLabels { result: "error" };
+        self.snapshot_apply.get_or_create(&labels).inc();
+        self.snapshot_apply_duration
+            .get_or_create(&labels)
+            .observe(elapsed.as_secs_f64());
+    }
+}
+
+fn kind_label(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Settings => "settings",
+        ObjectKind::Bindings => "bindings",
+        ObjectKind::Policy => "policy",
+        ObjectKind::Ruleset => "ruleset",
+        ObjectKind::ApiModel => "api_model",
+        ObjectKind::Extension => "extension",
+    }
+}
+
+/// Decrements an active-stream gauge on drop.
+pub(crate) struct ActiveGuard<'a> {
+    gauge: &'a Family<AdapterLabels, Gauge>,
+    adapter: &'static str,
+}
+
+impl<'a> ActiveGuard<'a> {
+    pub(crate) fn new(gauge: &'a Family<AdapterLabels, Gauge>, adapter: &'static str) -> Self {
+        gauge.get_or_create(&AdapterLabels { adapter }).inc();
+        ActiveGuard { gauge, adapter }
+    }
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.gauge
+            .get_or_create(&AdapterLabels {
+                adapter: self.adapter,
+            })
+            .dec();
+    }
+}

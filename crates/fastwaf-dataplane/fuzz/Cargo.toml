@@ -1,0 +1,33 @@
+[package]
+name = "fastwaf-dataplane-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+fastwaf-dataplane = { path = ".." }
+fastwaf-core = { path = "../../fastwaf-core" }
+envoy-types = "=0.7.7"
+tonic = "=0.14.9"
+http = "=1.5.0"
+
+[[bin]]
+name = "ext_proc_mapping"
+path = "fuzz_targets/ext_proc_mapping.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forward_auth_headers"
+path = "fuzz_targets/forward_auth_headers.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

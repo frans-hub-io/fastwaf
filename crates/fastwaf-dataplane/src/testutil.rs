@@ -1,0 +1,270 @@
+//! Test helpers: in-memory snapshots, shared state with a capturing exporter, a raw HTTP client.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fastwaf_core::{
+    AuditEvent, DecisionExporter, Digest, Feature, GatewayKind, PluginRegistry, PolicyKey,
+    RouteKind,
+};
+use fastwaf_ir::{
+    BindingTableIr, FailureMode, ForwardSource, GlueBindingIr, Level, PolicyIr, PolicyOrigin,
+    RouteBindingIr, RuleSet, SettingsIr, TestModeIr, UnmappedAction, UnmappedBindingIr,
+};
+use fastwaf_snapshot::{EngineSnapshot, EngineStore};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Semaphore;
+
+use crate::audit::AuditSink;
+use crate::config::DataPlaneConfig;
+use crate::mapping;
+use crate::metrics::Metrics;
+use crate::source::SnapshotBuilder;
+use crate::state::{Readiness, Shared};
+
+pub(crate) fn base_rules() -> RuleSet {
+    fastwaf_rules::load_rule_set_yaml(
+        fastwaf_rules::BASE_RULES_YAML.as_bytes(),
+        &fastwaf_rules::LoadLimits::default(),
+    )
+    .expect("base rules")
+    .rule_set
+}
+
+/// Policies of a test snapshot.
+pub(crate) struct TestPolicies {
+    pub policy: Digest,
+    pub specific: Digest,
+    pub baseline: Digest,
+}
+
+pub(crate) fn policy_ir(rules: Digest, name: &str, level: Level, failure: FailureMode) -> PolicyIr {
+    let mut ir = PolicyIr::with_defaults(rules);
+    ir.origins = vec![PolicyOrigin {
+        key: PolicyKey::new("demo", name),
+        uid: name.into(),
+        generation: 1,
+        level,
+    }];
+    ir.failure_mode = failure;
+    ir
+}
+
+/// A snapshot with: route `demo/orders` (route-wide) and `demo/orders` rule 2, glue entries for
+/// kgateway (`demo/kg-gw` gateway level, `demo/kg-route` route-rule level), Istio, Traefik and
+/// external-auth, and the baseline.
+pub(crate) fn snapshot_with(
+    unmapped: UnmappedAction,
+    failure: FailureMode,
+) -> (EngineSnapshot, TestPolicies) {
+    let mut b = SnapshotBuilder::new();
+    let rules = b.add_rule_set(&base_rules()).expect("rules");
+    let policy = b
+        .add_policy(&policy_ir(rules, "orders-api", Level::Route, failure))
+        .expect("policy");
+    let specific = b
+        .add_policy(&policy_ir(rules, "orders-admin", Level::RouteRule, failure))
+        .expect("policy");
+    let gateway_level = b
+        .add_policy(&policy_ir(rules, "edge", Level::Gateway, failure))
+        .expect("policy");
+    let baseline = b
+        .add_policy(&PolicyIr::with_defaults(rules))
+        .expect("baseline");
+    let glue =
+        |name: &str, kind: GatewayKind, glue_kind: &str, fs: Option<ForwardSource>, p: Digest| {
+            GlueBindingIr {
+                namespace: "demo".into(),
+                name: name.into(),
+                gateway_kind: kind,
+                glue_kind: glue_kind.into(),
+                forward_source: fs,
+                policy: p,
+            }
+        };
+    let table = BindingTableIr {
+        routes: vec![
+            RouteBindingIr {
+                kind: RouteKind::HttpRoute,
+                namespace: "demo".into(),
+                name: "orders".into(),
+                rule: None,
+                policy,
+            },
+            RouteBindingIr {
+                kind: RouteKind::HttpRoute,
+                namespace: "demo".into(),
+                name: "orders".into(),
+                rule: Some(2),
+                policy: specific,
+            },
+        ],
+        glue: vec![
+            glue(
+                "kg-gw",
+                GatewayKind::Kgateway,
+                "TrafficPolicy",
+                None,
+                gateway_level,
+            ),
+            glue(
+                "kg-route",
+                GatewayKind::Kgateway,
+                "TrafficPolicy",
+                None,
+                specific,
+            ),
+            glue("edge", GatewayKind::Istio, "EnvoyFilter", None, policy),
+            glue(
+                "mw",
+                GatewayKind::Traefik,
+                "Middleware",
+                Some(ForwardSource::XForwardedHeaders),
+                policy,
+            ),
+            glue(
+                "mw",
+                GatewayKind::ExternalAuth,
+                "ExternalAuth",
+                Some(ForwardSource::PathSuffix),
+                specific,
+            ),
+            glue(
+                "ea",
+                GatewayKind::ExternalAuth,
+                "ExternalAuth",
+                None,
+                policy,
+            ),
+        ],
+        unmapped: UnmappedBindingIr {
+            action: unmapped,
+            policy: (unmapped == UnmappedAction::Baseline).then_some(baseline),
+        },
+    };
+    b.set_bindings(&table).expect("bindings");
+    b.set_settings(&SettingsIr {
+        unmapped_action: unmapped,
+        baseline_policy: baseline,
+        allow_sample_permille: 0,
+        test_mode: TestModeIr::default(),
+    })
+    .expect("settings");
+    let snap = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");
+    (
+        snap,
+        TestPolicies {
+            policy,
+            specific,
+            baseline,
+        },
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct Capture(pub Mutex<Vec<AuditEvent>>);
+
+pub(crate) struct CaptureExporter(pub Arc<Capture>);
+
+impl DecisionExporter for CaptureExporter {
+    fn id(&self) -> &'static str {
+        "capture"
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn export(&self, event: &AuditEvent) {
+        if let Ok(mut g) = self.0.0.lock() {
+            g.push(event.clone());
+        }
+    }
+}
+
+impl Capture {
+    pub(crate) fn events(&self) -> Vec<AuditEvent> {
+        self.0.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub(crate) async fn wait(&self, n: usize) -> Vec<AuditEvent> {
+        for _ in 0..250 {
+            let e = self.events();
+            if e.len() >= n {
+                return e;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.events()
+    }
+}
+
+/// Shared state with an optional snapshot and a capturing exporter.
+pub(crate) fn shared(
+    cfg: DataPlaneConfig,
+    snapshot: Option<EngineSnapshot>,
+) -> (Arc<Shared>, Arc<Capture>) {
+    let capture = Arc::new(Capture::default());
+    let metrics = Arc::new(Metrics::new("community"));
+    let store = Arc::new(EngineStore::new());
+    if let Some(s) = snapshot {
+        store.swap(Arc::new(s));
+    }
+    let audit = AuditSink::new(
+        false,
+        vec![Arc::new(CaptureExporter(Arc::clone(&capture)))],
+        Arc::clone(&metrics),
+    );
+    let adapters = cfg
+        .adapters
+        .order
+        .iter()
+        .filter_map(|k| mapping::ext_proc_adapter(*k))
+        .collect();
+    let shared = Arc::new(Shared {
+        streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
+        cfg,
+        store,
+        metrics,
+        audit,
+        adapters,
+        readiness: Readiness::default(),
+    });
+    (shared, capture)
+}
+
+/// A raw HTTP/1.1 exchange: returns status, lowercase headers and body.
+pub(crate) async fn http(
+    addr: SocketAddr,
+    request_head: &str,
+    body: &[u8],
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let mut s = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    s.write_all(request_head.as_bytes()).await.expect("write");
+    s.write_all(body).await.expect("write body");
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut raw)).await;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    (
+        status,
+        headers,
+        raw.get(split + 4..).unwrap_or(&[]).to_vec(),
+    )
+}
+
+pub(crate) fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}

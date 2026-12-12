@@ -1,0 +1,385 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use fastwaf_core::{
+    Action, AdapterKind, AuditBindingKind, BindingKey, BindingResolution, BodyChunk, Findings,
+    GatewayKind, HeaderList, Mode, PendingOutcome, Phases, Reason, RequestHead, RequestId,
+    ResponseHead, RouteKind, Step, StreamEnd, TxSummary,
+};
+use fastwaf_ir::{FailureMode, UnmappedAction};
+
+use super::*;
+use crate::config::{DataPlaneConfig, NoSnapshotAction};
+use crate::mapping::Resolved;
+use crate::testutil::{shared, snapshot_with};
+
+#[derive(Clone, Copy)]
+enum Behaviour {
+    PanicHeaders,
+    SlowBody(Duration),
+    NeedBody,
+}
+
+struct FakeTx {
+    behaviour: Behaviour,
+    finished: Arc<AtomicUsize>,
+    findings: Findings,
+}
+
+impl Phases for FakeTx {
+    fn on_request_headers(&mut self, _head: &RequestHead<'_>) -> Step {
+        match self.behaviour {
+            Behaviour::PanicHeaders => panic!("engine bug"),
+            _ => Step::NeedBody,
+        }
+    }
+    fn on_request_body(&mut self, _chunk: BodyChunk<'_>) -> Step {
+        if let Behaviour::SlowBody(d) = self.behaviour {
+            std::thread::sleep(d);
+        }
+        Step::Done(Verdict::allow())
+    }
+    fn on_request_trailers(&mut self, _t: &HeaderList) -> Step {
+        Step::Continue
+    }
+    fn on_response_headers(&mut self, _h: &ResponseHead<'_>) -> Step {
+        Step::Continue
+    }
+    fn on_response_body(&mut self, _c: BodyChunk<'_>) -> Step {
+        Step::Continue
+    }
+    fn on_response_trailers(&mut self, _t: &HeaderList) -> Step {
+        Step::Continue
+    }
+    fn resume(&mut self, _o: PendingOutcome) -> Step {
+        Step::Continue
+    }
+    fn finish(self: Box<Self>, end: StreamEnd) -> TxSummary {
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        TxSummary {
+            request_id: RequestId::generate(),
+            policy: None,
+            action: Action::Allow,
+            enforcement: Enforcement::Enforced,
+            reason: Reason::Allowed,
+            score: 0,
+            duration: Duration::ZERO,
+            end,
+        }
+    }
+}
+
+impl Inspect for FakeTx {
+    fn findings(&self) -> &Findings {
+        &self.findings
+    }
+    fn operation_id(&self) -> Option<&str> {
+        None
+    }
+    fn canonical_path(&self) -> Option<&str> {
+        Some("/fake")
+    }
+    fn query_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn mode(&self) -> Mode {
+        Mode::EnforceKnown
+    }
+    fn detail(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+fn head<'a>(headers: &'a HeaderList, path: &'a [u8], eos: bool) -> RequestHead<'a> {
+    RequestHead {
+        method: b"GET",
+        path_and_query: path,
+        authority: b"www.example.com",
+        scheme: b"http",
+        headers,
+        client_ip: Some("203.0.113.9".parse().expect("ip")),
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: eos,
+    }
+}
+
+fn fake(
+    behaviour: Behaviour,
+    failure: FailureMode,
+) -> (Exchange, Arc<AtomicUsize>, Arc<crate::testutil::Capture>) {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, failure);
+    let policy = snap.policy(&p.policy).cloned();
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let snapshot = shared.snapshot();
+    let finished = Arc::new(AtomicUsize::new(0));
+    let ex = Exchange::with_phases(
+        shared,
+        AdapterKind::ExtProc,
+        GatewayKind::EnvoyGateway,
+        RequestId::generate(),
+        snapshot,
+        policy,
+        Box::new(FakeTx {
+            behaviour,
+            finished: Arc::clone(&finished),
+            findings: Findings::new(),
+        }),
+        Facts::default(),
+    );
+    (ex, finished, capture)
+}
+
+#[tokio::test]
+async fn panic_fails_closed_and_is_counted() {
+    let (mut ex, finished, capture) = fake(Behaviour::PanicHeaders, FailureMode::FailClosed);
+    let h = HeaderList::new();
+    let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+        panic!("expected a verdict");
+    };
+    assert_eq!(v.action, Action::Block);
+    assert_eq!(v.status, 503);
+    assert_eq!(v.reason, Reason::InternalError);
+    let shared = Arc::clone(&ex.shared);
+    ex.finish(StreamEnd::Completed);
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "a panicked transaction is dropped"
+    );
+    let events = capture.wait(1).await;
+    assert_eq!(events[0].decision.reason, Reason::InternalError);
+    assert!(
+        shared
+            .metrics
+            .encode()
+            .contains("fastwaf_internal_errors_total{kind=\"panic\"} 1")
+    );
+}
+
+#[tokio::test]
+async fn panic_fails_open_when_the_policy_says_so() {
+    let (mut ex, _, _) = fake(Behaviour::PanicHeaders, FailureMode::FailOpen);
+    let h = HeaderList::new();
+    let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+        panic!("expected a verdict");
+    };
+    assert_eq!(v.action, Action::Log);
+    assert!(v.block.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_deadline_applies_the_failure_mode_and_finishes_in_background() {
+    let (mut ex, finished, capture) = fake(
+        Behaviour::SlowBody(Duration::from_millis(300)),
+        FailureMode::FailClosed,
+    );
+    let h = HeaderList::new();
+    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    let started = Instant::now();
+    let step = ex
+        .body(
+            vec![b'a'; 128 * 1024],
+            true,
+            true,
+            Instant::now() + Duration::from_millis(30),
+        )
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "answered before the slow call ended"
+    );
+    let Step::Done(v) = step else {
+        panic!("expected a verdict");
+    };
+    assert_eq!(v.reason, Reason::BudgetExceeded);
+    assert_eq!(v.status, 503);
+    ex.finish(StreamEnd::Completed);
+    let events = capture.wait(1).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].decision.reason, Reason::BudgetExceeded);
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "finish runs exactly once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_body_within_deadline_continues() {
+    let (mut ex, finished, _) = fake(Behaviour::NeedBody, FailureMode::FailClosed);
+    let h = HeaderList::new();
+    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    let step = ex
+        .body(
+            vec![b'a'; 128 * 1024],
+            true,
+            true,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    assert!(matches!(step, Step::Done(ref v) if v.action == Action::Allow));
+    ex.finish(StreamEnd::Completed);
+    assert_eq!(finished.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn no_snapshot_action() {
+    for (action, want) in [
+        (NoSnapshotAction::FailClosed, Action::Block),
+        (NoSnapshotAction::Allow, Action::Log),
+    ] {
+        let mut cfg = DataPlaneConfig::default();
+        cfg.snapshot.no_snapshot_action = action;
+        let (shared, capture) = shared(cfg, None);
+        let mut ex = Exchange::begin(
+            Arc::clone(&shared),
+            AdapterKind::ForwardAuth,
+            None,
+            None,
+            RequestId::generate(),
+            Facts::default(),
+        );
+        let h = HeaderList::new();
+        let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+            panic!("expected a verdict");
+        };
+        assert_eq!(v.action, want);
+        assert_eq!(v.reason, Reason::NoSnapshot);
+        if want == Action::Block {
+            assert_eq!(v.status, 503);
+        }
+        ex.finish(StreamEnd::Completed);
+        assert_eq!(capture.wait(1).await[0].decision.reason, Reason::NoSnapshot);
+        assert!(
+            shared
+                .metrics
+                .encode()
+                .contains("fastwaf_internal_errors_total{kind=\"no_snapshot\"} 1")
+        );
+    }
+}
+
+#[tokio::test]
+async fn engine_block_produces_a_contract_audit_event() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let snapshot = shared.snapshot();
+    let resolved = Resolved {
+        resolution: BindingResolution::Bound {
+            key: BindingKey::Route {
+                kind: RouteKind::HttpRoute,
+                namespace: "demo".into(),
+                name: "orders".into(),
+                rule: None,
+            },
+            policy: p.policy,
+        },
+        gateway: GatewayKind::EnvoyGateway,
+        forward_source: None,
+        glue_kind: None,
+        error: None,
+        named: Some(BindingKey::Route {
+            kind: RouteKind::HttpRoute,
+            namespace: "demo".into(),
+            name: "orders".into(),
+            rule: Some(0),
+        }),
+    };
+    let rid = RequestId::parse(b"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18").expect("id");
+    let mut headers = HeaderList::new();
+    headers.push(
+        "traceparent",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
+    headers.push("content-type", "application/json; charset=utf-8");
+    let path: &[u8] = b"/api/../api/orders?q=1%27%20or%201%3D1--&dryRun=1";
+    let mut h = head(&headers, path, true);
+    h.trace_parent = headers.first(b"traceparent");
+    h.gateway_request_id = Some(rid.as_str().as_bytes());
+    let facts = Facts::from_head(&h, false);
+    let mut ex = Exchange::begin(
+        Arc::clone(&shared),
+        AdapterKind::ExtProc,
+        snapshot,
+        Some(&resolved),
+        rid.clone(),
+        facts,
+    );
+    let Step::Done(v) = ex.headers(&h) else {
+        panic!("expected a verdict");
+    };
+    assert_eq!(v.action, Action::Block);
+    assert_eq!(v.status, 403);
+    ex.finish(StreamEnd::Completed);
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.request_id, rid);
+    assert_eq!(ev.binding.kind, AuditBindingKind::Route);
+    assert_eq!(
+        ev.binding.reference.as_deref(),
+        Some("httproute/demo/orders/rule/0")
+    );
+    assert_eq!(
+        ev.trace_id.as_deref(),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(ev.request.path, "/api/orders");
+    assert_eq!(
+        ev.request.query_names,
+        vec!["q".to_owned(), "dryRun".to_owned()]
+    );
+    assert_eq!(ev.request.content_type.as_deref(), Some("application/json"));
+    let policy = ev.policy.as_ref().expect("policy");
+    assert_eq!(policy.name, "demo/orders-api");
+    assert_eq!(policy.snapshot.epoch, 1);
+    let line = crate::audit::audit_line(&ev, std::time::SystemTime::now()).expect("line");
+    assert!(line.contains("\"target\":\"audit\""));
+    assert!(
+        !line.contains("1=1") && !line.contains("%27"),
+        "no values in the audit line"
+    );
+    let text = shared.metrics.encode();
+    assert!(text.contains("fastwaf_requests_total{adapter=\"ext_proc\",gateway=\"envoy-gateway\",policy=\"demo/orders-api\",action=\"block\",reason=\"signature_score\",enforcement=\"enforced\"} 1"), "{text}");
+    assert!(text.contains("fastwaf_rule_hits_total{rule=\"fw-100\""));
+}
+
+#[tokio::test]
+async fn allows_are_not_audited_unless_sampled() {
+    let (snap, _) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let snapshot = shared.snapshot();
+    let resolved = Resolved {
+        resolution: BindingResolution::Unmapped {
+            reason: fastwaf_core::UnmappedReason::NotBound,
+        },
+        gateway: GatewayKind::EnvoyGateway,
+        forward_source: None,
+        glue_kind: None,
+        error: None,
+        named: None,
+    };
+    let h = HeaderList::new();
+    let hd = head(&h, b"/hello?x=world", true);
+    let mut ex = Exchange::begin(
+        Arc::clone(&shared),
+        AdapterKind::ExtProc,
+        snapshot,
+        Some(&resolved),
+        RequestId::generate(),
+        Facts::from_head(&hd, false),
+    );
+    let Step::Done(v) = ex.headers(&hd) else {
+        panic!("verdict");
+    };
+    assert_eq!(v.action, Action::Allow);
+    ex.finish(StreamEnd::Completed);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(capture.events().is_empty());
+    assert!(
+        shared
+            .metrics
+            .encode()
+            .contains("policy=\"unmapped\",action=\"allow\"")
+    );
+}
