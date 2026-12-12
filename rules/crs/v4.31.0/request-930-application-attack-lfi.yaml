@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-930-application-attack-lfi"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-930-APPLICATION-ATTACK-LFI.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "930100"
@@ -10,7 +10,7 @@ rules:
     family: lfi
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
+    targets: ["uri.raw", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
     match:
       rx: "(?sm-u)(?i)(?:[/\\x5c]|%(?:2(?:f|5(?:2f|5c|c(?:1%259c|0%25af))|%46)|5c|c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|(?:bg%q|(?:e|f(?:8%8)?0%8)0%80%a)f|u(?:221[56]|EFC8|F025|002f)|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|1u)|0x(?:2f|5c))(?:\\.(?:%0[01]|\\?)?|\\?\\.?|%(?:2(?:(?:5(?:2|c0%25a))?e|%45)|c0(?:\\.|%[256aef]e)|u(?:(?:ff0|002)e|2024)|%32(?:%(?:%6|4)5|E)|(?:e|f(?:(?:8|c%80)%8)?0%8)0%80%ae)|0x2e){2,3}(?:[/\\x5c]|%(?:2(?:f|5(?:2f|5c|c(?:1%259c|0%25af))|%46)|5c|c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|(?:bg%q|(?:e|f(?:8%8)?0%8)0%80%a)f|u(?:221[56]|EFC8|F025|002f)|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|1u)|0x(?:2f|5c))"
     tags: ["application-multi", "language-multi", "platform-multi", "attack-lfi", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-LFI", "capec/1000/255/153/126"]
@@ -19,7 +19,7 @@ rules:
     family: lfi
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
+    targets: ["uri.raw", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
     transforms: ["utf8ToUnicode", "urlDecodeUni", "removeNulls"]
     match:
       rx: "(?sm-u)(?:^|[/;\\x5c])\\.{2,3}[/;\\x5c]"
@@ -29,7 +29,7 @@ rules:
     family: lfi
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
+    targets: ["uri.raw", "query.values", "body.freeText", "headers.values", "multipart.filenames", "!headers.values:referer"]
     transforms: ["utf8ToUnicode", "urlDecodeUni", "removeNulls", "cmdLine"]
     match:
       rx: "(?sm-u)(?:^|[/;\\x5c])\\.{2,3}[/;\\x5c]"

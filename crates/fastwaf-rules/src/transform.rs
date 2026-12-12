@@ -24,10 +24,15 @@ pub enum Transform {
     /// next byte (ModSecurity `urldecode_nonstrict`).
     UrlDecode,
     /// `urlDecodeUni`: like `urlDecode`, plus IIS `%uHHHH` (`u` or `U`, four hex digits) decoded
-    /// to one byte: the low byte of the code point, plus `0x20` when the code point is full-width
-    /// ASCII (`FF01`–`FF5E`, that is high byte `ff` and a low byte in `01`–`5e`). An invalid
-    /// `%u` sequence copies `%u` and continues after it. No Unicode code page map is applied
-    /// (ModSecurity without `SecUnicodeMapFile`, Coraza).
+    /// to one byte. The code point is first looked up in the best-fit table of code page 20127
+    /// (US-ASCII) from ModSecurity's `unicode.mapping`, which ModSecurity's recommended
+    /// configuration loads (`SecUnicodeMapFile unicode.mapping 20127`): for example `U+2019` →
+    /// `'`, `U+00AB` → `<`, `U+FF1C` → `<`, `U+00E9` → `e`; like ModSecurity's loader, the table
+    /// also maps the RFC 3490 dots `U+3002`, `U+FF0E`, `U+FF61` to `.`. A code point without an entry
+    /// decodes to its low byte, plus `0x20` when the code point is full-width ASCII (high byte
+    /// `ff` and a low byte in `01`–`5e`; the table already lists that range). An invalid `%u`
+    /// sequence copies `%u` and continues after it. Coraza applies no table; FastWAF follows
+    /// ModSecurity here.
     UrlDecodeUni,
     /// `htmlEntityDecode`: `&#xHH..;`, `&#DD..;` (any number of digits, the semicolon optional)
     /// become one byte, the value modulo 256, or `0xFF` when the value overflows a signed 64-bit
@@ -50,9 +55,11 @@ pub enum Transform {
     /// `utf8ToUnicode`: each valid multi-byte UTF-8 sequence is rewritten as an escape for a
     /// following `urlDecodeUni`: three- and four-byte sequences as `%u` plus the code point in
     /// lowercase hex, at least four digits (ModSecurity); two-byte sequences (U+0080–U+07FF) as
-    /// `%HH`, the low byte of the code point. **Deviation**: ModSecurity writes `%u00HH` / `%u0HHH`
-    /// for those; `urlDecodeUni` decodes both spellings to the same byte, and `%HH` keeps the
-    /// output within the contract bound of 2 × input. ASCII is copied; invalid, overlong,
+    /// `%HH`, where `HH` is the byte `urlDecodeUni` would give for `%u0HHH` (the code page 20127
+    /// best-fit byte when the code point has one, e.g. `é` → `%65`, otherwise the low byte of
+    /// the code point). **Deviation**: ModSecurity writes `%u00HH` / `%u0HHH` for those;
+    /// `urlDecodeUni` decodes both spellings to the same byte, and `%HH` keeps the output within
+    /// the contract bound of 2 × input. ASCII is copied; invalid, overlong,
     /// surrogate or out-of-range sequences are copied byte by byte unchanged (ModSecurity drops
     /// or duplicates some of those bytes).
     Utf8ToUnicode,
@@ -81,11 +88,31 @@ pub enum Transform {
     /// or three characters gives one or two bytes, a single trailing character is dropped
     /// (Coraza `base64decode`). Output ≤ ¾ × input.
     Base64Decode,
+    /// `escapeSeqDecode`: ANSI C escapes (ModSecurity v3 `ansi_c_sequences_decode_inplace`,
+    /// Coraza `escapeSeqDecode`). A `\` followed by:
+    ///
+    /// - `a b f n r t v` → the control byte; `\ ? ' "` → that byte;
+    /// - `x` or `X` and two hex digits → the byte; `x`/`X` without two hex digits → the `x`/`X`
+    ///   itself (the backslash is dropped, the following bytes are copied unchanged);
+    /// - one to three octal digits (`0`–`7`, greedy, no limit on the first digit) → the value
+    ///   modulo 256 (`\777` → `0xFF`, `\400` → `0x00`);
+    /// - any other byte → that byte (the backslash is dropped).
+    ///
+    /// A trailing lone `\` is kept. Every escape reads at least two bytes and writes one, so the
+    /// output is never longer than the input.
+    EscapeSeqDecode,
+    /// `removeCommentsChar`: removes comment markers, not comment bodies (ModSecurity v3
+    /// `RemoveCommentsChar`, Coraza `removeCommentsChar`). Scanning left to right, at each
+    /// position the first matching marker is deleted: `/*`, `*/`, `<!--`, `-->`, `--`, `#`;
+    /// otherwise the byte is kept and the scan moves on. After a deletion the scan continues at
+    /// the same output position with the following input, so `/**/` → empty and `-/*-` → `--`
+    /// (markers formed across an earlier kept byte are not re-examined).
+    RemoveCommentsChar,
 }
 
 impl Transform {
     /// Every transform, in the contract's order.
-    pub const ALL: [Transform; 16] = [
+    pub const ALL: [Transform; 18] = [
         Transform::None,
         Transform::Lowercase,
         Transform::UrlDecode,
@@ -102,6 +129,8 @@ impl Transform {
         Transform::NormalizePathWin,
         Transform::CmdLine,
         Transform::Base64Decode,
+        Transform::EscapeSeqDecode,
+        Transform::RemoveCommentsChar,
     ];
 
     /// Native format spelling.
@@ -123,6 +152,8 @@ impl Transform {
             Transform::NormalizePathWin => "normalizePathWin",
             Transform::CmdLine => "cmdLine",
             Transform::Base64Decode => "base64Decode",
+            Transform::EscapeSeqDecode => "escapeSeqDecode",
+            Transform::RemoveCommentsChar => "removeCommentsChar",
         }
     }
 
@@ -234,6 +265,23 @@ impl Transform {
                 base64_decode(input, out);
                 true
             }
+            Transform::EscapeSeqDecode => {
+                if memchr::memchr(b'\\', input).is_none() {
+                    return false;
+                }
+                escape_seq_decode(input, out);
+                true
+            }
+            Transform::RemoveCommentsChar => {
+                if !input
+                    .iter()
+                    .any(|b| matches!(b, b'/' | b'*' | b'<' | b'-' | b'#'))
+                {
+                    return false;
+                }
+                remove_comments_char(input, out);
+                true
+            }
         }
     }
 }
@@ -341,6 +389,28 @@ fn full_width(low: u8, h1: u8, h2: u8) -> u8 {
     }
 }
 
+/// The byte ModSecurity's `urlDecodeUni` gives for `%uHHHH` with code point `cp`: the code
+/// page 20127 best-fit byte when listed, otherwise the low byte with the full-width rule.
+fn uni_byte(cp: u16) -> u8 {
+    match best_fit::BEST_FIT_20127.binary_search_by_key(&cp, |(c, _)| *c) {
+        Ok(i) => best_fit::BEST_FIT_20127[i].1,
+        Err(_) => {
+            let low = (cp & 0xFF) as u8;
+            if low > 0x00 && low < 0x5f && cp >> 8 == 0xFF {
+                low + 0x20
+            } else {
+                low
+            }
+        }
+    }
+}
+
+fn hex4(d: &[u8]) -> u16 {
+    d.iter().fold(0u16, |acc, b| {
+        (acc << 4) | u16::from(hexval(*b).unwrap_or(0))
+    })
+}
+
 fn url_decode(input: &[u8], uni: bool, out: &mut Vec<u8>) {
     out.clear();
     let n = input.len();
@@ -350,8 +420,7 @@ fn url_decode(input: &[u8], uni: bool, out: &mut Vec<u8>) {
         if c == b'%' {
             if uni && i + 1 < n && (input[i + 1] == b'u' || input[i + 1] == b'U') {
                 if i + 5 < n && input[i + 2..i + 6].iter().all(|b| is_hex(*b)) {
-                    let low = x2c(input[i + 4], input[i + 5]);
-                    out.push(full_width(low, input[i + 2], input[i + 3]));
+                    out.push(uni_byte(hex4(&input[i + 2..i + 6])));
                     i += 6;
                 } else {
                     out.push(input[i]);
@@ -634,7 +703,7 @@ fn utf8_to_unicode(input: &[u8], out: &mut Vec<u8>) {
         match decoded {
             Some((cp, 2)) => {
                 out.push(b'%');
-                push_hex(out, cp & 0xFF, 2);
+                push_hex(out, u32::from(uni_byte(cp as u16)), 2);
                 i += 2;
             }
             Some((cp, len)) => {
@@ -841,6 +910,87 @@ fn base64_decode(input: &[u8], out: &mut Vec<u8>) {
         out.push((x >> 8) as u8);
     }
 }
+
+fn escape_seq_decode(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let n = input.len();
+    let mut i = 0;
+    while i < n {
+        if input[i] != b'\\' || i + 1 >= n {
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        let simple = match input[i + 1] {
+            b'a' => Some(0x07),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0C),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b't' => Some(b'\t'),
+            b'v' => Some(0x0B),
+            b'\\' => Some(b'\\'),
+            b'?' => Some(b'?'),
+            b'\'' => Some(b'\''),
+            b'"' => Some(b'"'),
+            _ => None,
+        };
+        if let Some(c) = simple {
+            out.push(c);
+            i += 2;
+        } else if (input[i + 1] == b'x' || input[i + 1] == b'X')
+            && i + 3 < n
+            && is_hex(input[i + 2])
+            && is_hex(input[i + 3])
+        {
+            out.push(x2c(input[i + 2], input[i + 3]));
+            i += 4;
+        } else if is_odigit(input[i + 1]) {
+            let mut j = 0usize;
+            while i + 1 + j < n && j < 3 && is_odigit(input[i + 1 + j]) {
+                j += 1;
+            }
+            let v = input[i + 1..i + 1 + j]
+                .iter()
+                .fold(0u32, |acc, d| acc * 8 + u32::from(d - b'0'));
+            out.push((v & 0xFF) as u8);
+            i += 1 + j;
+        } else {
+            out.push(input[i + 1]);
+            i += 2;
+        }
+    }
+}
+
+fn remove_comments_char(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let n = input.len();
+    let mut i = 0;
+    while i < n {
+        let rest = &input[i..];
+        let skip = if rest.starts_with(b"/*") || rest.starts_with(b"*/") {
+            2
+        } else if rest.starts_with(b"<!--") {
+            4
+        } else if rest.starts_with(b"-->") {
+            3
+        } else if rest.starts_with(b"--") {
+            2
+        } else if rest[0] == b'#' {
+            1
+        } else {
+            0
+        };
+        if skip == 0 {
+            out.push(rest[0]);
+            i += 1;
+        } else {
+            i += skip;
+        }
+    }
+}
+
+mod best_fit;
 
 #[cfg(test)]
 mod tests;

@@ -84,10 +84,18 @@ impl<'a> Pair<'a> {
 /// | `multipart.filenames` | `multipart_filenames` | `value` (file name) | `name` (part name) |
 /// | `multipart.partHeaders` | `multipart_part_headers` | `value` (header line) | `name` (part name) |
 /// | `client.ip` | `client_ip` | the client address as text (`198.51.100.7`, `2001:db8::1`) | none |
+/// | `query.raw` | `query_raw` | the raw query string after the first `?`, undecoded | none |
+/// | `uri.raw` | `uri_raw` | the raw request target (`/a/b?x=1`) as received | none |
 ///
 /// Selectors (`query.values:id`, `headers.values:/^x-/`) and exclusions
 /// (`!cookies.values:/^_ga/`) test the pair's `name`: the parameter, header or cookie name, or
-/// the JSON pointer for body fields.
+/// the JSON pointer for body fields. Form fields (`application/x-www-form-urlencoded`) and
+/// multipart text parts are body fields named `/<name>` (the field name as a one-segment JSON
+/// pointer, repeated fields keep the same name), so `body.freeText:/<name>` selects them like
+/// ModSecurity's `ARGS:<name>`.
+///
+/// Findings on `client.ip` are reported at [`fastwaf_core::Location::ClientIp`], on `query.raw`
+/// at `Query` and on `uri.raw` at `Path`, without a field path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RequestFields<'a> {
     /// Request method.
@@ -116,6 +124,10 @@ pub struct RequestFields<'a> {
     pub multipart_part_headers: &'a [Pair<'a>],
     /// Client address as text (the address the gateway reports for the downstream peer).
     pub client_ip: Option<&'a [u8]>,
+    /// Raw query string after the first `?`, undecoded (`None` when the target has no `?`).
+    pub query_raw: Option<&'a [u8]>,
+    /// Raw request target as received (`:path` including the query).
+    pub uri_raw: Option<&'a [u8]>,
 }
 
 /// Which rules run and which count (computed once per policy, not per request).
@@ -127,7 +139,9 @@ pub struct RuleFilter {
     pub blocking_paranoia: u8,
     /// Families switched off.
     pub disabled_families: BTreeSet<Family>,
-    /// Rule ids switched off.
+    /// Rule ids switched off. An id `X` also switches off the split rule `X.full` (a CRS
+    /// `multiMatch` rule split by the transpiler); `X.full` alone switches off only the split
+    /// rule.
     pub disabled_rules: BTreeSet<String>,
 }
 
@@ -385,6 +399,7 @@ impl CompiledRuleSet {
             if r.paranoia <= filter.detection_paranoia
                 && !filter.disabled_families.contains(&r.family)
                 && !filter.disabled_rules.contains(&r.id)
+                && !split_base(&r.id).is_some_and(|b| filter.disabled_rules.contains(b))
             {
                 set_bit(&mut active, i as u32);
             }
@@ -441,6 +456,12 @@ impl CompiledRuleSet {
                 }
                 TargetKind::ClientIp => {
                     self.scalar(kind, fields.client_ip, selection, state, budget, out)?
+                }
+                TargetKind::QueryRaw => {
+                    self.scalar(kind, fields.query_raw, selection, state, budget, out)?
+                }
+                TargetKind::UriRaw => {
+                    self.scalar(kind, fields.uri_raw, selection, state, budget, out)?
                 }
                 TargetKind::PathSegments => {
                     for (i, seg) in fields.path_segments.iter().enumerate() {
@@ -748,6 +769,12 @@ impl CompiledRuleSet {
         }
         Ok(())
     }
+}
+
+/// The base id `X` of a split rule id `X.full` (CRS `multiMatch` rules split by the
+/// transpiler), or `None` for other ids.
+pub fn split_base(id: &str) -> Option<&str> {
+    id.strip_suffix(".full").filter(|b| !b.is_empty())
 }
 
 fn pairs_of<'a>(kind: TargetKind, f: &RequestFields<'a>) -> &'a [Pair<'a>] {

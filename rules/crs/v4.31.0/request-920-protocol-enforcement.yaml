@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-920-protocol-enforcement"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "920210"
@@ -19,7 +19,7 @@ rules:
     family: protocol
     paranoia: 1
     severity: warning
-    targets: ["path.raw", "query.names", "query.values", "body.raw"]
+    targets: ["uri.raw", "path.normalized", "query.names", "query.values", "body.raw"]
     match:
       rx: "(?sm-u)(?i)%uff[0-9a-f]{2}"
     tags: ["application-multi", "language-multi", "platform-iis", "platform-windows", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153/267/72"]
@@ -28,7 +28,7 @@ rules:
     family: protocol
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    targets: ["uri.raw", "headers.values", "query.values", "body.freeText", "query.names", "body.names"]
     transforms: ["urlDecodeUni"]
     match:
       rx: "(?s-u)[^\\x01-\\xff]"
@@ -93,7 +93,7 @@ rules:
     family: protocol
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    targets: ["uri.raw", "path.normalized", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
     match:
       rx: "(?sm-u)(?i)\\x5cu[0-9a-f]{4}"
     tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153/267/72"]
@@ -102,7 +102,7 @@ rules:
     family: protocol
     paranoia: 1
     severity: critical
-    targets: ["path.raw", "query.names", "query.values"]
+    targets: ["uri.raw"]
     match:
       contains: "#"
     tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT"]
@@ -120,7 +120,7 @@ rules:
     family: protocol
     paranoia: 2
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    targets: ["uri.raw", "headers.values", "query.values", "body.freeText", "query.names", "body.names"]
     transforms: ["urlDecodeUni"]
     match:
       rx: "(?s-u)[^\\x09-\\x0a\\x0d\\x20-\\x7e\\x80-\\xff]"
@@ -140,7 +140,7 @@ rules:
     family: protocol
     paranoia: 3
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names", "body.raw"]
+    targets: ["uri.raw", "headers.values", "query.values", "body.freeText", "query.names", "body.names", "body.raw"]
     transforms: ["urlDecodeUni"]
     match:
       rx: "(?s-u)[^\\x20-\\x24\\x26-\\x7e]"
@@ -170,7 +170,7 @@ rules:
     family: protocol
     paranoia: 4
     severity: critical
-    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    targets: ["uri.raw", "path.normalized", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
     transforms: ["htmlEntityDecode"]
     match:
       rx: "(?sm-u)(?i)(?:^|[^\\x5c])\\x5c[cdeghijklmpqwxyz123456789]"

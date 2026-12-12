@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
 fastwaf-core.workspace = true
+fastwaf-engine.workspace = true
 fastwaf-ir.workspace = true
 fastwaf-rules.workspace = true
 regex-syntax.workspace = true

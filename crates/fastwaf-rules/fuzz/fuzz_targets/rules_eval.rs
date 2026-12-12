@@ -61,6 +61,8 @@ fuzz_target!(|data: &[u8]| {
         multipart_filenames: &files,
         multipart_part_headers: &files,
         client_ip: chunks.get(3).copied(),
+        query_raw: chunks.get(4).copied(),
+        uri_raw: chunks.get(5).copied(),
     };
     let mut state = ScanState::new();
     let mut budget = ScanBudget::new(1 << 24, 100_000);

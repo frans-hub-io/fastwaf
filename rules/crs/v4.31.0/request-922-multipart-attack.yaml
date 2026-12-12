@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-922-multipart-attack"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-922-MULTIPART-ATTACK.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "922120"

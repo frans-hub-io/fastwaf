@@ -37,7 +37,7 @@ pub use compile::{CompileOutput, CompiledRuleSet, RuleInfo};
 pub use detectors::{SqliDetector, XssDetector, builtin_detectors};
 pub use eval::{
     EvalError, MAX_FIELD_PATH_BYTES, Pair, RequestFields, RuleFilter, RuleSelection, ScanBudget,
-    ScanState,
+    ScanState, split_base,
 };
 pub use limits::{CompileLimits, LoadLimits};
 pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};

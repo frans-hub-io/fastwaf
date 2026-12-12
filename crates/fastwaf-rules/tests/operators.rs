@@ -350,6 +350,36 @@ fn paranoia_families_and_disabled_rules() {
 }
 
 #[test]
+fn disabling_an_id_also_disables_its_split_rule() {
+    let y = "  - id: \"930110\"\n    family: lfi\n    paranoia: 1\n    severity: critical\n    targets: [query.values]\n    match: {contains: x}\n  - id: \"930110.full\"\n    family: lfi\n    paranoia: 1\n    severity: critical\n    targets: [query.values]\n    match: {contains: x}\n  - id: \"930111\"\n    family: lfi\n    paranoia: 1\n    severity: critical\n    targets: [query.values]\n    match: {contains: x}\n";
+    let set = compile_yaml(y);
+    let query = q(b"x");
+    let fields = RequestFields {
+        query: &query,
+        ..RequestFields::default()
+    };
+    let mut filter = RuleFilter::paranoia(1, 1);
+    assert_eq!(
+        ids(&eval_with(&set, &filter, &fields)),
+        vec!["930110", "930110.full", "930111"]
+    );
+    filter.disabled_rules = BTreeSet::from(["930110".to_owned()]);
+    let sel = set.select(&filter);
+    assert!(sel.unknown_disabled().is_empty());
+    assert_eq!(ids(&eval_with(&set, &filter, &fields)), vec!["930111"]);
+    filter.disabled_rules = BTreeSet::from(["930110.full".to_owned()]);
+    assert_eq!(
+        ids(&eval_with(&set, &filter, &fields)),
+        vec!["930110", "930111"]
+    );
+    filter.disabled_rules = BTreeSet::from(["93011".to_owned()]);
+    assert_eq!(eval_with(&set, &filter, &fields).len(), 3);
+    assert_eq!(fastwaf_rules::split_base("930110.full"), Some("930110"));
+    assert_eq!(fastwaf_rules::split_base(".full"), None);
+    assert_eq!(fastwaf_rules::split_base("930110"), None);
+}
+
+#[test]
 fn a_rule_fires_once_per_state_across_calls() {
     let set = compile_yaml(&rule(
         "r1",

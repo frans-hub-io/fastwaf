@@ -1,9 +1,12 @@
 //! A rough offline replay of the CRS regression tests against a compiled rule set, without
 //! HTTP: each go-ftw test input is split into [`RequestFields`] the way the engine is expected
-//! to (path, query decoded once, headers, cookies, urlencoded or JSON body fields, raw body
-//! otherwise) and evaluated at paranoia level 4. It estimates how many expectations about
+//! to (path, raw request target and raw query, query decoded once, headers, cookies,
+//! urlencoded fields as `/<name>`, JSON body fields, multipart bodies through the engine's
+//! parser: file names, part headers, text parts as `/<name>`, JSON parts as `/<name>/...`; raw
+//! body otherwise) and evaluated at paranoia level 4. It estimates how many expectations about
 //! translated rules hold; it is not the go-ftw run (no gateway, no engine normalization, no
-//! protocol checks, no multipart parser).
+//! protocol checks, no XML parser). Multipart test bodies written with bare `\n` line ends
+//! (YAML block scalars) get `\r\n` before parsing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -127,6 +130,8 @@ fn json_fields(
 #[derive(Default)]
 struct Owned {
     method: Vec<u8>,
+    uri: Vec<u8>,
+    query_raw: Option<Vec<u8>>,
     path: Vec<u8>,
     path_decoded: Vec<u8>,
     segments: Vec<Vec<u8>>,
@@ -136,6 +141,77 @@ struct Owned {
     body_raw: Option<Vec<u8>>,
     body_names: Vec<(Vec<u8>, Vec<u8>)>,
     body_text: Vec<(Vec<u8>, Vec<u8>)>,
+    files: Vec<(Vec<u8>, Vec<u8>)>,
+    part_headers: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+fn crlf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 16);
+    for (i, &b) in data.iter().enumerate() {
+        if b == b'\n' && (i == 0 || data[i - 1] != b'\r') {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// Splits a multipart body with the engine's parser; `false` when it does not parse.
+fn multipart_fields(o: &mut Owned, ctype_raw: &str, data: &[u8]) -> bool {
+    use fastwaf_engine::multipart::{MultipartLimits, MultipartParser, PartKind};
+    use fastwaf_engine::normalize::MediaType;
+    let Ok(mt) = MediaType::parse(ctype_raw.as_bytes()) else {
+        return false;
+    };
+    let limits = MultipartLimits {
+        max_parts: 100,
+        max_part_header_bytes: 4 * 1024,
+        max_filename_bytes: 255,
+    };
+    let Ok(mut parser) = MultipartParser::new(mt.boundary.as_deref(), limits) else {
+        return false;
+    };
+    let body = crlf(data);
+    if parser.feed(&body).is_err() || parser.finish().is_err() {
+        return false;
+    }
+    for p in parser.into_parts() {
+        let ptr = format!("/{}", p.name.replace('~', "~0").replace('/', "~1"));
+        for f in &p.filenames {
+            o.files
+                .push((p.name.as_bytes().to_vec(), f.as_bytes().to_vec()));
+        }
+        for h in &p.headers {
+            o.part_headers
+                .push((p.name.as_bytes().to_vec(), h.as_bytes().to_vec()));
+        }
+        match p.kind {
+            PartKind::Field => {
+                o.body_names
+                    .push((ptr.clone().into_bytes(), p.name.as_bytes().to_vec()));
+                o.body_text.push((ptr.into_bytes(), p.data));
+            }
+            PartKind::Json => {
+                o.body_names
+                    .push((ptr.clone().into_bytes(), p.name.as_bytes().to_vec()));
+                if let Ok(v) = serde_json::from_slice::<Value>(&p.data) {
+                    let (mut names, mut text) = (Vec::new(), Vec::new());
+                    json_fields(&v, &ptr, &mut names, &mut text);
+                    o.body_names.extend(
+                        names
+                            .into_iter()
+                            .map(|(a, b)| (a.into_bytes(), b.into_bytes())),
+                    );
+                    o.body_text.extend(
+                        text.into_iter()
+                            .map(|(a, b)| (a.into_bytes(), b.into_bytes())),
+                    );
+                }
+            }
+            PartKind::File => {}
+        }
+    }
+    true
 }
 
 fn stage_request(input: &Value) -> Option<Owned> {
@@ -156,6 +232,8 @@ fn stage_request(input: &Value) -> Option<Owned> {
         Some((p, q)) => (p, q),
         None => (uri, ""),
     };
+    o.uri = uri.as_bytes().to_vec();
+    o.query_raw = uri.split_once('?').map(|(_, q)| q.as_bytes().to_vec());
     o.path = path.as_bytes().to_vec();
     o.path_decoded = pct_decode(path.as_bytes());
     o.segments = path
@@ -165,6 +243,7 @@ fn stage_request(input: &Value) -> Option<Owned> {
         .collect();
     o.query = split_pairs(query.as_bytes());
     let mut ctype = String::new();
+    let mut ctype_raw = String::new();
     if let Some(h) = input.get("headers").and_then(Value::as_object) {
         for (k, v) in h {
             let v = match v {
@@ -174,6 +253,7 @@ fn stage_request(input: &Value) -> Option<Owned> {
             let k = k.to_ascii_lowercase();
             if k == "content-type" {
                 ctype = v.to_ascii_lowercase();
+                ctype_raw = v.clone();
             }
             if k == "cookie" {
                 for c in v.split(';') {
@@ -224,6 +304,10 @@ fn stage_request(input: &Value) -> Option<Owned> {
                 o.body_text.push((p, v));
             }
             o.body_raw = Some(data);
+        } else if ctype.starts_with("multipart/form-data") {
+            if !multipart_fields(&mut o, &ctype_raw, &data) {
+                o.body_raw = Some(data);
+            }
         } else {
             o.body_raw = Some(data);
         }
@@ -325,6 +409,7 @@ pub fn replay(tests_dir: &Path, set: &CompiledRuleSet) -> std::io::Result<Replay
                         pairs(&req.body_names),
                         pairs(&req.body_text),
                     );
+                    let (mf, mh) = (pairs(&req.files), pairs(&req.part_headers));
                     let fields = RequestFields {
                         method: Some(&req.method),
                         path_raw: Some(&req.path),
@@ -336,8 +421,11 @@ pub fn replay(tests_dir: &Path, set: &CompiledRuleSet) -> std::io::Result<Replay
                         body_raw: req.body_raw.as_deref(),
                         body_names: &bn,
                         body_free_text: &bt,
+                        multipart_filenames: &mf,
+                        multipart_part_headers: &mh,
                         client_ip: Some(b"198.51.100.7"),
-                        ..RequestFields::default()
+                        query_raw: req.query_raw.as_deref(),
+                        uri_raw: Some(&req.uri),
                     };
                     let mut findings = Findings::new();
                     let _ = set.evaluate(
@@ -376,6 +464,29 @@ pub fn replay(tests_dir: &Path, set: &CompiledRuleSet) -> std::io::Result<Replay
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipart_parts_become_fields() {
+        let mut o = Owned::default();
+        let body = b"--b1\nContent-Disposition: form-data; name=\"note\"\n\nhello\n--b1\nContent-Disposition: form-data; name=\"up\"; filename=\"x.php\"\nContent-Type: text/plain\n\n<?php\n--b1--\n";
+        assert!(multipart_fields(
+            &mut o,
+            "multipart/form-data; boundary=b1",
+            body
+        ));
+        assert_eq!(o.body_text, vec![(b"/note".to_vec(), b"hello".to_vec())]);
+        assert_eq!(o.files, vec![(b"up".to_vec(), b"x.php".to_vec())]);
+        assert!(
+            o.part_headers
+                .iter()
+                .any(|(n, h)| n == b"up" && h == b"content-type: text/plain")
+        );
+        assert!(!multipart_fields(
+            &mut Owned::default(),
+            "multipart/form-data",
+            body
+        ));
+    }
 
     #[test]
     fn form_decoding() {

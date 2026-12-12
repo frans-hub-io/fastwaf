@@ -4,7 +4,8 @@
 //! every scope selector it lists matches the request and the finding:
 //!
 //! - rule selectors (at least one is required): `ruleIds` (the finding's rule id: signature
-//!   rules, detectors and normalization codes), `tags` (any of the rule's tags; the pseudo-tag
+//!   rules, detectors and normalization codes; an id `X` also matches the split rule `X.full`
+//!   that the CRS transpiler emits for `multiMatch` rules), `tags` (any of the rule's tags; the pseudo-tag
 //!   `family/<family>` matches the rule family, e.g. `family/sqli`);
 //! - scope selectors: `operations` (matched operation id), `paths` (normalized path, exact, or a
 //!   prefix when the entry ends with `*`), `fields`.
@@ -22,6 +23,7 @@ use std::collections::HashSet;
 
 use fastwaf_core::{Diagnostic, Finding, FindingKind, Location, diag::codes};
 use fastwaf_ir::ExclusionIr;
+use fastwaf_rules::split_base;
 
 #[derive(Clone, Debug)]
 enum PathSel {
@@ -252,7 +254,11 @@ impl ExclusionIndex {
                 t
             };
             for e in &live {
-                let by_rule = e.rule_ids.iter().any(|r| r == rule)
+                let base = split_base(rule);
+                let by_rule = e
+                    .rule_ids
+                    .iter()
+                    .any(|r| r == rule || base == Some(r.as_str()))
                     || rule_tags.is_some_and(|ts| e.tags.iter().any(|t| ts.contains(t)))
                     || f.family
                         .as_deref()

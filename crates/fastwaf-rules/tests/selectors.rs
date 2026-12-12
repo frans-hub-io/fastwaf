@@ -175,8 +175,42 @@ fn client_ip_target() {
             ..RequestFields::default()
         },
     );
-    assert_eq!(f[0].location, Location::Header);
+    assert_eq!(f[0].location, Location::ClientIp);
     assert_eq!(f[0].field, None);
+}
+
+#[test]
+fn raw_query_and_uri_targets() {
+    let set = compile_yaml(&format!(
+        "{}{}",
+        rule("q", "[query.raw]", "[]", "{rx: \"(?i)%3cscript\"}"),
+        rule("u", "[uri.raw]", "[]", "{rx: \"^/a/%2e%2e/\"}"),
+    ));
+    let decoded = [Pair::new(b"x", b"<script>")];
+    let f = eval(
+        &set,
+        &RequestFields {
+            query: &decoded,
+            query_raw: Some(b"x=%3Cscript%3E"),
+            uri_raw: Some(b"/a/%2e%2e/b?x=%3Cscript%3E"),
+            ..RequestFields::default()
+        },
+    );
+    assert_eq!(ids(&f), vec!["q", "u"]);
+    assert_eq!(f[0].location, Location::Query);
+    assert_eq!(f[1].location, Location::Path);
+    assert!(f.iter().all(|x| x.field.is_none()));
+    let f = eval(
+        &set,
+        &RequestFields {
+            query: &decoded,
+            ..RequestFields::default()
+        },
+    );
+    assert!(
+        f.is_empty(),
+        "raw targets are not derived from decoded fields"
+    );
 }
 
 #[test]

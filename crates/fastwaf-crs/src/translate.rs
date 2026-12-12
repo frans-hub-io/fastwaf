@@ -16,8 +16,8 @@
 //!   the native target inspects a superset or an equivalent split of the same bytes, and dropped
 //!   with a difference when there is nothing to map them to; a rule with no mappable variable is
 //!   not translated;
-//! - transforms FastWAF lacks (`escapeSeqDecode`, `removeCommentsChar`) are dropped with a
-//!   difference; any other unknown transform rejects the rule;
+//! - every SecLang transform CRS uses on the request side has a native equivalent; an unknown
+//!   transform rejects the rule;
 //! - `multiMatch` rules whose chain contains a destructive transform (`base64Decode`,
 //!   `cmdLine`) are split into `<id>` (the transforms before it) and `<id>.full` (the whole
 //!   chain), so both the plain and the decoded form are inspected; other `multiMatch` rules
@@ -474,10 +474,6 @@ impl Transpiler {
                 }
                 TMap::Native(n) => transforms.push(n.to_owned()),
                 TMap::Length => length = true,
-                TMap::Drop => o.differences.push(Difference {
-                    code: "transform-dropped".into(),
-                    detail: format!("transform {t} is not available in 0.1 and was dropped"),
-                }),
                 TMap::Unsupported => {
                     return not(o, "unsupported-transform", format!("transform {t}"));
                 }
@@ -1114,7 +1110,6 @@ enum TMap {
     Reset,
     Native(&'static str),
     Length,
-    Drop,
     Unsupported,
 }
 
@@ -1136,8 +1131,9 @@ fn map_transform(t: &str) -> TMap {
         "normalizepathwin" | "normalisepathwin" => TMap::Native("normalizePathWin"),
         "cmdline" => TMap::Native("cmdLine"),
         "base64decode" => TMap::Native("base64Decode"),
+        "escapeseqdecode" => TMap::Native("escapeSeqDecode"),
+        "removecommentschar" => TMap::Native("removeCommentsChar"),
         "length" => TMap::Length,
-        "escapeseqdecode" | "removecommentschar" => TMap::Drop,
         _ => TMap::Unsupported,
     }
 }
@@ -1149,12 +1145,12 @@ pub const VARIABLE_MAPPINGS: &[(&str, &str, &str)] = &[
     (
         "ARGS",
         "query.values, body.freeText",
-        "query values decoded once; body fields of structured and urlencoded bodies",
+        "query values decoded once; body fields of JSON, urlencoded and multipart bodies (form fields and multipart text parts are named /<name>)",
     ),
     (
-        "ARGS:<name>",
-        "query.values:<name>, body.freeText:/<name>",
-        "body selectors are JSON pointers",
+        "ARGS:<name> / ARGS:/regex/",
+        "query.values:<name>, body.freeText:/<name> / query.values:/regex/, body.freeText:/<regex over the pointer>/",
+        "body selectors compare JSON pointers: /<name> is exactly a form field or multipart text part <name> (and the top-level JSON member <name>, which ModSecurity names json.<name>); regex selectors are rewritten for the leading / (^x becomes ^/x, an unanchored x becomes ^/(?s:.)*?(?:x)); selectors written for ModSecurity JSON names (^json\\.) or other shapes are kept with a body-field-names difference",
     ),
     (
         "ARGS_GET / ARGS_GET_NAMES",
@@ -1198,19 +1194,24 @@ pub const VARIABLE_MAPPINGS: &[(&str, &str, &str)] = &[
         "difference: every segment, not only the last",
     ),
     (
-        "REQUEST_URI / REQUEST_URI_RAW",
-        "path.raw, query.names, query.values",
-        "difference: split into parts, query decoded",
+        "REQUEST_URI_RAW",
+        "uri.raw",
+        "the raw request target (:path with the query); an absolute-form target arrives from the gateway as its path",
+    ),
+    (
+        "REQUEST_URI",
+        "uri.raw, path.normalized, query.names, query.values",
+        "difference: Coraza keeps it raw (uri.raw), ModSecurity v3 decodes it once (approximated by the decoded parts)",
     ),
     (
         "QUERY_STRING",
-        "query.names, query.values",
-        "difference: no raw query string target",
+        "query.raw",
+        "the raw query string after ?, undecoded",
     ),
     (
         "REQUEST_LINE",
-        "method, path.raw, query.names, query.values",
-        "difference: split into parts, no protocol",
+        "method, uri.raw",
+        "difference: split into method and raw target, the protocol is not inspected",
     ),
     ("REQUEST_METHOD", "method", ""),
     (
@@ -1265,6 +1266,10 @@ fn pointer_escape(n: &str) -> String {
 fn with_selector(kind: &str, sel: &Option<Selector>, header: bool, pointer: bool) -> String {
     match sel {
         None => kind.to_owned(),
+        Some(Selector::Regex(r)) if pointer => match pointer_regex(r) {
+            Some(pr) => format!("{kind}:/{pr}/"),
+            None => format!("{kind}:/{r}/"),
+        },
         Some(Selector::Regex(r)) => format!("{kind}:/{r}/"),
         Some(Selector::Name(n)) => {
             if header {
@@ -1289,6 +1294,63 @@ fn with_selector(kind: &str, sel: &Option<Selector>, header: bool, pointer: bool
     }
 }
 
+/// Positions of unescaped `^` and top-level `|` outside character classes in a regex.
+fn regex_shape(r: &str) -> (Vec<usize>, bool) {
+    let b = r.as_bytes();
+    let (mut carets, mut alt) = (Vec::new(), false);
+    let (mut depth, mut class, mut i) = (0usize, false, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'[' if !class => {
+                class = true;
+                if b.get(i + 1) == Some(&b'^') {
+                    i += 1;
+                }
+                if b.get(i + 1) == Some(&b']') {
+                    i += 1;
+                }
+            }
+            b']' if class => class = false,
+            b'(' if !class => depth += 1,
+            b')' if !class => depth = depth.saturating_sub(1),
+            b'|' if !class && depth == 0 => alt = true,
+            b'^' if !class => carets.push(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    (carets, alt)
+}
+
+/// Rewrites an `ARGS` regex selector (over a parameter name) into one over the body field's
+/// JSON pointer (`/<name>`): `^x` → `^/x` when the only `^` starts the pattern and there is no
+/// top-level alternation; an unanchored pattern `x` → `^/(?s:.)*?(?:x)`. Returns `None` for
+/// other shapes and for selectors written for ModSecurity's JSON names (`^json\.`).
+pub fn pointer_regex(r: &str) -> Option<String> {
+    if r.starts_with("^json\\.") || r.contains("\\A") {
+        return None;
+    }
+    let (carets, alt) = regex_shape(r);
+    match carets.as_slice() {
+        [] => Some(format!("^/(?s:.)*?(?:{r})")),
+        [0] if !alt => Some(format!("^/{}", &r[1..])),
+        _ => None,
+    }
+}
+
+fn body_selector_difference(sel: &Option<Selector>) -> Option<Difference> {
+    match sel {
+        Some(Selector::Regex(r)) if pointer_regex(r).is_none() => diff(
+            "body-field-names",
+            &format!(
+                "the ARGS selector /{r}/ is not rewritten for body fields, whose names are JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b, so the selector does not apply to body fields as in CRS"
+            ),
+        ),
+        _ => None,
+    }
+}
+
 fn map_variable(v: &Variable) -> VarMap {
     if is_state_var(v) {
         return VarMap::State;
@@ -1298,10 +1360,7 @@ fn map_variable(v: &Variable) -> VarMap {
     let t = |kind: &str| format!("{neg}{}", with_selector(kind, sel, false, false));
     let h = |kind: &str| format!("{neg}{}", with_selector(kind, sel, true, false));
     let p = |kind: &str| format!("{neg}{}", with_selector(kind, sel, false, true));
-    let body_names = diff(
-        "body-field-names",
-        "ARGS selectors on body fields compare JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b",
-    );
+    let body_names = body_selector_difference(sel);
     match v.name.as_str() {
         "ARGS" => VarMap::Targets(
             vec![t("query.values"), p("body.freeText")],
@@ -1336,37 +1395,25 @@ fn map_variable(v: &Variable) -> VarMap {
                 "REQUEST_BASENAME inspected as every path segment (path.segments), not only the last",
             ),
         ),
-        "REQUEST_URI" | "REQUEST_URI_RAW" => VarMap::Targets(
+        "REQUEST_URI_RAW" => VarMap::Targets(vec!["uri.raw".to_owned()], None),
+        "REQUEST_URI" => VarMap::Targets(
             vec![
-                "path.raw".to_owned(),
+                "uri.raw".to_owned(),
+                "path.normalized".to_owned(),
                 "query.names".to_owned(),
                 "query.values".to_owned(),
             ],
             diff(
                 "target-approximation",
-                &format!(
-                    "{} inspected as path.raw plus decoded query names and values, not as one string",
-                    v.name
-                ),
+                "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)",
             ),
         ),
-        "QUERY_STRING" => VarMap::Targets(
-            vec!["query.names".to_owned(), "query.values".to_owned()],
-            diff(
-                "target-approximation",
-                "QUERY_STRING inspected as decoded query names and values, not as the raw string",
-            ),
-        ),
+        "QUERY_STRING" => VarMap::Targets(vec!["query.raw".to_owned()], None),
         "REQUEST_LINE" => VarMap::Targets(
-            vec![
-                "method".to_owned(),
-                "path.raw".to_owned(),
-                "query.names".to_owned(),
-                "query.values".to_owned(),
-            ],
+            vec!["method".to_owned(), "uri.raw".to_owned()],
             diff(
                 "target-approximation",
-                "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected",
+                "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected",
             ),
         ),
         "REQUEST_METHOD" => VarMap::Targets(vec!["method".to_owned()], None),
@@ -1595,6 +1642,33 @@ mod tests {
     }
 
     #[test]
+    fn pointer_regexes() {
+        assert_eq!(pointer_regex("^a|^b"), None);
+        assert_eq!(pointer_regex("^(?:a|b)$").as_deref(), Some("^/(?:a|b)$"));
+        assert_eq!(
+            pointer_regex("[^a]b").as_deref(),
+            Some("^/(?s:.)*?(?:[^a]b)")
+        );
+        assert_eq!(
+            pointer_regex("a\\^b").as_deref(),
+            Some("^/(?s:.)*?(?:a\\^b)")
+        );
+        assert_eq!(pointer_regex("x(^y)"), None);
+        assert_eq!(pointer_regex("^json\\.a"), None);
+        let re = |p: &str| regex::Regex::new(&format!("(?i){p}")).unwrap();
+        for (sel, name, hit) in [
+            ("^utm_", "utm_source", true),
+            ("^utm_", "x_utm_source", false),
+            ("token", "csrf_token", true),
+            ("^[\\w]+\\[x\\]$", "a[x]", true),
+        ] {
+            let p = pointer_regex(sel).unwrap();
+            assert_eq!(re(&p).is_match(&format!("/{name}")), hit, "{sel} {name}");
+            assert_eq!(re(sel).is_match(name), hit, "{sel} {name}");
+        }
+    }
+
+    #[test]
     fn pcre_rewrites() {
         assert_eq!(rewrite_pcre("a\\Z"), "a(?:\\n?\\z)");
         assert_eq!(rewrite_pcre("[\\Z]"), "[\\Z]");
@@ -1623,6 +1697,37 @@ mod tests {
         };
         assert_eq!(spell(&vars[0]), "query.values body.freeText");
         assert_eq!(spell(&vars[1]), "!query.values:foo !body.freeText:/foo");
+        let more = seclang::parse_variables(
+            "!ARGS_NAMES:/^[\\w]+\\[x\\]$/|ARGS:/token/|!ARGS_NAMES:/^json\\.profile$/|QUERY_STRING|REQUEST_URI_RAW|REQUEST_LINE",
+        )
+        .unwrap();
+        assert_eq!(
+            spell(&more[0]),
+            "!query.names:/^[\\w]+\\[x\\]$/ !body.names:/^/[\\w]+\\[x\\]$/"
+        );
+        assert_eq!(
+            spell(&more[1]),
+            "query.values:/token/ body.freeText:/^/(?s:.)*?(?:token)/"
+        );
+        assert_eq!(
+            spell(&more[2]),
+            "!query.names:/^json\\.profile$/ !body.names:/^json\\.profile$/"
+        );
+        assert!(matches!(
+            map_variable(&more[2]),
+            VarMap::Targets(_, Some(_))
+        ));
+        assert!(matches!(map_variable(&more[0]), VarMap::Targets(_, None)));
+        assert_eq!(spell(&more[3]), "query.raw");
+        assert_eq!(spell(&more[4]), "uri.raw");
+        assert_eq!(spell(&more[5]), "method uri.raw");
+        for v in &more {
+            if let VarMap::Targets(ts, _) = map_variable(v) {
+                for t in ts {
+                    assert!(fastwaf_rules::Target::parse(&t).is_some(), "{t}");
+                }
+            }
+        }
         assert_eq!(spell(&vars[2]), "headers.values:user-agent");
         assert_eq!(spell(&vars[3]), "!cookies.values:/^_ga/");
         assert_eq!(spell(&vars[4]), "headers.values:/^X Y$/");

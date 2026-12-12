@@ -37,11 +37,16 @@ pub enum TargetKind {
     MultipartPartHeaders,
     /// `client.ip`: the client address as text (`RequestFields::client_ip`).
     ClientIp,
+    /// `query.raw`: the raw query string after the first `?`, undecoded (CRS `QUERY_STRING`).
+    QueryRaw,
+    /// `uri.raw`: the raw request target as received (`:path` with the query; CRS
+    /// `REQUEST_URI` / `REQUEST_URI_RAW`).
+    UriRaw,
 }
 
 impl TargetKind {
     /// Every kind, in evaluation order.
-    pub const ALL: [TargetKind; 16] = [
+    pub const ALL: [TargetKind; 18] = [
         TargetKind::Method,
         TargetKind::PathRaw,
         TargetKind::PathNormalized,
@@ -58,6 +63,8 @@ impl TargetKind {
         TargetKind::MultipartFilenames,
         TargetKind::MultipartPartHeaders,
         TargetKind::ClientIp,
+        TargetKind::QueryRaw,
+        TargetKind::UriRaw,
     ];
 
     /// Native format spelling.
@@ -79,6 +86,8 @@ impl TargetKind {
             TargetKind::MultipartFilenames => "multipart.filenames",
             TargetKind::MultipartPartHeaders => "multipart.partHeaders",
             TargetKind::ClientIp => "client.ip",
+            TargetKind::QueryRaw => "query.raw",
+            TargetKind::UriRaw => "uri.raw",
         }
     }
 
@@ -91,13 +100,15 @@ impl TargetKind {
     pub fn location(self) -> Location {
         match self {
             TargetKind::Method => Location::Method,
-            TargetKind::PathRaw | TargetKind::PathNormalized | TargetKind::PathSegments => {
-                Location::Path
+            TargetKind::PathRaw
+            | TargetKind::PathNormalized
+            | TargetKind::PathSegments
+            | TargetKind::UriRaw => Location::Path,
+            TargetKind::QueryNames | TargetKind::QueryValues | TargetKind::QueryRaw => {
+                Location::Query
             }
-            TargetKind::QueryNames | TargetKind::QueryValues => Location::Query,
-            TargetKind::HeadersNames | TargetKind::HeadersValues | TargetKind::ClientIp => {
-                Location::Header
-            }
+            TargetKind::HeadersNames | TargetKind::HeadersValues => Location::Header,
+            TargetKind::ClientIp => Location::ClientIp,
             TargetKind::CookiesNames | TargetKind::CookiesValues => Location::Cookie,
             TargetKind::BodyRaw
             | TargetKind::BodyNames
@@ -306,6 +317,15 @@ mod tests {
         assert!(!t.exact_selects(b"_ga"));
         let t = Target::parse("client.ip").unwrap();
         assert_eq!(t.kind, TargetKind::ClientIp);
+        assert_eq!(t.kind.location(), Location::ClientIp);
+        assert_eq!(
+            Target::parse("query.raw").unwrap().kind.location(),
+            Location::Query
+        );
+        assert_eq!(
+            Target::parse("uri.raw").unwrap().kind.location(),
+            Location::Path
+        );
         for good in [
             "query.names:a:b",
             "cookies.values:__utm",
@@ -322,6 +342,8 @@ mod tests {
             "cookies.names:x",
             "path.raw:/x/",
             "client.ip:x",
+            "query.raw:x",
+            "uri.raw:/x/",
             "query.values:a\u{1}",
             "headers.values:/a\nb/",
         ] {

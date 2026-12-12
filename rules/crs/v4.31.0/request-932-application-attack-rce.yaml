@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-932-application-attack-rce"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-932-APPLICATION-ATTACK-RCE.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "932230"
@@ -890,7 +890,7 @@ rules:
     family: rce
     paranoia: 1
     severity: critical
-    targets: ["headers.values", "method", "path.raw", "query.names", "query.values"]
+    targets: ["headers.values", "method", "uri.raw"]
     transforms: ["urlDecodeUni"]
     match:
       rx: "(?sm-u)^\\([\\s\\x0b]*\\)[\\s\\x0b]+\\{"
@@ -1026,7 +1026,7 @@ rules:
     paranoia: 2
     severity: critical
     targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
-    transforms: ["compressWhitespace"]
+    transforms: ["escapeSeqDecode", "compressWhitespace"]
     match:
       rx: "(?sm-u);[\\s\\x0b]*\\.[\\s\\x0b]*[\"']?(?:a(?:rchive|uth)|b(?:a(?:ckup|il)|inary)|c(?:d|h(?:anges|eck)|lone|onnection)|d(?:atabases|b(?:config|info)|ump)|e(?:cho|qp|x(?:cel|it|p(?:ert|lain)))|f(?:ilectrl|ullschema)|he(?:aders|lp)|i(?:mpo(?:rt|ster)|ndexes|otrace)|l(?:i(?:mi|n)t|o(?:ad|g))|(?:mod|n(?:onc|ullvalu)|unmodul)e|o(?:nce|pen|utput)|p(?:arameter|r(?:int|o(?:gress|mpt)))|quit|re(?:ad|cover|store)|s(?:ave|c(?:anstats|hema)|e(?:lftest|parator|ssion)|h(?:a3sum|ell|ow)?|tats|ystem)|t(?:ables|estc(?:ase|trl)|ime(?:out|r)|race)|vfs(?:info|list|name)|width)"
     tags: ["application-multi", "language-shell", "platform-unix", "attack-rce", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/1000/152/248/88"]
@@ -1036,6 +1036,7 @@ rules:
     paranoia: 2
     severity: critical
     targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)(?i)\\r\\n.*?\\b(?:E(?:HLO[\\s\\x0b][\\-\\.a-z]{1,255}|XPN[\\s\\x0b].{1,64})|HELO[\\s\\x0b][\\-\\.a-z]{1,255}|MAIL[\\s\\x0b]FROM:<.{1,64}@.{1,255}>|R(?:CPT[\\s\\x0b]TO:(?:<.{1,64}@.{1,255}>| )?<.{1,64}>|SET\\b)|VRFY[\\s\\x0b].{1,64}(?:[\\s\\x0b]<.{1,64}@.{1,255}>|@.{1,255})|AUTH[\\s\\x0b][\\-0-9_a-z]{1,20}[\\s\\x0b](?:(?:[\\+/-9A-Z_a-z]{4})*(?:[\\+/-9A-Z_a-z]{2}=|[\\+/-9A-Z_a-z]{3}))?=|STARTTLS\\b|NOOP\\b(?:[\\s\\x0b].{1,255})?)"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]
@@ -1045,6 +1046,7 @@ rules:
     paranoia: 2
     severity: critical
     targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)(?is)\\r\\n[0-9A-Z_a-z]{1,50}\\b (?:A(?:PPEND (?:[\"#%&\\*\\--9A-Z\\x5c_a-z]+)?(?: \\([ \\x5ca-z]+\\))?(?: \"?[0-9]{1,2}-[0-9A-Z_a-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} [\\+\\-][0-9]{4}\"?)? \\{[0-9]{1,20}\\+?\\}|UTHENTICATE [\\-0-9_a-z]{1,20}\\r\\n)|L(?:SUB (?:[\"#\\*\\.-9A-Z_a-z~]+)? (?:[\"%&\\*\\.-9A-Z\\x5c_a-z]+)?|ISTRIGHTS (?:[\"%&\\*\\--9A-Z\\x5c_a-z]+)?)|S(?:TATUS (?:[\"%&\\*\\--9A-Z\\x5c_a-z]+)? \\((?:U(?:NSEEN|IDNEXT)|MESSAGES|UIDVALIDITY|RECENT| )+\\)|ETACL (?:[\"%&\\*\\--9A-Z\\x5c_a-z]+)? [\\+\\-][ac-eiklpr-twx]+?)|UID (?:COPY|FETCH|STORE) (?:[\\*,0-:]+)?|(?:(?:DELETE|GET)ACL|MYRIGHTS) (?:[\"%&\\*\\--9A-Z\\x5c_a-z]+)?)"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]
@@ -1054,6 +1056,7 @@ rules:
     paranoia: 2
     severity: critical
     targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)(?is)\\r\\n.*?\\b(?:(?:LIST|TOP [0-9]+)(?: [0-9]+)?|U(?:SER .+?|IDL(?: [0-9]+)?)|PASS .+?|(?:RETR|DELE) [0-9]+?|A(?:POP [0-9A-Z_a-z]+ [0-9a-f]{32}|UTH [\\-0-9_a-z]{1,20} (?:(?:[\\+/-9A-Z_a-z]{4})*(?:[\\+/-9A-Z_a-z]{2}=|[\\+/-9A-Z_a-z]{3}))?=))"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]
@@ -1927,6 +1930,7 @@ rules:
     paranoia: 3
     severity: critical
     targets: ["path.raw", "path.normalized", "cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)\\r\\n.*?\\b(?:DATA|QUIT|HELP(?: .{1,255})?)"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]
@@ -1936,6 +1940,7 @@ rules:
     paranoia: 3
     severity: critical
     targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)(?is)\\r\\n[0-9A-Z_a-z]{1,50}\\b (?:C(?:(?:REATE|OPY [\\*,0-:]+) [\"#%&\\*\\--9A-Z\\x5c_a-z]+|APABILITY|HECK|LOSE)|DELETE [\"#%&\\*\\-\\.0-9A-Z\\x5c_a-z]+|EX(?:AMINE [\"#%&\\*\\-\\.0-9A-Z\\x5c_a-z]+|PUNGE)|FETCH [\\*,0-:]+|L(?:IST [\"#\\*\\--9A-Z\\x5c_a-z~]+? [\"#%&\\*\\--9A-Z\\x5c_a-z]+|OG(?:IN [\\-\\.0-9@_a-z]{1,40} .*?|OUT))|RENAME [\"#%&\\*\\--9A-Z\\x5c_a-z]+? [\"#%&\\*\\--9A-Z\\x5c_a-z]+|S(?:E(?:LECT [\"#%&\\*\\--9A-Z\\x5c_a-z]+|ARCH(?: CHARSET [\\-\\.0-9A-Z_a-z]{1,40})? (?:(KEYWORD \\x5c)?(?:A(?:LL|NSWERED)|BCC|D(?:ELETED|RAFT)|(?:FLAGGE|OL)D|RECENT|SEEN|UN(?:(?:ANSWER|FLAGG)ED|D(?:ELETED|RAFT)|SEEN)|NEW)|(?:BODY|CC|FROM|HEADER .{1,100}|NOT|OR .{1,255}|T(?:EXT|O)) .{1,255}|LARGER [0-9]{1,20}|[\\*,0-:]+|(?:BEFORE|ON|S(?:ENT(?:(?:BEFOR|SINC)E|ON)|INCE)) \"?[0-9]{1,2}-[0-9A-Z_a-z]{3}-[0-9]{4}\"?|S(?:MALLER [0-9]{1,20}|UBJECT .{1,255})|U(?:ID [\\*,0-:]+?|NKEYWORD \\x5c(Seen|(?:Answer|Flagg)ed|D(?:eleted|raft)|Recent))))|T(?:ORE [\\*,0-:]+? [\\+\\-]?FLAGS(?:\\.SILENT)? (?:\\(\\x5c[a-z]{1,20}\\))?|ARTTLS)|UBSCRIBE [\"#%&\\*\\--9A-Z\\x5c_a-z]+)|UN(?:SUBSCRIBE [\"#%&\\*\\--9A-Z\\x5c_a-z]+|AUTHENTICATE)|NOOP)"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]
@@ -1945,6 +1950,7 @@ rules:
     paranoia: 3
     severity: critical
     targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["escapeSeqDecode"]
     match:
       rx: "(?sm-u)\\r\\n.*?\\b(?:(?:QUI|STA|RSE)T|NOOP|CAPA)"
     tags: ["application-multi", "platform-multi", "attack-rce", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/ATTACK-RCE", "capec/137/134"]

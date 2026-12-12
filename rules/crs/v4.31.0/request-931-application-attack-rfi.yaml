@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-931-application-attack-rfi"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-931-APPLICATION-ATTACK-RFI.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "931100"
@@ -20,7 +20,7 @@ rules:
     family: rfi
     paranoia: 1
     severity: critical
-    targets: ["query.names", "query.values", "body.raw"]
+    targets: ["query.raw", "body.raw"]
     transforms: ["urlDecodeUni"]
     match:
       rx: "(?sm-u)(?i)(?:\\binclude[\\s\\x0b]*\\([^\\)]*|mosConfig_absolute_path|(?:_(?:CONF\\[path|SERVER\\[DOCUMENT_ROOT)|path\\[docroot|config\\[root_dir)\\]|GALLERY_BASEDIR|appserv_root)=(?:f(?:ile|tps?)|https?)://"

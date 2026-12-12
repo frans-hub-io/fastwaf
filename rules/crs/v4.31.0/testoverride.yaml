@@ -2,12 +2,12 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: TestOverride
 metadata:
   name: "crs"
-  version: "4.31.0-fw.1"
+  version: "4.31.0-fw.2"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242"
 summary:
   rules: 629
-  translated: 143
-  differs: 80
+  translated: 157
+  differs: 66
   backtrack: 10
   notTranslated: 396
   reasons:
@@ -16,9 +16,8 @@ summary:
     "control": 57
     "chain-tx-state": 35
     "ctl-dependency": 32
-    "target-approximation": 27
+    "target-approximation": 22
     "chain-matched-vars": 10
-    "transform-dropped": 8
     "negated-operator": 7
     "no-anomaly-score": 6
     "chain": 5
@@ -26,17 +25,17 @@ summary:
     "multimatch-split": 4
     "multimatch": 3
     "variable-dropped": 3
-    "body-field-names": 2
     "ctl": 2
     "tx-state": 2
+    "body-field-names": 1
     "skip-region": 1
 variableMappings:
   - variable: "ARGS"
     targets: "query.values, body.freeText"
-    note: "query values decoded once; body fields of structured and urlencoded bodies"
-  - variable: "ARGS:<name>"
-    targets: "query.values:<name>, body.freeText:/<name>"
-    note: "body selectors are JSON pointers"
+    note: "query values decoded once; body fields of JSON, urlencoded and multipart bodies (form fields and multipart text parts are named /<name>)"
+  - variable: "ARGS:<name> / ARGS:/regex/"
+    targets: "query.values:<name>, body.freeText:/<name> / query.values:/regex/, body.freeText:/<regex over the pointer>/"
+    note: "body selectors compare JSON pointers: /<name> is exactly a form field or multipart text part <name> (and the top-level JSON member <name>, which ModSecurity names json.<name>); regex selectors are rewritten for the leading / (^x becomes ^/x, an unanchored x becomes ^/(?s:.)*?(?:x)); selectors written for ModSecurity JSON names (^json\\.) or other shapes are kept with a body-field-names difference"
   - variable: "ARGS_GET / ARGS_GET_NAMES"
     targets: "query.values / query.names"
   - variable: "ARGS_POST / ARGS_POST_NAMES"
@@ -60,15 +59,18 @@ variableMappings:
   - variable: "REQUEST_BASENAME"
     targets: "path.segments"
     note: "difference: every segment, not only the last"
-  - variable: "REQUEST_URI / REQUEST_URI_RAW"
-    targets: "path.raw, query.names, query.values"
-    note: "difference: split into parts, query decoded"
+  - variable: "REQUEST_URI_RAW"
+    targets: "uri.raw"
+    note: "the raw request target (:path with the query); an absolute-form target arrives from the gateway as its path"
+  - variable: "REQUEST_URI"
+    targets: "uri.raw, path.normalized, query.names, query.values"
+    note: "difference: Coraza keeps it raw (uri.raw), ModSecurity v3 decodes it once (approximated by the decoded parts)"
   - variable: "QUERY_STRING"
-    targets: "query.names, query.values"
-    note: "difference: no raw query string target"
+    targets: "query.raw"
+    note: "the raw query string after ?, undecoded"
   - variable: "REQUEST_LINE"
-    targets: "method, path.raw, query.names, query.values"
-    note: "difference: split into parts, no protocol"
+    targets: "method, uri.raw"
+    note: "difference: split into method and raw target, the protocol is not inspected"
   - variable: "REQUEST_METHOD"
     targets: "method"
   - variable: "REQUEST_BODY"
@@ -565,22 +567,12 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
       - code: "target-approximation"
         detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
-  - id: "920270"
-    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
-    line: 516
-    paranoia: 1
-    status: differs
-    reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
-    differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "920280"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 549
@@ -730,22 +722,12 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
       - code: "ctl-dependency"
         detail: "CRS rule 920539 removes this rule at runtime under a condition FastWAF does not evaluate"
-  - id: "920610"
-    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
-    line: 1350
-    paranoia: 1
-    status: differs
-    reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
-    differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "920620"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 1383
@@ -779,16 +761,6 @@ rules:
     status: notTranslated
     reason: "chain"
     detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:Range @rx; a chained condition reads REQUEST_HEADERS:Range"
-  - id: "920271"
-    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
-    line: 1498
-    paranoia: 2
-    status: differs
-    reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
-    differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "920320"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 1526
@@ -845,10 +817,8 @@ rules:
     paranoia: 3
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
     differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
       - code: "target-approximation"
         detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
   - id: "920300"
@@ -921,10 +891,10 @@ rules:
     paranoia: 4
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_URI inspected as path.raw plus decoded query names and values, not as one string"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
   - id: "921011"
     file: "REQUEST-921-PROTOCOL-ATTACK.conf"
     line: 17
@@ -947,16 +917,6 @@ rules:
     differences:
       - code: "target-approximation"
         detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
-  - id: "921240"
-    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
-    line: 317
-    paranoia: 1
-    status: differs
-    reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
-    differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "921013"
     file: "REQUEST-921-PROTOCOL-ATTACK.conf"
     line: 366
@@ -1061,16 +1021,6 @@ rules:
     status: notTranslated
     reason: "paranoia-gate"
     detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
-  - id: "930100"
-    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
-    line: 35
-    paranoia: 1
-    status: differs
-    reason: "target-approximation"
-    detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
-    differences:
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "930110"
     file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
     line: 73
@@ -1081,18 +1031,16 @@ rules:
     differences:
       - code: "multimatch-split"
         detail: "multiMatch with cmdLine: split into 930110 (transforms before it) and 930110.full (the full chain); other intermediate results are not inspected, and both may add a score"
-      - code: "target-approximation"
-        detail: "REQUEST_URI_RAW inspected as path.raw plus decoded query names and values, not as one string"
   - id: "930120"
     file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
     line: 104
     paranoia: 1
     status: differs
     reason: "body-field-names"
-    detail: "ARGS selectors on body fields compare JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b"
+    detail: "the ARGS selector /^json\\.profile[.\\w\\-]*$/ is not rewritten for body fields, whose names are JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b, so the selector does not apply to body fields as in CRS"
     differences:
       - code: "body-field-names"
-        detail: "ARGS selectors on body fields compare JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b"
+        detail: "the ARGS selector /^json\\.profile[.\\w\\-]*$/ is not rewritten for body fields, whose names are JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b, so the selector does not apply to body fields as in CRS"
   - id: "930013"
     file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
     line: 183
@@ -1147,10 +1095,8 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "QUERY_STRING inspected as decoded query names and values, not as the raw string"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
     differences:
-      - code: "target-approximation"
-        detail: "QUERY_STRING inspected as decoded query names and values, not as the raw string"
       - code: "target-approximation"
         detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
   - id: "931013"
@@ -1214,10 +1160,10 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
   - id: "932171"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 677
@@ -1278,46 +1224,6 @@ rules:
     reason: "chain-matched-vars"
     detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
     engine: backtrack
-  - id: "932210"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1335
-    paranoia: 2
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-  - id: "932300"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1378
-    paranoia: 2
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-  - id: "932310"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1411
-    paranoia: 2
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-  - id: "932320"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1446
-    paranoia: 2
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
   - id: "932015"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 1615
@@ -1338,36 +1244,6 @@ rules:
     reason: "chain-matched-vars"
     detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
     engine: backtrack
-  - id: "932301"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1879
-    paranoia: 3
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-  - id: "932311"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1913
-    paranoia: 3
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-  - id: "932321"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1947
-    paranoia: 3
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform escapeSeqDecode is not available in 0.1 and was dropped"
   - id: "932017"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 2048
@@ -1962,16 +1838,6 @@ rules:
     differences:
       - code: "multimatch"
         detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
-  - id: "942190"
-    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
-    line: 206
-    paranoia: 1
-    status: differs
-    reason: "transform-dropped"
-    detail: "transform removeCommentsChar is not available in 0.1 and was dropped"
-    differences:
-      - code: "transform-dropped"
-        detail: "transform removeCommentsChar is not available in 0.1 and was dropped"
   - id: "942500"
     file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
     line: 521
@@ -2053,16 +1919,6 @@ rules:
     status: notTranslated
     reason: "paranoia-gate"
     detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
-  - id: "942431"
-    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
-    line: 1796
-    paranoia: 3
-    status: differs
-    reason: "body-field-names"
-    detail: "ARGS selectors on body fields compare JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b"
-    differences:
-      - code: "body-field-names"
-        detail: "ARGS selectors on body fields compare JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b"
   - id: "942017"
     file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
     line: 1942
@@ -2199,10 +2055,10 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
   - id: "944013"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 239
@@ -2221,10 +2077,10 @@ rules:
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
   - id: "944200"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 288
@@ -2315,10 +2171,10 @@ rules:
     paranoia: 4
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_LINE inspected as method, path.raw and decoded query parts; the protocol is not inspected"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
   - id: "949052"
     file: "REQUEST-949-BLOCKING-EVALUATION.conf"
     line: 20

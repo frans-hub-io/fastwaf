@@ -103,7 +103,15 @@ fn url_decode_uni() {
             (b"%uff5f", b"\x5f"),
             (b"%uff00", b"\x00"),
             (b"%u2215", b"\x15"),
-            (b"%u00e9", b"\xe9"),
+            (b"%u00e9", b"e"),
+            (b"%u00E9", b"e"),
+            (b"%u2019", b"'"),
+            (b"%u00ab%u00bb", b"<>"),
+            (b"%u2039%u203a", b"<>"),
+            (b"%u02dc", b"~"),
+            (b"%u0391", b"\x91"),
+            (b"%uff3c", b"\\"),
+            (b"%u3002%uff61%uFF0E%u002e", b"...."),
             (b"%u004", b"%u004"),
             (b"%u00zz", b"%u00zz"),
             (b"%u", b"%u"),
@@ -205,8 +213,10 @@ fn utf8_to_unicode() {
         &[
             (b"", b""),
             (b"abc", b"abc"),
-            ("é".as_bytes(), b"%e9"),
-            ("ā".as_bytes(), b"%01"),
+            ("é".as_bytes(), b"%65"),
+            ("ā".as_bytes(), b"%61"),
+            ("«".as_bytes(), b"%3c"),
+            ("Α".as_bytes(), b"%91"),
             ("€".as_bytes(), b"%u20ac"),
             ("ｓｅ".as_bytes(), b"%uff53%uff45"),
             ("😀".as_bytes(), b"%u1f600"),
@@ -218,7 +228,7 @@ fn utf8_to_unicode() {
             (b"\xED\xA0\x80", b"\xED\xA0\x80"),
             (b"\xF4\x90\x80\x80", b"\xF4\x90\x80\x80"),
             (b"\x80\xBF", b"\x80\xBF"),
-            (b"\xF0\xC3\xA9", b"\xF0%e9"),
+            (b"\xF0\xC3\xA9", b"\xF0%65"),
         ],
     );
     let mut out = Vec::new();
@@ -226,6 +236,94 @@ fn utf8_to_unicode() {
     assert!(Transform::Utf8ToUnicode.apply("ｓｅｌｅｃｔ".as_bytes(), &mut out));
     assert!(Transform::UrlDecodeUni.apply(&out, &mut back));
     assert_eq!(back, b"select");
+    for (text, want) in [
+        ("«script»", &b"<script>"[..]),
+        ("’ or ’a’=’a", b"' or 'a'='a"),
+    ] {
+        assert!(Transform::Utf8ToUnicode.apply(text.as_bytes(), &mut out));
+        assert!(Transform::UrlDecodeUni.apply(&out, &mut back));
+        assert_eq!(back, want, "{text}");
+    }
+}
+
+#[test]
+fn utf8_to_unicode_two_byte_matches_modsecurity_spelling_after_url_decode_uni() {
+    let mut out = Vec::new();
+    let mut ours = Vec::new();
+    let mut theirs = Vec::new();
+    for cp in 0x80u32..0x800 {
+        let c = char::from_u32(cp).unwrap();
+        let mut buf = [0u8; 4];
+        let enc = c.encode_utf8(&mut buf).as_bytes();
+        assert!(Transform::Utf8ToUnicode.apply(enc, &mut out));
+        assert!(Transform::UrlDecodeUni.apply(&out, &mut ours));
+        let modsec = format!("%u{cp:04x}");
+        assert!(Transform::UrlDecodeUni.apply(modsec.as_bytes(), &mut theirs));
+        assert_eq!(ours, theirs, "U+{cp:04X}");
+    }
+}
+
+#[test]
+fn best_fit_table_is_sorted_and_ascii() {
+    let t = &super::best_fit::BEST_FIT_20127;
+    assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(t.iter().all(|(_, b)| *b < 0x80));
+    assert_eq!(t.len(), 373);
+}
+
+#[test]
+fn escape_seq_decode() {
+    table(
+        Transform::EscapeSeqDecode,
+        &[
+            (b"", b""),
+            (b"plain", b"plain"),
+            (b"\\a\\b\\f\\n\\r\\t\\v", b"\x07\x08\x0c\n\r\t\x0b"),
+            (b"\\\\\\?\\'\\\"", b"\\?'\""),
+            (b"\\x41\\X4a", b"AJ"),
+            (b"\\x4", b"x4"),
+            (b"\\xZZ", b"xZZ"),
+            (b"\\X", b"X"),
+            (b"\\101", b"A"),
+            (b"\\0", b"\x00"),
+            (b"\\08", b"\x008"),
+            (b"\\1012", b"A2"),
+            (b"\\777", b"\xff"),
+            (b"\\400", b"\x00"),
+            (b"\\8", b"8"),
+            (b"\\q\\e", b"qe"),
+            (b"a\\", b"a\\"),
+            (b"\\", b"\\"),
+            (b"\\\\x41", b"\\x41"),
+            (b"c\\a\\t /e\\t\\c/pass\\wd", b"c\x07\t /e\tc/passwd"),
+        ],
+    );
+}
+
+#[test]
+fn remove_comments_char() {
+    table(
+        Transform::RemoveCommentsChar,
+        &[
+            (b"", b""),
+            (b"plain", b"plain"),
+            (b"un/**/ion", b"union"),
+            (b"un/*x*/ion", b"unxion"),
+            (b"a*/b", b"ab"),
+            (b"<!--x-->", b"x"),
+            (b"1--2", b"12"),
+            (b"1---2", b"1-2"),
+            (b"a#b##c", b"abc"),
+            (b"/**/", b""),
+            (b"/*/", b"/"),
+            (b"-/*-", b"--"),
+            (b"<!-", b"<!-"),
+            (b"<!---->", b""),
+            (b"select/*!50000 1*/", b"select!50000 1"),
+            (b"-", b"-"),
+            (b"*", b"*"),
+        ],
+    );
 }
 
 #[test]
