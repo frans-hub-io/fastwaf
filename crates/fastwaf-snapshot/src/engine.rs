@@ -41,7 +41,8 @@ mod tests {
     use fastwaf_core::{BindingKey, Digest, PluginRegistry, RouteKind, UnmappedReason};
     use fastwaf_engine::{CompileLimits, ObjectStore, compile_policy};
     use fastwaf_ir::{
-        PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction, UnmappedBindingIr,
+        PolicyIr, RouteBindingIr, RuleSet, SettingsIr, TestModeIr, UnmappedAction,
+        UnmappedBindingIr,
     };
 
     use super::*;
@@ -50,11 +51,20 @@ mod tests {
     #[test]
     fn selects_bound_baseline_and_unmapped_actions() {
         let ir = PolicyIr::with_defaults(Digest::sha256(b"crs"));
+        let mut store = ObjectStore::new();
+        store.insert_rule_set(
+            Digest::sha256(b"crs"),
+            RuleSet {
+                name: "crs".into(),
+                version: "0".into(),
+                rules: vec![],
+            },
+        );
         let compile = || {
             Arc::new(
                 compile_policy(
                     &ir,
-                    &ObjectStore::new(),
+                    &store,
                     &PluginRegistry::new(),
                     &CompileLimits::default(),
                 )
@@ -78,7 +88,7 @@ mod tests {
             },
         };
         let settings = Arc::new(SettingsIr {
-            unmapped_action: UnmappedAction::Baseline,
+            unmapped_action: UnmappedAction::FailClosed,
             baseline_policy: digest,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),

@@ -85,32 +85,44 @@ impl ValidatorLimit {
 }
 
 /// Free-text strings with their JSON pointers, stored compactly: pointer segments are interned
-/// once per occurrence, so memory is linear in the document.
+/// once per occurrence, so memory is linear in the document. Object member names are kept as
+/// well ([`FreeTextSet::names`], the `body.names` rule target).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FreeTextSet {
     nodes: Vec<(u32, u32, u32)>,
     segs: String,
     fields: Vec<(u32, u32, u32)>,
     text: String,
+    names: Vec<(u32, u32, u32)>,
 }
 
-/// One free-text field.
+/// One free-text field, or one object member name.
 #[derive(Clone, Copy, Debug)]
 pub struct FreeTextField<'a> {
     set: &'a FreeTextSet,
     index: usize,
+    member: bool,
 }
 
 impl<'a> FreeTextField<'a> {
-    /// The string value.
+    fn entry(&self) -> (u32, u32, u32) {
+        let list = if self.member {
+            &self.set.names
+        } else {
+            &self.set.fields
+        };
+        list.get(self.index).copied().unwrap_or((NONE, 0, 0))
+    }
+
+    /// The string value (for a member name: the name itself).
     pub fn value(&self) -> &'a str {
-        let (_, s, e) = self.set.fields[self.index];
+        let (_, s, e) = self.entry();
         self.set.text.get(s as usize..e as usize).unwrap_or("")
     }
 
-    /// The JSON pointer (escaped per RFC 6901).
+    /// The JSON pointer (escaped per RFC 6901); for a member name, the member's pointer.
     pub fn pointer(&self) -> String {
-        let (mut node, _, _) = self.set.fields[self.index];
+        let (mut node, _, _) = self.entry();
         let mut segs: Vec<&str> = Vec::new();
         while node != NONE {
             let Some(&(parent, s, e)) = self.set.nodes.get(node as usize) else {
@@ -141,10 +153,29 @@ impl FreeTextSet {
 
     /// Fields in document order.
     pub fn iter(&self) -> impl Iterator<Item = FreeTextField<'_>> {
-        (0..self.fields.len()).map(move |index| FreeTextField { set: self, index })
+        (0..self.fields.len()).map(move |index| FreeTextField {
+            set: self,
+            index,
+            member: false,
+        })
     }
 
-    /// Total bytes of free-text values.
+    /// Object member names in document order (`value` is the name, `pointer` the member's
+    /// pointer).
+    pub fn names(&self) -> impl Iterator<Item = FreeTextField<'_>> {
+        (0..self.names.len()).map(move |index| FreeTextField {
+            set: self,
+            index,
+            member: true,
+        })
+    }
+
+    /// Number of member names.
+    pub fn names_len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Total bytes of stored text (free-text values and member names).
     pub fn text_bytes(&self) -> usize {
         self.text.len()
     }
@@ -160,6 +191,12 @@ impl FreeTextSet {
         let s = self.text.len() as u32;
         self.text.push_str(value);
         self.fields.push((node, s, self.text.len() as u32));
+    }
+
+    fn add_name(&mut self, node: u32, name: &str) {
+        let s = self.text.len() as u32;
+        self.text.push_str(name);
+        self.names.push((node, s, self.text.len() as u32));
     }
 }
 
@@ -569,6 +606,16 @@ impl ValidatorState {
     }
 
     fn record_free_text(&mut self, value: &str) {
+        let node = self.intern_path();
+        self.free.add_field(node, value);
+    }
+
+    fn record_name(&mut self, name: &str) {
+        let node = self.intern_path();
+        self.free.add_name(node, name);
+    }
+
+    fn intern_path(&mut self) -> u32 {
         let mut parent = NONE;
         for mi in 0..self.marks.len() {
             if self.marks[mi].node == NONE {
@@ -580,7 +627,7 @@ impl ValidatorState {
             }
             parent = self.marks[mi].node;
         }
-        self.free.add_field(parent, value);
+        parent
     }
 
     fn parent_has_unique(&self) -> bool {
@@ -601,6 +648,9 @@ impl ValidatorState {
         f.count = f.count.saturating_add(1);
         let (start, end) = (f.inst_start as usize, f.inst_end as usize);
         self.push_mark_key(k);
+        if self.cfg.collect_free_text {
+            self.record_name(k);
+        }
         for i in start..end {
             let (node_id, live, must_hold, forced) = match self.insts.get(i) {
                 Some(x) => (x.node, x.ok || x.must_hold, x.must_hold, x.forced),

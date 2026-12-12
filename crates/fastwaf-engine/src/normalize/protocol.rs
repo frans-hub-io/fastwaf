@@ -83,8 +83,10 @@ pub struct Framing {
 }
 
 impl Framing {
-    /// True when the request has no body (contract §3.2 adapter rules: `content-length: 0`, or
-    /// neither `content-length` nor `transfer-encoding`).
+    /// True when the HTTP/1.1 framing headers announce no body (`content-length: 0`, or neither
+    /// `content-length` nor `transfer-encoding`). A framing hint only: the pipeline takes body
+    /// presence from the gateway (`RequestHead::end_of_stream`), because HTTP/2 and HTTP/3
+    /// bodies need neither header.
     pub fn no_body(&self) -> bool {
         match self.content_length {
             Some(n) => n == 0,

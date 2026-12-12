@@ -1,32 +1,60 @@
-//! The request pipeline (contract §4.1, FW-R10..R13) as a [`Phases`] implementation.
+//! The request pipeline (contract §4.1, FW-R10..R13, ADR-08, ADR-21) as a [`Phases`]
+//! implementation.
 //!
-//! Real tonight: step 0 (parse and normalize), 3 (protocol checks, header limits), 4 (route
-//! match, parameters, security presence), 6 (body limits, content type, streaming parse,
-//! schema validation, free-text extraction) and 9 (scoring and the decision per mode).
-//! Steps 1, 2, 5, 7 and 8 are hooks that find nothing until night 2.
+//! Headers: 0 parse and normalize; 1 static rules (deny → `static_deny`, allow → skip steps 4–7,
+//! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`); 3
+//! protocol checks and header limits; 4 route match, parameters, security presence; 5
+//! signatures on head fields (type-aware: constrained parameter values are not scanned); 5a
+//! early blocking. Body: 6 body limits, decompression (`gzip`, `deflate`, `br` with output and
+//! ratio limits, or pass-through / block by policy), content type, streaming parse (JSON,
+//! form, multipart) with schema validation and free-text extraction; 7 virtual patches and
+//! signatures on body fields (free text, member names, multipart file names and part headers,
+//! the raw body only for text types without a structured parser), body-level detectors. End: 8
+//! exclusions; 9 scoring and the decision per mode.
+//!
+//! Body presence comes from the gateway ([`RequestHead::end_of_stream`]), never from
+//! `content-length` / `transfer-encoding`, so HTTP/2 and HTTP/3 bodies without a length are
+//! inspected.
+//!
+//! One [`ScanBudget`] per request, from `timeouts.requestCpuBudget`: rule scans, regex calls,
+//! decompression input and output, and every byte the body parsers and validator consume are
+//! charged to it, and the engine's own active time is bounded by a deadline set on every
+//! phase call from the time still left. Exhaustion gives `budget_exceeded` and the policy's
+//! failure mode (unless a hard reason or the threshold already decided the request).
 
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use fastwaf_core::{
     Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, Enforcement, EngineHandle,
     Finding, FindingKind, Findings, HeaderList, Location, Mode, PendingOutcome, Phases, Reason,
-    RequestHead, ResponseHead, Step, StreamEnd, TxMeta, TxSummary, Verdict, ViolationClass,
+    RequestHead, ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
 };
-use fastwaf_ir::{DecompressionMode, OversizeAction, ParamIn, Style};
+use fastwaf_ir::{DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style};
+use fastwaf_rules::{
+    CompiledRuleSet as RulesSet, EvalError, Pair, RequestFields, RuleSelection, ScanBudget,
+    ScanState,
+};
 
 use crate::api::{
     CParam, CompiledApi, CompiledOperation, RouteLookup, Shape, build_delimited, build_repeated,
-    coerce, property_node, push_prop,
+    coerce, items_node, property_node, push_prop, shape_of,
 };
-use crate::json::{JsonErrorKind, JsonLimits, JsonTokenizer};
+use crate::decompress::{DecodeError, DecodeLimits, Decoder, parse_content_encoding};
+use crate::exclusions::ExclusionContext;
+use crate::json::{Event, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer};
+use crate::multipart::{MultipartError, MultipartLimits, MultipartParser, Part, PartKind};
 use crate::normalize::{
-    Arg, BodyKind, Cookie, Framing, MediaType, NormalizedPath, PathIssues, check_header_limits,
+    Arg, BodyKind, Cookie, MediaType, NormalizedPath, PathIssues, check_header_limits,
     check_protocol, decode_canonical, normalize_path, parse_args, parse_cookies, split_path_query,
 };
 use crate::policy::CompiledPolicy;
 use crate::schema::{
     CompiledSchemas, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation, emit_pval,
 };
+use crate::statics::{StaticOutcome, StaticRequest};
 
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
@@ -55,7 +83,7 @@ impl<S: PolicySource> EngineHandle<S> for Engine {
     }
 }
 
-/// A head-phase field kept for type-aware signatures (night 2): only free-text values.
+/// A head-phase free-text field (type-aware signatures scan only these parameter values).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadField {
     /// Where.
@@ -90,19 +118,180 @@ enum BodyParser {
         buf: Vec<u8>,
         schema: Option<(usize, u32)>,
     },
+    Multipart {
+        parser: Box<MultipartParser>,
+        schema: Option<(usize, u32)>,
+    },
+    Count,
     Skip,
 }
 
 struct BodyState {
     parser: BodyParser,
+    decoder: Option<Box<Decoder>>,
     received: u64,
+    decoded: u64,
     limit: u64,
+    tee: Option<Vec<u8>>,
+    raw_text: bool,
 }
 
 /// Normalization finding scores outside strict mode (severity critical 5 for NUL, warning 3
 /// for the others; FW-R11 severity scale).
 fn normalization_score(issue: PathIssues) -> u32 {
     if issue == PathIssues::NUL { 5 } else { 3 }
+}
+
+/// Media types whose raw body is scanned (`body.raw`) when no structured parser applies.
+fn is_text_media(m: &MediaType) -> bool {
+    m.main == "text"
+        || m.sub == "xml"
+        || m.sub.ends_with("+xml")
+        || matches!(
+            m.sub.as_str(),
+            "javascript" | "x-javascript" | "ecmascript" | "graphql" | "yaml" | "x-yaml"
+        )
+}
+
+/// Owned head facts kept for body-level detectors ([`TxView`]).
+struct ViewFacts {
+    method: Vec<u8>,
+    authority: Vec<u8>,
+    headers: HeaderList,
+    client_ip: Option<IpAddr>,
+}
+
+/// Borrowed head fields for rule evaluation.
+struct HeadPairs<'a> {
+    query: Vec<Pair<'a>>,
+    headers: Vec<Pair<'a>>,
+    cookies: Vec<Pair<'a>>,
+    segments: Vec<&'a [u8]>,
+}
+
+impl<'a> HeadPairs<'a> {
+    fn fields(
+        &'a self,
+        head: &RequestHead<'a>,
+        raw_path: &'a [u8],
+        normalized: Option<&'a [u8]>,
+    ) -> RequestFields<'a> {
+        RequestFields {
+            method: Some(head.method),
+            path_raw: Some(raw_path),
+            path_normalized: normalized,
+            path_segments: &self.segments,
+            query: &self.query,
+            headers: &self.headers,
+            cookies: &self.cookies,
+            ..RequestFields::default()
+        }
+    }
+}
+
+fn segments(path: Option<&NormalizedPath>) -> Vec<&[u8]> {
+    path.map(|p| {
+        p.canonical
+            .as_bytes()
+            .split(|b| *b == b'/')
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Every head field, untyped (virtual patches, and signatures without a matched operation).
+fn all_head_pairs<'a>(
+    query: &'a [Arg],
+    cookies: &'a [Cookie],
+    headers: &'a HeaderList,
+    path: Option<&'a NormalizedPath>,
+) -> HeadPairs<'a> {
+    HeadPairs {
+        query: query.iter().map(|a| Pair::new(&a.name, &a.value)).collect(),
+        headers: headers
+            .iter()
+            .map(|h| Pair::new(&h.name[..], &h.value[..]))
+            .collect(),
+        cookies: cookies
+            .iter()
+            .map(|c| Pair::new(&c.name, &c.value))
+            .collect(),
+        segments: segments(path),
+    }
+}
+
+/// Type-aware head fields for a matched operation: declared parameters are scanned only where
+/// their decoded values are free text (FW-R43); names are always scanned.
+fn typed_head_pairs<'a>(
+    op: &'a CompiledOperation,
+    free: &'a [HeadField],
+    query: &'a [Arg],
+    cookies: &'a [Cookie],
+    headers: &'a HeaderList,
+    path: Option<&'a NormalizedPath>,
+) -> HeadPairs<'a> {
+    let is_free = |loc: Location, name: &[u8]| {
+        free.iter().any(|f| {
+            f.location == loc
+                && (f.name.as_bytes().eq_ignore_ascii_case(name)
+                    || f.name
+                        .as_bytes()
+                        .strip_prefix(name)
+                        .is_some_and(|r| r.first() == Some(&b'/')))
+        })
+    };
+    let declared = |loc: ParamIn, name: &[u8]| {
+        op.params
+            .iter()
+            .any(|p| p.location == loc && p.name.as_bytes().eq_ignore_ascii_case(name))
+    };
+    let mut q: Vec<Pair<'a>> = free
+        .iter()
+        .filter(|f| f.location == Location::Query)
+        .map(|f| Pair::new(f.name.as_bytes(), f.value.as_bytes()))
+        .collect();
+    q.extend(query.iter().map(|a| Pair::new(&a.name, b"")));
+    let hs = headers
+        .iter()
+        .map(|h| {
+            let n = &h.name[..];
+            if declared(ParamIn::Header, n) && !is_free(Location::Header, n) {
+                Pair::new(n, b"")
+            } else {
+                Pair::new(n, &h.value[..])
+            }
+        })
+        .collect();
+    let cs = cookies
+        .iter()
+        .map(|c| {
+            if declared(ParamIn::Cookie, &c.name) && !is_free(Location::Cookie, &c.name) {
+                Pair::new(&c.name, b"")
+            } else {
+                Pair::new(&c.name, &c.value)
+            }
+        })
+        .collect();
+    HeadPairs {
+        query: q,
+        headers: hs,
+        cookies: cs,
+        segments: segments(path),
+    }
+}
+
+/// Runs one rule set over `fields` into a fresh findings list.
+fn eval_rules(
+    set: &RulesSet,
+    selection: &RuleSelection,
+    fields: &RequestFields<'_>,
+    state: &mut ScanState,
+    budget: &mut ScanBudget,
+) -> (Findings, Result<(), EvalError>) {
+    let mut out = Findings::new();
+    let r = set.evaluate(selection, fields, state, budget, &mut out);
+    (out, r)
 }
 
 /// One request's inspection state.
@@ -113,6 +302,7 @@ pub struct Transaction {
     phase: TxPhase,
     findings: Findings,
     hard: Option<Hard>,
+    failure: Option<Reason>,
     detail: Option<&'static str>,
     accept: Option<Vec<u8>>,
     mode: Mode,
@@ -125,12 +315,67 @@ pub struct Transaction {
     body: Option<BodyState>,
     head_free: Vec<HeadField>,
     body_free: FreeTextSet,
+    multipart_filenames: Vec<(String, String)>,
+    multipart_headers: Vec<(String, String)>,
+    body_raw: Option<Vec<u8>>,
+    body_copy: Option<Vec<u8>>,
+    body_media: Option<MediaType>,
+    view: Option<ViewFacts>,
+    static_rule: Option<String>,
+    skip_inspection: bool,
     oversize_allowed: bool,
     uninspected_body: bool,
+    budget: ScanBudget,
+    cpu_budget: Duration,
+    cpu_spent: Duration,
+    call_started: Option<Instant>,
+    sig_state: ScanState,
+    patch_state: ScanState,
     verdict: Option<Verdict>,
 }
 
 impl Transaction {
+    fn blank(meta: TxMeta) -> Self {
+        Transaction {
+            policy: None,
+            fixed: None,
+            meta,
+            phase: TxPhase::Head,
+            findings: Findings::new(),
+            hard: None,
+            failure: None,
+            detail: None,
+            accept: None,
+            mode: Mode::EnforceKnown,
+            enforcement: Enforcement::Enforced,
+            path: None,
+            query: Vec::new(),
+            cookies: Vec::new(),
+            operation: None,
+            scored_classes: Vec::new(),
+            body: None,
+            head_free: Vec::new(),
+            body_free: FreeTextSet::default(),
+            multipart_filenames: Vec::new(),
+            multipart_headers: Vec::new(),
+            body_raw: None,
+            body_copy: None,
+            body_media: None,
+            view: None,
+            static_rule: None,
+            skip_inspection: false,
+            oversize_allowed: false,
+            uninspected_body: false,
+            budget: ScanBudget::unlimited(),
+            cpu_budget: Duration::MAX,
+            cpu_spent: Duration::ZERO,
+            call_started: None,
+            sig_state: ScanState::new(),
+            patch_state: ScanState::new(),
+            verdict: None,
+        }
+    }
+
     /// A transaction for one policy.
     pub fn new(policy: Arc<CompiledPolicy>, meta: TxMeta) -> Self {
         let mode = policy.ir.mode;
@@ -141,58 +386,25 @@ impl Transaction {
         } else {
             Enforcement::Enforced
         };
-        Transaction {
-            policy: Some(policy),
-            fixed: None,
-            meta,
-            phase: TxPhase::Head,
-            findings: Findings::new(),
-            hard: None,
-            detail: None,
-            accept: None,
-            mode,
-            enforcement,
-            path: None,
-            query: Vec::new(),
-            cookies: Vec::new(),
-            operation: None,
-            scored_classes: Vec::new(),
-            body: None,
-            head_free: Vec::new(),
-            body_free: FreeTextSet::default(),
-            oversize_allowed: false,
-            uninspected_body: false,
-            verdict: None,
-        }
+        let ms = policy.ir.timeouts.request_cpu_budget_ms;
+        let mut tx = Self::blank(meta);
+        tx.mode = mode;
+        tx.enforcement = enforcement;
+        tx.budget = ScanBudget::from_cpu_budget_ms(ms);
+        tx.cpu_budget = Duration::from_millis(ms);
+        tx.policy = Some(policy);
+        tx
     }
 
     /// A transaction for a policy selection (unmapped actions answer at the headers).
     pub fn from_selection(selection: PolicySelection, meta: TxMeta) -> Self {
         match selection {
             PolicySelection::Policy(p) => Self::new(p, meta),
-            other => Transaction {
-                policy: None,
-                fixed: Some(other),
-                meta,
-                phase: TxPhase::Head,
-                findings: Findings::new(),
-                hard: None,
-                detail: None,
-                accept: None,
-                mode: Mode::EnforceKnown,
-                enforcement: Enforcement::Enforced,
-                path: None,
-                query: Vec::new(),
-                cookies: Vec::new(),
-                operation: None,
-                scored_classes: Vec::new(),
-                body: None,
-                head_free: Vec::new(),
-                body_free: FreeTextSet::default(),
-                oversize_allowed: false,
-                uninspected_body: false,
-                verdict: None,
-            },
+            other => {
+                let mut tx = Self::blank(meta);
+                tx.fixed = Some(other);
+                tx
+            }
         }
     }
 
@@ -202,7 +414,8 @@ impl Transaction {
     }
 
     /// Stable code of the hard reason or notable condition (`protocol.duplicateContentLength`,
-    /// `json.duplicateKey`, `body.partial`, ...), for the audit event.
+    /// `json.duplicateKey`, `body.partial`, `static.deny`, `budget.exceeded`, ...), for the
+    /// audit event.
     pub fn detail(&self) -> Option<&'static str> {
         self.detail
     }
@@ -243,13 +456,42 @@ impl Transaction {
         &self.head_free
     }
 
-    /// Free-text body fields.
+    /// Free-text body fields (and body member names, [`FreeTextSet::names`]).
     pub fn body_free_text(&self) -> &FreeTextSet {
         &self.body_free
     }
 
-    /// True when the body was not inspected (oversize allowed, pass-through encoding,
-    /// multipart until night 2).
+    /// Multipart file names: (part name, file name).
+    pub fn multipart_filenames(&self) -> &[(String, String)] {
+        &self.multipart_filenames
+    }
+
+    /// Multipart part header lines: (part name, `name: value`).
+    pub fn multipart_part_headers(&self) -> &[(String, String)] {
+        &self.multipart_headers
+    }
+
+    /// The static rule that matched (deny or allow), if any.
+    pub fn static_rule(&self) -> Option<&str> {
+        self.static_rule.as_deref()
+    }
+
+    /// True when a static `allow` rule matched (steps 4–7 skipped, ADR-21).
+    pub fn inspection_skipped(&self) -> bool {
+        self.skip_inspection
+    }
+
+    /// The failure-mode reason (`budget_exceeded`, `internal_error`), if one occurred.
+    pub fn failure(&self) -> Option<Reason> {
+        self.failure
+    }
+
+    /// Bytes charged to the request budget so far.
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget.bytes_scanned()
+    }
+
+    /// True when the body was not inspected (oversize allowed, pass-through encoding).
     pub fn body_uninspected(&self) -> bool {
         self.uninspected_body || self.oversize_allowed
     }
@@ -258,6 +500,42 @@ impl Transaction {
         if self.hard.is_none() {
             self.hard = Some(Hard { reason, status });
             self.detail = Some(code);
+        }
+    }
+
+    fn set_failure(&mut self, reason: Reason, code: &'static str) {
+        if self.failure.is_none() {
+            self.failure = Some(reason);
+            self.detail.get_or_insert(code);
+        }
+    }
+
+    /// Charges parser/validator work to the request budget.
+    fn charge(&mut self, bytes: usize) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        if self.budget.charge(bytes as u64, 0).is_err() {
+            self.set_failure(Reason::BudgetExceeded, "budget.exceeded");
+            return false;
+        }
+        true
+    }
+
+    fn enter(&mut self) {
+        let now = Instant::now();
+        self.call_started = Some(now);
+        let left = self.cpu_budget.saturating_sub(self.cpu_spent);
+        let deadline = now
+            .checked_add(left)
+            .unwrap_or(now + Duration::from_secs(3600));
+        let b = std::mem::replace(&mut self.budget, ScanBudget::unlimited());
+        self.budget = b.with_deadline(deadline);
+    }
+
+    fn leave(&mut self) {
+        if let Some(t) = self.call_started.take() {
+            self.cpu_spent = self.cpu_spent.saturating_add(t.elapsed());
         }
     }
 
@@ -345,6 +623,26 @@ impl Transaction {
         })
     }
 
+    fn failure_verdict(&self, reason: Reason, score: u32, threshold: u32) -> Verdict {
+        let mode = self
+            .policy
+            .as_ref()
+            .map_or(FailureMode::FailClosed, |p| p.ir.failure_mode);
+        match mode {
+            FailureMode::FailOpen => Verdict::log(reason, score, threshold),
+            FailureMode::FailClosed if self.enforcement != Enforcement::Enforced => {
+                Verdict::suppressed_block(reason, score, threshold)
+            }
+            FailureMode::FailClosed => BlockResponse::fail_closed(
+                reason,
+                &self.meta.request_id,
+                BodyFlavor::from_accept(self.accept.as_deref()),
+            )
+            .and_then(|r| Verdict::fail_closed(reason, r))
+            .unwrap_or_else(|_| Verdict::suppressed_block(reason, score, threshold)),
+        }
+    }
+
     /// Step 9: anomaly score and the decision per mode.
     fn decide(&mut self) -> Verdict {
         if let Some(fixed) = &self.fixed {
@@ -375,6 +673,11 @@ impl Transaction {
         } else {
             None
         };
+        if block.is_none()
+            && let Some(reason) = self.failure
+        {
+            return self.failure_verdict(reason, score, threshold);
+        }
         match block {
             Some((reason, status)) => {
                 if self.enforcement != Enforcement::Enforced {
@@ -399,6 +702,7 @@ impl Transaction {
     }
 
     fn done(&mut self) -> Step {
+        self.step8_exclusions();
         let v = self.decide();
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
@@ -406,24 +710,321 @@ impl Transaction {
         Step::Done(v)
     }
 
-    /// Step 1 hook: static deny/allow rules (night 2).
-    fn step1_static_rules(&mut self) {}
+    /// Step 1: static deny/allow rules. Returns true when a deny rule decided the request.
+    fn step1_static_rules(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
+        if policy.statics.is_empty() {
+            return false;
+        }
+        let path = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
+        let outcome = policy.statics.evaluate(&StaticRequest {
+            client_ip: head.client_ip,
+            method: head.method,
+            path,
+            headers: head.headers,
+        });
+        match outcome {
+            StaticOutcome::None => false,
+            StaticOutcome::Deny(name) => {
+                self.static_rule = Some(name.to_owned());
+                let status = policy.ir.block_response.status;
+                self.set_hard(Reason::StaticDeny, status, "static.deny");
+                true
+            }
+            StaticOutcome::Allow(name) => {
+                self.static_rule = Some(name.to_owned());
+                self.skip_inspection = true;
+                self.detail.get_or_insert("static.allow");
+                false
+            }
+        }
+    }
 
-    /// Step 2 hook: virtual patches before routing (night 2).
-    fn step2_virtual_patches(&mut self) {}
+    /// Takes virtual patch findings: `block` stage patches set the hard reason, `count` stage
+    /// patches are logged (not counted). Returns true when a patch blocks.
+    fn take_patch_findings(&mut self, policy: &CompiledPolicy, found: Findings) -> bool {
+        let mut blocked = false;
+        let mut now = None;
+        for mut f in found.into_vec() {
+            let Some(p) = f.rule.as_deref().and_then(|id| policy.patches.patch(id)) else {
+                continue;
+            };
+            if let Some(exp) = p.expires
+                && *now.get_or_insert_with(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
+                    >= exp
+            {
+                continue;
+            }
+            f.counted = false;
+            if p.stage == PatchStage::Block {
+                blocked = true;
+            }
+            self.findings.push(f);
+        }
+        if blocked {
+            let status = policy.ir.block_response.status;
+            self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");
+        }
+        blocked
+    }
 
-    /// Step 5 hook: signatures on head free-text fields (night 2).
-    fn step5_head_signatures(&mut self) {}
+    fn eval_error(&mut self, e: &EvalError) {
+        match e {
+            EvalError::BudgetExceeded => self.set_failure(e.reason(), "budget.exceeded"),
+            EvalError::BacktrackLimit { .. } => self.set_failure(e.reason(), "budget.backtrack"),
+        }
+    }
 
-    /// Step 7 hook: signatures on body free-text fields and body-level detectors (night 2).
-    fn step7_body_signatures(&mut self) {}
+    /// Step 2: virtual patches on head fields. Returns true when the request is decided.
+    fn step2_virtual_patches(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
+        let Some((set, sel)) = policy.patches.parts() else {
+            return false;
+        };
+        let (raw_path, _) = split_path_query(head.path_and_query);
+        let (found, r) = {
+            let pairs =
+                all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref());
+            let normalized = self.path.as_ref().map(|p| p.canonical.as_bytes());
+            let fields = pairs.fields(head, raw_path, normalized);
+            eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget)
+        };
+        let blocked = self.take_patch_findings(policy, found);
+        if let Err(e) = r {
+            self.eval_error(&e);
+            return true;
+        }
+        blocked
+    }
 
-    /// Step 8 hook: exclusions suppress findings (night 2).
-    fn step8_exclusions(&mut self) {}
+    /// Step 5: signatures on head fields (type-aware for a matched operation).
+    fn step5_head_signatures(
+        &mut self,
+        policy: &CompiledPolicy,
+        head: &RequestHead<'_>,
+        op: Option<&CompiledOperation>,
+    ) -> bool {
+        if self.skip_inspection || op.is_some_and(|o| o.skip_signatures) {
+            return false;
+        }
+        let (Some(set), Some(sel)) = (policy.signatures.rule_set(), policy.signatures.selection())
+        else {
+            return false;
+        };
+        let (raw_path, _) = split_path_query(head.path_and_query);
+        let (found, r) = {
+            let pairs = match op {
+                Some(op) => typed_head_pairs(
+                    op,
+                    &self.head_free,
+                    &self.query,
+                    &self.cookies,
+                    head.headers,
+                    self.path.as_ref(),
+                ),
+                None => {
+                    all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref())
+                }
+            };
+            let normalized = self.path.as_ref().map(|p| p.canonical.as_bytes());
+            let fields = pairs.fields(head, raw_path, normalized);
+            eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget)
+        };
+        self.findings.extend(found.into_vec());
+        if let Err(e) = r {
+            self.eval_error(&e);
+            return true;
+        }
+        false
+    }
+
+    /// Step 7: virtual patches and signatures on body fields, then body-level detectors.
+    fn step7_body_signatures(&mut self) {
+        let Some(policy) = self.policy.clone() else {
+            return;
+        };
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
+        let skip_sigs = self.skip_inspection
+            || self
+                .policy
+                .as_ref()
+                .and_then(|p| p.api.as_ref())
+                .and_then(|a| a.operations.get(self.operation?))
+                .is_some_and(|op| op.skip_signatures);
+        if policy.patches.parts().is_none() && (skip_sigs || policy.signatures.is_empty()) {
+            if !skip_sigs {
+                self.body_detectors(&policy);
+            }
+            return;
+        }
+        let free: Vec<(String, &str)> = self
+            .body_free
+            .iter()
+            .map(|f| (f.pointer(), f.value()))
+            .collect();
+        let names: Vec<(String, &str)> = self
+            .body_free
+            .names()
+            .map(|f| (f.pointer(), f.value()))
+            .collect();
+        let free_pairs: Vec<Pair<'_>> = free
+            .iter()
+            .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
+            .collect();
+        let name_pairs: Vec<Pair<'_>> = names
+            .iter()
+            .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
+            .collect();
+        let file_pairs: Vec<Pair<'_>> = self
+            .multipart_filenames
+            .iter()
+            .map(|(n, v)| Pair::new(n.as_bytes(), v.as_bytes()))
+            .collect();
+        let header_pairs: Vec<Pair<'_>> = self
+            .multipart_headers
+            .iter()
+            .map(|(n, v)| Pair::new(n.as_bytes(), v.as_bytes()))
+            .collect();
+        let fields = RequestFields {
+            body_raw: self.body_raw.as_deref(),
+            body_names: &name_pairs,
+            body_free_text: &free_pairs,
+            multipart_filenames: &file_pairs,
+            multipart_part_headers: &header_pairs,
+            ..RequestFields::default()
+        };
+        let mut patch_result = (Findings::new(), Ok(()));
+        if let Some((set, sel)) = policy.patches.parts() {
+            patch_result = eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget);
+        }
+        let mut sig_result = (Findings::new(), Ok(()));
+        if !skip_sigs
+            && patch_result.1.is_ok()
+            && let (Some(set), Some(sel)) =
+                (policy.signatures.rule_set(), policy.signatures.selection())
+        {
+            sig_result = eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget);
+        }
+        drop(free_pairs);
+        drop(name_pairs);
+        drop(file_pairs);
+        drop(header_pairs);
+        drop(free);
+        drop(names);
+        let (pf, pr) = patch_result;
+        if self.take_patch_findings(&policy, pf) {
+            return;
+        }
+        if let Err(e) = pr {
+            self.eval_error(&e);
+            return;
+        }
+        let (sf, sr) = sig_result;
+        self.findings.extend(sf.into_vec());
+        if let Err(e) = sr {
+            self.eval_error(&e);
+            return;
+        }
+        if !skip_sigs {
+            self.body_detectors(&policy);
+        }
+    }
+
+    /// Body-level detector plugins for the media types they claim.
+    fn body_detectors(&mut self, policy: &CompiledPolicy) {
+        if policy.detectors.is_empty() {
+            return;
+        }
+        let Some(range) = self.body_media.as_ref().and_then(MediaType::as_range) else {
+            return;
+        };
+        let Some(body) = self.body_copy.take() else {
+            return;
+        };
+        let Some(view) = self.view.take() else {
+            return;
+        };
+        let path = self
+            .path
+            .as_ref()
+            .map_or(&b"/"[..], |p| p.canonical.as_bytes());
+        let op_id = self
+            .policy
+            .as_ref()
+            .and_then(|p| p.api.as_ref())
+            .and_then(|a| a.operations.get(self.operation?))
+            .map(|o| o.id.clone());
+        for d in &policy.detectors {
+            if !d.media_types().iter().any(|r| r.matches(&range)) {
+                continue;
+            }
+            if self.budget.charge(body.len() as u64, 0).is_err() {
+                self.set_failure(Reason::BudgetExceeded, "budget.exceeded");
+                break;
+            }
+            let tx = TxView {
+                request_id: &self.meta.request_id,
+                method: &view.method,
+                path,
+                authority: &view.authority,
+                headers: &view.headers,
+                client_ip: view.client_ip,
+                operation_id: op_id.as_deref(),
+            };
+            let mut out = Findings::new();
+            let r = d.inspect_body(&body, &tx, &mut out);
+            self.findings.extend(out.into_vec());
+            if let Err(e) = r {
+                match e.reason() {
+                    Reason::BudgetExceeded | Reason::InternalError => {
+                        self.set_failure(e.reason(), "detector.failure")
+                    }
+                    Reason::LimitExceeded => {
+                        self.set_hard(Reason::LimitExceeded, 400, "detector.limit")
+                    }
+                    _ => self.set_hard(Reason::ParseError, 400, "detector.parse"),
+                }
+                break;
+            }
+        }
+        self.view = Some(view);
+    }
+
+    /// Step 8: exclusions suppress findings (kept with `excludedBy`).
+    fn step8_exclusions(&mut self) {
+        let Some(policy) = self.policy.clone() else {
+            return;
+        };
+        if policy.exclusions.is_empty() || self.findings.is_empty() {
+            return;
+        }
+        let op = self
+            .policy
+            .as_ref()
+            .and_then(|p| p.api.as_ref())
+            .and_then(|a| a.operations.get(self.operation?))
+            .map(|o| o.id.clone());
+        let path = self
+            .path
+            .as_ref()
+            .map_or_else(|| "/".to_owned(), |p| p.canonical.clone());
+        let ctx = ExclusionContext {
+            operation_id: op.as_deref(),
+            path: &path,
+        };
+        let tags = |id: &str| {
+            policy
+                .signatures
+                .tags(id)
+                .or_else(|| policy.patches.tags(id))
+        };
+        policy
+            .exclusions
+            .apply(self.findings.iter_mut(), &ctx, &tags);
+    }
 
     fn finish_body_phase(&mut self) -> Step {
         self.step7_body_signatures();
-        self.step8_exclusions();
         self.done()
     }
 
@@ -481,8 +1082,12 @@ impl Transaction {
         self.cookies = parse_cookies(head.headers);
         self.path = Some(np);
 
-        self.step1_static_rules();
-        self.step2_virtual_patches();
+        if self.step1_static_rules(&policy, head) {
+            return self.done();
+        }
+        if self.step2_virtual_patches(&policy, head) {
+            return self.done();
+        }
 
         let framing = match check_protocol(head) {
             Ok(f) => f,
@@ -497,7 +1102,9 @@ impl Transaction {
         }
 
         let mut op_ref: Option<(&CompiledApi, &CompiledOperation)> = None;
-        if let Some(api) = policy.api.as_ref() {
+        if !self.skip_inspection
+            && let Some(api) = policy.api.as_ref()
+        {
             let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
             match api.route(head.method, head.authority, canonical) {
                 RouteLookup::Matched {
@@ -530,7 +1137,7 @@ impl Transaction {
                 }
             }
         }
-        if op_ref.is_none() {
+        if op_ref.is_none() && !self.skip_inspection {
             for a in &self.query {
                 self.head_free.push(HeadField {
                     location: Location::Query,
@@ -540,10 +1147,11 @@ impl Transaction {
             }
         }
 
-        self.step5_head_signatures();
+        if self.step5_head_signatures(&policy, head, op_ref.map(|(_, op)| op)) {
+            return self.done();
+        }
 
-        let media = head.headers.first(b"content-type").map(MediaType::parse);
-        if framing.no_body() {
+        if head.end_of_stream {
             if let Some((_, op)) = op_ref
                 && op.body.as_ref().is_some_and(|b| b.required)
             {
@@ -554,7 +1162,6 @@ impl Transaction {
                     None,
                 );
             }
-            self.step8_exclusions();
             return self.done();
         }
         let limit = op_ref
@@ -565,12 +1172,15 @@ impl Transaction {
         {
             return self.oversize("body.contentLength");
         }
-        if let Some(step) = self.setup_body(&policy, op_ref, media, head.headers, &framing, limit) {
+        let media = head.headers.first(b"content-type").map(MediaType::parse);
+        if let Some(step) = self.setup_body(&policy, op_ref, media, head, limit) {
             return step;
         }
-        if ir.signatures.early_blocking && self.findings.score() >= ir.signatures.threshold {
+        if ir.signatures.early_blocking {
             self.step8_exclusions();
-            return self.done();
+            if self.findings.score() >= ir.signatures.threshold {
+                return self.done();
+            }
         }
         self.phase = TxPhase::Body;
         Step::NeedBody
@@ -591,16 +1201,30 @@ impl Transaction {
         self.done()
     }
 
+    fn skip_body(&mut self, limit: u64, code: &'static str) {
+        self.uninspected_body = true;
+        self.detail.get_or_insert(code);
+        self.body = Some(BodyState {
+            parser: BodyParser::Skip,
+            decoder: None,
+            received: 0,
+            decoded: 0,
+            limit,
+            tee: None,
+            raw_text: false,
+        });
+    }
+
     fn setup_body(
         &mut self,
         policy: &Arc<CompiledPolicy>,
         op_ref: Option<(&CompiledApi, &CompiledOperation)>,
         media: Option<Result<MediaType, crate::normalize::InvalidContentType>>,
-        headers: &HeaderList,
-        _framing: &Framing,
+        head: &RequestHead<'_>,
         limit: u64,
     ) -> Option<Step> {
         let ir = &policy.ir;
+        let headers = head.headers;
         let media = media.and_then(Result::ok);
         let mut schema: Option<(usize, u32)> = None;
         if let Some((_, op)) = op_ref
@@ -632,18 +1256,29 @@ impl Transaction {
             self.set_hard(Reason::ParseError, 400, "body.charset");
             return Some(self.done());
         }
-        if let Some(enc) = headers.first(b"content-encoding")
-            && !enc.trim_ascii().eq_ignore_ascii_case(b"identity")
-        {
-            match ir.body.decompression.mode {
+        let dec = &ir.body.decompression;
+        let decoder = match parse_content_encoding(headers) {
+            Ok(None) => None,
+            Ok(Some(coding)) => match dec.mode {
                 DecompressionMode::PassThrough => {
-                    self.uninspected_body = true;
-                    self.detail.get_or_insert("body.encodingPassThrough");
-                    self.body = Some(BodyState {
-                        parser: BodyParser::Skip,
-                        received: 0,
-                        limit,
-                    });
+                    self.skip_body(limit, "body.encodingPassThrough");
+                    return None;
+                }
+                DecompressionMode::Block => {
+                    self.set_hard(Reason::ParseError, 400, "body.encodingBlocked");
+                    return Some(self.done());
+                }
+                DecompressionMode::Decompress => Some(Box::new(Decoder::new(
+                    coding,
+                    DecodeLimits {
+                        max_bytes: dec.max_bytes,
+                        max_ratio: dec.max_ratio,
+                    },
+                ))),
+            },
+            Err(_) => match dec.mode {
+                DecompressionMode::PassThrough => {
+                    self.skip_body(limit, "body.encodingPassThrough");
                     return None;
                 }
                 DecompressionMode::Block => {
@@ -651,19 +1286,26 @@ impl Transaction {
                     return Some(self.done());
                 }
                 DecompressionMode::Decompress => {
-                    self.set_hard(Reason::ParseError, 400, "body.decompressionUnsupported");
+                    self.set_hard(Reason::ParseError, 400, "body.encodingUnsupported");
                     return Some(self.done());
                 }
-            }
-        }
+            },
+        };
+        let decoded_limit = if decoder.is_some() {
+            dec.max_bytes
+        } else {
+            limit
+        };
         let skip = op_ref.is_some_and(|(_, op)| op.skip_signatures);
+        let collect = !skip || !policy.patches.is_empty();
         let cfg = ValidatorConfig {
             max_instances: policy.limits.max_schema_instances,
             max_violations: policy.limits.max_violations,
             unique_budget: policy.limits.unique_items_bytes,
-            collect_free_text: !skip,
+            collect_free_text: collect,
             type_aware: ir.signatures.type_aware,
         };
+        let mut raw_text = false;
         let parser = match kind {
             BodyKind::Json => {
                 let j = &ir.limits.json;
@@ -673,7 +1315,7 @@ impl Transaction {
                     max_array_length: j.max_array_length,
                     max_string_bytes: j.max_string_bytes,
                     max_number_bytes: policy.limits.max_number_bytes,
-                    max_total_bytes: limit,
+                    max_total_bytes: decoded_limit,
                 };
                 BodyParser::Json {
                     tok: Box::new(JsonTokenizer::new(limits)),
@@ -687,24 +1329,64 @@ impl Transaction {
                 schema,
             },
             BodyKind::Multipart => {
-                self.uninspected_body = true;
-                self.detail.get_or_insert("body.multipartTodo");
-                BodyParser::Buffer {
-                    kind,
-                    buf: Vec::new(),
-                    schema: None,
+                let m = &ir.limits.multipart;
+                let limits = MultipartLimits {
+                    max_parts: m.max_parts,
+                    max_part_header_bytes: m.max_part_header_bytes,
+                    max_filename_bytes: m.max_filename_bytes,
+                };
+                let boundary = media.as_ref().and_then(|m| m.boundary.as_deref());
+                match MultipartParser::new(boundary, limits) {
+                    Ok(p) => BodyParser::Multipart {
+                        parser: Box::new(p),
+                        schema,
+                    },
+                    Err(e) => {
+                        self.multipart_error(e);
+                        return Some(self.done());
+                    }
                 }
             }
-            BodyKind::Other => BodyParser::Buffer {
-                kind,
-                buf: Vec::new(),
-                schema: None,
-            },
+            BodyKind::Other => {
+                raw_text = media.as_ref().is_none_or(is_text_media);
+                if raw_text {
+                    BodyParser::Buffer {
+                        kind,
+                        buf: Vec::new(),
+                        schema: None,
+                    }
+                } else {
+                    BodyParser::Count
+                }
+            }
         };
+        let wants_tee = !policy.detectors.is_empty()
+            && media
+                .as_ref()
+                .and_then(MediaType::as_range)
+                .is_some_and(|r| {
+                    policy
+                        .detectors
+                        .iter()
+                        .any(|d| d.media_types().iter().any(|m| m.matches(&r)))
+                });
+        if wants_tee {
+            self.view = Some(ViewFacts {
+                method: head.method.to_vec(),
+                authority: head.authority.to_vec(),
+                headers: head.headers.clone(),
+                client_ip: head.client_ip,
+            });
+        }
+        self.body_media = media;
         self.body = Some(BodyState {
             parser,
+            decoder,
             received: 0,
+            decoded: 0,
             limit,
+            tee: wants_tee.then(Vec::new),
+            raw_text,
         });
         None
     }
@@ -721,6 +1403,10 @@ impl Transaction {
             collect_free_text: collect,
             type_aware,
         }
+    }
+
+    fn collect_body(&self, skip: bool) -> bool {
+        !skip || self.policy.as_ref().is_some_and(|p| !p.patches.is_empty())
     }
 
     fn validate_params(
@@ -875,13 +1561,37 @@ impl Transaction {
         }
     }
 
-    fn feed_body(&mut self, data: &[u8]) -> bool {
-        let Some(policy) = self.policy.clone() else {
+    fn decode_error(&mut self, e: DecodeError) {
+        match e {
+            DecodeError::Stopped => {}
+            DecodeError::TooLarge => self.set_hard(Reason::LimitExceeded, 413, e.code()),
+            DecodeError::Ratio => self.set_hard(Reason::LimitExceeded, 400, e.code()),
+            DecodeError::Corrupt | DecodeError::Truncated | DecodeError::TrailingData => {
+                self.set_hard(Reason::ParseError, 400, e.code())
+            }
+        }
+    }
+
+    fn multipart_error(&mut self, e: MultipartError) {
+        if e.is_limit() {
+            self.set_hard(Reason::LimitExceeded, 400, e.code());
+        } else {
+            self.set_hard(Reason::ParseError, 400, e.code());
+        }
+    }
+
+    /// Feeds decoded body bytes to the parser; false stops the body (reason recorded).
+    fn feed_decoded(&mut self, policy: &CompiledPolicy, body: &mut BodyState, data: &[u8]) -> bool {
+        if data.is_empty() {
             return true;
-        };
-        let Some(body) = self.body.as_mut() else {
-            return true;
-        };
+        }
+        if !self.charge(data.len()) {
+            return false;
+        }
+        body.decoded = body.decoded.saturating_add(data.len() as u64);
+        if let Some(t) = body.tee.as_mut() {
+            t.extend_from_slice(data);
+        }
         match &mut body.parser {
             BodyParser::Json { tok, val, spec } => {
                 let empty = CompiledSchemas::default();
@@ -895,19 +1605,87 @@ impl Transaction {
                 }
             }
             BodyParser::Buffer { buf, .. } => buf.extend_from_slice(data),
-            BodyParser::Skip => {}
+            BodyParser::Multipart { parser, .. } => {
+                if let Err(e) = parser.feed(data) {
+                    self.multipart_error(e);
+                    return false;
+                }
+            }
+            BodyParser::Count | BodyParser::Skip => {}
         }
         true
+    }
+
+    fn feed_body(&mut self, data: &[u8]) -> bool {
+        let Some(policy) = self.policy.clone() else {
+            return true;
+        };
+        let Some(mut body) = self.body.take() else {
+            return true;
+        };
+        if matches!(body.parser, BodyParser::Skip) {
+            self.body = Some(body);
+            return true;
+        }
+        let ok = match body.decoder.take() {
+            Some(mut dec) => {
+                let r = if self.charge(data.len()) {
+                    let mut emit = |chunk: &[u8]| -> Result<(), ()> {
+                        if self.feed_decoded(&policy, &mut body, chunk) {
+                            Ok(())
+                        } else {
+                            Err(())
+                        }
+                    };
+                    dec.feed(data, &mut emit)
+                } else {
+                    Err(DecodeError::Stopped)
+                };
+                body.decoder = Some(dec);
+                match r {
+                    Ok(()) => true,
+                    Err(e) => {
+                        self.decode_error(e);
+                        false
+                    }
+                }
+            }
+            None => self.feed_decoded(&policy, &mut body, data),
+        };
+        self.body = Some(body);
+        ok
     }
 
     fn end_body(&mut self) {
         let Some(policy) = self.policy.clone() else {
             return;
         };
-        let Some(body) = self.body.take() else {
+        let Some(mut body) = self.body.take() else {
             return;
         };
+        if let Some(mut dec) = body.decoder.take() {
+            let r = {
+                let mut emit = |chunk: &[u8]| -> Result<(), ()> {
+                    if self.feed_decoded(&policy, &mut body, chunk) {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                };
+                dec.finish(&mut emit)
+            };
+            if let Err(e) = r {
+                self.decode_error(e);
+                return;
+            }
+        }
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
         let empty = CompiledSchemas::default();
+        let decoded = body.decoded;
+        let raw_text = body.raw_text;
+        let tee = body.tee.take();
         match body.parser {
             BodyParser::Json {
                 mut tok,
@@ -917,7 +1695,7 @@ impl Transaction {
                 let schemas = spec
                     .and_then(|s| policy.api.as_ref().and_then(|a| a.specs.get(s)))
                     .unwrap_or(&empty);
-                if body.received == 0 {
+                if decoded == 0 {
                     return self.empty_body();
                 }
                 if let Err(e) = tok.finish(&mut val.sink(schemas)) {
@@ -928,15 +1706,33 @@ impl Transaction {
                 self.collect_body_result(&mut val);
             }
             BodyParser::Buffer { kind, buf, schema } => {
-                if body.received == 0 {
+                if decoded == 0 {
                     return self.empty_body();
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
+                } else if raw_text {
+                    let text = self.body_media.is_some() || std::str::from_utf8(&buf).is_ok();
+                    if text {
+                        self.body_raw = Some(buf);
+                    }
+                }
+            }
+            BodyParser::Multipart { mut parser, schema } => {
+                if let Err(e) = parser.finish() {
+                    self.multipart_error(e);
+                    return;
+                }
+                self.multipart_body(&policy, parser.into_parts(), schema);
+            }
+            BodyParser::Count => {
+                if decoded == 0 {
+                    return self.empty_body();
                 }
             }
             BodyParser::Skip => {}
         }
+        self.body_copy = tee;
     }
 
     fn empty_body(&mut self) {
@@ -978,6 +1774,14 @@ impl Transaction {
             }
         }
         self.body_free = val.take_free_text();
+    }
+
+    fn op_skips_signatures(&self) -> bool {
+        self.policy
+            .as_ref()
+            .and_then(|p| p.api.as_ref())
+            .and_then(|a| a.operations.get(self.operation?))
+            .is_some_and(|op| op.skip_signatures)
     }
 
     fn form_body(
@@ -1035,19 +1839,128 @@ impl Transaction {
                 (name.clone(), v)
             })
             .collect();
-        let skip = self
-            .policy
-            .as_ref()
-            .and_then(|p| p.api.as_ref())
-            .and_then(|a| a.operations.get(self.operation?))
-            .is_some_and(|op| op.skip_signatures);
-        let mut val = ValidatorState::new(root, self.validator_cfg(!skip));
+        let collect = self.collect_body(self.op_skips_signatures());
+        let mut val = ValidatorState::new(root, self.validator_cfg(collect));
         if emit_pval(&PVal::Obj(props), &mut val.sink(schemas)).is_err() {
             self.set_hard(
                 Reason::LimitExceeded,
                 400,
                 val.limit().map_or("schema.limit", |l| l.code()),
             );
+            return;
+        }
+        self.collect_body_result(&mut val);
+    }
+
+    /// Validates a parsed multipart body as one object keyed by part name: text fields are
+    /// coerced like form fields, JSON parts are tokenized into the same validator (so their
+    /// pointers are `/<part>/...`), file parts count as empty strings; repeated names form an
+    /// array. Exposes file names and part headers as rule targets.
+    fn multipart_body(
+        &mut self,
+        policy: &Arc<CompiledPolicy>,
+        parts: Vec<Part>,
+        schema: Option<(usize, u32)>,
+    ) {
+        for p in &parts {
+            for f in &p.filenames {
+                self.multipart_filenames.push((p.name.clone(), f.clone()));
+            }
+            for h in &p.headers {
+                self.multipart_headers.push((p.name.clone(), h.clone()));
+            }
+        }
+        let empty = CompiledSchemas::default();
+        let (schemas, root) = match schema {
+            Some((s, n)) => (
+                policy
+                    .api
+                    .as_ref()
+                    .and_then(|a| a.specs.get(s))
+                    .unwrap_or(&empty),
+                Some(n),
+            ),
+            None => (&empty, None),
+        };
+        let mut groups: Vec<(&str, Vec<&Part>)> = Vec::new();
+        for p in &parts {
+            match groups.iter_mut().find(|(n, _)| *n == p.name) {
+                Some((_, v)) => v.push(p),
+                None => groups.push((p.name.as_str(), vec![p])),
+            }
+        }
+        let j = &policy.ir.limits.json;
+        let json_limits = JsonLimits {
+            max_depth: j.max_depth,
+            max_keys_per_object: j.max_keys_per_object,
+            max_array_length: j.max_array_length,
+            max_string_bytes: j.max_string_bytes,
+            max_number_bytes: policy.limits.max_number_bytes,
+            max_total_bytes: policy
+                .ir
+                .body
+                .max_body_bytes
+                .max(policy.ir.body.decompression.max_bytes),
+        };
+        let collect = self.collect_body(self.op_skips_signatures());
+        let mut val = ValidatorState::new(root, self.validator_cfg(collect));
+        let mut failure: Option<(JsonErrorKind, Option<&'static str>)> = None;
+        {
+            let mut sink = val.sink(schemas);
+            let emit = |sink: &mut dyn JsonSink| -> Result<(), JsonErrorKind> {
+                sink.event(Event::StartObject)
+                    .map_err(|_| JsonErrorKind::Stopped)?;
+                for (name, ps) in &groups {
+                    sink.event(Event::Key(name))
+                        .map_err(|_| JsonErrorKind::Stopped)?;
+                    let prop = root.and_then(|r| property_node(schemas, r, name));
+                    let (many, node) = if ps.len() > 1 {
+                        let item = prop
+                            .filter(|n| shape_of(schemas, *n) == Shape::Array)
+                            .and_then(|n| items_node(schemas, n))
+                            .or(prop);
+                        (true, item)
+                    } else {
+                        (false, prop)
+                    };
+                    if many {
+                        sink.event(Event::StartArray)
+                            .map_err(|_| JsonErrorKind::Stopped)?;
+                    }
+                    for p in ps {
+                        match p.kind {
+                            PartKind::Json => {
+                                let mut tok = JsonTokenizer::new(json_limits);
+                                tok.feed(&p.data, sink).map_err(|e| e.kind)?;
+                                tok.finish(sink).map_err(|e| e.kind)?;
+                            }
+                            PartKind::Field => {
+                                let text = std::str::from_utf8(&p.data)
+                                    .map_err(|_| JsonErrorKind::InvalidUtf8)?;
+                                emit_pval(&coerce(schemas, node, text), sink)
+                                    .map_err(|_| JsonErrorKind::Stopped)?;
+                            }
+                            PartKind::File => {
+                                sink.event(Event::String(""))
+                                    .map_err(|_| JsonErrorKind::Stopped)?;
+                            }
+                        }
+                    }
+                    if many {
+                        sink.event(Event::EndArray)
+                            .map_err(|_| JsonErrorKind::Stopped)?;
+                    }
+                }
+                sink.event(Event::EndObject)
+                    .map_err(|_| JsonErrorKind::Stopped)
+            };
+            if let Err(kind) = emit(&mut sink) {
+                failure = Some((kind, None));
+            }
+        }
+        if let Some((kind, _)) = failure {
+            let limit = val.limit().map(|l| l.code());
+            self.body_error(kind, limit);
             return;
         }
         self.collect_body_result(&mut val);
@@ -1281,22 +2194,8 @@ fn cookie_value(
     )))
 }
 
-impl Phases for Transaction {
-    fn on_request_headers(&mut self, head: &RequestHead<'_>) -> Step {
-        if self.phase != TxPhase::Head {
-            return Step::Continue;
-        }
-        if self.fixed.is_some() {
-            self.accept = head.headers.first(b"accept").map(<[u8]>::to_vec);
-            return self.done();
-        }
-        self.head(head)
-    }
-
-    fn on_request_body(&mut self, chunk: BodyChunk<'_>) -> Step {
-        if self.phase != TxPhase::Body {
-            return Step::Continue;
-        }
+impl Transaction {
+    fn body_chunk(&mut self, chunk: BodyChunk<'_>) -> Step {
         let Some(body) = self.body.as_mut() else {
             return self.done();
         };
@@ -1316,13 +2215,42 @@ impl Phases for Transaction {
         }
         Step::NeedBody
     }
+}
+
+impl Phases for Transaction {
+    fn on_request_headers(&mut self, head: &RequestHead<'_>) -> Step {
+        if self.phase != TxPhase::Head {
+            return Step::Continue;
+        }
+        if self.fixed.is_some() {
+            self.accept = head.headers.first(b"accept").map(<[u8]>::to_vec);
+            return self.done();
+        }
+        self.enter();
+        let step = self.head(head);
+        self.leave();
+        step
+    }
+
+    fn on_request_body(&mut self, chunk: BodyChunk<'_>) -> Step {
+        if self.phase != TxPhase::Body {
+            return Step::Continue;
+        }
+        self.enter();
+        let step = self.body_chunk(chunk);
+        self.leave();
+        step
+    }
 
     fn on_request_trailers(&mut self, _trailers: &HeaderList) -> Step {
         if self.phase != TxPhase::Body {
             return Step::Continue;
         }
+        self.enter();
         self.end_body();
-        self.finish_body_phase()
+        let step = self.finish_body_phase();
+        self.leave();
+        step
     }
 
     fn on_response_headers(&mut self, _head: &ResponseHead<'_>) -> Step {
@@ -1344,6 +2272,7 @@ impl Phases for Transaction {
     fn finish(self: Box<Self>, end: StreamEnd) -> TxSummary {
         let mut me = *self;
         if me.verdict.is_none() && me.phase != TxPhase::Head {
+            me.step8_exclusions();
             let v = me.decide();
             me.verdict = Some(v);
         }

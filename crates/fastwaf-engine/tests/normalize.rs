@@ -167,6 +167,7 @@ fn head<'a>(headers: &'a HeaderList, path: &'a [u8]) -> RequestHead<'a> {
         client_ip: None,
         gateway_request_id: None,
         trace_parent: None,
+        end_of_stream: false,
     }
 }
 

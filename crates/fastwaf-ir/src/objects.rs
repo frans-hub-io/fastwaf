@@ -21,7 +21,10 @@ pub enum UnmappedAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsIr {
-    /// Unmapped action.
+    /// Deprecated and ignored by the data plane: the binding table's
+    /// [`BindingTableIr::unmapped`] is authoritative for unmapped requests. Kept so existing
+    /// `SETTINGS` payloads still decode; controllers should write the same value as the binding
+    /// table until the field is removed.
     pub unmapped_action: UnmappedAction,
     /// Baseline policy (`POLICY` object).
     pub baseline_policy: Digest,
