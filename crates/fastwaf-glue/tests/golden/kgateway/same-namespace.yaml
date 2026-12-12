@@ -1,0 +1,59 @@
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: status-api
+    fastwaf.franshub.io/policy-uid: 9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+  name: fastwaf-status-api
+  namespace: fastwaf-system
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: status-api
+    uid: 9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+spec:
+  extProc:
+    allowProcessingModeOverride: true
+    failOpen: false
+    grpcService:
+      backendRef:
+        name: fastwaf-dataplane
+        namespace: fastwaf-system
+        port: 9002
+    messageTimeout: 200ms
+    processingMode:
+      requestBodyMode: BUFFERED_PARTIAL
+      requestHeaderMode: SEND
+      requestTrailerMode: SKIP
+      responseBodyMode: NONE
+      responseHeaderMode: SKIP
+      responseTrailerMode: SKIP
+    requestAttributes:
+    - xds.route_metadata
+    - source.address
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: status-api
+    fastwaf.franshub.io/policy-uid: 9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+  name: fastwaf-status-api
+  namespace: fastwaf-system
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: status-api
+    uid: 9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+spec:
+  extProc:
+    extensionRef:
+      name: fastwaf-status-api
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: status

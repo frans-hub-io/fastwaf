@@ -1,0 +1,166 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: edge-policy
+    fastwaf.franshub.io/policy-uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+  name: fastwaf-edge-policy
+  namespace: infra
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: edge-policy
+    uid: 0c9e8d7f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+spec:
+  extProc:
+  - backendRefs:
+    - name: fastwaf-dataplane
+      namespace: fastwaf-system
+      port: 9002
+    backendSettings:
+      healthCheck:
+        active:
+          healthyThreshold: 1
+          http:
+            expectedStatuses:
+            - 200
+            path: /readyz
+            protocol: HTTP1
+          interval: 5s
+          overrides:
+            port: 9090
+          timeout: 1s
+          type: HTTP
+          unhealthyThreshold: 3
+        passive:
+          baseEjectionTime: 30s
+          consecutiveGatewayErrors: 5
+          consecutiveLocalOriginFailures: 5
+          interval: 5s
+          maxEjectionPercent: 50
+          splitExternalLocalOriginErrors: true
+    failOpen: false
+    messageTimeout: 200ms
+    processingMode:
+      allowModeOverride: true
+      request:
+        attributes:
+        - xds.route_name
+        - source.address
+        body: BufferedPartial
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: public
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+  name: fastwaf-glue
+  namespace: fastwaf-system
+spec:
+  from:
+  - group: gateway.envoyproxy.io
+    kind: EnvoyExtensionPolicy
+    namespace: infra
+  to:
+  - group: ""
+    kind: Service
+    name: fastwaf-dataplane
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/gateway: public
+  name: fastwaf-public
+  namespace: infra
+spec:
+  connection:
+    bufferLimit: 3Mi
+  headers:
+    lateResponseHeaders:
+      set:
+      - name: x-request-id
+        value: "%REQ(x-request-id)%"
+    requestID: Generate
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: public
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/gateway: public
+  name: fastwaf-public
+  namespace: infra
+spec:
+  responseOverride:
+  - match:
+      statusCodes:
+      - type: Value
+        value: 500
+    response:
+      body:
+        inline: "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"requestId\":\"%REQ(x-request-id)%\"}"
+        type: Inline
+      contentType: application/problem+json
+      header:
+        set:
+        - name: cache-control
+          value: no-store
+    source: Local
+  - match:
+      statusCodes:
+      - type: Value
+        value: 502
+    response:
+      body:
+        inline: "{\"type\":\"about:blank\",\"title\":\"Bad Gateway\",\"status\":502,\"requestId\":\"%REQ(x-request-id)%\"}"
+        type: Inline
+      contentType: application/problem+json
+      header:
+        set:
+        - name: cache-control
+          value: no-store
+    source: Local
+  - match:
+      statusCodes:
+      - type: Value
+        value: 503
+    response:
+      body:
+        inline: "{\"type\":\"about:blank\",\"title\":\"Service Unavailable\",\"status\":503,\"requestId\":\"%REQ(x-request-id)%\"}"
+        type: Inline
+      contentType: application/problem+json
+      header:
+        set:
+        - name: cache-control
+          value: no-store
+    source: Local
+  - match:
+      statusCodes:
+      - type: Value
+        value: 504
+    response:
+      body:
+        inline: "{\"type\":\"about:blank\",\"title\":\"Gateway Timeout\",\"status\":504,\"requestId\":\"%REQ(x-request-id)%\"}"
+        type: Inline
+      contentType: application/problem+json
+      header:
+        set:
+        - name: cache-control
+          value: no-store
+    source: Local
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: public

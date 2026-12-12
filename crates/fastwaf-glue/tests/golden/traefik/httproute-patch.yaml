@@ -1,0 +1,47 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: orders-admin
+  namespace: shop
+spec:
+  rules:
+  - backendRefs:
+    - name: orders-admin
+      port: 8080
+    matches:
+    - path:
+        type: PathPrefix
+        value: /admin
+  - backendRefs:
+    - name: orders-admin
+      port: 8080
+    filters:
+    - extensionRef:
+        group: traefik.io
+        kind: Middleware
+        name: fastwaf-orders-api
+      type: ExtensionRef
+    - requestHeaderModifier:
+        set:
+        - name: x-team
+          value: orders
+      type: RequestHeaderModifier
+    matches:
+    - path:
+        type: PathPrefix
+        value: /admin/reports
+    name: reports
+  - backendRefs:
+    - name: orders-import
+      port: 8080
+    filters:
+    - extensionRef:
+        group: traefik.io
+        kind: Middleware
+        name: fastwaf-orders-api
+      type: ExtensionRef
+    matches:
+    - path:
+        type: PathPrefix
+        value: /admin/import
+    name: bulk-import

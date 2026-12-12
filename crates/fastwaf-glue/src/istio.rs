@@ -1,0 +1,258 @@
+//! Istio glue (contract §7.6; Istio 1.32 CRDs).
+//!
+//! Per policy: one `EnvoyFilter` per targeted Gateway in the Gateway's namespace, selecting the
+//! Gateway's proxies by `gateway.networking.k8s.io/gateway-name`, inserting the ext_proc HTTP
+//! filter before the router and raising the listener buffer. The filter sets gRPC initial
+//! metadata `x-fastwaf-binding: <ns>/<name>` naming the EnvoyFilter, which is the binding key
+//! (`Glue{ns, name}`). Listener targets match by port.
+//!
+//! Route-level policies are `GatewayUnsupported` until §12 I1 confirms Istio's route names.
+//! Per installation: a `DestinationRule` with passive outlier detection on the data-plane host
+//! (Istio has no active health checks).
+
+use std::collections::BTreeMap;
+
+use fastwaf_core::{BindingKey, Diagnostic, GatewayKind};
+use fastwaf_ir::BodyMode;
+use serde_json::{Value, json};
+
+use crate::names::{managed_labels, object, policy_object, truncate_name};
+use crate::types::{
+    ApiResourceRef, DataPlaneEndpoint, GlueError, GlueInput, GlueOutput, GlueSettings, TargetKind,
+    TargetRef,
+};
+use crate::units::{buffer_for, proto_duration};
+use crate::{GlueGenerator, codes, validate};
+
+/// `apiVersion` of `EnvoyFilter`.
+pub const ENVOY_FILTER_API_VERSION: &str = "networking.istio.io/v1alpha3";
+/// `apiVersion` of `DestinationRule`.
+pub const DESTINATION_RULE_API_VERSION: &str = "networking.istio.io/v1";
+/// gRPC initial metadata key read by the data plane's Istio adapter.
+pub const BINDING_METADATA_KEY: &str = "x-fastwaf-binding";
+/// Label Istio puts on the proxies of a Gateway API Gateway.
+pub const GATEWAY_NAME_LABEL: &str = "gateway.networking.k8s.io/gateway-name";
+/// ext_proc attributes the filter requests.
+pub const ATTRIBUTES: [&str; 2] = ["xds.route_name", "source.address"];
+/// Name of the installation-level `DestinationRule`.
+pub const DESTINATION_RULE_NAME: &str = "fastwaf-dataplane";
+
+const CRDS: [ApiResourceRef; 2] = [
+    ApiResourceRef {
+        group: "networking.istio.io",
+        version: "v1alpha3",
+        kind: "EnvoyFilter",
+        plural: "envoyfilters",
+    },
+    ApiResourceRef {
+        group: "networking.istio.io",
+        version: "v1",
+        kind: "DestinationRule",
+        plural: "destinationrules",
+    },
+];
+
+const CONTROLLER_NAMES: [&str; 1] = ["istio.io/gateway-controller"];
+
+/// Istio generator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IstioGlue;
+
+fn body_mode_name(mode: BodyMode) -> &'static str {
+    match mode {
+        BodyMode::BufferedPartial => "BUFFERED_PARTIAL",
+        BodyMode::Streamed => "STREAMED",
+    }
+}
+
+/// The `envoy.filters.http.ext_proc` filter for the settings and binding.
+pub fn ext_proc_filter(
+    s: &GlueSettings,
+    dp: &DataPlaneEndpoint,
+    binding: &str,
+    warnings: &mut Vec<Diagnostic>,
+) -> Value {
+    let mut request_body = s.body_mode;
+    if s.shadow && request_body != BodyMode::Streamed {
+        warnings.push(Diagnostic::warning(
+            codes::SHADOW_STREAMED,
+            "shadow: Envoy observability_mode requires streamed body processing; the request body is streamed to the data plane",
+        ));
+        request_body = BodyMode::Streamed;
+    }
+    let response_body = match (s.response_body, s.shadow) {
+        (false, _) => "NONE",
+        (true, true) => "STREAMED",
+        (true, false) => "BUFFERED_PARTIAL",
+    };
+    let timeout = proto_duration(s.message_timeout);
+    let mut config = json!({
+        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
+        "grpc_service": {
+            "envoy_grpc": {"cluster_name": dp.istio_grpc_cluster()},
+            "timeout": timeout,
+            "initial_metadata": [{"key": BINDING_METADATA_KEY, "value": binding}],
+        },
+        "failure_mode_allow": s.fail_open,
+        "message_timeout": timeout,
+        "allow_mode_override": true,
+        "processing_mode": {
+            "request_header_mode": "SEND",
+            "response_header_mode": if s.response_headers || s.response_body { "SEND" } else { "SKIP" },
+            "request_body_mode": body_mode_name(request_body),
+            "response_body_mode": response_body,
+            "request_trailer_mode": "SKIP",
+            "response_trailer_mode": "SKIP",
+        },
+        "request_attributes": ATTRIBUTES,
+    });
+    if s.shadow {
+        config["observability_mode"] = json!(true);
+    }
+    json!({"name": "envoy.filters.http.ext_proc", "typed_config": config})
+}
+
+/// Installation-level `DestinationRule`: passive outlier detection on the data-plane host.
+pub fn destination_rule(dp: &DataPlaneEndpoint) -> kube::core::DynamicObject {
+    object(
+        DESTINATION_RULE_API_VERSION,
+        "DestinationRule",
+        &dp.namespace,
+        DESTINATION_RULE_NAME,
+        managed_labels(),
+        None,
+        json!({"spec": {
+            "host": dp.fqdn(),
+            "trafficPolicy": {"outlierDetection": {
+                "splitExternalLocalOriginErrors": true,
+                "consecutiveLocalOriginFailures": 5,
+                "consecutiveGatewayErrors": 5,
+                "interval": "5s",
+                "baseEjectionTime": "30s",
+                "maxEjectionPercent": 50,
+            }},
+        }}),
+    )
+}
+
+fn listener_match(port: Option<u16>, with_filter: bool) -> Value {
+    let mut listener = json!({});
+    if let Some(p) = port {
+        listener["portNumber"] = json!(p);
+    }
+    if with_filter {
+        listener["filterChain"] = json!({"filter": {
+            "name": "envoy.filters.network.http_connection_manager",
+            "subFilter": {"name": "envoy.filters.http.router"},
+        }});
+    }
+    if listener.as_object().is_some_and(|m| m.is_empty()) {
+        json!({"context": "GATEWAY"})
+    } else {
+        json!({"context": "GATEWAY", "listener": listener})
+    }
+}
+
+impl GlueGenerator for IstioGlue {
+    fn gateway_kind(&self) -> GatewayKind {
+        GatewayKind::Istio
+    }
+
+    fn controller_names(&self) -> &[&'static str] {
+        &CONTROLLER_NAMES
+    }
+
+    fn required_crds(&self) -> &[ApiResourceRef] {
+        &CRDS
+    }
+
+    fn generate(&self, input: &GlueInput) -> Result<GlueOutput, GlueError> {
+        validate(input)?;
+        let policy = &input.target.policy;
+        let ns = &policy.namespace;
+        let mut by_gateway: BTreeMap<&str, Vec<&TargetRef>> = BTreeMap::new();
+        for t in &input.target.targets {
+            if t.kind != TargetKind::Gateway {
+                return Err(GlueError::Unsupported {
+                    target: t.display(),
+                    reason:
+                        "route-level policies on Istio wait for route-name confirmation (§12 I1)"
+                            .into(),
+                });
+            }
+            if t.section_name.is_some() && t.listener_port.is_none() {
+                return Err(GlueError::Invalid(format!(
+                    "{}: listener port not resolved",
+                    t.display()
+                )));
+            }
+            by_gateway.entry(t.name.as_str()).or_default().push(t);
+        }
+        let single = by_gateway.len() == 1;
+        let buffer = buffer_for(input.settings.max_body_bytes);
+        let mut out = GlueOutput::default();
+        for (gateway, targets) in by_gateway {
+            let name = if single {
+                input.glue_name.clone()
+            } else {
+                truncate_name(&format!("{}-{gateway}", input.glue_name))
+            };
+            let mut ports: Vec<Option<u16>> = if targets.iter().any(|t| t.section_name.is_none()) {
+                vec![None]
+            } else {
+                targets.iter().map(|t| t.listener_port).collect()
+            };
+            ports.sort();
+            ports.dedup();
+            let filter = ext_proc_filter(
+                &input.settings,
+                &input.data_plane,
+                &format!("{ns}/{name}"),
+                &mut out.warnings,
+            );
+            let mut patches = Vec::new();
+            for port in &ports {
+                patches.push(json!({
+                    "applyTo": "HTTP_FILTER",
+                    "match": listener_match(*port, true),
+                    "patch": {"operation": "INSERT_BEFORE", "value": filter},
+                }));
+            }
+            for port in &ports {
+                patches.push(json!({
+                    "applyTo": "LISTENER",
+                    "match": listener_match(*port, false),
+                    "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer}},
+                }));
+            }
+            out.objects.push(policy_object(
+                policy,
+                ENVOY_FILTER_API_VERSION,
+                "EnvoyFilter",
+                ns,
+                &name,
+                json!({"spec": {
+                    "workloadSelector": {"labels": {GATEWAY_NAME_LABEL: gateway}},
+                    "configPatches": patches,
+                }}),
+            ));
+            out.binding_keys.push(BindingKey::Glue {
+                namespace: ns.clone(),
+                name,
+            });
+        }
+        out.warnings.dedup();
+        Ok(out)
+    }
+
+    fn generate_data_plane(&self, data_plane: &DataPlaneEndpoint) -> GlueOutput {
+        GlueOutput {
+            objects: vec![destination_rule(data_plane)],
+            warnings: vec![Diagnostic::warning(
+                codes::ACTIVE_HEALTH_UNSUPPORTED,
+                "Istio has no active health checks; passive outlier detection on the data-plane host only",
+            )],
+            ..GlueOutput::default()
+        }
+    }
+}
