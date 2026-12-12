@@ -1190,8 +1190,14 @@ mod tests {
         for p in &w.policies {
             resolutions.insert(
                 p.key.clone(),
-                r.resolve_policy(p, &EntitlementState::community(), &env(), crate::now())
-                    .await,
+                r.resolve_policy(
+                    p,
+                    &EntitlementState::community(),
+                    None,
+                    &env(),
+                    crate::now(),
+                )
+                .await,
             );
         }
         let glue = fastwaf_glue::community_generators();

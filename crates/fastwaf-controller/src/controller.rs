@@ -6,6 +6,14 @@
 //! least every `reconcile.resyncSeconds`, applies glue with server-side apply, deletes orphaned
 //! glue by label, pushes snapshots and writes status. A status tick refreshes `Programmed`
 //! while data-plane pods apply.
+//!
+//! Licensing (§8, ADR-22/23): the entitlement state comes from the `Entitlements` the binary
+//! passes. When it freezes (`EntitlementState::freeze`) or grants features, the leader keeps
+//! each policy's accepted Enterprise subset in ConfigMap `fastwaf-ee-accepted-<policy uid>`
+//! ([`crate::freeze`]) and recovers frozen objects it cannot rebuild from data-plane pods
+//! (§5.5); under Community nothing is stored. An edition with a real license evaluator registers
+//! a [`LicenseStateStore`] in [`ControllerOptions::license_state`]: the controller then watches
+//! the license Secret and persists the evaluator's state in ConfigMap `fastwaf-license-state`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
@@ -14,7 +22,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fastwaf_core::{Digest, GatewayKind, PolicyKey, RouteKind};
+use chrono::{DateTime, Utc};
+use fastwaf_core::{Digest, Feature, GatewayKind, PolicyKey, RouteKind};
 use fastwaf_glue::GlueGenerator;
 use fastwaf_ir::{PolicyIr, SettingsIr, TestModeIr};
 use fastwaf_snapshot::{
@@ -39,8 +48,14 @@ use crate::analyze::{Analysis, analyze};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
 use crate::config::{ControllerConfig, Switch};
 use crate::crd::{self, FastWafPolicy, FastWafPolicyStatus};
-use crate::entitlements::{EntitlementState, Entitlements};
-use crate::leader::{self, ElectionTiming, Elector, LeaderStatus, SystemClock};
+use crate::entitlements::{
+    EntitlementState, Entitlements, LICENSE_STATE_CONFIG_MAP, LICENSE_STATE_KEY, LicenseStateStore,
+    MAX_LICENSE_STATE_BYTES,
+};
+use crate::freeze::{
+    ACCEPTED_CONFIG_MAP_PREFIX, EnterpriseSubset, MAX_SUBSET_BYTES, RECOVERY_KEY, SUBSET_KEY,
+};
+use crate::leader::{self, ElectionTiming, Elector, EpochStore, LeaderStatus, SystemClock};
 use crate::metrics::{ControllerMetrics, GlueLabels, KindResultLabels, StateLabels};
 use crate::model::{
     ClassView, GatewayView, NsName, PolicyView, RouteView, World, gateway_api_resource,
@@ -56,6 +71,16 @@ pub const FIELD_MANAGER: &str = "fastwaf-controller";
 /// Annotation carrying the hash of the applied glue content.
 pub const GLUE_HASH_ANNOTATION: &str = "fastwaf.franshub.io/glue-hash";
 
+/// Label carrying the policy uid on controller-owned state ConfigMaps.
+pub const LABEL_POLICY_UID: &str = "fastwaf.franshub.io/policy-uid";
+/// Label naming the kind of controller-owned state ConfigMap.
+pub const LABEL_STATE: &str = "fastwaf.franshub.io/state";
+/// [`LABEL_STATE`] value of accepted Enterprise subsets.
+pub const STATE_ACCEPTED_SUBSET: &str = "accepted-subset";
+
+/// A time source for license evaluation (tests shift the clock).
+pub type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
 /// Options for embedding the controller (tests, custom binaries).
 #[derive(Clone, Default)]
 pub struct ControllerOptions {
@@ -66,6 +91,14 @@ pub struct ControllerOptions {
     pub serve_admin: bool,
     /// Called with the admin address once bound.
     pub on_admin: Option<Arc<dyn Fn(SocketAddr) + Send + Sync>>,
+    /// Edition label of `fastwaf_build_info` (default `community`).
+    pub edition: Option<&'static str>,
+    /// Persisted state of a license evaluator (see [`LicenseStateStore`]). Setting it also
+    /// makes the controller watch the license Secret (`license.secretName`), which needs
+    /// `secrets get/list/watch` on that name in the controller namespace.
+    pub license_state: Option<Arc<dyn LicenseStateStore>>,
+    /// Time passed to `Entitlements::evaluate` (default: the system clock).
+    pub clock: Option<ClockFn>,
 }
 
 /// Runs the controller until `shutdown` (contract §2.3 entry point). Uses the in-cluster
@@ -81,6 +114,19 @@ pub async fn run_controller(
         serve_admin: true,
         ..ControllerOptions::default()
     };
+    run_controller_with(client, plugins, entitlements, cfg, shutdown, options).await
+}
+
+/// [`run_controller`] with options (an edition's license state store, its edition label),
+/// using the in-cluster configuration or `KUBECONFIG`.
+pub async fn run_controller_with_options(
+    plugins: ControllerPlugins,
+    entitlements: Arc<dyn Entitlements>,
+    cfg: ControllerConfig,
+    shutdown: CancellationToken,
+    options: ControllerOptions,
+) -> anyhow::Result<()> {
+    let client = Client::try_default().await?;
     run_controller_with(client, plugins, entitlements, cfg, shutdown, options).await
 }
 
@@ -177,6 +223,7 @@ struct Watches {
     grants: Option<Stores<DynamicObject>>,
     config_maps: Stores<PartialObjectMeta<ConfigMap>>,
     pods: Store<Pod>,
+    license: Option<Store<Secret>>,
 }
 
 impl Watches {
@@ -193,6 +240,9 @@ impl Watches {
         }
         self.config_maps.ready().await;
         let _ = self.pods.wait_until_ready().await;
+        if let Some(l) = &self.license {
+            let _ = l.wait_until_ready().await;
+        }
     }
 
     fn world(&self) -> World {
@@ -328,6 +378,14 @@ struct Last {
     plan: Plan,
 }
 
+/// A stored accepted Enterprise subset (ConfigMap `fastwaf-ee-accepted-<uid>`).
+#[derive(Clone)]
+struct Accepted {
+    subset: EnterpriseSubset,
+    recovery: BTreeMap<Digest, Digest>,
+    data: BTreeMap<String, String>,
+}
+
 struct Ctl {
     client: Client,
     cfg: ControllerConfig,
@@ -347,6 +405,11 @@ struct Ctl {
     written: HashMap<String, FastWafPolicyStatus>,
     events: HashMap<String, BTreeMap<String, String>>,
     ready_pods: BTreeSet<String>,
+    license_state: Option<Arc<dyn LicenseStateStore>>,
+    license_state_stored: Option<Option<Vec<u8>>>,
+    clock: Option<ClockFn>,
+    accepted: Option<HashMap<String, Accepted>>,
+    lost: BTreeSet<PolicyKey>,
 }
 
 fn group_kind_label(api_version: &str) -> &'static str {
@@ -455,25 +518,41 @@ impl Ctl {
                     .unwrap_or_default(),
             );
         }
-        let stale = self.license.0.is_none_or(|t| {
-            t.elapsed() > Duration::from_secs(self.cfg.reconcile.resync_seconds.max(1))
-        });
-        if stale {
-            let api: Api<Secret> = Api::namespaced(self.client.clone(), &self.cfg.pod.namespace);
-            let bytes = api
-                .get_opt(&self.cfg.license.secret_name)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|s| s.data)
+        if let Some(store) = &self.watches.license {
+            let bytes = store
+                .state()
+                .iter()
+                .find(|s| s.metadata.name.as_deref() == Some(self.cfg.license.secret_name.as_str()))
+                .and_then(|s| s.data.as_ref())
                 .and_then(|d| d.get(&self.cfg.license.key).map(|b| b.0.clone()));
             self.license = (Some(Instant::now()), bytes);
+        } else {
+            let stale = self.license.0.is_none_or(|t| {
+                t.elapsed() > Duration::from_secs(self.cfg.reconcile.resync_seconds.max(1))
+            });
+            if stale {
+                let api: Api<Secret> =
+                    Api::namespaced(self.client.clone(), &self.cfg.pod.namespace);
+                let bytes = api
+                    .get_opt(&self.cfg.license.secret_name)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.data)
+                    .and_then(|d| d.get(&self.cfg.license.key).map(|b| b.0.clone()));
+                self.license = (Some(Instant::now()), bytes);
+            }
         }
+        if self.license_state.is_some() && self.license_state_stored.is_none() {
+            self.restore_license_state().await;
+        }
+        let now = self.clock.as_ref().map_or_else(crate::now, |c| c());
         let state = self.entitlements.evaluate(
             self.license.1.as_deref(),
             self.cluster_uid.as_deref().unwrap_or_default(),
-            crate::now(),
+            now,
         );
+        self.persist_license_state().await;
         self.metrics.license_state.clear();
         self.metrics
             .license_state
@@ -485,6 +564,333 @@ impl Ctl {
             self.metrics.license_expiry.set(e.timestamp() as f64);
         }
         state
+    }
+
+    fn state_api(&self) -> Api<ConfigMap> {
+        Api::namespaced(self.client.clone(), &self.cfg.pod.namespace)
+    }
+
+    /// Reads `fastwaf-license-state` and hands it to the license state store; returns the
+    /// stored bytes and the ConfigMap (`None` when the read failed).
+    async fn read_license_state(&self) -> Option<(Option<Vec<u8>>, Option<ConfigMap>)> {
+        match self.state_api().get_opt(LICENSE_STATE_CONFIG_MAP).await {
+            Ok(cm) => {
+                let bytes = cm
+                    .as_ref()
+                    .and_then(|c| c.data.as_ref())
+                    .and_then(|d| d.get(LICENSE_STATE_KEY))
+                    .map(|v| v.as_bytes().to_vec())
+                    .filter(|b| b.len() <= MAX_LICENSE_STATE_BYTES);
+                Some((bytes, cm))
+            }
+            Err(e) => {
+                tracing::warn!(error = %short_error(&e), "reading the persisted license state failed");
+                None
+            }
+        }
+    }
+
+    async fn restore_license_state(&mut self) {
+        let Some(store) = self.license_state.clone() else {
+            return;
+        };
+        if let Some((bytes, _)) = self.read_license_state().await {
+            store.restore(bytes.as_deref());
+            self.license_state_stored = Some(bytes);
+        }
+    }
+
+    /// Writes the license state when it changed (leader only; `resourceVersion`
+    /// precondition; one retry after merging a concurrent write).
+    async fn persist_license_state(&mut self) {
+        let Some(store) = self.license_state.clone() else {
+            return;
+        };
+        if !self.leading() {
+            return;
+        }
+        let Some(stored) = self.license_state_stored.clone() else {
+            return;
+        };
+        let mut want = store.persist();
+        if want.len() > MAX_LICENSE_STATE_BYTES {
+            tracing::warn!(
+                bytes = want.len(),
+                "persisted license state too large; not stored"
+            );
+            return;
+        }
+        if stored.as_deref() == Some(want.as_slice()) {
+            return;
+        }
+        for _ in 0..2 {
+            let Some((current, cm)) = self.read_license_state().await else {
+                return;
+            };
+            if current != stored {
+                store.restore(current.as_deref());
+                want = store.persist();
+            }
+            let text = String::from_utf8_lossy(&want).into_owned();
+            let api = self.state_api();
+            let result = match cm {
+                Some(mut cm) => {
+                    cm.data
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert(LICENSE_STATE_KEY.to_owned(), text);
+                    api.replace(LICENSE_STATE_CONFIG_MAP, &Default::default(), &cm)
+                        .await
+                        .map(|_| ())
+                }
+                None => {
+                    let cm: ConfigMap = match serde_json::from_value(json!({
+                        "metadata": {"name": LICENSE_STATE_CONFIG_MAP,
+                                     "labels": {"app.kubernetes.io/managed-by": "fastwaf"}},
+                        "data": {LICENSE_STATE_KEY: text},
+                    })) {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+                    api.create(&Default::default(), &cm).await.map(|_| ())
+                }
+            };
+            match result {
+                Ok(()) => {
+                    self.license_state_stored = Some(Some(want));
+                    return;
+                }
+                Err(kube::Error::Api(e)) if e.code == 409 => continue,
+                Err(e) => {
+                    tracing::warn!(error = %short_error(&e), "storing the persisted license state failed");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Loads the accepted Enterprise subsets of this namespace once per leadership.
+    async fn load_accepted(&mut self) {
+        if self.accepted.is_some() {
+            return;
+        }
+        let lp = ListParams::default().labels(&format!("{LABEL_STATE}={STATE_ACCEPTED_SUBSET}"));
+        let list = match self.state_api().list(&lp).await {
+            Ok(l) => l.items,
+            Err(e) => {
+                tracing::warn!(error = %short_error(&e), "listing accepted Enterprise subsets failed");
+                return;
+            }
+        };
+        let mut out = HashMap::new();
+        for cm in list {
+            let Some(uid) = cm.labels().get(LABEL_POLICY_UID).cloned() else {
+                continue;
+            };
+            let data = cm.data.clone().unwrap_or_default();
+            let subset = data
+                .get(SUBSET_KEY)
+                .and_then(|s| EnterpriseSubset::from_stored(s.as_bytes()));
+            let Some(subset) = subset else {
+                tracing::warn!(configmap = ?cm.metadata.name, "unreadable accepted Enterprise subset ignored");
+                continue;
+            };
+            let recovery = data
+                .get(RECOVERY_KEY)
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+                .and_then(|v| v.get("apiModels").cloned())
+                .and_then(|v| serde_json::from_value::<BTreeMap<String, String>>(v).ok())
+                .map(|m| {
+                    m.into_iter()
+                        .filter_map(|(k, v)| Some((k.parse().ok()?, v.parse().ok()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.insert(
+                uid,
+                Accepted {
+                    subset,
+                    recovery,
+                    data,
+                },
+            );
+        }
+        self.accepted = Some(out);
+    }
+
+    /// Writes (or deletes) the accepted Enterprise subset of every policy whose current
+    /// generation resolved, and deletes the subsets of deleted policies (§8.3).
+    async fn store_accepted(
+        &mut self,
+        world: &World,
+        resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+        warnings: &mut BTreeMap<PolicyKey, Vec<String>>,
+    ) {
+        let Some(mut accepted) = self.accepted.take() else {
+            return;
+        };
+        let api = self.state_api();
+        let ns = self.cfg.pod.namespace.clone();
+        for p in &world.policies {
+            if !self.leading() {
+                break;
+            }
+            let Some(r) = resolutions.get(&p.key) else {
+                continue;
+            };
+            let (crate::build::Resolution::Ok(rp), Some(subset)) = (&r.current, &r.store) else {
+                continue;
+            };
+            let name = format!("{ACCEPTED_CONFIG_MAP_PREFIX}{}", p.uid);
+            if subset.is_empty() {
+                if accepted.remove(&p.uid).is_some() {
+                    match api.delete(&name, &DeleteParams::default()).await {
+                        Ok(_) | Err(kube::Error::Api(_)) => {}
+                        Err(e) => tracing::debug!(error = %e, "deleting an accepted subset failed"),
+                    }
+                }
+                continue;
+            }
+            let lists: Vec<Vec<crate::crd::OpenApiSourceSpec>> =
+                [&rp.spec.defaults, &rp.spec.overrides]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.openapi.as_ref().and_then(|o| o.sources.clone()))
+                    .filter(|l| {
+                        l.iter().any(|x| {
+                            x.url.is_some()
+                                || x.git.is_some()
+                                || x.oci.is_some()
+                                || x.refresh_interval.is_some()
+                                || x.signature.is_some()
+                        })
+                    })
+                    .collect();
+            let recovery = self.resolver.api_models_for(&lists);
+            let recovery_json = json!({"apiModels": recovery
+                .iter()
+                .map(|(k, v)| (k.to_string(), json!(v.to_string())))
+                .collect::<serde_json::Map<String, serde_json::Value>>()});
+            let mut data = BTreeMap::new();
+            data.insert(
+                SUBSET_KEY.to_owned(),
+                String::from_utf8_lossy(&subset.to_stored()).into_owned(),
+            );
+            data.insert(
+                RECOVERY_KEY.to_owned(),
+                String::from_utf8_lossy(
+                    &fastwaf_ir::canonical::value_to_canonical_vec(&recovery_json)
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            );
+            let size: usize = data.iter().map(|(k, v)| k.len() + v.len()).sum();
+            if size > MAX_SUBSET_BYTES {
+                warnings.entry(p.key.clone()).or_default().push(format!(
+                    "the Enterprise subset is {size} bytes, over the 64 KiB limit; it is not stored and would not survive a license freeze"
+                ));
+                continue;
+            }
+            if accepted.get(&p.uid).is_some_and(|a| a.data == data) {
+                continue;
+            }
+            let mut meta = json!({
+                "name": name,
+                "namespace": ns,
+                "labels": {
+                    fastwaf_glue::names::LABEL_MANAGED_BY: fastwaf_glue::names::MANAGED_BY,
+                    LABEL_STATE: STATE_ACCEPTED_SUBSET,
+                    LABEL_POLICY_UID: p.uid,
+                },
+                "annotations": {
+                    "fastwaf.franshub.io/policy": format!("{}/{}", p.key.namespace, p.key.name),
+                    "fastwaf.franshub.io/subset-digest": subset.digest().to_string(),
+                },
+            });
+            if p.key.namespace == ns {
+                meta["ownerReferences"] = json!([{
+                    "apiVersion": crd::API_VERSION, "kind": crd::KIND,
+                    "name": p.key.name, "uid": p.uid,
+                }]);
+            }
+            let body =
+                json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": data});
+            let Ok(cm) = serde_json::from_value::<ConfigMap>(body) else {
+                continue;
+            };
+            let result = match api.replace(&name, &Default::default(), &cm).await {
+                Err(kube::Error::Api(e)) if e.code == 404 => {
+                    api.create(&Default::default(), &cm).await
+                }
+                other => other,
+            };
+            match result {
+                Ok(_) => {
+                    accepted.insert(
+                        p.uid.clone(),
+                        Accepted {
+                            subset: subset.clone(),
+                            recovery,
+                            data,
+                        },
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(policy = %format!("{}/{}", p.key.namespace, p.key.name), error = %short_error(&e), "storing the accepted Enterprise subset failed")
+                }
+            }
+        }
+        let live: HashSet<&String> = world.policies.iter().map(|p| &p.uid).collect();
+        let orphans: Vec<String> = accepted
+            .keys()
+            .filter(|u| !live.contains(u))
+            .cloned()
+            .collect();
+        for uid in orphans {
+            if !self.leading() {
+                break;
+            }
+            let name = format!("{ACCEPTED_CONFIG_MAP_PREFIX}{uid}");
+            match api.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {
+                    accepted.remove(&uid);
+                    tracing::info!(configmap = %name, "deleted the accepted Enterprise subset of a deleted policy");
+                }
+                Err(kube::Error::Api(e)) if e.code == 404 => {
+                    accepted.remove(&uid);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "deleting an orphaned accepted subset failed")
+                }
+            }
+        }
+        self.accepted = Some(accepted);
+    }
+
+    /// §5.5: fetches API models from data-plane pods that report them in `cached`.
+    async fn recover(&mut self, digests: Vec<Digest>) -> HashMap<Digest, Arc<[u8]>> {
+        let pods = self.pods();
+        let Some(run) = self.run.as_ref() else {
+            return HashMap::new();
+        };
+        run.pusher.set_pods(pods.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = run.pusher.pods();
+            let settled = status
+                .iter()
+                .all(|p| p.info.is_some() || (!p.connected && p.connects > 0));
+            if (settled && !status.is_empty()) || Instant::now() >= deadline || pods.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let found = run.pusher.fetch(&digests).await;
+        tracing::info!(
+            wanted = digests.len(),
+            recovered = found.len(),
+            "recovering frozen Enterprise objects from data-plane pods"
+        );
+        found
     }
 
     async fn user_policies(&self, enabled: &BTreeSet<GatewayKind>) -> UserPolicies {
@@ -579,24 +985,54 @@ impl Ctl {
             config_maps: Arc::new(self.watches.config_map_versions()),
         };
         let live: HashSet<String> = world.policies.iter().map(|p| p.uid.clone()).collect();
-        self.resolver.begin(&live);
-        let now = crate::now();
-        let mut resolutions = BTreeMap::new();
-        for p in &world.policies {
-            let r = self.resolver.resolve_policy(p, &ent, &env, now).await;
-            let result = match &r.current {
-                crate::build::Resolution::Ok(_) => "ok",
-                crate::build::Resolution::RefsFailed { .. } => "error",
-                crate::build::Resolution::Invalid { .. } => "invalid",
+        let licensed = ent.freeze || !ent.granted.is_empty();
+        if licensed {
+            self.load_accepted().await;
+        }
+        let stored: HashMap<String, EnterpriseSubset> = if licensed {
+            self.accepted
+                .iter()
+                .flatten()
+                .map(|(u, a)| (u.clone(), a.subset.clone()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let recovery: HashMap<Digest, Digest> =
+            if ent.freeze && !ent.grants(Feature::OpenapiRemoteSources) {
+                self.accepted
+                    .iter()
+                    .flatten()
+                    .flat_map(|(_, a)| a.recovery.iter().map(|(k, v)| (*k, *v)))
+                    .collect()
+            } else {
+                HashMap::new()
             };
-            self.metrics
-                .source_fetch
-                .get_or_create(&KindResultLabels {
-                    kind: "policy",
-                    result,
-                })
-                .inc();
-            resolutions.insert(p.key.clone(), r);
+        self.resolver.set_recovery(recovery);
+        let now = crate::now();
+        let mut resolutions = self
+            .resolve_all(&world, &ent, &stored, &env, &live, now)
+            .await;
+        let wanted: Vec<Digest> = self.resolver.wanted().keys().copied().collect();
+        if !wanted.is_empty() && self.leading() {
+            let found = self.recover(wanted).await;
+            if !found.is_empty() {
+                self.resolver.add_recovered(found);
+                resolutions = self
+                    .resolve_all(&world, &ent, &stored, &env, &live, now)
+                    .await;
+            }
+        }
+        let lost: BTreeSet<PolicyKey> = resolutions
+            .iter()
+            .filter(|(_, r)| r.state_lost)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if lost != self.lost {
+            for k in lost.difference(&self.lost) {
+                tracing::warn!(policy = %format!("{}/{}", k.namespace, k.name), "frozen Enterprise state lost: not rebuildable and no data-plane pod holds it");
+            }
+            self.lost = lost.clone();
         }
         let user = self.user_policies(&enabled).await;
         let glue: Vec<Arc<dyn GlueGenerator>> = self.plugins.glue.clone();
@@ -626,7 +1062,18 @@ impl Ctl {
         if !self.leading() {
             return Ok(());
         }
-        self.publish(&plan).await?;
+        if lost.is_empty() {
+            self.publish(&plan).await?;
+        } else {
+            tracing::warn!(
+                policies = lost.len(),
+                "publishing held: data-plane pods keep the last snapshot until the frozen Enterprise state is available again"
+            );
+        }
+        if licensed {
+            self.store_accepted(&world, &resolutions, &mut plan.warnings)
+                .await;
+        }
         self.last = Some(Last {
             analysis,
             resolutions,
@@ -642,6 +1089,39 @@ impl Ctl {
             })
             .observe(started.elapsed().as_secs_f64());
         Ok(())
+    }
+
+    async fn resolve_all(
+        &mut self,
+        world: &World,
+        ent: &EntitlementState,
+        stored: &HashMap<String, EnterpriseSubset>,
+        env: &FetchEnv,
+        live: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> BTreeMap<PolicyKey, PolicyResolution> {
+        self.resolver.begin(live);
+        let mut resolutions = BTreeMap::new();
+        for p in &world.policies {
+            let r = self
+                .resolver
+                .resolve_policy(p, ent, stored.get(&p.uid), env, now)
+                .await;
+            let result = match &r.current {
+                crate::build::Resolution::Ok(_) => "ok",
+                crate::build::Resolution::RefsFailed { .. } => "error",
+                crate::build::Resolution::Invalid { .. } => "invalid",
+            };
+            self.metrics
+                .source_fetch
+                .get_or_create(&KindResultLabels {
+                    kind: "policy",
+                    result,
+                })
+                .inc();
+            resolutions.insert(p.key.clone(), r);
+        }
+        resolutions
     }
 
     async fn apply_glue(&mut self, plan: &mut Plan) {
@@ -877,24 +1357,34 @@ impl Ctl {
         let mut wanted: BTreeSet<Digest> = plan.bindings.policy_digests().copied().collect();
         wanted.insert(plan.baseline);
         let mut refs: BTreeSet<Digest> = BTreeSet::new();
+        let mut plugins: HashMap<Digest, String> = HashMap::new();
         for d in &wanted {
             if let Some((_, bytes)) = all.get(d)
                 && let Ok(ir) = serde_json::from_slice::<PolicyIr>(bytes)
             {
                 refs.insert(ir.signatures.rule_set);
                 refs.extend(ir.api);
+                for e in &ir.extensions {
+                    refs.insert(e.digest);
+                    plugins.insert(e.digest, e.plugin.clone());
+                }
             }
         }
         let mut objects: HashMap<Digest, Arc<[u8]>> = HashMap::new();
         let mut list: Vec<ObjectRef> = Vec::new();
         for d in wanted.iter().chain(refs.iter()) {
             if let Some((kind, bytes)) = all.remove(d) {
+                let plugin = if kind == ObjectKind::Extension {
+                    plugins.get(d).cloned()
+                } else {
+                    None
+                };
                 list.push(ObjectRef {
                     digest: *d,
                     kind,
                     format: 1,
                     size: bytes.len() as u64,
-                    plugin: None,
+                    plugin,
                 });
                 objects.insert(*d, bytes);
             }
@@ -1293,11 +1783,15 @@ impl Ctl {
                     last_objects: HashSet::new(),
                 });
                 self.written.clear();
+                self.accepted = None;
+                self.license_state_stored = None;
                 tracing::info!(epoch = status.epoch, "became leader");
             }
             (false, Some(_)) => {
                 self.run = None;
                 self.last = None;
+                self.accepted = None;
+                self.license_state_stored = None;
                 tracing::info!("lost leadership; stopped writing and pushing");
             }
             (false, None) => {}
@@ -1330,7 +1824,7 @@ pub async fn run_controller_with(
         .map_err(|e| anyhow::anyhow!("{}: {}", e.path, e.message))?;
     cfg.check_identity()
         .map_err(|e| anyhow::anyhow!("{}: {}", e.path, e.message))?;
-    let edition = "community";
+    let edition = options.edition.unwrap_or("community");
     let metrics = Arc::new(ControllerMetrics::new(edition));
     let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if options.serve_admin {
@@ -1435,7 +1929,19 @@ pub async fn run_controller_with(
         shutdown.clone(),
         "pods",
     );
+    let license = options.license_state.as_ref().map(|_| {
+        let api: Api<Secret> = Api::namespaced(client.clone(), &cfg.pod.namespace);
+        spawn_watch(
+            api,
+            watcher::Config::default()
+                .fields(&format!("metadata.name={}", cfg.license.secret_name)),
+            Arc::clone(&notify),
+            shutdown.clone(),
+            "license-secret",
+        )
+    });
     let watches = Watches {
+        license,
         policies,
         classes: spawn_dyn_watch(
             &client,
@@ -1485,9 +1991,14 @@ pub async fn run_controller_with(
     });
     let lease_api: Api<Lease> = Api::namespaced(client.clone(), &cfg.pod.namespace);
     let election_stop = CancellationToken::new();
+    let epochs = EpochStore::new(
+        Api::namespaced(client.clone(), &cfg.pod.namespace),
+        leader::STATE_CONFIG_MAP,
+    );
     let election = tokio::spawn(leader::run(
         lease_api,
         le.lease_name.clone(),
+        Some(epochs),
         Elector::new(identity.clone(), timing, SystemClock::default()),
         tx,
         election_stop.clone(),
@@ -1523,6 +2034,11 @@ pub async fn run_controller_with(
         written: HashMap::new(),
         events: HashMap::new(),
         ready_pods: BTreeSet::new(),
+        license_state: options.license_state.clone(),
+        license_state_stored: None,
+        clock: options.clock.clone(),
+        accepted: None,
+        lost: BTreeSet::new(),
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));

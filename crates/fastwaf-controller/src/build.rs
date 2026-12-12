@@ -6,7 +6,7 @@
 //! user rule sets, combined rule sets, compile-check results and the last good resolution of
 //! every policy (FW-R71: an invalid generation keeps the previous one serving).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use fastwaf_core::{Diagnostic, Digest, PluginRegistry, PolicyKey};
 use fastwaf_engine::{CompileLimits, ObjectStore, compile_policy};
 use fastwaf_glue::GlueSettings;
 use fastwaf_ir::{
-    ApiModel, ApiSpec, Level, PolicyIr, PolicyOrigin, RuleIr, RuleSet, SpecVersion,
+    ApiModel, ApiSpec, ExtensionRef, Level, PolicyIr, PolicyOrigin, RuleIr, RuleSet, SpecVersion,
     to_canonical_vec,
 };
 use fastwaf_openapi::{ImportLimits, ImportOptions, Imported, import};
@@ -26,7 +26,8 @@ use fastwaf_snapshot::ObjectKind;
 use crate::crd::{
     ConfigMapKeyRef, FastWafPolicySpec, ModeSpec, OpenApiSourceSpec, OpenApiStatus, PolicySettings,
 };
-use crate::entitlements::{EnterpriseField, EntitlementState, enterprise_fields, strip_enterprise};
+use crate::entitlements::{EnterpriseField, EntitlementState};
+use crate::freeze::{EnterpriseSubset, decide};
 use crate::lower::{LowerInput, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
@@ -112,8 +113,20 @@ pub struct PolicyResolution {
     /// What contributes to effective policies: the current generation when valid, otherwise
     /// the last good one (`None`: nothing applies).
     pub serving: Option<ResolvedPolicy>,
-    /// Enterprise fields used without entitlement (stripped).
+    /// Enterprise settings named by `Accepted=False, LicenseRequired` (not applied).
     pub license_required: Vec<EnterpriseField>,
+    /// The ADR-23 freeze applies to this policy (§8.3).
+    pub frozen: bool,
+    /// Rejected while frozen; the stored Enterprise subset keeps applying.
+    pub kept_stored: bool,
+    /// Enterprise subset to store when the current generation resolved (`None`: leave the
+    /// stored subset alone; empty: delete it).
+    pub store: Option<EnterpriseSubset>,
+    /// `fastwaf.franshub.io/Licensed` as `(status, reason, message)`; `None` for policies
+    /// without Enterprise settings.
+    pub licensed: Option<(bool, &'static str, String)>,
+    /// A frozen Enterprise object could not be rebuilt or recovered (§5.5).
+    pub state_lost: bool,
 }
 
 /// A built effective policy.
@@ -160,6 +173,24 @@ pub struct Resolver {
     last_good: HashMap<String, ResolvedPolicy>,
     /// Objects built in the current pass.
     objects: Objects,
+    /// API models built in the current pass, by [`api_key`], with their source lists.
+    built_api: HashMap<Digest, (Digest, Vec<OpenApiSourceSpec>)>,
+    /// §5.5 recovery index: API model digest by [`api_key`], for frozen source lists.
+    recovery: HashMap<Digest, Digest>,
+    /// API models recovered from data-plane pods, by digest.
+    recovered: HashMap<Digest, Arc<[u8]>>,
+    /// API models this pass needed from recovery but did not hold, with the policies.
+    wanted: BTreeMap<Digest, BTreeSet<PolicyKey>>,
+    /// Parsed API models for policy extensions, by digest.
+    parsed_api: HashMap<Digest, Arc<ApiModel>>,
+}
+
+/// Key of an API model in the §5.5 recovery index: sha256 over the canonical JSON of the
+/// source list (ConfigMap namespaces filled in) and the strict flag.
+pub fn api_key(sources: &[OpenApiSourceSpec], strict: bool) -> Digest {
+    let v = serde_json::json!({"sources": sources, "strict": strict});
+    let bytes = fastwaf_ir::canonical::value_to_canonical_vec(&v).unwrap_or_default();
+    Digest::sha256(&bytes)
 }
 
 /// Inputs shared by every fetch of one reconcile.
@@ -264,7 +295,42 @@ impl Resolver {
             compile_limits: CompileLimits::default(),
             last_good: HashMap::new(),
             objects: Objects::new(),
+            built_api: HashMap::new(),
+            recovery: HashMap::new(),
+            recovered: HashMap::new(),
+            wanted: BTreeMap::new(),
+            parsed_api: HashMap::new(),
         }
+    }
+
+    /// Sets the §5.5 recovery index (API model digest by [`api_key`]) for this pass.
+    pub fn set_recovery(&mut self, index: HashMap<Digest, Digest>) {
+        self.recovered.retain(|d, _| index.values().any(|v| v == d));
+        self.recovery = index;
+    }
+
+    /// Adds API models recovered from data-plane pods (verified by digest here).
+    pub fn add_recovered(&mut self, objects: HashMap<Digest, Arc<[u8]>>) {
+        for (d, bytes) in objects {
+            if Digest::sha256(&bytes) == d {
+                self.recovered.insert(d, bytes);
+            }
+        }
+    }
+
+    /// API models needed from recovery in this pass, with the policies that need them.
+    pub fn wanted(&self) -> &BTreeMap<Digest, BTreeSet<PolicyKey>> {
+        &self.wanted
+    }
+
+    /// API models built in this pass whose source list equals one of `lists`, by
+    /// [`api_key`] (what a policy's stored subset records for §5.5 recovery).
+    pub fn api_models_for(&self, lists: &[Vec<OpenApiSourceSpec>]) -> BTreeMap<Digest, Digest> {
+        self.built_api
+            .iter()
+            .filter(|(_, (_, l))| lists.contains(l))
+            .map(|(k, (d, _))| (*k, *d))
+            .collect()
     }
 
     /// The built-in rule set.
@@ -276,6 +342,8 @@ impl Resolver {
     /// policies.
     pub fn begin(&mut self, live_uids: &HashSet<String>) {
         self.objects.clear();
+        self.built_api.clear();
+        self.wanted.clear();
         self.last_good.retain(|uid, _| live_uids.contains(uid));
         self.objects.insert(
             self.builtin.digest,
@@ -467,23 +535,27 @@ impl Resolver {
     ) -> Result<(Option<Digest>, Digest), Resolution> {
         let mut specs: Vec<ApiSpec> = Vec::new();
         let mut statuses = Vec::new();
-        for src in settings
+        let list: Vec<OpenApiSourceSpec> = settings
             .openapi
             .as_ref()
-            .and_then(|o| o.sources.as_ref())
-            .into_iter()
-            .flatten()
-        {
+            .and_then(|o| o.sources.clone())
+            .unwrap_or_default();
+        let key = api_key(&list, strict);
+        let mut fetch_failed: Option<Resolution> = None;
+        for src in &list {
             let Some(spec) = SourceSpec::from_openapi(src) else {
                 continue;
             };
-            let doc = self
-                .fetch(&spec, policy, env)
-                .await
-                .map_err(|e| Resolution::RefsFailed {
-                    reason: e.reason(),
-                    message: format!("openapi source {}: {e}", src.name),
-                })?;
+            let doc = match self.fetch(&spec, policy, env).await {
+                Ok(d) => d,
+                Err(e) => {
+                    fetch_failed = Some(Resolution::RefsFailed {
+                        reason: e.reason(),
+                        message: format!("openapi source {}: {e}", src.name),
+                    });
+                    break;
+                }
+            };
             let imported =
                 self.import_doc(&doc, src, strict)
                     .map_err(|d| Resolution::RefsFailed {
@@ -506,7 +578,28 @@ impl Resolver {
             });
             specs.push(imported.spec.clone());
         }
-        let api = if specs.is_empty() {
+        let api = if let Some(failed) = fetch_failed {
+            let Some(model) = self.recovery.get(&key).copied() else {
+                return Err(failed);
+            };
+            let Some(bytes) = self.recovered.get(&model).cloned() else {
+                self.wanted.entry(model).or_default().insert(policy.clone());
+                return Err(failed);
+            };
+            if let Resolution::RefsFailed { message, .. } = &failed {
+                warnings.push(Diagnostic::warning(
+                    codes::POLICY_ENTERPRISE_FIELD,
+                    format!(
+                        "{message}; serving the frozen API model {model} recovered from the data plane"
+                    ),
+                ));
+            }
+            self.objects
+                .insert(model, (ObjectKind::ApiModel, Arc::clone(&bytes)));
+            self.built_api.insert(key, (model, list.clone()));
+            statuses.clear();
+            Some(model)
+        } else if specs.is_empty() {
             None
         } else {
             let model = ApiModel { specs };
@@ -515,6 +608,7 @@ impl Resolver {
             })?;
             let d = Digest::sha256(&bytes);
             self.objects.insert(d, (ObjectKind::ApiModel, bytes.into()));
+            self.built_api.insert(key, (d, list.clone()));
             Some(d)
         };
         let mut user = Vec::new();
@@ -551,28 +645,24 @@ impl Resolver {
         Ok((api, rule_set))
     }
 
-    /// Resolves one policy generation: Enterprise fields, references, imports, and a compile
-    /// check of the policy's own settings over the built-in defaults.
+    /// Resolves one policy generation: Enterprise settings (entitlement and the ADR-23 freeze
+    /// against `stored`, the policy's last accepted Enterprise subset), references, imports,
+    /// and a compile check of the policy's own settings over the built-in defaults.
     pub async fn resolve_policy(
         &mut self,
         p: &PolicyView,
         ent: &EntitlementState,
+        stored: Option<&EnterpriseSubset>,
         env: &FetchEnv,
         now: DateTime<Utc>,
     ) -> PolicyResolution {
-        let used = enterprise_fields(&p.spec);
-        let license_required: Vec<EnterpriseField> = used
-            .iter()
-            .filter(|f| !ent.grants(f.feature))
-            .cloned()
-            .collect();
-        let mut spec = if license_required.is_empty() {
-            p.spec.clone()
-        } else {
-            strip_enterprise(&p.spec)
-        };
+        let decision = decide(&p.spec, &self.plugins.extensions, ent, stored);
+        let mut spec = decision.spec;
         normalize(&mut spec, &p.key.namespace);
         let current = self.resolve_spec(p, spec, env, now).await;
+        let state_lost = decision.frozen
+            && matches!(current, Resolution::RefsFailed { .. })
+            && self.wanted.values().any(|s| s.contains(&p.key));
         if let Resolution::Ok(rp) = &current {
             self.last_good.insert(p.uid.clone(), (**rp).clone());
         }
@@ -583,7 +673,92 @@ impl Resolver {
         PolicyResolution {
             current,
             serving,
-            license_required,
+            license_required: decision.license_required,
+            frozen: decision.frozen,
+            kept_stored: decision.kept_stored,
+            store: decision.store,
+            licensed: decision.licensed,
+            state_lost,
+        }
+    }
+
+    /// Compiles the registered policy extensions whose fields are set in `merged` into
+    /// `EXTENSION` objects (§5.1) and returns their references for `PolicyIr.extensions`.
+    fn compile_extensions(
+        &mut self,
+        merged: &PolicySettings,
+        api: Option<Digest>,
+    ) -> Result<Vec<ExtensionRef>, Vec<Diagnostic>> {
+        if self.plugins.extensions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let v = serde_json::to_value(merged)
+            .map_err(|e| vec![Diagnostic::error(codes::POLICY_INVALID, e.to_string())])?;
+        let active: Vec<_> = self
+            .plugins
+            .extensions
+            .iter()
+            .filter(|ext| {
+                ext.fields()
+                    .iter()
+                    .any(|ptr| v.pointer(ptr).is_some_and(|x| !x.is_null()))
+            })
+            .cloned()
+            .collect();
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
+        let model = match api {
+            Some(d) => match self.parsed_api.get(&d) {
+                Some(m) => Some(Arc::clone(m)),
+                None => {
+                    let parsed = self
+                        .objects
+                        .get(&d)
+                        .and_then(|(_, b)| serde_json::from_slice::<ApiModel>(b).ok())
+                        .map(Arc::new);
+                    if let Some(m) = &parsed {
+                        if self.parsed_api.len() > 16 {
+                            self.parsed_api.clear();
+                        }
+                        self.parsed_api.insert(d, Arc::clone(m));
+                    }
+                    parsed
+                }
+            },
+            None => None,
+        };
+        let mut refs = Vec::new();
+        let mut errors = Vec::new();
+        for ext in active {
+            match ext.compile(&v, model.as_deref()) {
+                Ok(obj) if obj.ir.plugin != ext.id() => errors.push(Diagnostic::error(
+                    codes::POLICY_INVALID,
+                    format!(
+                        "extension {} produced an object for plugin {}",
+                        ext.id(),
+                        obj.ir.plugin
+                    ),
+                )),
+                Ok(obj) => match to_canonical_vec(&obj.ir) {
+                    Ok(bytes) => {
+                        let digest = Digest::sha256(&bytes);
+                        self.objects
+                            .insert(digest, (ObjectKind::Extension, bytes.into()));
+                        refs.push(ExtensionRef {
+                            plugin: obj.ir.plugin.clone(),
+                            digest,
+                        });
+                    }
+                    Err(e) => errors.push(Diagnostic::error(codes::IR_INVALID, e.to_string())),
+                },
+                Err(ds) => errors.extend(ds),
+            }
+        }
+        if errors.is_empty() {
+            Ok(refs)
+        } else {
+            Err(errors)
         }
     }
 
@@ -619,7 +794,7 @@ impl Resolver {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let lowered = match lower(&LowerInput {
+        let mut lowered = match lower(&LowerInput {
             settings: &merged,
             origins: Vec::new(),
             rule_set,
@@ -629,6 +804,10 @@ impl Resolver {
             Ok(l) => l,
             Err(diagnostics) => return Resolution::Invalid { diagnostics },
         };
+        match self.compile_extensions(&merged, api) {
+            Ok(refs) => lowered.ir.extensions = refs,
+            Err(diagnostics) => return Resolution::Invalid { diagnostics },
+        }
         warnings.extend(lowered.warnings);
         let bytes = match to_canonical_vec(&lowered.ir) {
             Ok(b) => b,
@@ -710,13 +889,14 @@ impl Resolver {
                 level: *level,
             })
             .collect();
-        let lowered = lower(&LowerInput {
+        let mut lowered = lower(&LowerInput {
             settings: &merged,
             origins,
             rule_set,
             api,
             now,
         })?;
+        lowered.ir.extensions = self.compile_extensions(&merged, api)?;
         warnings.extend(lowered.warnings);
         let bytes = to_canonical_vec(&lowered.ir)
             .map_err(|e| vec![Diagnostic::error(codes::IR_INVALID, e.to_string())])?;
@@ -797,11 +977,12 @@ impl Resolver {
             }
             let registry = PluginRegistry::new();
             let mut out = HashMap::new();
-            for (d, ir) in policies {
+            for (d, mut ir) in policies {
                 if let Some(r) = st.results.get(&d) {
                     out.insert(d, r.clone());
                     continue;
                 }
+                ir.extensions.clear();
                 let r = compile_policy(&ir, &st.store, &registry, &limits)
                     .map(|_| ())
                     .map_err(|ds| {
@@ -903,7 +1084,7 @@ mod tests {
             settings.clone(),
         );
         let ent = EntitlementState::community();
-        let res = r.resolve_policy(&p, &ent, &env(), crate::now()).await;
+        let res = r.resolve_policy(&p, &ent, None, &env(), crate::now()).await;
         let Resolution::Ok(rp) = &res.current else {
             panic!("{:?}", res.current)
         };
@@ -921,7 +1102,9 @@ mod tests {
             settings,
         );
         p2.generation = 2;
-        let res2 = r.resolve_policy(&p2, &ent, &env(), crate::now()).await;
+        let res2 = r
+            .resolve_policy(&p2, &ent, None, &env(), crate::now())
+            .await;
         assert!(matches!(res2.current, Resolution::Invalid { .. }));
         assert_eq!(
             res2.serving.unwrap().generation,
@@ -966,7 +1149,13 @@ mod tests {
             settings,
         );
         let res = r
-            .resolve_policy(&p, &EntitlementState::community(), &env(), crate::now())
+            .resolve_policy(
+                &p,
+                &EntitlementState::community(),
+                None,
+                &env(),
+                crate::now(),
+            )
             .await;
         match res.current {
             Resolution::RefsFailed { reason, message } => {

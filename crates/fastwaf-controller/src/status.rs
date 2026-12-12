@@ -16,6 +16,8 @@ pub const ACCEPTED: &str = "Accepted";
 pub const RESOLVED_REFS: &str = "fastwaf.franshub.io/ResolvedRefs";
 /// `fastwaf.franshub.io/Programmed`.
 pub const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
+/// `fastwaf.franshub.io/Licensed` (only on policies with Enterprise settings).
+pub const LICENSED: &str = "fastwaf.franshub.io/Licensed";
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
 /// Largest number of ancestors reported.
@@ -143,16 +145,23 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             cond(ACCEPTED, false, "TargetNotFound", msg, generation)
         } else if let Some(r) = res.filter(|r| !r.license_required.is_empty()) {
             let fields: Vec<String> = r.license_required.iter().map(|f| f.path.clone()).collect();
-            cond(
-                ACCEPTED,
-                false,
-                "LicenseRequired",
+            let message = if !r.frozen {
                 format!(
                     "Enterprise fields need a license and are ignored: {}; Community settings apply",
                     fields.join(", ")
-                ),
-                generation,
-            )
+                )
+            } else if r.kept_stored {
+                format!(
+                    "Enterprise settings are frozen; new or changed fields need a license and are not applied: {}; the last accepted Enterprise settings and the Community settings apply",
+                    fields.join(", ")
+                )
+            } else {
+                format!(
+                    "Enterprise settings are frozen; new fields need a license and are not applied: {}; Community settings apply",
+                    fields.join(", ")
+                )
+            };
+            cond(ACCEPTED, false, "LicenseRequired", message, generation)
         } else if let Some(Resolution::Invalid { diagnostics }) = res.map(|r| &r.current) {
             cond(
                 ACCEPTED,
@@ -211,6 +220,16 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             .and_then(|m| m.get(anc));
         let programmed = if found.is_empty() {
             cond(PROGRAMMED, false, "Pending", "target not found", prog_gen)
+        } else if res.is_some_and(|r| r.state_lost) {
+            cond(
+                PROGRAMMED,
+                false,
+                "EnterpriseStateLost",
+                format!(
+                    "the frozen Enterprise settings refer to content that is no longer fetchable and no data-plane pod holds it; data-plane pods keep the last published snapshot{serving_note}"
+                ),
+                prog_gen,
+            )
         } else if !conflicted.is_empty() && conflicted.len() == found.len() {
             cond(
                 PROGRAMMED,
@@ -284,8 +303,12 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             .and_then(|s| s.ancestors.iter().find(|a| a.ancestor_ref == *anc))
             .map(|a| a.conditions.clone())
             .unwrap_or_default();
-        let conditions = [accepted, resolved, programmed]
+        let licensed = res
+            .and_then(|r| r.licensed.as_ref())
+            .map(|(ok, reason, msg)| cond(LICENSED, *ok, reason, msg.clone(), generation));
+        let conditions = [Some(accepted), Some(resolved), Some(programmed), licensed]
             .into_iter()
+            .flatten()
             .map(|mut c| {
                 c.last_transition_time = old
                     .iter()
