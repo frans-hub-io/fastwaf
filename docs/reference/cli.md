@@ -1,0 +1,106 @@
+# CLI
+
+One binary, `fastwaf`, in both images. Both editions have the same subcommands and configuration.
+
+```
+fastwaf <command>
+```
+
+| Command | Purpose |
+|---|---|
+| `fastwaf controller` | run the controller (leader-elected) |
+| `fastwaf dataplane` | run the data plane (ext_proc, ext_authz, forward-auth, admin) |
+| `fastwaf crd` | print the `FastWafPolicy` CustomResourceDefinition |
+| `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
+| `fastwaf version` | print the version and edition |
+
+!!! note "Not in 0.1"
+    Offline compile and test commands (`compile`, `test`, `conformance`, `glue`, `migrate`, `snapshot inspect`,
+    `check-config`) are planned but not part of the 0.1 binary. Use the controller status, events and
+    `kubectl get ... -l app.kubernetes.io/managed-by=fastwaf` to see what was generated.
+
+## fastwaf dataplane
+
+```sh
+fastwaf dataplane [--config PATH] [--snapshot-dir DIR] [--snapshot-poll-millis N]
+                  [--listen-grpc ADDR] [--listen-http ADDR] [--listen-admin ADDR]
+                  [--drain-seconds N] [--log-format json|text]
+```
+
+`--config` defaults to `/etc/fastwaf/dataplane.yaml` (environment `FASTWAF_CONFIG`). Flags override the file.
+`--snapshot-dir` loads snapshots from a directory instead of the controller push (development and tests).
+A configuration error exits with code 2 and a message naming the YAML path.
+
+### Data-plane configuration
+
+Unknown keys are rejected. On Kubernetes the chart renders this file from `dataplane.config`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `listen.grpc`, `listen.http`, `listen.snapshot`, `listen.admin` | `0.0.0.0:9002`, `:8081`, `:9444`, `:9090` | listen addresses (use `[::]` on IPv6-only clusters) |
+| `tls.gateway.*` | disabled | reserved; `enabled: true` is refused in 0.1 |
+| `tls.snapshot.certFile`, `keyFile`, `caFile` | `/etc/fastwaf/tls/tls.crt`, `tls.key`, `ca.crt` | internal mTLS material (reloaded every 60 s) |
+| `tls.snapshot.controllerSan` | `fastwaf-controller.fastwaf-system.svc` | the only accepted controller identity |
+| `grpc.maxMessageBytes` | 17825792 (17 MiB) | must exceed 16 MiB |
+| `grpc.maxConcurrentStreamsPerConnection` | 1024 | |
+| `grpc.maxStreams` | 10000 | concurrent streams per pod; more are refused |
+| `grpc.keepaliveSeconds` | 30 | |
+| `http.maxBodyBytes` | 16777216 | forward-auth body maximum (1 byte to 64 MiB) |
+| `http.maxHeaderBytes` | 65536 | |
+| `http.requestTimeoutSeconds` | 10 | |
+| `adapters.order` | `[envoy-gateway, kgateway, istio]` | order in which ext_proc mapping adapters are tried |
+| `snapshot.source` | `sink` | `sink` (controller push) or `dir` |
+| `snapshot.objectCacheBytes` | 536870912 | object cache (512 MiB) |
+| `snapshot.maxObjectBytes` | 67108864 | |
+| `snapshot.noSnapshotAction` | `failClosed` | `failClosed` or `allow` before the first snapshot |
+| `snapshot.dir`, `snapshot.pollMillis` | | for `source: dir` |
+| `audit.stdout` | `true` | audit log to stdout |
+| `testMode.enabled`, `testMode.ftwMarkers` | `false` | for the [CRS harness](../operations/crs-ftw.md); never in production |
+| `shutdown.drainSeconds` | 15 | readiness goes false, existing streams continue |
+| `logFormat` | `json` | `json` or `text` |
+
+Environment: `FASTWAF_CONFIG`, `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_NAMESPACE`, `POD_UID` (downward API, required on
+Kubernetes), `RUST_LOG`.
+
+## fastwaf controller
+
+```sh
+fastwaf controller [--config PATH]
+```
+
+Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from `controller.config`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `controllerName` | `fastwaf.franshub.io/controller` | name in `status.ancestors[].controllerName` |
+| `watchNamespaces` | `[]` (cluster-wide) | also `FASTWAF_WATCH_NAMESPACES` (comma list) |
+| `dataPlane.service`, `podSelector`, `grpcPort`, `httpPort`, `snapshotPort`, `adminPort`, `clusterDomain` | `fastwaf-dataplane`, `app.kubernetes.io/component=dataplane`, 9002, 8081, 9444, 9090, `cluster.local` | where glue points and which pods receive snapshots |
+| `gateways.envoyGateway`, `kgateway`, `istio`, `traefik` | `auto` | `auto`, `on`, `off` (quote `"off"` in YAML) |
+| `traefik.routeAttachment` | `manual` | `manual` or `patch` |
+| `targetConditions` | `true` | write `FastWafPolicyAffected` on Gateways |
+| `unmapped.action` | `baseline` | `baseline`, `failClosed` or `allow` for requests with no policy |
+| `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import |
+| `license.secretName`, `key` | `fastwaf-license`, `license.json` | Enterprise only |
+| `leaderElection.leaseName`, `leaseSeconds`, `renewSeconds`, `retrySeconds` | `fastwaf-controller`, 15, 10, 2 | `retry < renew < lease` |
+| `listen.admin` | `0.0.0.0:9090` | metrics and health |
+| `tls.snapshot.certFile`, `keyFile`, `caFile` | as above | |
+| `reconcile.debounceMillis`, `resyncSeconds`, `statusMillis` | 200, 60, 2000 | |
+| `logFormat` | `json` | |
+
+## fastwaf crd
+
+Prints the CRD that is also shipped as `deploy/crds/fastwafpolicies.yaml`.
+
+## fastwaf snapshot build
+
+```sh
+fastwaf snapshot build --policy dev-policy.yaml --openapi orders.yaml --out ./snapshot
+```
+
+Compiles a development policy and specifications into a snapshot directory that a data plane can load with
+`--snapshot-dir`. It prints a JSON summary (manifest digest, sequence, objects). It is meant for tests and
+local experiments, not for production delivery.
+
+## Exit codes
+
+0 success, 1 runtime failure, 2 configuration error.

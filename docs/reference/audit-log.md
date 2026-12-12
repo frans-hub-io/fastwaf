@@ -1,0 +1,62 @@
+# Audit log
+
+The data plane writes one JSON line to stdout for every **non-allow** decision and for a sampled share of
+allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Controller events use the same envelope.
+
+## Example
+
+```json
+{"timestamp": "2026-12-12T10:00:00.123Z", "level": "INFO", "target": "audit", "fields": {
+  "schema": 1, "event": "fastwaf.decision",
+  "requestId": "k3vq7m2h5xw4n6p8r2t5y7z3ab", "gatewayRequestId": "8c1e3f", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "adapter": "ext_proc", "gateway": "envoy-gateway",
+  "binding": {"kind": "route", "ref": "httproute/shop/orders/rule/0"},
+  "policy": {"name": "shop/orders-api", "digest": "sha256:9f2c...",
+             "origins": [{"name": "shop/shop-baseline", "generation": 3}, {"name": "shop/orders-api", "generation": 4}],
+             "snapshot": {"epoch": 7, "sequence": 1532}},
+  "request": {"method": "POST", "host": "api.example.com", "path": "/api/orders", "route": "/orders",
+              "operationId": "createOrder", "clientIp": "203.0.113.10", "contentType": "application/json",
+              "bodyBytes": 1834, "queryNames": ["dryRun"]},
+  "decision": {"action": "block", "enforcement": "enforced", "wouldBe": null, "status": 403,
+               "reason": "signature_score", "score": 10, "threshold": 5, "mode": "enforce-known"},
+  "findings": [
+    {"kind": "signature", "rule": "942100", "family": "sqli", "paranoia": 1, "score": 5, "counted": true,
+     "location": "body", "field": "/comment", "transforms": ["urlDecodeUni"]},
+    {"kind": "openapi", "class": "bodySchema", "keyword": "maxLength", "location": "body", "field": "/name",
+     "score": 5, "counted": true}],
+  "durationMicros": 412}}
+```
+
+## Fields
+
+| Field | Description |
+|---|---|
+| `schema` | audit schema version (1) |
+| `event` | `fastwaf.decision`; controller events: `fastwaf.policy.accepted`, `fastwaf.policy.rejected`, `fastwaf.snapshot.published`, `fastwaf.dataplane.applied`, `fastwaf.license.state` |
+| `requestId` | the [request id](../concepts/request-id.md); the search key |
+| `gatewayRequestId`, `traceId` | the id the gateway had, and the W3C trace id when present |
+| `adapter`, `gateway` | how the request arrived (`ext_proc`, `ext_authz`, `forward_auth`; `envoy-gateway`, `kgateway`, `istio`, `traefik`, ...) |
+| `binding` | `kind` (`route`, `glue`, `unmapped`) and `ref` |
+| `policy` | effective policy name, digest, the contributing policies with their generations, and the snapshot (epoch, sequence) |
+| `request` | method, host, normalized path without query (at most 256 bytes), matched route and operation id, client address, content type, body size, query parameter **names** |
+| `decision.action` | `allow`, `log`, `block` (or `tag`) |
+| `decision.enforcement` | `enforced`, `monitor`, `shadow` |
+| `decision.wouldBe` | `block` when monitor or shadow mode suppressed a block |
+| `decision.status`, `reason`, `score`, `threshold`, `mode` | the verdict |
+| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment) |
+| `durationMicros` | WAF time for the request |
+| `ftwMarker` | only in test mode, see [CRS conformance harness](../operations/crs-ftw.md) |
+
+## What is never logged
+
+Values: no query values, header values, cookies, bodies or matched text. The path is normalized and truncated.
+Only names, locations and rule ids are recorded. Logging of matched snippets is not available in 0.1.
+
+## Searching
+
+```sh
+kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p8r2t5y7z3ab"'
+```
+
+Loki: `{app="fastwaf"} | json | fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"` (adapt the stream selector to your labels).
+Elasticsearch: a term query on `fields.requestId`.
