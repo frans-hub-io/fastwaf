@@ -1,0 +1,392 @@
+version: "v4.31.0"
+meta:
+  engine: "fastwaf"
+  platform: "fastwaf"
+  annotations:
+    - purpose: "CRS regression tests expected to fail because the rule is listed in testoverride.yaml"
+    - source: "OWASP CRS v4.31.0 commit af4996c059bb1bdfc269f685b5c816d33027f242"
+test_overrides:
+  - rule_id: 901360
+    test_ids: [3]
+    reason: "expects rules not translated (testoverride.yaml): 920420 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901370
+    test_ids: [5, 6, 10, 11, 14, 15, 16, 17]
+    reason: "expects rules not translated (testoverride.yaml): 920420 (chain-tx-state), 920470 (negated-operator)"
+    expect_failure: true
+  - rule_id: 901600
+    test_ids: [4, 5]
+    reason: "expects rules not translated (testoverride.yaml): 911100 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901610
+    test_ids: [3, 4]
+    reason: "expects rules not translated (testoverride.yaml): 920420 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901620
+    test_ids: [2]
+    reason: "expects rules not translated (testoverride.yaml): 920480 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901630
+    test_ids: [2]
+    reason: "expects rules not translated (testoverride.yaml): 920430 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901640
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920440 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901650
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920450 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 901660
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920451 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 911100
+    test_ids: [5, 6, 7, 8, 9, 10, 11, 12, 13]
+    reason: "expects rules not translated (testoverride.yaml): 911100 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920100
+    test_ids: [10, 14, 16]
+    reason: "expects rules not translated (testoverride.yaml): 920100 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920120
+    test_ids: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 36, 37, 40, 41]
+    reason: "expects rules not translated (testoverride.yaml): 920120 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920170
+    test_ids: [2, 3, 6]
+    reason: "expects rules not translated (testoverride.yaml): 920170 (chain)"
+    expect_failure: true
+  - rule_id: 920171
+    test_ids: [2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 920171 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920180
+    test_ids: [1, 3]
+    reason: "expects rules not translated (testoverride.yaml): 920180 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920190
+    test_ids: [2]
+    reason: "expects rules not translated (testoverride.yaml): 920190 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920200
+    test_ids: [1, 3, 4, 5, 7]
+    reason: "expects rules not translated (testoverride.yaml): 920200 (chain)"
+    expect_failure: true
+  - rule_id: 920201
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 920201 (chain)"
+    expect_failure: true
+  - rule_id: 920202
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 920202 (chain)"
+    expect_failure: true
+  - rule_id: 920240
+    test_ids: [1, 5, 6]
+    reason: "expects rules not translated (testoverride.yaml): 920240 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920250
+    test_ids: [1, 2, 3, 4]
+    reason: "expects rules not translated (testoverride.yaml): 920250 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920275
+    test_ids: [1, 4]
+    reason: "expects rules not translated (testoverride.yaml): 920275 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920280
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920280 (count-variable)"
+    expect_failure: true
+  - rule_id: 920300
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920300 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920310
+    test_ids: [1, 4]
+    reason: "expects rules not translated (testoverride.yaml): 920310 (chain)"
+    expect_failure: true
+  - rule_id: 920311
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920311 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920320
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920320 (count-variable)"
+    expect_failure: true
+  - rule_id: 920340
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920340 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920360
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920360 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920370
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920370 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920380
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920380 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920390
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920390 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920400
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920400 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920410
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920410 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920420
+    test_ids: [2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 21]
+    reason: "expects rules not translated (testoverride.yaml): 920420 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920430
+    test_ids: [5, 8, 11]
+    reason: "expects rules not translated (testoverride.yaml): 920430 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920440
+    test_ids: [1, 2, 3, 4, 5, 6, 7]
+    reason: "expects rules not translated (testoverride.yaml): 920440 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920450
+    test_ids: [1, 2, 3, 5, 7]
+    reason: "expects rules not translated (testoverride.yaml): 920450 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920451
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920451 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920470
+    test_ids: [1, 2, 12, 17]
+    reason: "expects rules not translated (testoverride.yaml): 920470 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920480
+    test_ids: [7, 8, 11, 14, 15, 16, 17, 18, 19, 22, 23, 25, 27]
+    reason: "expects rules not translated (testoverride.yaml): 920480 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920490
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 920490 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920510
+    test_ids: [1, 2, 3, 4]
+    reason: "expects rules not translated (testoverride.yaml): 920510 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920521
+    test_ids: [7]
+    reason: "expects rules not translated (testoverride.yaml): 920521 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920600
+    test_ids: [1, 2, 3, 7]
+    reason: "expects rules not translated (testoverride.yaml): 920600 (negated-operator)"
+    expect_failure: true
+  - rule_id: 920640
+    test_ids: [1, 6, 7, 8, 10]
+    reason: "expects rules not translated (testoverride.yaml): 920640 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920650
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 34, 35]
+    reason: "expects rules not translated (testoverride.yaml): 920650 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 920660
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    reason: "expects rules not translated (testoverride.yaml): 920660 (count-variable)"
+    expect_failure: true
+  - rule_id: 921180
+    test_ids: [4, 6]
+    reason: "expects rules not translated (testoverride.yaml): 921180 (tx-state)"
+    expect_failure: true
+  - rule_id: 921230
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 921230 (count-variable)"
+    expect_failure: true
+  - rule_id: 922100
+    test_ids: [1, 3, 5, 6, 7]
+    reason: "expects rules not translated (testoverride.yaml): 922100 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 922110
+    test_ids: [1, 2, 3, 4, 7, 8, 9, 11, 15, 20, 21, 23, 24, 25, 26, 28, 29]
+    reason: "expects rules not translated (testoverride.yaml): 922110 (tx-state)"
+    expect_failure: true
+  - rule_id: 931130
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23]
+    reason: "expects rules not translated (testoverride.yaml): 931130 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 932205
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 932205 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 932207
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 932207 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 942130
+    test_ids: [2, 6, 7, 9, 10, 11]
+    reason: "expects rules not translated (testoverride.yaml): 942130 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 942131
+    test_ids: [1, 2, 4, 6, 8]
+    reason: "expects rules not translated (testoverride.yaml): 942131 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 942521
+    test_ids: [1, 2, 3, 4, 5, 14, 17, 18, 20, 21, 22, 23, 24, 25, 26]
+    reason: "expects rules not translated (testoverride.yaml): 942521 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 943110
+    test_ids: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 33, 34, 35, 36, 37, 40, 41, 42]
+    reason: "expects rules not translated (testoverride.yaml): 943110 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 943120
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 943120 (chain-tx-state)"
+    expect_failure: true
+  - rule_id: 949110
+    test_ids: [1, 4]
+    reason: "expects rules not translated (testoverride.yaml): 949110 (control)"
+    expect_failure: true
+  - rule_id: 950020
+    test_ids: [2]
+    reason: "expects rules not translated (testoverride.yaml): 950100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 950100
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 950100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 950150
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    reason: "expects rules not translated (testoverride.yaml): 950150 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951110
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951110 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951120
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951120 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951130
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951130 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951140
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951140 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951150
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951150 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951160
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951160 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951170
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951170 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951180
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951180 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951190
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951190 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951200
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951200 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951210
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 951210 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951220
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 951220 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951230
+    test_ids: [1, 2, 3, 5, 6, 7]
+    reason: "expects rules not translated (testoverride.yaml): 951230 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951240
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 951240 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951250
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951250 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 951260
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 951260 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 952110
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    reason: "expects rules not translated (testoverride.yaml): 952110 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 953100
+    test_ids: [7, 8]
+    reason: "expects rules not translated (testoverride.yaml): 953100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 953101
+    test_ids: [1, 2, 4, 5]
+    reason: "expects rules not translated (testoverride.yaml): 953101 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 953120
+    test_ids: [1, 3, 5, 7]
+    reason: "expects rules not translated (testoverride.yaml): 953120 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 953130
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 953130 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 954100
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 954100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 954101
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 954101 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 954120
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 954120 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 955100
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 955100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 955110
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 955110 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 955120
+    test_ids: [1, 2]
+    reason: "expects rules not translated (testoverride.yaml): 955120 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 955260
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 955260 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 955400
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 955400 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 956100
+    test_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 13]
+    reason: "expects rules not translated (testoverride.yaml): 956100 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 956110
+    test_ids: [1, 2, 3]
+    reason: "expects rules not translated (testoverride.yaml): 956110 (out-of-scope-0.1)"
+    expect_failure: true
+  - rule_id: 959100
+    test_ids: [1]
+    reason: "expects rules not translated (testoverride.yaml): 959100 (out-of-scope-0.1)"
+    expect_failure: true

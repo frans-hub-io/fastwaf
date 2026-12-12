@@ -1,0 +1,25 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-922-multipart-attack"
+  version: "4.31.0-fw.2"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-922-MULTIPART-ATTACK.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "922120"
+    description: "Content-Transfer-Encoding was deprecated by rfc7578 in 2015 and should not be used"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["multipart.partHeaders"]
+    match:
+      rx: "(?sm-u)(?i)content-transfer-encoding:(.*)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-multipart-header", "attack-deprecated-header", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/MULTIPART-ATTACK", "capec/272/220"]
+  - id: "922130"
+    description: "Multipart header contains characters outside of valid range"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["multipart.partHeaders"]
+    match:
+      rx: "(?sm-u)[^\\x21-\\x7E][\\x21-\\x39\\x3B-\\x7E]*:"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-multipart-header", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/MULTIPART-ATTACK", "capec/272/220"]

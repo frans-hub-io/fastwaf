@@ -1,0 +1,3341 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: TestOverride
+metadata:
+  name: "crs"
+  version: "4.31.0-fw.2"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242"
+summary:
+  rules: 629
+  translated: 157
+  differs: 66
+  backtrack: 10
+  notTranslated: 396
+  reasons:
+    "paranoia-gate": 184
+    "out-of-scope-0.1": 93
+    "control": 57
+    "chain-tx-state": 35
+    "ctl-dependency": 32
+    "target-approximation": 22
+    "chain-matched-vars": 10
+    "negated-operator": 7
+    "no-anomaly-score": 6
+    "chain": 5
+    "count-variable": 5
+    "multimatch-split": 4
+    "multimatch": 3
+    "variable-dropped": 3
+    "ctl": 2
+    "tx-state": 2
+    "body-field-names": 1
+    "skip-region": 1
+variableMappings:
+  - variable: "ARGS"
+    targets: "query.values, body.freeText"
+    note: "query values decoded once; body fields of JSON, urlencoded and multipart bodies (form fields and multipart text parts are named /<name>)"
+  - variable: "ARGS:<name> / ARGS:/regex/"
+    targets: "query.values:<name>, body.freeText:/<name> / query.values:/regex/, body.freeText:/<regex over the pointer>/"
+    note: "body selectors compare JSON pointers: /<name> is exactly a form field or multipart text part <name> (and the top-level JSON member <name>, which ModSecurity names json.<name>); regex selectors are rewritten for the leading / (^x becomes ^/x, an unanchored x becomes ^/(?s:.)*?(?:x)); selectors written for ModSecurity JSON names (^json\\.) or other shapes are kept with a body-field-names difference"
+  - variable: "ARGS_GET / ARGS_GET_NAMES"
+    targets: "query.values / query.names"
+  - variable: "ARGS_POST / ARGS_POST_NAMES"
+    targets: "body.freeText / body.names"
+  - variable: "ARGS_NAMES"
+    targets: "query.names, body.names"
+  - variable: "REQUEST_COOKIES[:name] / REQUEST_COOKIES_NAMES"
+    targets: "cookies.values[:name] / cookies.names"
+  - variable: "REQUEST_HEADERS[:name] / REQUEST_HEADERS_NAMES"
+    targets: "headers.values[:name] / headers.names"
+    note: "header names that are not tokens become anchored regex selectors"
+  - variable: "!VAR:<name> and SecRuleUpdateTargetById exclusions"
+    targets: "!<target>:<name> or !<target>:/regex/"
+    note: "exclusions; regex selectors are case-insensitive"
+  - variable: "XML:/* and XML://@*"
+    targets: "body.freeText"
+    note: "XML text and attribute values reach rules only as body free-text fields the engine extracts"
+  - variable: "REQUEST_FILENAME"
+    targets: "path.raw, path.normalized"
+    note: "superset: CRS engines inspect the decoded path; FastWAF inspects the raw path and the normalized (decoded, dot segments removed) path"
+  - variable: "REQUEST_BASENAME"
+    targets: "path.segments"
+    note: "difference: every segment, not only the last"
+  - variable: "REQUEST_URI_RAW"
+    targets: "uri.raw"
+    note: "the raw request target (:path with the query); an absolute-form target arrives from the gateway as its path"
+  - variable: "REQUEST_URI"
+    targets: "uri.raw, path.normalized, query.names, query.values"
+    note: "difference: Coraza keeps it raw (uri.raw), ModSecurity v3 decodes it once (approximated by the decoded parts)"
+  - variable: "QUERY_STRING"
+    targets: "query.raw"
+    note: "the raw query string after ?, undecoded"
+  - variable: "REQUEST_LINE"
+    targets: "method, uri.raw"
+    note: "difference: split into method and raw target, the protocol is not inspected"
+  - variable: "REQUEST_METHOD"
+    targets: "method"
+  - variable: "REQUEST_BODY"
+    targets: "body.raw"
+    note: "difference: fed only when no schema matched and the type is text"
+  - variable: "FILES"
+    targets: "multipart.filenames"
+  - variable: "MULTIPART_PART_HEADERS"
+    targets: "multipart.partHeaders"
+  - variable: "REMOTE_ADDR"
+    targets: "client.ip"
+  - variable: "FILES_NAMES, REQUEST_PROTOCOL"
+    targets: "none"
+    note: "dropped from the rule (difference) or the rule is not translated"
+  - variable: "TX, &VAR, MATCHED_VAR(S), REQBODY_PROCESSOR, other runtime state"
+    targets: "none"
+    note: "the rule is not translated, except MATCHED_VARS chains (look-aheads)"
+rules:
+  - id: "901001"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 54
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901100"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 76
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901110"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 86
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901111"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 96
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901115"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 106
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901120"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 116
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901125"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 126
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901130"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 136
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901140"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 146
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901141"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 155
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901142"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 164
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901143"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 173
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901160"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 183
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901162"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 193
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901168"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 203
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901163"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 213
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901164"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 223
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901165"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 233
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901171"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 243
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901600"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 270
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901610"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 280
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901620"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 290
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901630"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 300
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901640"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 310
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901650"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 320
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901660"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 330
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901510"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 350
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901167"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 360
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901169"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 370
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901170"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 380
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901320"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 440
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901340"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 463
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901350"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 475
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901360"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 495
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901370"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 534
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901400"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 577
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901410"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 586
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901450"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 610
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "901500"
+    file: "REQUEST-901-INITIALIZATION.conf"
+    line: 629
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "initialization: sets defaults and transaction variables; native policy settings replace it"
+  - id: "905100"
+    file: "REQUEST-905-COMMON-EXCEPTIONS.conf"
+    line: 17
+    paranoia: 1
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "905110"
+    file: "REQUEST-905-COMMON-EXCEPTIONS.conf"
+    line: 38
+    paranoia: 1
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "911011"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "911012"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "911100"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 28
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:request_method !@within; a chained condition reads TX:request_method"
+  - id: "911013"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 53
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "911014"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 54
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "911015"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 61
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "911016"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 62
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "911017"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 69
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "911018"
+    file: "REQUEST-911-METHOD-ENFORCEMENT.conf"
+    line: 70
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "913011"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "913012"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "913013"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 63
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "913014"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 64
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "913015"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 71
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "913016"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 72
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "913017"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 79
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "913018"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 80
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "920011"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 26
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "920012"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 27
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "920100"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 52
+    paranoia: 1
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920120"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 108
+    paranoia: 1
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920160"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 138
+    paranoia: 1
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920170"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 173
+    paranoia: 1
+    status: notTranslated
+    reason: "chain"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:Content-Length !@rx; a chained condition reads REQUEST_HEADERS:Content-Length"
+  - id: "920171"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 199
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &REQUEST_HEADERS:Transfer-Encoding !@eq; a chained condition reads &REQUEST_HEADERS:Transfer-Encoding"
+  - id: "920180"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 240
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 4 conditions must hold): REQUEST_METHOD @streq; &REQUEST_HEADERS:Content-Length @eq; &REQUEST_HEADERS:Transfer-Encoding @eq; a chained condition reads REQUEST_METHOD"
+  - id: "920181"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 272
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &REQUEST_HEADERS:Content-Length !@eq; a chained condition reads &REQUEST_HEADERS:Content-Length"
+  - id: "920190"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 309
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:2 @lt; a chained condition reads TX:2"
+  - id: "920660"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 355
+    paranoia: 1
+    status: notTranslated
+    reason: "count-variable"
+    detail: "reads runtime state &REQUEST_HEADERS:Request-Range"
+  - id: "920250"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 414
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_FILENAME|ARGS|ARGS_NAMES @validateUtf8Encoding; a chained condition reads REQUEST_FILENAME"
+  - id: "920260"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 458
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "920280"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 549
+    paranoia: 1
+    status: notTranslated
+    reason: "count-variable"
+    detail: "reads runtime state &REQUEST_HEADERS:Host"
+  - id: "920290"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 569
+    paranoia: 1
+    status: differs
+    reason: "skip-region"
+    detail: "CRS skips this rule when rule 920280 matches (skipAfter:END-HOST-CHECK); FastWAF always evaluates it"
+    differences:
+      - code: "skip-region"
+        detail: "CRS skips this rule when rule 920280 matches (skipAfter:END-HOST-CHECK); FastWAF always evaluates it"
+  - id: "920310"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 610
+    paranoia: 1
+    status: notTranslated
+    reason: "chain"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_METHOD !@rx; REQUEST_HEADERS:User-Agent !@pm; a chained condition reads REQUEST_METHOD"
+  - id: "920311"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 636
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_METHOD !@rx; &REQUEST_HEADERS:User-Agent @eq; a chained condition reads REQUEST_METHOD"
+  - id: "920340"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 712
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &REQUEST_HEADERS:Content-Type @eq; a chained condition reads &REQUEST_HEADERS:Content-Type"
+  - id: "920380"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 789
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &ARGS @gt; a chained condition reads &ARGS"
+  - id: "920360"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 815
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): ARGS_NAMES @gt; a chained condition reads ARGS_NAMES"
+  - id: "920370"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 843
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): ARGS @gt; a chained condition reads ARGS"
+  - id: "920390"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 868
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): ARGS_COMBINED_SIZE @gt; a chained condition reads ARGS_COMBINED_SIZE"
+  - id: "920400"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 895
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQBODY_PROCESSOR @streq; REQUEST_HEADERS:Content-Length @gt; a chained condition reads REQBODY_PROCESSOR"
+  - id: "920410"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 921
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): FILES_COMBINED_SIZE @gt; a chained condition reads FILES_COMBINED_SIZE"
+  - id: "920470"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 961
+    paranoia: 1
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920420"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 983
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:content_type !@within; a chained condition reads TX:content_type"
+  - id: "920480"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1011
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:content_type_charset !@within; a chained condition reads TX:content_type_charset"
+  - id: "920640"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1081
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &REQUEST_HEADERS:Content-Type @eq; a chained condition reads &REQUEST_HEADERS:Content-Type"
+  - id: "920430"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1109
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:request_protocol !@within; a chained condition reads TX:request_protocol"
+  - id: "920440"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1136
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:EXTENSION @within; a chained condition reads TX:EXTENSION"
+  - id: "920450"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1220
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:/^header_name_920450_/ @within; a chained condition reads TX:/^header_name_920450_/"
+  - id: "920600"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1289
+    paranoia: 1
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920539"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1309
+    paranoia: 1
+    status: notTranslated
+    reason: "ctl"
+    detail: "runtime engine control ctl:ruleRemoveById=920540 has no native equivalent"
+  - id: "920540"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1326
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+      - code: "ctl-dependency"
+        detail: "CRS rule 920539 removes this rule at runtime under a condition FastWAF does not evaluate"
+  - id: "920620"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1383
+    paranoia: 1
+    status: notTranslated
+    reason: "count-variable"
+    detail: "reads runtime state &REQUEST_HEADERS:Content-Type"
+  - id: "920013"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1402
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "920014"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1403
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "920200"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1428
+    paranoia: 2
+    status: notTranslated
+    reason: "chain"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_BASENAME !@endsWith; a chained condition reads REQUEST_BASENAME"
+  - id: "920201"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1453
+    paranoia: 2
+    status: notTranslated
+    reason: "chain"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:Range @rx; a chained condition reads REQUEST_HEADERS:Range"
+  - id: "920320"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1526
+    paranoia: 2
+    status: notTranslated
+    reason: "count-variable"
+    detail: "reads runtime state &REQUEST_HEADERS:User-Agent"
+  - id: "920121"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1548
+    paranoia: 2
+    status: differs
+    reason: "variable-dropped"
+    detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+    differences:
+      - code: "variable-dropped"
+        detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+  - id: "920451"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1572
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:/^header_name_920451_/ @within; a chained condition reads TX:/^header_name_920451_/"
+  - id: "920240"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1602
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_BODY @rx; REQUEST_BODY @validateUrlEncoding; a chained condition reads REQUEST_BODY"
+  - id: "920650"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1651
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_METHOD !@streq; ARGS:_method @rx; a chained condition reads REQUEST_METHOD"
+  - id: "920015"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1676
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "920016"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1677
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "920272"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1688
+    paranoia: 3
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "920300"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1723
+    paranoia: 3
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_METHOD !@rx; REQUEST_HEADERS:User-Agent !@pm; a chained condition reads REQUEST_METHOD"
+  - id: "920490"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1757
+    paranoia: 3
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:User-Agent @rx; a chained condition reads REQUEST_HEADERS:User-Agent"
+  - id: "920510"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1809
+    paranoia: 3
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:Cache-Control !@rx; a chained condition reads REQUEST_HEADERS:Cache-Control"
+  - id: "920521"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1841
+    paranoia: 3
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920017"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1860
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "920018"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1861
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "920202"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1870
+    paranoia: 4
+    status: notTranslated
+    reason: "chain"
+    detail: "chained rule (all 2 conditions must hold): REQUEST_HEADERS:Range @rx; a chained condition reads REQUEST_HEADERS:Range"
+  - id: "920273"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1898
+    paranoia: 4
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "920275"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1947
+    paranoia: 4
+    status: notTranslated
+    reason: "negated-operator"
+    detail: "negated operator !@rx has no native equivalent"
+  - id: "920460"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1991
+    paranoia: 4
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
+  - id: "921011"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "921012"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "921110"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 39
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "921013"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 366
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "921014"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 367
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "921015"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 436
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "921016"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 437
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "921230"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 453
+    paranoia: 3
+    status: notTranslated
+    reason: "count-variable"
+    detail: "reads runtime state &REQUEST_HEADERS:Range"
+  - id: "921170"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 494
+    paranoia: 3
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "921180"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 509
+    paranoia: 3
+    status: notTranslated
+    reason: "tx-state"
+    detail: "reads runtime state TX:/paramcounter_.*/"
+  - id: "921017"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 574
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "921018"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 575
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "922160"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 31
+    paranoia: 1
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "922100"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 43
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): ARGS:_charset_ @unconditionalMatch; TX:/^922100_charset_/ !@within; a chained condition reads ARGS:_charset_"
+  - id: "922140"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 80
+    paranoia: 1
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "922150"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 92
+    paranoia: 1
+    status: notTranslated
+    reason: "no-anomaly-score"
+    detail: "adds no inbound anomaly score (helper or flow rule)"
+  - id: "922110"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 110
+    paranoia: 1
+    status: notTranslated
+    reason: "tx-state"
+    detail: "reads runtime state TX:/MULTIPART_HEADERS_CONTENT_TYPES_*/"
+  - id: "930011"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "930012"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "930110"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 73
+    paranoia: 1
+    status: differs
+    reason: "multimatch-split"
+    detail: "multiMatch with cmdLine: split into 930110 (transforms before it) and 930110.full (the full chain); other intermediate results are not inspected, and both may add a score"
+    differences:
+      - code: "multimatch-split"
+        detail: "multiMatch with cmdLine: split into 930110 (transforms before it) and 930110.full (the full chain); other intermediate results are not inspected, and both may add a score"
+  - id: "930120"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 104
+    paranoia: 1
+    status: differs
+    reason: "body-field-names"
+    detail: "the ARGS selector /^json\\.profile[.\\w\\-]*$/ is not rewritten for body fields, whose names are JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b, so the selector does not apply to body fields as in CRS"
+    differences:
+      - code: "body-field-names"
+        detail: "the ARGS selector /^json\\.profile[.\\w\\-]*$/ is not rewritten for body fields, whose names are JSON pointers (/a/b) in FastWAF; ModSecurity names JSON members json.a.b, so the selector does not apply to body fields as in CRS"
+  - id: "930013"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 183
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "930014"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 184
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "930015"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 220
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "930016"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 221
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "930017"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 228
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "930018"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 229
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "931011"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 20
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "931012"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 21
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "931110"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 73
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "931013"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 117
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "931014"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 118
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "931130"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 134
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:/rfi_parameter_.*/ !@endsWith; a chained condition reads TX:/rfi_parameter_.*/"
+  - id: "931015"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 187
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "931016"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 188
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "931017"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 195
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "931018"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 196
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "932011"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "932012"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "932170"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 650
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+  - id: "932171"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 677
+    paranoia: 1
+    status: differs
+    reason: "variable-dropped"
+    detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+    differences:
+      - code: "variable-dropped"
+        detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+  - id: "932013"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 911
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "932014"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 912
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "932200"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1047
+    paranoia: 2
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "932205"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1089
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 4 conditions must hold): TX:0 @rx; TX:1 @rx; TX:1 @rx; a chained condition reads TX:0"
+  - id: "932206"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1132
+    paranoia: 2
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "932207"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1176
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 5 conditions must hold): TX:0 @rx; MATCHED_VAR @rx; MATCHED_VAR @rx; MATCHED_VAR !@beginsWith; a chained condition reads TX:0"
+  - id: "932240"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1253
+    paranoia: 2
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "932015"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1615
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "932016"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1616
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "932400"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1729
+    paranoia: 3
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "932017"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 2048
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "932018"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 2049
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "933011"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "933012"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "933150"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 332
+    paranoia: 1
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "933220"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 616
+    paranoia: 1
+    status: differs
+    reason: "variable-dropped"
+    detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+    differences:
+      - code: "variable-dropped"
+        detail: "not inspected: FILES_NAMES (multipart part names are not a native target)"
+  - id: "933013"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 637
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "933014"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 638
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "933015"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 745
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "933016"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 746
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "933017"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 949
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "933018"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 950
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "934011"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "934012"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "934100"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 52
+    paranoia: 1
+    status: differs
+    reason: "multimatch-split"
+    detail: "multiMatch with base64Decode: split into 934100 (transforms before it) and 934100.full (the full chain); other intermediate results are not inspected, and both may add a score"
+    differences:
+      - code: "multimatch-split"
+        detail: "multiMatch with base64Decode: split into 934100 (transforms before it) and 934100.full (the full chain); other intermediate results are not inspected, and both may add a score"
+  - id: "934130"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 158
+    paranoia: 1
+    status: differs
+    reason: "multimatch"
+    detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+    differences:
+      - code: "multimatch"
+        detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+  - id: "934160"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 223
+    paranoia: 1
+    status: differs
+    reason: "multimatch-split"
+    detail: "multiMatch with base64Decode: split into 934160 (transforms before it) and 934160.full (the full chain); other intermediate results are not inspected, and both may add a score"
+    differences:
+      - code: "multimatch-split"
+        detail: "multiMatch with base64Decode: split into 934160 (transforms before it) and 934160.full (the full chain); other intermediate results are not inspected, and both may add a score"
+  - id: "934013"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 308
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "934014"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 309
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "934101"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 320
+    paranoia: 2
+    status: differs
+    reason: "multimatch-split"
+    detail: "multiMatch with base64Decode: split into 934101 (transforms before it) and 934101.full (the full chain); other intermediate results are not inspected, and both may add a score"
+    differences:
+      - code: "multimatch-split"
+        detail: "multiMatch with base64Decode: split into 934101 (transforms before it) and 934101.full (the full chain); other intermediate results are not inspected, and both may add a score"
+  - id: "934220"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 470
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "934015"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 490
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "934016"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 491
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "934210"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 516
+    paranoia: 3
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "934017"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 535
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "934018"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 536
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "941011"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "941012"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "941010"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 57
+    paranoia: 1
+    status: notTranslated
+    reason: "ctl"
+    detail: "runtime engine control ctl:ruleRemoveTargetByTag=xss-perf-disable;REQUEST_FILENAME has no native equivalent"
+  - id: "941100"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 83
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941110"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 110
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941120"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 153
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941130"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 184
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941140"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 219
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941160"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 253
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941170"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 284
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941180"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 312
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941190"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 345
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941200"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 368
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941210"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 398
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941220"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 426
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941230"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 449
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941240"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 472
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941250"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 500
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941260"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 523
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941270"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 546
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941280"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 569
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941290"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 592
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941300"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 620
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941310"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 689
+    paranoia: 1
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941350"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 719
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941360"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 763
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941370"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 796
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941390"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 828
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941400"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 865
+    paranoia: 1
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941013"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 887
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "941014"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 888
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "941101"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 896
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941150"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 923
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941181"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 952
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941320"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1045
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941330"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1072
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941340"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1097
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941380"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1132
+    paranoia: 2
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+    differences:
+      - code: "ctl-dependency"
+        detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
+  - id: "941015"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1154
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "941016"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1155
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "941017"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1162
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "941018"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1163
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "942011"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "942012"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "942100"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 46
+    paranoia: 1
+    status: differs
+    reason: "multimatch"
+    detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+    differences:
+      - code: "multimatch"
+        detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+  - id: "942500"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 521
+    paranoia: 1
+    status: differs
+    reason: "multimatch"
+    detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+    differences:
+      - code: "multimatch"
+        detail: "multiMatch: CRS also matches intermediate transform results; FastWAF inspects the final result only"
+  - id: "942013"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 640
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "942014"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 641
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "942130"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 699
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:1 @streq; a chained condition reads TX:1"
+  - id: "942131"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 735
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:1 !@streq; a chained condition reads TX:1"
+  - id: "942200"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 845
+    paranoia: 2
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "942440"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1377
+    paranoia: 2
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+  - id: "942521"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1525
+    paranoia: 2
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): TX:1 @rx; a chained condition reads TX:1"
+  - id: "942101"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1591
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BASENAME inspected as every path segment (path.segments), not only the last"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BASENAME inspected as every path segment (path.segments), not only the last"
+  - id: "942015"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1676
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "942016"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1677
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "942017"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1942
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "942018"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1943
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "943011"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "943012"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 18
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "943110"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 63
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 3 conditions must hold): REQUEST_HEADERS:Referer @rx; TX:1 !@endsWith; a chained condition reads REQUEST_HEADERS:Referer"
+  - id: "943120"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 96
+    paranoia: 1
+    status: notTranslated
+    reason: "chain-tx-state"
+    detail: "chained rule (all 2 conditions must hold): &REQUEST_HEADERS:Referer @eq; a chained condition reads &REQUEST_HEADERS:Referer"
+  - id: "943013"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 123
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "943014"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 124
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "943015"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 131
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "943016"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 132
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "943017"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 139
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "943018"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 140
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "944011"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "944012"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 17
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "944100"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 33
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944110"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 66
+    paranoia: 1
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+    differences:
+      - code: "chain-xml"
+        detail: "the chained condition also reads XML:/* in CRS; FastWAF checks it on the matched field only"
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944120"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 95
+    paranoia: 1
+    status: backtrack
+    reason: "chain-matched-vars"
+    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
+    engine: backtrack
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944130"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 127
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944150"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 218
+    paranoia: 1
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+  - id: "944013"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 239
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "944014"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 240
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "944151"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 256
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+  - id: "944200"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 288
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944210"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 309
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944240"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 334
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944250"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 358
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944260"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 388
+    paranoia: 2
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944015"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 410
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "944016"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 411
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "944300"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 428
+    paranoia: 3
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+  - id: "944017"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 450
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "944018"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 451
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "944152"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 465
+    paranoia: 4
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+    differences:
+      - code: "target-approximation"
+        detail: "REQUEST_LINE inspected as method and uri.raw, not as one string; the protocol is not inspected"
+  - id: "949052"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 20
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949152"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 30
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949053"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 40
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949153"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 50
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949054"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 60
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949154"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 70
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949055"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 80
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949155"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 90
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949060"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 124
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949160"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 134
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949061"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 144
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949161"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 154
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949062"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 164
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949162"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 174
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949063"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 184
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949163"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 194
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949111"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 212
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949110"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 225
+    paranoia: 1
+    status: notTranslated
+    reason: "control"
+    detail: "blocking evaluation: native anomaly scoring and thresholds replace it"
+  - id: "949011"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 235
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "949012"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 236
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "949013"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 243
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "949014"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 244
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "949015"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 251
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "949016"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 252
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "949017"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 259
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "949018"
+    file: "REQUEST-949-BLOCKING-EVALUATION.conf"
+    line: 260
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "950020"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 25
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950021"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 37
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950022"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 48
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950011"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 59
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "950012"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 60
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "950130"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 68
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950140"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 100
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950150"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 123
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950013"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 144
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "950014"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 145
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "950100"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 153
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "950015"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 175
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "950016"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 176
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "950017"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 183
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "950018"
+    file: "RESPONSE-950-DATA-LEAKAGES.conf"
+    line: 184
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "951011"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "951012"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "951100"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 27
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951110"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 48
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951120"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 74
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951130"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 100
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951140"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 126
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951150"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 152
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951160"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 178
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951170"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 204
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951180"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 230
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951190"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 256
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951200"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 282
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951210"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 308
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951220"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 334
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951230"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 360
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951240"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 386
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951250"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 412
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951260"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 438
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "951013"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 462
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "951014"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 463
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "951015"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 470
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "951016"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 471
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "951017"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 478
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "951018"
+    file: "RESPONSE-951-DATA-LEAKAGES-SQL.conf"
+    line: 479
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "952011"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "952012"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "952110"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 31
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "952013"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 53
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "952014"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 54
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "952015"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 61
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "952016"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 62
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "952017"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 69
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "952018"
+    file: "RESPONSE-952-DATA-LEAKAGES-JAVA.conf"
+    line: 70
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "953011"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "953012"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "953100"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 24
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "953110"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 49
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "953120"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 75
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "953130"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 104
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "953013"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 124
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "953014"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 125
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "953101"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 142
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "953015"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 163
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "953016"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 164
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "953017"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 171
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "953018"
+    file: "RESPONSE-953-DATA-LEAKAGES-PHP.conf"
+    line: 172
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "954011"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "954012"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "954100"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 23
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "954110"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 44
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "954120"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 68
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "954130"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 90
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "954013"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 117
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "954014"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 118
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "954101"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 126
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "954015"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 148
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "954016"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 149
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "954017"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 156
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "954018"
+    file: "RESPONSE-954-DATA-LEAKAGES-IIS.conf"
+    line: 157
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "955011"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "955012"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "955100"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 23
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955110"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 43
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955120"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 63
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955130"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 83
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955140"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 103
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955150"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 123
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955160"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 143
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955170"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 163
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955180"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 183
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955190"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 203
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955200"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 223
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955210"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 243
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955220"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 263
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955230"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 283
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955240"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 303
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955250"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 323
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955260"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 345
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955270"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 365
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955280"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 385
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955290"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 405
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955300"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 427
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955310"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 447
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955320"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 467
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955330"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 487
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955340"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 507
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955400"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 527
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955013"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 548
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "955014"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 549
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "955350"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 556
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "955015"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 576
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "955016"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 577
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "955017"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 585
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "955018"
+    file: "RESPONSE-955-WEB-SHELLS.conf"
+    line: 586
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "956011"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 15
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "956012"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 16
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "956100"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 24
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "956013"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 45
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "956014"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 46
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "956110"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 55
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "956015"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 75
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "956016"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 76
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "956017"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 83
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "956018"
+    file: "RESPONSE-956-DATA-LEAKAGES-RUBY.conf"
+    line: 84
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "959052"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 33
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959152"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 43
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959053"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 53
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959153"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 63
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959054"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 73
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959154"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 83
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959055"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 93
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959155"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 103
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959060"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 139
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959160"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 149
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959061"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 159
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959161"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 169
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959062"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 179
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959162"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 189
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959063"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 199
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959163"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 209
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959101"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 224
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959100"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 237
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "959011"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 247
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "959012"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 248
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "959013"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 255
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "959014"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 256
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "959015"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 263
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "959016"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 264
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "959017"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 271
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "959018"
+    file: "RESPONSE-959-BLOCKING-EVALUATION.conf"
+    line: 272
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "980041"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 44
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980042"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 47
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980043"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 50
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980044"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 53
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980045"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 54
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980046"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 57
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980047"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 60
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980048"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 61
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980049"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 64
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980050"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 67
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980051"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 70
+    status: notTranslated
+    reason: "out-of-scope-0.1"
+    detail: "response inspection is out of scope for 0.1 (ADR-09)"
+  - id: "980011"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 104
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "980012"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 105
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
+  - id: "980013"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 112
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "980014"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 113
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
+  - id: "980015"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 120
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "980016"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 121
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
+  - id: "980017"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 128
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"
+  - id: "980018"
+    file: "RESPONSE-980-CORRELATION.conf"
+    line: 129
+    status: notTranslated
+    reason: "paranoia-gate"
+    detail: "control flow: skips the rest of the file below paranoia level 4; replaced by the native paranoia field"

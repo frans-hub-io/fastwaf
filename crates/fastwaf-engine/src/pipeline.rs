@@ -4,13 +4,15 @@
 //! Headers: 0 parse and normalize; 1 static rules (deny → `static_deny`, allow → skip steps 4–7,
 //! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`); 3
 //! protocol checks and header limits; 4 route match, parameters, security presence; 5
-//! signatures on head fields (type-aware: constrained parameter values are not scanned); 5a
+//! signatures on head fields (type-aware: constrained parameter values are not scanned; the raw
+//! targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed as received); 5a
 //! early blocking. Body: 6 body limits, decompression (`gzip`, `deflate`, `br` with output and
 //! ratio limits, or pass-through / block by policy), content type, streaming parse (JSON,
 //! form, multipart) with schema validation and free-text extraction; 7 virtual patches and
 //! signatures on body fields (free text, member names, multipart file names and part headers,
-//! the raw body only for text types without a structured parser), body-level detectors. End: 8
-//! exclusions; 9 scoring and the decision per mode.
+//! the raw body only for text types without a structured parser; form fields and multipart text
+//! parts are named `/<name>` even when repeated, like ModSecurity `ARGS:<name>`), body-level
+//! detectors. End: 8 exclusions; 9 scoring and the decision per mode.
 //!
 //! Body presence comes from the gateway ([`RequestHead::end_of_stream`]), never from
 //! `content-length` / `transfer-encoding`, so HTTP/2 and HTTP/3 bodies without a length are
@@ -169,24 +171,84 @@ struct HeadPairs<'a> {
     segments: Vec<&'a [u8]>,
 }
 
+/// Raw head facts that are not name/value pairs: the request target and the client address.
+#[derive(Clone, Copy)]
+struct HeadRaw<'a> {
+    path: &'a [u8],
+    query: Option<&'a [u8]>,
+    target: &'a [u8],
+    normalized: Option<&'a [u8]>,
+    client_ip: Option<&'a [u8]>,
+}
+
 impl<'a> HeadPairs<'a> {
-    fn fields(
-        &'a self,
-        head: &RequestHead<'a>,
-        raw_path: &'a [u8],
-        normalized: Option<&'a [u8]>,
-    ) -> RequestFields<'a> {
+    fn fields(&'a self, head: &RequestHead<'a>, raw: HeadRaw<'a>) -> RequestFields<'a> {
         RequestFields {
             method: Some(head.method),
-            path_raw: Some(raw_path),
-            path_normalized: normalized,
+            path_raw: Some(raw.path),
+            path_normalized: raw.normalized,
             path_segments: &self.segments,
             query: &self.query,
             headers: &self.headers,
             cookies: &self.cookies,
+            client_ip: raw.client_ip,
+            query_raw: raw.query,
+            uri_raw: Some(raw.target),
             ..RequestFields::default()
         }
     }
+}
+
+/// Body members whose pointers are flattened to `/<name>` for rule evaluation (form fields and
+/// multipart text parts, like ModSecurity `ARGS:<name>`): repeated names validate as arrays
+/// (`/a/0`, `/a/1`) but are inspected as `/a`.
+#[derive(Clone, Debug, Default)]
+enum FlatBody {
+    /// JSON and other bodies: pointers as the validator reports them.
+    #[default]
+    None,
+    /// Form bodies: every top-level member.
+    All,
+    /// Multipart bodies: the listed top-level members (escaped, `/<name>`), i.e. names that
+    /// have no JSON part.
+    Members(Vec<String>),
+}
+
+impl FlatBody {
+    /// The pointer a rule sees for a body field pointer.
+    fn pointer(&self, p: String) -> String {
+        let Some(end) = p.get(1..).and_then(|r| r.find('/')).map(|i| i + 1) else {
+            return p;
+        };
+        let top = &p[..end];
+        let flat = match self {
+            FlatBody::None => false,
+            FlatBody::All => true,
+            FlatBody::Members(m) => m.iter().any(|x| x == top),
+        };
+        if flat { top.to_owned() } else { p }
+    }
+}
+
+/// Raw head facts for rule evaluation: `path.raw`, `query.raw` (after the first `?`,
+/// undecoded), `uri.raw` (the whole `:path`), the normalized path and `client.ip` as text.
+fn head_raw<'h>(
+    head: &RequestHead<'h>,
+    path: Option<&'h NormalizedPath>,
+    client_ip: Option<&'h str>,
+) -> HeadRaw<'h> {
+    let (raw_path, query) = split_path_query(head.path_and_query);
+    HeadRaw {
+        path: raw_path,
+        query,
+        target: head.path_and_query,
+        normalized: path.map(|p| p.canonical.as_bytes()),
+        client_ip: client_ip.map(str::as_bytes),
+    }
+}
+
+fn pointer_segment(name: &str) -> String {
+    format!("/{}", name.replace('~', "~0").replace('/', "~1"))
 }
 
 fn segments(path: Option<&NormalizedPath>) -> Vec<&[u8]> {
@@ -315,6 +377,8 @@ pub struct Transaction {
     body: Option<BodyState>,
     head_free: Vec<HeadField>,
     body_free: FreeTextSet,
+    flat_body: FlatBody,
+    client_ip_text: Option<String>,
     multipart_filenames: Vec<(String, String)>,
     multipart_headers: Vec<(String, String)>,
     body_raw: Option<Vec<u8>>,
@@ -356,6 +420,8 @@ impl Transaction {
             body: None,
             head_free: Vec::new(),
             body_free: FreeTextSet::default(),
+            flat_body: FlatBody::None,
+            client_ip_text: None,
             multipart_filenames: Vec::new(),
             multipart_headers: Vec::new(),
             body_raw: None,
@@ -779,12 +845,11 @@ impl Transaction {
         let Some((set, sel)) = policy.patches.parts() else {
             return false;
         };
-        let (raw_path, _) = split_path_query(head.path_and_query);
         let (found, r) = {
             let pairs =
                 all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref());
-            let normalized = self.path.as_ref().map(|p| p.canonical.as_bytes());
-            let fields = pairs.fields(head, raw_path, normalized);
+            let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
+            let fields = pairs.fields(head, raw);
             eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget)
         };
         let blocked = self.take_patch_findings(policy, found);
@@ -809,7 +874,6 @@ impl Transaction {
         else {
             return false;
         };
-        let (raw_path, _) = split_path_query(head.path_and_query);
         let (found, r) = {
             let pairs = match op {
                 Some(op) => typed_head_pairs(
@@ -824,8 +888,8 @@ impl Transaction {
                     all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref())
                 }
             };
-            let normalized = self.path.as_ref().map(|p| p.canonical.as_bytes());
-            let fields = pairs.fields(head, raw_path, normalized);
+            let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
+            let fields = pairs.fields(head, raw);
             eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget)
         };
         self.findings.extend(found.into_vec());
@@ -860,12 +924,12 @@ impl Transaction {
         let free: Vec<(String, &str)> = self
             .body_free
             .iter()
-            .map(|f| (f.pointer(), f.value()))
+            .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
             .collect();
         let names: Vec<(String, &str)> = self
             .body_free
             .names()
-            .map(|f| (f.pointer(), f.value()))
+            .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
             .collect();
         let free_pairs: Vec<Pair<'_>> = free
             .iter()
@@ -1081,6 +1145,7 @@ impl Transaction {
         }
         self.cookies = parse_cookies(head.headers);
         self.path = Some(np);
+        self.client_ip_text = head.client_ip.map(|ip| ip.to_string());
 
         if self.step1_static_rules(&policy, head) {
             return self.done();
@@ -1840,6 +1905,7 @@ impl Transaction {
             })
             .collect();
         let collect = self.collect_body(self.op_skips_signatures());
+        self.flat_body = FlatBody::All;
         let mut val = ValidatorState::new(root, self.validator_cfg(collect));
         if emit_pval(&PVal::Obj(props), &mut val.sink(schemas)).is_err() {
             self.set_hard(
@@ -1889,6 +1955,13 @@ impl Transaction {
                 None => groups.push((p.name.as_str(), vec![p])),
             }
         }
+        self.flat_body = FlatBody::Members(
+            groups
+                .iter()
+                .filter(|(_, ps)| ps.iter().all(|p| p.kind != PartKind::Json))
+                .map(|(n, _)| pointer_segment(n))
+                .collect(),
+        );
         let j = &policy.ir.limits.json;
         let json_limits = JsonLimits {
             max_depth: j.max_depth,

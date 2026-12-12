@@ -1,0 +1,149 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-921-protocol-attack"
+  version: "4.31.0-fw.2"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-921-PROTOCOL-ATTACK.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "921110"
+    description: "HTTP Request Smuggling Attack"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["query.names", "body.names", "query.values", "body.freeText", "body.raw"]
+    transforms: ["htmlEntityDecode"]
+    match:
+      rx: "(?sm-u)(?i)(?:get|p(?:(?:os|u)t|atch|rop(?:find|atch))|head|options|co(?:nnect|py)|delete|trac[ek]|m(?:kcol|ove)|(?:un)?lock)[\\s\\x0b]+[^\\s\\x0b]+[\\s\\x0b]+http/[0-9]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921120"
+    description: "HTTP Response Splitting Attack"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)(?i)[\\n\\r][^0-9A-Z_a-z]*?(?:content-(?:type|length)|set-cookie|location):[\\s\\x0b]*[0-9A-Z_a-z]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/34"]
+  - id: "921130"
+    description: "HTTP Response Splitting Attack"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["htmlEntityDecode"]
+    match:
+      rx: "(?sm-u)(?i:\\bhttp/\\d|<(?:html|meta)\\b)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/34"]
+  - id: "921140"
+    description: "HTTP Header Injection Attack via headers"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["headers.names", "headers.values"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)[\\n\\r]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/273"]
+  - id: "921150"
+    description: "HTTP Header Injection Attack via payload (CR/LF detected)"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["query.names", "body.names"]
+    match:
+      rx: "(?sm-u)[\\n\\r]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921160"
+    description: "HTTP Header Injection Attack via payload (CR/LF and header-name detected)"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["query.names", "query.values"]
+    match:
+      rx: "(?sm-u)(?i)[\\n\\r]+(?:[\\s\\x0b]|location|re(?:fresh|mote-(?:ip|addr))|(?:set-)?cookie|forwarded-(?:(?:fo|serve)r|host)|host|via|originating-ip|x-(?:forwarded-(?:(?:fo|serve)r|host)|host|via|remote-(?:ip|addr)|originating-ip))[\\s\\x0b]*:"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921190"
+    description: "HTTP Splitting (CR/LF in request filename detected)"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)[\\n\\r]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/34"]
+  - id: "921200"
+    description: "LDAP Injection Attack"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["htmlEntityDecode"]
+    match:
+      rx: "(?sm-u)^[^!&\\(\\):<>\\|~]*\\)[\\s\\x0b]*(?:\\((?:[^!&\\(\\),<->\\|~]+[<>~]?=|[\\s\\x0b]*[!&\\|][\\s\\x0b]*[\\(\\)]?[\\s\\x0b]*)|\\)[\\s\\x0b]*\\([\\s\\x0b]*[!&\\|][\\s\\x0b]*|[!&\\|][\\s\\x0b]*\\([^!&\\(\\),<->\\|~]+[<>~]?=[^!&\\(\\):<>\\|~]*)"
+    tags: ["application-multi", "language-ldap", "platform-multi", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/152/248/136"]
+  - id: "921421"
+    description: "Content-Type header: Dangerous content type outside the mime type declaration"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:content-type"]
+    match:
+      rx: "(?sm-u)(?i)^[^\\s\\x0b,;]+[\\s\\x0b,;].*?(?:application/(?:.+\\+)?json|(?:application/(?:soap\\+)?|text/)xml)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/255/153"]
+  - id: "921240"
+    description: "mod_proxy attack attempt detected"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["uri.raw"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)(?i)unix:[^|]*\\|"
+    tags: ["application-multi", "language-multi", "platform-apache", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921250"
+    description: "Old Cookies V1 usage attempt detected"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values:/\\x22?\\x24Version/"]
+    transforms: ["lowercase"]
+    match:
+      eq: "1"
+    tags: ["application-multi", "language-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921151"
+    description: "HTTP Header Injection Attack via payload (CR/LF detected)"
+    family: protocol
+    paranoia: 2
+    severity: critical
+    targets: ["query.values"]
+    match:
+      rx: "(?sm-u)[\\n\\r]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/210/272/220/33"]
+  - id: "921422"
+    description: "Content-Type header: Dangerous content type outside the mime type declaration"
+    family: protocol
+    paranoia: 2
+    severity: critical
+    targets: ["headers.values:content-type"]
+    match:
+      rx: "(?sm-u)(?i)^[^\\s\\x0b,;]+[\\s\\x0b,;].*?\\b(?:((?:tex|multipar)t|application)|((?:audi|vide)o|image|cs[sv]|(?:vn|relate)d|p(?:df|lain)|json|(?:soa|cs)p|x(?:ml|-www-form-urlencoded)|form-data|x-amf|(?:octe|repor)t|stream)|([\\+/]))\\b"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/255/153"]
+  - id: "921210"
+    description: "HTTP Parameter Pollution after detecting bogus char after parameter array"
+    family: protocol
+    paranoia: 3
+    severity: critical
+    targets: ["query.names", "body.names"]
+    match:
+      rx: "(?sm-u)(][^\\]]+$|][^\\]]+\\[)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/152/137/15/460"]
+  - id: "921220"
+    description: "HTTP Parameter Pollution possible via array notation"
+    family: protocol
+    paranoia: 4
+    severity: critical
+    targets: ["query.names", "body.names"]
+    match:
+      rx: "(?sm-u)\\["
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/4", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ATTACK", "capec/1000/152/137/15/460"]

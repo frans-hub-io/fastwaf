@@ -162,7 +162,15 @@ fn compile(rs: &RuleSet, prefilter: bool) -> CompiledRuleSet {
         ..CompileLimits::default()
     };
     let out = CompiledRuleSet::compile(rs, &builtin_detectors(), &limits).expect("compile");
-    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.iter().all(|d| d
+            .pointer
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/match/prefilter"))
+            && d.severity == fastwaf_core::Severity::Warning),
+        "{:?}",
+        out.diagnostics
+    );
     out.rule_set
 }
 

@@ -1,0 +1,16 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-913-scanner-detection"
+  version: "4.31.0-fw.2"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-913-SCANNER-DETECTION.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "913100"
+    description: "Found User-Agent associated with security scanner"
+    family: scanner
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:user-agent"]
+    match:
+      rx: "(?sm-u)(?i)^(?:UserA|user-a)gent$|a(?:rachni|ppspider|cunetix)|Moz(?:illa/(?:6\\.0|5\\.(?:g|0 \\(compatible; (?:Panoptic|AppScan;))|4\\.0 \\(Hydra\\))|lila)|be(?:tabot|wica-security-scan)|BFAC|c(?:ommix|msmap)|D(?:etectify|otDotPwn)|d(?:irbuster|roopescan)|f(?:imap|(?:uzz fa|eroxbu)ster)|w(?:hatw(?:af|eb)|3af\\.org|eb(?:bandit|shag)|fuzz|p(?:reco|sca)n|apiti)|g(?:obuster|raph(?:w00f|ql-cop))|h(?:avij|exometer)|j(?:brofuzz|o(?:rgee|omscan)|SQL)|l(?:ibwhisker|9(?:explore|tcpid))|m(?:asscan|orfeus)|n(?:e(?:ssus|t(?:lab360|(?:spar|tac)ker))|ikto|map|uclei|(?:-stal|oseypar)ker)|(?:openva|Kadimu)s|php2shell|s(?:ecurityagent|itelockspider|ql(?:map|ninja)|(?:ys|hort)scan|kipfish)|T(?:sunamiSecurityScanner|ruffleHog|InjA)|vega/|(?:ironwas|(?:SSTIM|tplm)a)p|qualysguard|xss(?:trike|er)|z(?:grab|meu)|Ghauri|WPProbe|LFI(?:Suite|map)|YesWeHack-Hunter"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-reputation-scanner", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/SCANNER-DETECTION", "capec/1000/118/224/541/310"]

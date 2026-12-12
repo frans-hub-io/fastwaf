@@ -93,7 +93,7 @@ fn bad_rules_are_rejected_and_the_rest_loads() {
             "/rules/0/targets/1",
         ),
         (
-            "    family: sqli\n    severity: critical\n    targets: [query.values:x]\n    match: {detect: sqli}\n",
+            "    family: sqli\n    severity: critical\n    targets: [headers.names:x]\n    match: {detect: sqli}\n",
             codes::RULE_UNKNOWN_TARGET,
             "/rules/0/targets/0",
         ),

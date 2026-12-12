@@ -183,8 +183,12 @@ fn setup() -> Setup {
 }
 
 impl Setup {
-    fn compile(mut self, f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
-        let rules = self.store.add_rule_set(base_rules()).unwrap();
+    fn compile(self, f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
+        self.compile_rules(base_rules(), f)
+    }
+
+    fn compile_rules(mut self, set: RuleSet, f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
+        let rules = self.store.add_rule_set(set).unwrap();
         let api = self
             .store
             .add_api_model(ApiModel {
@@ -1397,4 +1401,162 @@ fn builtin_detectors_are_registered_without_a_registry() {
     );
     assert!(p.signatures.len() >= 15);
     assert!(!p.warnings.iter().any(|d| d.code == "rule.unknownDetector"));
+}
+
+fn parity_rules() -> RuleSet {
+    let rule = |id: &str, targets: &[&str], op: Operator| custom_rule(id, targets, op);
+    RuleSet {
+        name: "parity".into(),
+        version: "1".into(),
+        rules: vec![
+            rule("p-raw-q", &["query.raw"], Operator::Contains("%27".into())),
+            rule(
+                "p-raw-u",
+                &["uri.raw"],
+                Operator::Contains("/%61dmin".into()),
+            ),
+            rule(
+                "p-ip",
+                &["client.ip"],
+                Operator::IpMatch(vec!["198.51.100.0/24".into()]),
+            ),
+            rule(
+                "p-sel",
+                &["body.freeText:/tag"],
+                Operator::Contains("evil".into()),
+            ),
+            rule("p-name", &["body.names:/tag"], Operator::Eq("tag".into())),
+            rule(
+                "p-split",
+                &["query.values"],
+                Operator::Contains("boom".into()),
+            ),
+            rule(
+                "p-split.full",
+                &["query.values"],
+                Operator::Contains("boom".into()),
+            ),
+        ],
+    }
+}
+
+fn parity_policy(f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
+    setup().compile_rules(parity_rules(), f)
+}
+
+#[test]
+fn raw_query_and_request_target_are_rule_targets() {
+    let p = parity_policy(|_| {});
+    let o = drive(&p, req("GET", "/a/%61dmin/b?x=1%27%20or%201"));
+    assert_eq!(o.rules(), vec!["p-raw-q", "p-raw-u"]);
+    let q = o.finding("p-raw-q");
+    assert_eq!((q.location, q.field.as_deref()), (Location::Query, None));
+    let u = o.finding("p-raw-u");
+    assert_eq!((u.location, u.field.as_deref()), (Location::Path, None));
+    let o = drive(&p, req("GET", "/a/b?x=1'"));
+    assert!(
+        o.rules().is_empty(),
+        "query.raw is undecoded: {:?}",
+        o.rules()
+    );
+}
+
+#[test]
+fn client_ip_findings_use_the_client_ip_location() {
+    let p = parity_policy(|_| {});
+    let o = drive(&p, req("GET", "/").ip("198.51.100.7"));
+    let f = o.finding("p-ip");
+    assert_eq!((f.location, f.field.as_deref()), (Location::ClientIp, None));
+    let o = drive(&p, req("GET", "/").ip("203.0.113.9"));
+    assert!(o.rules().is_empty());
+    let o = drive(&p, req("GET", "/"));
+    assert!(o.rules().is_empty());
+}
+
+#[test]
+fn form_and_multipart_fields_are_named_like_args() {
+    let p = parity_policy(|_| {});
+    let form = "application/x-www-form-urlencoded";
+    let o = drive(
+        &p,
+        req("POST", "/f").body(form, "tag=ok&tag=evil&other=evil"),
+    );
+    let f = o.finding("p-sel");
+    assert_eq!(
+        (f.location, f.field.as_deref()),
+        (Location::Body, Some("/tag")),
+        "a repeated form field keeps its name"
+    );
+    assert_eq!(o.finding("p-name").field.as_deref(), Some("/tag"));
+    let o = drive(&p, req("POST", "/f").body(form, "other=evil"));
+    assert!(o.rules().is_empty(), "{:?}", o.rules());
+
+    let body = multipart(
+        &[
+            ("Content-Disposition: form-data; name=\"tag\"", "fine"),
+            ("Content-Disposition: form-data; name=\"tag\"", "evil"),
+        ],
+        B,
+    );
+    let o = drive(&p, req("POST", "/f").body(&mp_type(), &body));
+    assert_eq!(o.finding("p-sel").field.as_deref(), Some("/tag"));
+
+    let body = multipart(
+        &[(
+            "Content-Disposition: form-data; name=\"tag\"\r\nContent-Type: application/json",
+            r#"{"x":"evil"}"#,
+        )],
+        B,
+    );
+    let o = drive(&p, req("POST", "/f").body(&mp_type(), &body));
+    assert!(
+        o.rules().iter().all(|r| r != "p-sel"),
+        "JSON parts keep their pointers (/tag/x): {:?}",
+        o.tx.findings()
+    );
+
+    let o = drive(
+        &p,
+        req("POST", "/f").body("application/json", r#"{"tag":["a","evil"]}"#),
+    );
+    assert!(
+        o.rules().iter().all(|r| r != "p-sel"),
+        "JSON arrays keep their indexes (/tag/1)"
+    );
+}
+
+#[test]
+fn rule_id_exclusions_and_disabled_ids_cover_split_rules() {
+    let excluded = parity_policy(|ir| {
+        ir.exclusions = vec![exclusion(|e| {
+            e.rule_ids = vec!["p-split".into()];
+            e.paths = vec!["/*".into()];
+        })];
+    });
+    let o = drive(&excluded, req("GET", "/?x=boom"));
+    assert_eq!(o.rules(), vec!["p-split", "p-split.full"]);
+    assert!(
+        o.tx.findings()
+            .iter()
+            .all(|f| f.excluded_by.as_deref() == Some("exclusions/0")),
+        "{:?}",
+        o.tx.findings()
+    );
+    let only_full = parity_policy(|ir| {
+        ir.exclusions = vec![exclusion(|e| {
+            e.rule_ids = vec!["p-split.full".into()];
+            e.paths = vec!["/*".into()];
+        })];
+    });
+    let o = drive(&only_full, req("GET", "/?x=boom"));
+    assert_eq!(o.finding("p-split").excluded_by, None);
+    assert_eq!(
+        o.finding("p-split.full").excluded_by.as_deref(),
+        Some("exclusions/0")
+    );
+    let disabled = parity_policy(|ir| {
+        ir.signatures.disabled_rules = ["p-split".to_owned()].into();
+    });
+    let o = drive(&disabled, req("GET", "/?x=boom"));
+    assert!(o.rules().is_empty(), "{:?}", o.rules());
 }
