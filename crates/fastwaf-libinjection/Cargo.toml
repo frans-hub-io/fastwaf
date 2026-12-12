@@ -1,0 +1,19 @@
+[package]
+name = "fastwaf-libinjection"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0 AND BSD-3-Clause"
+description = "Native Rust port of libinjection: SQL injection and XSS tokenizer detectors for FastWAF"
+repository = "https://github.com/frans-hub-io/fastwaf"
+publish = false
+exclude = ["fuzz/", "tools/"]
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "=1.12.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
