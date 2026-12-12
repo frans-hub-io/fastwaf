@@ -1,0 +1,161 @@
+openapi: 3.0.3
+info:
+  title: Petstore
+  version: 1.0.0
+servers:
+  - url: https://api.example.com/v1
+security:
+  - api_key: []
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+        - name: tags
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: X-Request-Id
+          in: header
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: ok
+    post:
+      operationId: createPet
+      x-fastwaf-mode: strict
+      x-fastwaf-max-body: 64Ki
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        '201':
+          description: created
+  /pets/{petId}:
+    x-fastwaf-rate-limit: per-client
+    parameters:
+      - $ref: '#/components/parameters/PetId'
+    get:
+      operationId: showPetById
+      responses:
+        '200':
+          description: ok
+    put:
+      operationId: updatePet
+      requestBody:
+        $ref: '#/components/requestBodies/PetForm'
+      responses:
+        '200':
+          description: ok
+    delete:
+      operationId: deletePet
+      security: []
+      responses:
+        '204':
+          description: deleted
+  /pets/{petId}/photo:
+    parameters:
+      - $ref: '#/components/parameters/PetId'
+    post:
+      operationId: uploadPhoto
+      x-fastwaf-skip-signatures: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: ok
+components:
+  parameters:
+    PetId:
+      name: petId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9-]+$'
+  requestBodies:
+    PetForm:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+                maxLength: 64
+              status:
+                type: string
+                enum: [available, pending, sold]
+  securitySchemes:
+    api_key:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Pet:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tag:
+          type: string
+          nullable: true
+        age:
+          type: integer
+          minimum: 0
+          exclusiveMinimum: true
+        owner:
+          $ref: '#/components/schemas/Owner'
+    Owner:
+      type: object
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+          x-fastwaf-sensitive: true
+        pets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pet'

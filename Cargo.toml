@@ -4,10 +4,11 @@ members = [
     "crates/fastwaf-core",
     "crates/fastwaf-ir",
     "crates/fastwaf-snapshot",
+    "crates/fastwaf-openapi",
     "crates/fastwaf-libinjection",
     "crates/fastwaf-rules",
 ]
-exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-rules/fuzz"]
+exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz"]
 
 [workspace.package]
 version = "0.1.0"

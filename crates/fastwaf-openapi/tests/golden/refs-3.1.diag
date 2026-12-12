@@ -1,0 +1,4 @@
+warning spec.refUnresolved: openapi:refs-3.1 /paths/~1nodes~1{id}/post/requestBody/content/application~1vnd.anchor+json/schema/$ref anchor references are not supported
+warning spec.remoteRef: openapi:refs-3.1 /paths/~1nodes~1{id}/post/requestBody/content/application~1vnd.remote+json/schema/$ref remote $ref is not resolved by the importer; treated as accept-all
+warning spec.refUnresolved: openapi:refs-3.1 /paths/~1nodes~1{id}/post/requestBody/content/application~1xml/schema/$ref $ref does not resolve in this document
+warning spec.unsupported: openapi:refs-3.1 /components/schemas/Node/properties/cond keywords not enforced: if, then

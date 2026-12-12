@@ -1,0 +1,65 @@
+openapi: 3.1.0
+info:
+  title: Extensions
+  version: '1'
+x-fastwaf-mode: strict
+x-fastwaf-unknown: 1
+components:
+  securitySchemes:
+    mtls:
+      type: mutualTLS
+    cookie:
+      type: apiKey
+      in: cookie
+      name: SID
+security:
+  - mtls: []
+    cookie: []
+paths:
+  /a:
+    x-fastwaf-skip-signatures: true
+    x-fastwaf-max-body: 1024
+    get:
+      operationId: inherits
+      parameters:
+        - name: q
+          in: query
+          x-fastwaf-skip-signatures: true
+          x-fastwaf-sensitive: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+    post:
+      operationId: overrides
+      x-fastwaf-skip-signatures: false
+      x-fastwaf-mode: block
+      x-fastwaf-max-body: 64Gi
+      x-fastwaf-rate-limit: 5
+      x-fastwaf-sensitive: yes
+      x-fastwaf-foo: bar
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              x-fastwaf-mode: monitor
+              properties:
+                html:
+                  type: string
+                  x-fastwaf-skip-signatures: true
+                card:
+                  type: string
+                  x-fastwaf-sensitive: true
+      responses:
+        '200':
+          description: ok
+    put:
+      operationId: modes
+      x-fastwaf-mode: enforce-known
+      x-fastwaf-max-body: 2Mi
+      x-fastwaf-rate-limit: per-user
+      responses:
+        '200':
+          description: ok

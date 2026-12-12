@@ -1,0 +1,3 @@
+warning route.serverVariable: openapi:servers-3.0 /servers/4 server variable undeclared is not declared
+warning route.serverVariable: openapi:servers-3.0 /servers/4 server variable in the host is not a whole leftmost label; host not bound
+warning route.serverVariable: openapi:servers-3.0 /servers/4 server variable inside a path segment; base path cut before it

@@ -554,6 +554,7 @@ fn arb_schema() -> impl Strategy<Value = Schema> {
                 write_only: flags.1,
                 free_text: flags.2,
                 sensitive: flags.3,
+                ..Schema::default()
             },
         )
 }

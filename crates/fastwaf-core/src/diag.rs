@@ -143,6 +143,15 @@ pub mod codes {
     /// Enterprise field without entitlement.
     pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
 
+    /// Spec document is not valid JSON or YAML (or not UTF-8, or has duplicate keys).
+    pub const SPEC_PARSE: &str = "spec.parse";
+    /// Spec structure is invalid (wrong type for a field, malformed template or media range).
+    pub const SPEC_INVALID: &str = "spec.invalid";
+    /// Local `$ref` that does not resolve inside the document.
+    pub const SPEC_REF_UNRESOLVED: &str = "spec.refUnresolved";
+    /// Spec feature the importer does not support; it is ignored.
+    pub const SPEC_UNSUPPORTED: &str = "spec.unsupported";
+
     /// Effective policy value outside its allowed range (§6.3 re-validation after merge).
     pub const POLICY_INVALID: &str = "policy.invalid";
     /// A `SchemaId` points outside the schema arena.

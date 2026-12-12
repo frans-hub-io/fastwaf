@@ -1,0 +1,89 @@
+openapi: 3.0.0
+info:
+  title: Misc
+  version: '1'
+x-paths-note: ignored
+paths:
+  x-internal: {}
+  relative/path:
+    get:
+      responses: {}
+  /broken/{id:
+    get:
+      responses: {}
+  /things/{thingId}:
+    servers:
+      - url: https://other.example.com
+    get:
+      operationId: getThing
+      servers:
+        - url: https://other.example.com
+      parameters:
+        - name: thingId
+          in: path
+          required: false
+          style: form
+          schema:
+            type: integer
+            format: int64
+        - name: Accept
+          in: header
+          schema:
+            type: string
+        - name: session
+          in: cookie
+          required: true
+          schema:
+            type: string
+            format: ulid
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            additionalProperties:
+              type: string
+        - name: coords
+          in: query
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: number
+        - name: nothing
+          in: query
+        - name: where
+          in: nowhere
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+    post:
+      operationId: postThing
+      requestBody:
+        content:
+          application/json; charset=utf-8:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: string
+          'not a media type':
+            schema:
+              type: string
+          application/octet-stream: {}
+          'application/*':
+            schema:
+              type: string
+              format: byte
+      responses:
+        '200':
+          description: ok
+    trace:
+      operationId: traceThing
+      responses:
+        '200':
+          description: ok
