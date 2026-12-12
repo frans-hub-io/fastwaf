@@ -427,7 +427,7 @@ fn conflict_text(err: &matchit::InsertError) -> String {
     err.to_string().chars().take(120).collect()
 }
 
-fn shape_of(schemas: &CompiledSchemas, node: u32) -> Shape {
+pub(crate) fn shape_of(schemas: &CompiledSchemas, node: u32) -> Shape {
     let t = schemas.coercion_types(node);
     let non_null = t & !tbits::NULL;
     if non_null == tbits::ARRAY {
@@ -565,7 +565,7 @@ pub(crate) fn coerce(schemas: &CompiledSchemas, node: Option<u32>, raw: &str) ->
     PVal::Str(raw.to_owned())
 }
 
-fn items_node(schemas: &CompiledSchemas, node: u32) -> Option<u32> {
+pub(crate) fn items_node(schemas: &CompiledSchemas, node: u32) -> Option<u32> {
     schemas.node(node).and_then(|n| n.items)
 }
 

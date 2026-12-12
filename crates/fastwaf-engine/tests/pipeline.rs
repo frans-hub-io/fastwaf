@@ -16,8 +16,8 @@ use fastwaf_engine::{
 use fastwaf_ir::{
     Additional, ApiModel, ApiSpec, ArrayC, FastwafExt, Format, JsonLiteral, Method, NumberC,
     NumericBound, ObjectC, Operation, OversizeAction, Param, ParamIn, PatternId, PolicyIr,
-    RequestBodyIr, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr, ServerBinding,
-    SpecVersion, StringC, Style, TypeSet,
+    RequestBodyIr, RuleSet, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr,
+    ServerBinding, SpecVersion, StringC, Style, TypeSet,
 };
 
 fn node(s: Schema) -> SchemaNode {
@@ -235,6 +235,14 @@ fn policy_with(f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
             specs: vec![orders_spec(), shadow_spec()],
         })
         .unwrap();
+    store.insert_rule_set(
+        Digest::sha256(b"crs"),
+        RuleSet {
+            name: "crs".into(),
+            version: "0".into(),
+            rules: vec![],
+        },
+    );
     let mut ir = PolicyIr::with_defaults(Digest::sha256(b"crs"));
     ir.api = Some(api);
     f(&mut ir);
@@ -315,6 +323,11 @@ fn drive(policy: &Arc<CompiledPolicy>, r: Req<'_>) -> Outcome {
     for (n, v) in &r.headers {
         headers.push(n.to_string(), v.clone());
     }
+    let content_length = headers.first(b"content-length");
+    let end_of_stream = match content_length {
+        Some(v) => v == b"0",
+        None => headers.first(b"transfer-encoding").is_none(),
+    };
     let head = RequestHead {
         method: r.method.as_bytes(),
         path_and_query: r.path.as_bytes(),
@@ -324,6 +337,7 @@ fn drive(policy: &Arc<CompiledPolicy>, r: Req<'_>) -> Outcome {
         client_ip: None,
         gateway_request_id: None,
         trace_parent: None,
+        end_of_stream,
     };
     let mut tx = Transaction::new(policy.clone(), meta());
     let mut steps = Vec::new();
@@ -830,6 +844,7 @@ fn engine_handle_and_unmapped() {
         client_ip: None,
         gateway_request_id: None,
         trace_parent: None,
+        end_of_stream: true,
     };
     let mut tx = Engine.begin(
         snap.clone(),

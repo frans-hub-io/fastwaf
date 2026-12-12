@@ -9,7 +9,13 @@
 //!   with violations (JSON pointer + keyword) and the free-text set (FW-R43).
 //! - [`api`]: the positive model: route trie per server binding (`matchit`), parameter
 //!   decoders, body schemas per media range, security presence.
-//! - [`policy`]: [`CompiledPolicy`] and [`compile_policy`].
+//! - [`statics`]: step 1 static rules (CIDR, method, path, header; ADR-21).
+//! - [`decompress`]: streaming `gzip` / `deflate` / `br` request body decoding with output and
+//!   ratio limits.
+//! - [`multipart`]: the streaming `multipart/form-data` parser with part limits.
+//! - [`exclusions`]: step 8 exclusions.
+//! - [`policy`]: [`CompiledPolicy`] and [`compile_policy`] (signature rule sets from
+//!   `fastwaf-rules`, virtual patches, exclusions, body-level detectors).
 //! - [`pipeline`]: the per-request [`Transaction`] implementing `fastwaf_core::Phases`.
 //!
 //! Dependency direction (§2.1): `core` ← `ir` ← `engine` ← `snapshot`. The snapshot crate
@@ -20,11 +26,15 @@
 
 pub mod api;
 pub mod decimal;
+pub mod decompress;
+pub mod exclusions;
 pub mod json;
+pub mod multipart;
 pub mod normalize;
 pub mod pipeline;
 pub mod policy;
 pub mod schema;
+pub mod statics;
 
 pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};
 pub use json::{Event, JsonError, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer, SinkStop};
@@ -32,7 +42,7 @@ pub use normalize::{NormalizedPath, PathIssues};
 pub use pipeline::{Engine, HeadField, PolicySelection, PolicySource, Transaction};
 pub use policy::{
     CompileLimits, CompiledPolicy, CompiledRuleSet, CompiledRules, ExclusionIndex, ObjectStore,
-    PhaseNeeds, StaticMatcher, compile_policy,
+    PatchInfo, PhaseNeeds, StaticMatcher, compile_policy, rule_detectors,
 };
 pub use schema::{
     CompiledSchemas, FreeTextSet, ValidatorConfig, ValidatorLimit, ValidatorState, Violation,

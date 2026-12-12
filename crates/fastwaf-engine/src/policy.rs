@@ -1,23 +1,34 @@
 //! `CompiledPolicy` and `compile_policy` (contract §4.3).
 //!
-//! Night 1 compiles the parts that exist: limits, normalization, body settings, the positive
-//! model ([`CompiledApi`]). Static rules, virtual patches, signatures, exclusions, detectors,
-//! limiters and response processors are typed placeholders that night 2 fills without
-//! changing this surface.
+//! Compiles limits, normalization and body settings, static rules ([`StaticMatcher`]), virtual
+//! patches ([`CompiledRules`]), the signature rule set shared by `RULESET` digest with the
+//! policy's filtered view ([`CompiledRuleSet`]), the positive model ([`CompiledApi`]),
+//! exclusions ([`ExclusionIndex`]) and body-level detector plugins from `extensions`.
+//! Limiters and response processors stay empty (later steps / Enterprise 0.2).
+//!
+//! Detectors for `match: {detect: <id>}` rules are the registry's detectors plus the built-in
+//! `sqli` and `xss` ([`fastwaf_rules::builtin_detectors`]) for ids the registry does not
+//! provide. Rules of a `RULESET` that fail to compile are dropped with warnings (the set comes
+//! from the transpiler, which lists them); a virtual patch that fails to compile fails the
+//! policy.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
-    CompiledDetector, CompiledLimiter, CompiledResponseProcessor, Diagnostic, Digest,
+    CompiledDetector, CompiledLimiter, CompiledResponseProcessor, Detector, Diagnostic, Digest,
     PluginRegistry, Severity,
 };
-use fastwaf_ir::{ApiModel, CanonicalJson, PolicyIr, RuleSet};
+use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, RuleSet};
+use fastwaf_rules::{CompiledRuleSet as RulesSet, RuleFilter, RuleSelection, builtin_detectors};
 
 use crate::api::CompiledApi;
+pub use crate::exclusions::ExclusionIndex;
 use crate::schema::PatternLimits;
+pub use crate::statics::StaticMatcher;
 
 /// Compile limits (contract §4.4 defaults, plus the engine's validator budgets).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,9 +37,9 @@ pub struct CompileLimits {
     pub pattern_size_limit: usize,
     /// Per pattern `regex` `dfa_size_limit` (2 MiB).
     pub pattern_dfa_size_limit: usize,
-    /// Whole rule set compiled size (64 MiB; night 2).
+    /// Whole rule set compiled size (64 MiB).
     pub rule_set_size_limit: usize,
-    /// `fancy-regex` backtrack limit (10 000; night 2).
+    /// `fancy-regex` backtrack limit (10 000).
     pub backtrack_limit: usize,
     /// Live schema instances per validation pass.
     pub max_schema_instances: u32,
@@ -62,9 +73,21 @@ impl CompileLimits {
             dfa_size_limit: self.pattern_dfa_size_limit,
         }
     }
+
+    /// The rule compiler's limits for these compile limits.
+    pub fn rule_limits(&self) -> fastwaf_rules::CompileLimits {
+        fastwaf_rules::CompileLimits {
+            regex_size_limit: self.pattern_size_limit,
+            regex_dfa_size_limit: self.pattern_dfa_size_limit,
+            max_compiled_bytes: self.rule_set_size_limit,
+            backtrack_limit: self.backtrack_limit,
+            ..fastwaf_rules::CompileLimits::default()
+        }
+    }
 }
 
 type ApiEntry = (Arc<CompiledApi>, Vec<Diagnostic>);
+type RuleSetEntry = (Arc<RulesSet>, Vec<Diagnostic>);
 
 /// The snapshot objects a policy refers to, by digest. The `CompiledApi` cache shares one
 /// compiled positive model between policies that reference the same `ApiModel`.
@@ -72,7 +95,9 @@ type ApiEntry = (Arc<CompiledApi>, Vec<Diagnostic>);
 pub struct ObjectStore {
     api_models: HashMap<Digest, Arc<ApiModel>>,
     rule_sets: HashMap<Digest, Arc<RuleSet>>,
+    extensions: HashMap<Digest, Arc<ExtensionIr>>,
     compiled_apis: Mutex<HashMap<Digest, ApiEntry>>,
+    compiled_rule_sets: Mutex<HashMap<Digest, RuleSetEntry>>,
 }
 
 impl fmt::Debug for ObjectStore {
@@ -114,9 +139,62 @@ impl ObjectStore {
         self.api_models.get(digest)
     }
 
+    /// Adds a `RULESET` object and returns its canonical digest.
+    pub fn add_rule_set(&mut self, rules: RuleSet) -> Result<Digest, Diagnostic> {
+        let digest = rules
+            .digest()
+            .map_err(|e| Diagnostic::error(codes::IR_INVALID, e.to_string()))?;
+        self.insert_rule_set(digest, rules);
+        Ok(digest)
+    }
+
     /// The `RULESET` with this digest.
     pub fn rule_set(&self, digest: &Digest) -> Option<&Arc<RuleSet>> {
         self.rule_sets.get(digest)
+    }
+
+    /// Adds an `EXTENSION` object under its digest.
+    pub fn insert_extension(&mut self, digest: Digest, extension: ExtensionIr) {
+        self.extensions.insert(digest, Arc::new(extension));
+    }
+
+    /// The `EXTENSION` with this digest.
+    pub fn extension(&self, digest: &Digest) -> Option<&Arc<ExtensionIr>> {
+        self.extensions.get(digest)
+    }
+
+    /// The compiled `RULESET`, compiled once per digest and shared by every policy that uses
+    /// it. The cache assumes one detector registry per process.
+    fn compiled_rule_set(
+        &self,
+        digest: &Digest,
+        detectors: &[Arc<dyn Detector>],
+        limits: &CompileLimits,
+    ) -> Option<Result<RuleSetEntry, Vec<Diagnostic>>> {
+        if let Ok(cache) = self.compiled_rule_sets.lock()
+            && let Some(hit) = cache.get(digest)
+        {
+            return Some(Ok(hit.clone()));
+        }
+        let set = self.rule_sets.get(digest)?;
+        match RulesSet::compile(set, detectors, &limits.rule_limits()) {
+            Ok(out) => {
+                let diags = out
+                    .diagnostics
+                    .into_iter()
+                    .map(|mut d| {
+                        d.severity = Severity::Warning;
+                        d
+                    })
+                    .collect();
+                let entry = (Arc::new(out.rule_set), diags);
+                if let Ok(mut cache) = self.compiled_rule_sets.lock() {
+                    cache.insert(*digest, entry.clone());
+                }
+                Some(Ok(entry))
+            }
+            Err(e) => Some(Err(e.diagnostics)),
+        }
     }
 
     fn compiled_api(&self, digest: &Digest, limits: &CompileLimits) -> Option<ApiEntry> {
@@ -146,65 +224,103 @@ impl ObjectStore {
     }
 }
 
-/// Static rule matcher (step 1). Night 2.
+/// The signature rule set of a policy (steps 5 and 7): the compiled set, shared by `RULESET`
+/// digest between policies, and this policy's filtered view (paranoia, families, disabled ids).
 #[derive(Clone, Debug, Default)]
-pub struct StaticMatcher {
-    _night2: (),
+pub struct CompiledRuleSet {
+    set: Option<Arc<RulesSet>>,
+    selection: Option<RuleSelection>,
 }
 
-impl StaticMatcher {
-    /// True when there is nothing to match.
+impl CompiledRuleSet {
+    /// A view of `set` filtered by `filter`.
+    pub fn new(set: Arc<RulesSet>, filter: &RuleFilter) -> Self {
+        let selection = set.select(filter);
+        CompiledRuleSet {
+            set: Some(set),
+            selection: Some(selection),
+        }
+    }
+
+    /// The shared compiled set.
+    pub fn rule_set(&self) -> Option<&Arc<RulesSet>> {
+        self.set.as_ref()
+    }
+
+    /// The filtered view.
+    pub fn selection(&self) -> Option<&RuleSelection> {
+        self.selection.as_ref()
+    }
+
+    /// Number of active rules in the view.
+    pub fn len(&self) -> usize {
+        self.selection
+            .as_ref()
+            .map_or(0, RuleSelection::active_count)
+    }
+
+    /// True when no rule is active.
     pub fn is_empty(&self) -> bool {
-        true
+        self.len() == 0
+    }
+
+    /// Tags of a rule of the set.
+    pub fn tags(&self, id: &str) -> Option<&[String]> {
+        self.set.as_ref()?.rule(id).map(|r| r.tags)
     }
 }
 
-/// Compiled native rules: virtual patches (step 2). Night 2.
-#[derive(Clone, Debug, Default)]
+/// One virtual patch's metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchInfo {
+    /// Patch id.
+    pub id: String,
+    /// Rule id the patch's findings carry.
+    pub rule_id: String,
+    /// Stage.
+    pub stage: PatchStage,
+    /// Expiry.
+    pub expires: Option<DateTime<Utc>>,
+}
+
+/// Compiled native rules: virtual patches (step 2 on head fields, and on body fields at the
+/// end of the body), evaluated with their own `ScanState`.
+#[derive(Debug, Default)]
 pub struct CompiledRules {
-    _night2: (),
+    set: Option<RulesSet>,
+    selection: Option<RuleSelection>,
+    patches: Vec<PatchInfo>,
 }
 
 impl CompiledRules {
     /// Number of compiled rules.
     pub fn len(&self) -> usize {
-        0
+        self.patches.len()
     }
 
     /// True when there are no rules.
     pub fn is_empty(&self) -> bool {
-        true
-    }
-}
-
-/// Compiled signature rule set, shared by digest (steps 5 and 7). Night 2.
-#[derive(Clone, Debug, Default)]
-pub struct CompiledRuleSet {
-    _night2: (),
-}
-
-impl CompiledRuleSet {
-    /// Number of compiled rules.
-    pub fn len(&self) -> usize {
-        0
+        self.patches.is_empty()
     }
 
-    /// True when there are no rules.
-    pub fn is_empty(&self) -> bool {
-        true
+    /// The compiled set and the all-rules selection.
+    pub fn parts(&self) -> Option<(&RulesSet, &RuleSelection)> {
+        Some((self.set.as_ref()?, self.selection.as_ref()?))
     }
-}
 
-/// Exclusion index (step 8). Night 2.
-#[derive(Clone, Debug, Default)]
-pub struct ExclusionIndex {
-    _night2: (),
-}
+    /// The patch whose rule has this id.
+    pub fn patch(&self, rule_id: &str) -> Option<&PatchInfo> {
+        self.patches.iter().find(|p| p.rule_id == rule_id)
+    }
 
-impl ExclusionIndex {
-    /// True when there are no exclusions.
-    pub fn is_empty(&self) -> bool {
-        true
+    /// Every patch.
+    pub fn patches(&self) -> &[PatchInfo] {
+        &self.patches
+    }
+
+    /// Tags of a patch rule.
+    pub fn tags(&self, id: &str) -> Option<&[String]> {
+        self.set.as_ref()?.rule(id).map(|r| r.tags)
     }
 }
 
@@ -225,19 +341,20 @@ pub struct CompiledPolicy {
     pub digest: Digest,
     /// The IR (audit: origins, mode).
     pub ir: Arc<PolicyIr>,
-    /// Static rules (night 2).
+    /// Static rules.
     pub statics: StaticMatcher,
-    /// Virtual patches (night 2).
+    /// Virtual patches.
     pub patches: Arc<CompiledRules>,
     /// Positive model, shared by `ApiModel` digest.
     pub api: Option<Arc<CompiledApi>>,
-    /// Signatures (night 2).
+    /// Signatures: the shared rule set and this policy's filtered view.
     pub signatures: Arc<CompiledRuleSet>,
-    /// Exclusions (night 2).
+    /// Exclusions.
     pub exclusions: ExclusionIndex,
-    /// Detector plugins (night 2).
+    /// Body-level detector plugins compiled from `extensions` (called at step 7 for bodies of
+    /// the media types they claim).
     pub detectors: Vec<Box<dyn CompiledDetector>>,
-    /// Limiters (night 2).
+    /// Limiters (not compiled yet).
     pub limiters: Vec<Box<dyn CompiledLimiter>>,
     /// Response processors (Enterprise 0.2).
     pub response: Vec<Box<dyn CompiledResponseProcessor>>,
@@ -260,6 +377,158 @@ impl fmt::Debug for CompiledPolicy {
     }
 }
 
+/// The detectors `match: {detect: <id>}` rules can use: the registry's, plus the built-in
+/// `sqli` and `xss` for ids the registry does not provide.
+pub fn rule_detectors(registry: &PluginRegistry) -> Vec<Arc<dyn Detector>> {
+    let mut out: Vec<Arc<dyn Detector>> = registry.detectors.clone();
+    for d in builtin_detectors() {
+        if !out.iter().any(|x| x.id() == d.id()) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn compile_patches(
+    ir: &PolicyIr,
+    detectors: &[Arc<dyn Detector>],
+    limits: &CompileLimits,
+    now: DateTime<Utc>,
+    diags: &mut Vec<Diagnostic>,
+) -> CompiledRules {
+    let mut rules = Vec::new();
+    let mut patches = Vec::new();
+    let mut origin = Vec::new();
+    for (i, p) in ir.virtual_patches.iter().enumerate() {
+        if p.expires.is_some_and(|e| e <= now) {
+            diags.push(
+                Diagnostic::warning(
+                    codes::POLICY_PATCH_EXPIRED,
+                    format!("virtual patch {} expired and is not applied", p.id),
+                )
+                .with_source("policy")
+                .with_pointer(format!("/virtualPatches/{i}")),
+            );
+            continue;
+        }
+        let mut rule = p.rule.clone();
+        if rule.id.is_empty() {
+            rule.id = p.id.clone();
+        }
+        patches.push(PatchInfo {
+            id: p.id.clone(),
+            rule_id: rule.id.clone(),
+            stage: p.stage,
+            expires: p.expires,
+        });
+        origin.push(i);
+        rules.push(rule);
+    }
+    if rules.is_empty() {
+        return CompiledRules::default();
+    }
+    let set = RuleSet {
+        name: "virtual-patches".to_owned(),
+        version: String::new(),
+        rules,
+    };
+    let remap = |mut d: Diagnostic| {
+        if let Some(ptr) = d.pointer.take() {
+            let mut parts = ptr.splitn(4, '/');
+            let _ = parts.next();
+            let head = parts.next();
+            let idx = parts.next().and_then(|n| n.parse::<usize>().ok());
+            let rest = parts.next();
+            d.pointer = Some(match (head, idx.and_then(|k| origin.get(k))) {
+                (Some("rules"), Some(i)) => match rest {
+                    Some(r) => format!("/virtualPatches/{i}/rule/{r}"),
+                    None => format!("/virtualPatches/{i}/rule"),
+                },
+                _ => format!("/virtualPatches{ptr}"),
+            });
+        }
+        d.source = Some("policy".to_owned());
+        d
+    };
+    match RulesSet::compile(&set, detectors, &limits.rule_limits()) {
+        Ok(out) => {
+            let rejected: Vec<Diagnostic> = out.diagnostics.into_iter().map(remap).collect();
+            let failed = rejected.iter().any(Diagnostic::is_error);
+            diags.extend(rejected);
+            if failed {
+                return CompiledRules::default();
+            }
+            let selection = out.rule_set.select(&RuleFilter::paranoia(u8::MAX, u8::MAX));
+            CompiledRules {
+                set: Some(out.rule_set),
+                selection: Some(selection),
+                patches,
+            }
+        }
+        Err(e) => {
+            diags.extend(e.diagnostics.into_iter().map(remap));
+            CompiledRules::default()
+        }
+    }
+}
+
+fn compile_extensions(
+    ir: &PolicyIr,
+    objects: &ObjectStore,
+    registry: &PluginRegistry,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Box<dyn CompiledDetector>> {
+    let mut out = Vec::new();
+    for (i, ext) in ir.extensions.iter().enumerate() {
+        let ptr = format!("/extensions/{i}");
+        let Some(det) = registry.detector(&ext.plugin) else {
+            let known = registry
+                .response_processors
+                .iter()
+                .any(|p| p.id() == ext.plugin)
+                || registry
+                    .limiter_backends
+                    .iter()
+                    .any(|p| p.id() == ext.plugin)
+                || registry.exporters.iter().any(|p| p.id() == ext.plugin);
+            if !known {
+                diags.push(
+                    Diagnostic::error(
+                        codes::DATAPLANE_MISSING_PLUGIN,
+                        format!("plugin {} is not registered in this data plane", ext.plugin),
+                    )
+                    .with_source("policy")
+                    .with_pointer(ptr),
+                );
+            }
+            continue;
+        };
+        let Some(obj) = objects.extension(&ext.digest) else {
+            diags.push(
+                Diagnostic::error(
+                    codes::POLICY_MISSING_OBJECT,
+                    format!("EXTENSION {} is not in the snapshot", ext.digest),
+                )
+                .with_source("policy")
+                .with_pointer(ptr),
+            );
+            continue;
+        };
+        match det.compile(&obj.config) {
+            Ok(c) => out.push(c),
+            Err(e) => diags.extend(e.diagnostics.into_iter().map(|d| {
+                let d = d.with_source("policy");
+                if d.pointer.is_some() {
+                    d
+                } else {
+                    d.with_pointer(ptr.clone())
+                }
+            })),
+        }
+    }
+    out
+}
+
 /// Compiles an effective policy. Errors fail the compile and return every diagnostic;
 /// warnings are kept in [`CompiledPolicy::warnings`].
 pub fn compile_policy(
@@ -268,7 +537,6 @@ pub fn compile_policy(
     registry: &PluginRegistry,
     limits: &CompileLimits,
 ) -> Result<CompiledPolicy, Vec<Diagnostic>> {
-    let _ = registry;
     let mut diags = ir.validate();
     let digest = match ir.digest() {
         Ok(d) => d,
@@ -297,18 +565,67 @@ pub fn compile_policy(
             }
         },
     };
+    let detectors = rule_detectors(registry);
+    let signatures = match objects.compiled_rule_set(&ir.signatures.rule_set, &detectors, limits) {
+        None => {
+            diags.push(
+                Diagnostic::error(
+                    codes::POLICY_MISSING_OBJECT,
+                    format!("RULESET {} is not in the snapshot", ir.signatures.rule_set),
+                )
+                .with_source("policy")
+                .with_pointer("/signatures/ruleSet"),
+            );
+            CompiledRuleSet::default()
+        }
+        Some(Err(mut errs)) => {
+            diags.append(&mut errs);
+            CompiledRuleSet::default()
+        }
+        Some(Ok((set, mut rule_diags))) => {
+            diags.append(&mut rule_diags);
+            let view = CompiledRuleSet::new(set, &RuleFilter::from_signature_ir(&ir.signatures));
+            for id in view
+                .selection()
+                .map_or(&[][..], RuleSelection::unknown_disabled)
+            {
+                diags.push(
+                    Diagnostic::warning(
+                        codes::POLICY_INVALID,
+                        format!("disabled rule {id} is not in the rule set"),
+                    )
+                    .with_source("policy")
+                    .with_pointer("/signatures/disabledRules"),
+                );
+            }
+            view
+        }
+    };
+    let statics = StaticMatcher::compile(&ir.static_rules, limits.pattern_limits(), &mut diags);
+    let patches = compile_patches(
+        ir,
+        &detectors,
+        limits,
+        DateTime::<Utc>::from(std::time::SystemTime::now()),
+        &mut diags,
+    );
+    let known = |id: &str| {
+        signatures.rule_set().is_some_and(|s| s.rule(id).is_some()) || patches.patch(id).is_some()
+    };
+    let exclusions = ExclusionIndex::compile(&ir.exclusions, &known, &mut diags);
+    let body_detectors = compile_extensions(ir, objects, registry, &mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
     Ok(CompiledPolicy {
         digest,
         ir: Arc::new(ir.clone()),
-        statics: StaticMatcher::default(),
-        patches: Arc::new(CompiledRules::default()),
+        statics,
+        patches: Arc::new(patches),
         api,
-        signatures: Arc::new(CompiledRuleSet::default()),
-        exclusions: ExclusionIndex::default(),
-        detectors: Vec::new(),
+        signatures: Arc::new(signatures),
+        exclusions,
+        detectors: body_detectors,
         limiters: Vec::new(),
         response: Vec::new(),
         needs: PhaseNeeds {

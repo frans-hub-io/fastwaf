@@ -23,6 +23,11 @@ pub struct RequestHead<'a> {
     pub gateway_request_id: Option<&'a [u8]>,
     /// W3C `traceparent`.
     pub trace_parent: Option<&'a [u8]>,
+    /// The gateway ended the request stream with the headers: no body follows. ext_proc:
+    /// `HttpHeaders.end_of_stream` of the request headers; forward-auth and ext_authz: true when
+    /// the call carries no body bytes. Body presence comes only from this flag, never from
+    /// `content-length` or `transfer-encoding` (HTTP/2 and HTTP/3 bodies need neither).
+    pub end_of_stream: bool,
 }
 
 impl RequestHead<'_> {

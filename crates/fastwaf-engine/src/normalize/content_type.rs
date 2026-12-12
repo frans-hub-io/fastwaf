@@ -14,7 +14,7 @@ pub enum BodyKind {
     Json,
     /// `application/x-www-form-urlencoded`.
     Form,
-    /// `multipart/form-data` (parser: night 2, recorded TODO).
+    /// `multipart/form-data` (streaming parser in [`crate::multipart`]).
     Multipart,
     /// Anything else: no structural parser.
     Other,

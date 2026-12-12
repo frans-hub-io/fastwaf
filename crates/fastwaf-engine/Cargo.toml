@@ -11,7 +11,12 @@ publish.workspace = true
 [dependencies]
 fastwaf-core.workspace = true
 fastwaf-ir.workspace = true
+fastwaf-rules.workspace = true
+brotli.workspace = true
 bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+ipnet.workspace = true
 matchit.workspace = true
 regex.workspace = true
 regex-syntax.workspace = true

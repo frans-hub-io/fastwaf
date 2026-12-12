@@ -9,8 +9,12 @@
 //! steps 4–7 but never protocol checks or limits (ADR-21).
 //!
 //! Adapter rules: headers are always delivered first; [`Step::Done`] ends processing (later
-//! messages are answered with `CONTINUE` and ignored); [`Step::NeedBody`] after request headers on
-//! a request with no body is treated by the engine as end of body.
+//! messages are answered with `CONTINUE` and ignored). Body presence comes from the gateway
+//! ([`RequestHead::end_of_stream`](crate::RequestHead::end_of_stream)), never from
+//! `content-length` or `transfer-encoding`: a request whose headers ended the stream is decided
+//! after the headers, and a request whose headers did not end the stream gets
+//! [`Step::NeedBody`] even without `content-length` (HTTP/2, HTTP/3); the adapter then delivers
+//! the body, ending with a chunk (possibly empty) that has `end_of_stream` or `last_delivery`.
 
 use std::net::IpAddr;
 use std::sync::Arc;
