@@ -324,7 +324,8 @@ fn pairs(v: &[(Vec<u8>, Vec<u8>)]) -> Vec<Pair<'_>> {
     v.iter().map(|(n, x)| Pair::new(n, x)).collect()
 }
 
-fn ids_of(v: Option<&Value>) -> BTreeSet<String> {
+/// Rule ids of a go-ftw `expect_ids`/`no_expect_ids` list.
+pub fn ids_of(v: Option<&Value>) -> BTreeSet<String> {
     v.and_then(Value::as_array)
         .into_iter()
         .flatten()

@@ -7,6 +7,9 @@
 //! policy:
 //!   name: shop/orders-api
 //!   mode: enforce-known
+//!   ruleSet: base
+//!   detectionParanoia: 2
+//!   blockingParanoia: 1
 //!   failureMode: failClosed
 //!   maxBodyBytes: 1048576
 //!   openapi: [orders.yaml]
@@ -81,6 +84,12 @@ pub struct DevPolicy {
     /// Detection and blocking paranoia level.
     #[serde(default)]
     pub paranoia: Option<u8>,
+    /// Detection paranoia level (overrides `paranoia`).
+    #[serde(default)]
+    pub detection_paranoia: Option<u8>,
+    /// Blocking paranoia level (overrides `paranoia`; at most the detection level).
+    #[serde(default)]
+    pub blocking_paranoia: Option<u8>,
     /// Strict path normalization.
     #[serde(default)]
     pub strict_normalization: Option<bool>,
@@ -93,12 +102,26 @@ pub struct DevPolicy {
     /// Sampled allows per mille.
     #[serde(default)]
     pub allow_sample_permille: Option<u16>,
-    /// Native rule file; default: the built-in base rules.
+    /// Native rule file; default: the embedded rule set of `ruleSet`.
     #[serde(default)]
     pub rules: Option<PathBuf>,
+    /// Embedded rule set used when `rules` is not set (default `base`).
+    #[serde(default)]
+    pub rule_set: Option<DevRuleSet>,
     /// OpenAPI specs.
     #[serde(default)]
     pub openapi: Vec<PathBuf>,
+}
+
+/// Embedded rule sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum DevRuleSet {
+    /// The built-in base rules.
+    #[serde(rename = "base")]
+    Base,
+    /// OWASP CRS v4.31.0 as translated (`fastwaf_rules::crs::load_crs_v4_31_0`).
+    #[serde(rename = "crs-v4.31.0")]
+    CrsV4_31_0,
 }
 
 fn default_mode() -> Mode {
@@ -254,12 +277,15 @@ pub fn build_snapshot(
     };
     let mut builder = SnapshotBuilder::new();
 
-    let rules_bytes = match &dev.policy.rules {
-        Some(p) => read(&resolve(p))?,
-        None => BASE_RULES_YAML.as_bytes().to_vec(),
-    };
-    let loaded = load_rule_set_yaml(&rules_bytes, &LoadLimits::default())
-        .map_err(|e| anyhow::anyhow!("rules: {e}"))?;
+    let loaded = match (&dev.policy.rules, dev.policy.rule_set) {
+        (Some(_), Some(_)) => bail!("policy.rules and policy.ruleSet are exclusive"),
+        (Some(p), None) => load_rule_set_yaml(&read(&resolve(p))?, &LoadLimits::default()),
+        (None, None | Some(DevRuleSet::Base)) => {
+            load_rule_set_yaml(BASE_RULES_YAML.as_bytes(), &LoadLimits::default())
+        }
+        (None, Some(DevRuleSet::CrsV4_31_0)) => fastwaf_rules::crs::load_crs_v4_31_0(),
+    }
+    .map_err(|e| anyhow::anyhow!("rules: {e}"))?;
     report(&loaded.diagnostics)?;
     let rule_set = builder.add_rule_set(&loaded.rule_set)?;
 
@@ -312,6 +338,12 @@ pub fn build_snapshot(
     }
     if let Some(pl) = p.paranoia {
         ir.signatures.detection_pl = pl;
+        ir.signatures.blocking_pl = pl;
+    }
+    if let Some(pl) = p.detection_paranoia {
+        ir.signatures.detection_pl = pl;
+    }
+    if let Some(pl) = p.blocking_paranoia {
         ir.signatures.blocking_pl = pl;
     }
     if let Some(s) = p.strict_normalization {

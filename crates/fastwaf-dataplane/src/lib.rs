@@ -11,9 +11,10 @@
 //!
 //! Requests map to policies only through gateway-provided data ([`mapping`]) and the snapshot's
 //! binding table; each request keeps the `Arc` of the snapshot it started on ([`exchange`]).
-//! Snapshots come from a [`SnapshotSource`]: the directory source here ([`DirSource`], used by
-//! tests, the go-ftw harness and `--snapshot-dir`), the controller push (`SnapshotSink`, §5.2)
-//! later through the same trait.
+//! Snapshots come from the [`SnapshotSource`] chosen by `snapshot.source`: the controller push
+//! ([`SinkSnapshotSource`], `SnapshotSink` on 9444 with mTLS, §5.2) or the directory source
+//! ([`DirSource`], used by tests, the go-ftw harness and `--snapshot-dir`). Both build with
+//! `fastwaf_snapshot::apply::build_snapshot` and swap into one store.
 //!
 //! Never logged: header values, cookies, query values, bodies.
 
@@ -26,6 +27,7 @@ pub mod ext_proc;
 pub mod forward_auth;
 pub mod mapping;
 pub mod metrics;
+pub mod sink;
 pub mod source;
 pub mod state;
 
@@ -39,11 +41,9 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-pub use config::DataPlaneConfig;
-pub use source::{
-    DirSource, SnapshotApplier, SnapshotBuilder, SnapshotSource, build_engine_snapshot,
-    load_snapshot_dir,
-};
+pub use config::{DataPlaneConfig, SourceKind};
+pub use sink::{PodIdentity, SinkSnapshotSource};
+pub use source::{DirSource, SnapshotApplier, SnapshotBuilder, SnapshotSource, load_snapshot_dir};
 
 use crate::audit::AuditSink;
 use crate::metrics::Metrics;
@@ -57,6 +57,7 @@ pub struct DataPlane {
     shared: Arc<Shared>,
     applier: SnapshotApplier,
     sources: Vec<Box<dyn SnapshotSource>>,
+    snapshot_addr: Option<SocketAddr>,
     grpc: TcpListener,
     http: TcpListener,
     admin: TcpListener,
@@ -71,11 +72,22 @@ fn edition(registry: &PluginRegistry) -> &'static str {
 }
 
 impl DataPlane {
-    /// Validates the configuration and binds the gRPC, HTTP and admin listeners. A directory
-    /// source is added when `snapshot.dir` is set.
+    /// Validates the configuration and binds the gRPC, HTTP and admin listeners and the
+    /// snapshot source of `snapshot.source`: the sink (with the pod identity from `POD_NAME` and
+    /// `POD_UID`, required) or the directory source.
     pub async fn bind(registry: PluginRegistry, cfg: DataPlaneConfig) -> anyhow::Result<Self> {
+        Self::bind_as(registry, cfg, PodIdentity::from_env()).await
+    }
+
+    /// [`DataPlane::bind`] with an explicit pod identity (needed by the sink source).
+    pub async fn bind_as(
+        registry: PluginRegistry,
+        cfg: DataPlaneConfig,
+        pod: Option<PodIdentity>,
+    ) -> anyhow::Result<Self> {
         cfg.validate()?;
-        let metrics = Arc::new(Metrics::new(edition(&registry)));
+        let edition = edition(&registry);
+        let metrics = Arc::new(Metrics::new(edition));
         let store = Arc::new(EngineStore::new());
         let audit = AuditSink::new(
             cfg.audit.stdout,
@@ -92,11 +104,21 @@ impl DataPlane {
         let http = TcpListener::bind(cfg.listen.http).await?;
         let admin = TcpListener::bind(cfg.listen.admin).await?;
         let mut sources: Vec<Box<dyn SnapshotSource>> = Vec::new();
-        if let Some(dir) = &cfg.snapshot.dir {
-            sources.push(Box::new(DirSource::new(
+        let mut snapshot_addr = None;
+        match (cfg.snapshot.source(), &cfg.snapshot.dir) {
+            (SourceKind::Dir, Some(dir)) => sources.push(Box::new(DirSource::new(
                 dir.clone(),
                 Duration::from_millis(cfg.snapshot.poll_millis),
-            )));
+            ))),
+            (SourceKind::Dir, None) => anyhow::bail!("snapshot.dir: required with source: dir"),
+            (SourceKind::Sink, _) => {
+                let pod = pod.ok_or_else(|| {
+                    anyhow::anyhow!("POD_NAME and POD_UID must be set for snapshot.source: sink")
+                })?;
+                let sink = SinkSnapshotSource::bind(&cfg, pod, edition).await?;
+                snapshot_addr = Some(sink.local_addr()?);
+                sources.push(Box::new(sink));
+            }
         }
         let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
         let shared = Arc::new(Shared {
@@ -112,13 +134,14 @@ impl DataPlane {
             shared,
             applier,
             sources,
+            snapshot_addr,
             grpc,
             http,
             admin,
         })
     }
 
-    /// Adds a snapshot source (the controller push plugs in here).
+    /// Adds another snapshot source.
     pub fn add_source(&mut self, source: Box<dyn SnapshotSource>) {
         self.sources.push(source);
     }
@@ -148,6 +171,11 @@ impl DataPlane {
         self.admin.local_addr()
     }
 
+    /// Bound `SnapshotSink` address (`snapshot.source: sink` only).
+    pub fn snapshot_addr(&self) -> Option<SocketAddr> {
+        self.snapshot_addr
+    }
+
     /// Serves until `shutdown`, then turns readiness off, keeps serving for
     /// `shutdown.drainSeconds`, and stops (§10.1).
     pub async fn serve(self, shutdown: CancellationToken) -> anyhow::Result<()> {
@@ -155,6 +183,7 @@ impl DataPlane {
             shared,
             applier,
             sources,
+            snapshot_addr: _,
             grpc,
             http,
             admin,
@@ -252,10 +281,16 @@ mod lifecycle_tests {
     use crate::testutil::{http, snapshot_with};
 
     fn local() -> DataPlaneConfig {
+        let certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fastwaf-snapshot/tests/certs");
         let mut cfg = DataPlaneConfig::default();
         cfg.listen.grpc = "127.0.0.1:0".parse().expect("addr");
         cfg.listen.http = "127.0.0.1:0".parse().expect("addr");
         cfg.listen.admin = "127.0.0.1:0".parse().expect("addr");
+        cfg.listen.snapshot = "127.0.0.1:0".parse().expect("addr");
+        cfg.tls.snapshot.cert_file = certs.join("server.crt");
+        cfg.tls.snapshot.key_file = certs.join("server.key");
+        cfg.tls.snapshot.ca_file = certs.join("ca.crt");
         cfg.audit.stdout = false;
         cfg.shutdown.drain_seconds = 1;
         cfg
@@ -273,9 +308,11 @@ mod lifecycle_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn readiness_snapshot_and_drain() {
-        let dp = DataPlane::bind(PluginRegistry::new(), local())
+        let pod = PodIdentity::new("dp-0", "uid-0");
+        let dp = DataPlane::bind_as(PluginRegistry::new(), local(), Some(pod))
             .await
             .expect("bind");
+        assert!(dp.snapshot_addr().is_some());
         let admin = dp.admin_addr().expect("admin");
         let fa = dp.http_addr().expect("http");
         let applier = dp.applier();
@@ -337,8 +374,27 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn invalid_config_is_rejected_before_binding() {
+        let pod = || Some(PodIdentity::new("dp-0", "uid-0"));
         let mut cfg = local();
         cfg.grpc.max_message_bytes = 1024;
-        assert!(DataPlane::bind(PluginRegistry::new(), cfg).await.is_err());
+        assert!(
+            DataPlane::bind_as(PluginRegistry::new(), cfg, pod())
+                .await
+                .is_err()
+        );
+        assert!(
+            DataPlane::bind_as(PluginRegistry::new(), local(), None)
+                .await
+                .is_err(),
+            "the sink needs the pod identity"
+        );
+        let mut cfg = local();
+        cfg.tls.snapshot.cert_file = cfg.tls.snapshot.cert_file.with_file_name("missing.crt");
+        assert!(
+            DataPlane::bind_as(PluginRegistry::new(), cfg, pod())
+                .await
+                .is_err(),
+            "unreadable snapshot TLS files fail start-up"
+        );
     }
 }

@@ -1212,6 +1212,10 @@ impl<'a> SqliState<'a> {
 
     /// Tokenizes and folds the input into at most five tokens; returns the
     /// number of tokens, readable with [`SqliState::token`] (`libinjection_sqli_fold`).
+    ///
+    /// Like upstream, `{` followed by an empty backtick word as tokens five
+    /// and six returns `MAX_TOKENS + 1`, with token 5 of type [`TYPE_EVIL`];
+    /// [`SqliState::fingerprint`] then reduces the result to `X`.
     #[allow(
         clippy::if_same_then_else,
         reason = "keeps the branch structure of upstream for side-by-side review"

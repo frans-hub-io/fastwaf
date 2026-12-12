@@ -113,3 +113,36 @@ fn snapshot_build_cli_and_strict_policy_file() {
             .is_err()
     );
 }
+
+#[test]
+fn snapshot_build_with_embedded_crs_and_split_paranoia() {
+    let dir = common::scratch("cli-snapshot-crs");
+    std::fs::write(
+        dir.join("policy.yaml"),
+        "policy:\n  name: ftw/crs\n  ruleSet: crs-v4.31.0\n  detectionParanoia: 4\n  blockingParanoia: 2\nbindings:\n  routes: [{kind: HTTPRoute, namespace: ftw, name: crs}]\ntestMode: {enabled: true, ftwMarkers: true}\n",
+    )
+    .expect("policy");
+    let summary = fastwaf::devsnap::build_snapshot(&dir.join("policy.yaml"), &[], &dir.join("out"))
+        .expect("builds");
+    let snap = fastwaf_dataplane::load_snapshot_dir(
+        &dir.join("out"),
+        &fastwaf_core::PluginRegistry::new(),
+        &fastwaf_engine::CompileLimits::default(),
+    )
+    .expect("loads");
+    let policy = snap.policy(&summary.policy).expect("policy");
+    assert_eq!(policy.ir.signatures.detection_pl, 4);
+    assert_eq!(policy.ir.signatures.blocking_pl, 2);
+    assert!(snap.settings.test_mode.ftw_markers);
+
+    std::fs::write(
+        dir.join("both.yaml"),
+        "policy:\n  name: ftw/crs\n  ruleSet: base\n  rules: rules.yaml\n",
+    )
+    .expect("policy");
+    assert!(
+        fastwaf::devsnap::build_snapshot(&dir.join("both.yaml"), &[], &dir.join("both-out"))
+            .is_err(),
+        "rules and ruleSet are exclusive"
+    );
+}

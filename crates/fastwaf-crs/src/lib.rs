@@ -12,10 +12,13 @@
 //! - `rules/crs/v<ver>/ftw-overrides.yaml`: CRS regression tests expected to fail because of
 //!   `testoverride.yaml` (go-ftw overrides format).
 //!
-//! The committed set is embedded by `fastwaf-rules` (`fastwaf_rules::crs`).
+//! The committed set is embedded by `fastwaf-rules` (`fastwaf_rules::crs`). [`smoke`] replays the
+//! CRS regression tests offline; [`ftw_report`] summarizes a go-ftw run through a gateway and
+//! compares it with the replay.
 
 pub mod emit;
 pub mod ftw;
+pub mod ftw_report;
 pub mod seclang;
 pub mod smoke;
 pub mod translate;

@@ -2,7 +2,7 @@
 //! tokens always inside the input.
 
 use fastwaf_libinjection::html5::{Html5Flags, Html5State};
-use fastwaf_libinjection::sqli::{Flags, MAX_TOKENS, SqliState, TOKEN_SIZE};
+use fastwaf_libinjection::sqli::{Flags, MAX_TOKENS, SqliState, TOKEN_SIZE, TYPE_EVIL};
 use fastwaf_libinjection::xss::is_xss;
 use fastwaf_libinjection::{detect_sqli, detect_xss, sqli};
 use proptest::prelude::*;
@@ -45,7 +45,10 @@ fn exercise(input: &[u8]) -> (Option<Vec<u8>>, bool) {
         }
         let mut st = SqliState::new(input, flags);
         let n = st.fold();
-        assert!(n <= MAX_TOKENS);
+        assert!(n <= MAX_TOKENS + 1);
+        if n == MAX_TOKENS + 1 {
+            assert_eq!(st.token(MAX_TOKENS).map(|t| t.token_type), Some(TYPE_EVIL));
+        }
         for i in 0..n {
             assert!(st.token(i).is_some());
         }
@@ -197,4 +200,52 @@ fn readme_examples() {
     assert!(detect_xss(b"<a href=\"javascript:alert(1)\">x</a>"));
     assert!(detect_xss(b"\" onmouseover=\"alert(1)"));
     assert!(!detect_xss(b"<a href=\"https://example.com/\">example</a>"));
+}
+
+/// Folds `input` with `flags` and returns the folded token types and the fingerprint.
+fn fold_types_and_fingerprint(input: &[u8], flags: Flags) -> (Vec<u8>, Vec<u8>) {
+    let mut st = SqliState::new(input, flags);
+    let n = st.fold();
+    let types = (0..n)
+        .map(|i| st.token(i).expect("folded token").token_type)
+        .collect();
+    let fp = st.fingerprint(flags).to_vec();
+    (types, fp)
+}
+
+#[test]
+fn fold_returns_six_tokens_for_brace_before_empty_backtick() {
+    for input in [&b"{(<script>#{`"[..], b"1;1;{`", b"1;1;{``"] {
+        let expected: &[u8] = if input[0] == b'{' {
+            b"{(oo{X"
+        } else {
+            b"1;1;{X"
+        };
+        for flags in [Flags::NONE, Flags::QUOTE_NONE.union(Flags::SQL_ANSI)] {
+            let (types, fp) = fold_types_and_fingerprint(input, flags);
+            assert_eq!(types, expected, "{input:?} {flags:?}");
+            assert_eq!(fp, b"X", "{input:?} {flags:?}");
+        }
+        assert_eq!(
+            detect_sqli(input).map(|m| m.as_bytes().to_vec()),
+            Some(b"X".to_vec())
+        );
+    }
+
+    let input = b"{(<script>#{`";
+    let mysql = Flags::QUOTE_NONE.union(Flags::SQL_MYSQL);
+    assert_eq!(
+        fold_types_and_fingerprint(input, mysql),
+        (b"{(oc".to_vec(), b"{(oc".to_vec())
+    );
+    for flags in [
+        Flags::QUOTE_SINGLE.union(Flags::SQL_ANSI),
+        Flags::QUOTE_SINGLE.union(Flags::SQL_MYSQL),
+        Flags::QUOTE_DOUBLE.union(Flags::SQL_MYSQL),
+    ] {
+        assert_eq!(
+            fold_types_and_fingerprint(input, flags),
+            (b"s".to_vec(), b"s".to_vec())
+        );
+    }
 }
