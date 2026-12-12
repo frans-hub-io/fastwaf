@@ -231,8 +231,15 @@ rules:
   resources:
   - leases
   verbs:
-  - get
   - create
+- apiGroups:
+  - coordination.k8s.io
+  resourceNames:
+  - fastwaf-controller
+  resources:
+  - leases
+  verbs:
+  - get
   - update
 - apiGroups:
   - ""

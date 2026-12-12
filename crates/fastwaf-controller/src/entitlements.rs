@@ -132,6 +132,13 @@ pub trait Entitlements: Send + Sync + 'static {
         cluster_uid: &str,
         now: DateTime<Utc>,
     ) -> EntitlementState;
+
+    /// Whether the controller has to read the license Secret for this implementation. An
+    /// implementation that never evaluates a license returns false: the controller then neither
+    /// reads nor watches the Secret and passes `None` to [`Entitlements::evaluate`].
+    fn reads_license(&self) -> bool {
+        true
+    }
 }
 
 /// ConfigMap (controller namespace) holding the persisted license state (§8.2 step 7).
@@ -193,6 +200,10 @@ impl Entitlements for CommunityEntitlements {
             );
         }
         EntitlementState::community()
+    }
+
+    fn reads_license(&self) -> bool {
+        false
     }
 }
 
@@ -385,6 +396,11 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
 mod tests {
     use super::*;
     use crate::crd::{OpenApiSourceSpec, OpenApiSpec, RateLimitSpec};
+
+    #[test]
+    fn community_does_not_read_the_license_secret() {
+        assert!(!CommunityEntitlements::new().reads_license());
+    }
 
     #[test]
     fn community_grants_nothing() {

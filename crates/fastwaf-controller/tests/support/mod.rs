@@ -572,6 +572,7 @@ pub fn rbac_objects() -> Vec<Value> {
         license_secret: Some("fastwaf-license".into()),
         traefik_patch: true,
         service_account: false,
+        lease_name: "fastwaf-controller".into(),
     })
 }
 

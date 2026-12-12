@@ -518,7 +518,9 @@ impl Ctl {
                     .unwrap_or_default(),
             );
         }
-        if let Some(store) = &self.watches.license {
+        if !self.entitlements.reads_license() {
+            self.license = (Some(Instant::now()), None);
+        } else if let Some(store) = &self.watches.license {
             let bytes = store
                 .state()
                 .iter()
@@ -1929,17 +1931,21 @@ pub async fn run_controller_with(
         shutdown.clone(),
         "pods",
     );
-    let license = options.license_state.as_ref().map(|_| {
-        let api: Api<Secret> = Api::namespaced(client.clone(), &cfg.pod.namespace);
-        spawn_watch(
-            api,
-            watcher::Config::default()
-                .fields(&format!("metadata.name={}", cfg.license.secret_name)),
-            Arc::clone(&notify),
-            shutdown.clone(),
-            "license-secret",
-        )
-    });
+    let license = options
+        .license_state
+        .as_ref()
+        .filter(|_| entitlements.reads_license())
+        .map(|_| {
+            let api: Api<Secret> = Api::namespaced(client.clone(), &cfg.pod.namespace);
+            spawn_watch(
+                api,
+                watcher::Config::default()
+                    .fields(&format!("metadata.name={}", cfg.license.secret_name)),
+                Arc::clone(&notify),
+                shutdown.clone(),
+                "license-secret",
+            )
+        });
     let watches = Watches {
         license,
         policies,

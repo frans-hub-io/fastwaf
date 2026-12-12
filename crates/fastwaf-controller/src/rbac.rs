@@ -38,6 +38,8 @@ pub struct RbacOptions {
     pub traefik_patch: bool,
     /// Emit the ServiceAccount (for [`RbacSubject::ServiceAccount`]).
     pub service_account: bool,
+    /// Leader-election Lease name (`leaderElection.leaseName`); `get`/`update` are limited to it.
+    pub lease_name: String,
 }
 
 impl Default for RbacOptions {
@@ -49,6 +51,7 @@ impl Default for RbacOptions {
             license_secret: None,
             traefik_patch: false,
             service_account: true,
+            lease_name: NAME.into(),
         }
     }
 }
@@ -167,11 +170,9 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
         NAME,
         &o.namespace,
         vec![
-            rule(
-                &["coordination.k8s.io"],
-                &["leases"],
-                &["get", "create", "update"],
-            ),
+            rule(&["coordination.k8s.io"], &["leases"], &["create"]),
+            json!({"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
+                    "resourceNames": [o.lease_name], "verbs": ["get", "update"]}),
             rule(&[""], &["pods"], &["list", "watch"]),
             rule(
                 &[""],
@@ -282,6 +283,9 @@ mod tests {
             .into_iter()
             .find(|v| v["kind"] == "Role" && v["metadata"]["name"] == NAME)
             .unwrap();
-        assert_eq!(role["rules"][1]["verbs"], json!(["list", "watch"]));
+        assert_eq!(role["rules"][0]["verbs"], json!(["create"]));
+        assert_eq!(role["rules"][1]["resourceNames"], json!([NAME]));
+        assert_eq!(role["rules"][1]["verbs"], json!(["get", "update"]));
+        assert_eq!(role["rules"][2]["verbs"], json!(["list", "watch"]));
     }
 }
