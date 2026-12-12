@@ -112,7 +112,7 @@ pub struct RequestFields<'a> {
     pub headers: &'a [Pair<'a>],
     /// Cookies.
     pub cookies: &'a [Pair<'a>],
-    /// Raw body (only when no schema matched and the type is text).
+    /// Raw body (only for text bodies without a structured parser).
     pub body_raw: Option<&'a [u8]>,
     /// Body member names: `name` = JSON pointer of the member, `value` = the member name.
     pub body_names: &'a [Pair<'a>],

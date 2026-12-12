@@ -2,11 +2,12 @@
 //! HTTP: each go-ftw test input is split into [`RequestFields`] the way the engine is expected
 //! to (path, raw request target and raw query, query decoded once, headers, cookies,
 //! urlencoded fields as `/<name>`, JSON body fields, multipart bodies through the engine's
-//! parser: file names, part headers, text parts as `/<name>`, JSON parts as `/<name>/...`; raw
-//! body otherwise) and evaluated at paranoia level 4. It estimates how many expectations about
-//! translated rules hold; it is not the go-ftw run (no gateway, no engine normalization, no
-//! protocol checks, no XML parser). Multipart test bodies written with bare `\n` line ends
-//! (YAML block scalars) get `\r\n` before parsing.
+//! parser: file names, part headers, text parts as `/<name>`, JSON parts as `/<name>/...`; XML
+//! bodies through the engine's XML parser: text as `/root/child`, attribute values as
+//! `/root/child/@attr`, names not fed; raw body otherwise) and evaluated at paranoia level 4. It
+//! estimates how many expectations about translated rules hold; it is not the go-ftw run (no
+//! gateway, no engine normalization, no protocol checks). Multipart test bodies written with
+//! bare `\n` line ends (YAML block scalars) get `\r\n` before parsing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -214,6 +215,27 @@ fn multipart_fields(o: &mut Owned, ctype_raw: &str, data: &[u8]) -> bool {
     true
 }
 
+/// Splits an XML body with the engine's parser (text and attribute values only, as the engine
+/// feeds them); `false` when the media type is not XML or the body does not parse.
+fn xml_fields(o: &mut Owned, ctype_raw: &str, data: &[u8]) -> bool {
+    use fastwaf_engine::normalize::MediaType;
+    use fastwaf_engine::xml::{XmlLimits, is_xml_media, parse_xml};
+    let Ok(mt) = MediaType::parse(ctype_raw.as_bytes()) else {
+        return false;
+    };
+    if !is_xml_media(&mt.main, &mt.sub) || !mt.charset_is_utf8() {
+        return false;
+    }
+    let Ok(set) = parse_xml(data, &XmlLimits::default()) else {
+        return false;
+    };
+    for f in set.iter() {
+        o.body_text
+            .push((f.pointer().into_bytes(), f.value().as_bytes().to_vec()));
+    }
+    true
+}
+
 fn stage_request(input: &Value) -> Option<Owned> {
     if input.get("encoded_request").is_some() || input.get("raw_request").is_some() {
         return None;
@@ -308,6 +330,10 @@ fn stage_request(input: &Value) -> Option<Owned> {
             if !multipart_fields(&mut o, &ctype_raw, &data) {
                 o.body_raw = Some(data);
             }
+        } else if ctype.contains("xml") {
+            if !xml_fields(&mut o, &ctype_raw, &data) {
+                o.body_raw = Some(data);
+            }
         } else {
             o.body_raw = Some(data);
         }
@@ -324,7 +350,8 @@ fn pairs(v: &[(Vec<u8>, Vec<u8>)]) -> Vec<Pair<'_>> {
     v.iter().map(|(n, x)| Pair::new(n, x)).collect()
 }
 
-fn ids_of(v: Option<&Value>) -> BTreeSet<String> {
+/// Rule ids of a go-ftw `expect_ids`/`no_expect_ids` list.
+pub fn ids_of(v: Option<&Value>) -> BTreeSet<String> {
     v.and_then(Value::as_array)
         .into_iter()
         .flatten()

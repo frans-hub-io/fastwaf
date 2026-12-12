@@ -68,7 +68,8 @@ pub struct DataplaneArgs {
     /// Configuration file (`FASTWAF_CONFIG`, default /etc/fastwaf/dataplane.yaml).
     #[arg(long, env = "FASTWAF_CONFIG")]
     pub config: Option<PathBuf>,
-    /// Load snapshots from this directory (dev and tests; `fastwaf snapshot build` output).
+    /// Load snapshots from this directory instead of the controller push (`snapshot.source:
+    /// dir`; dev and tests, `fastwaf snapshot build` output).
     #[arg(long)]
     pub snapshot_dir: Option<PathBuf>,
     /// Poll interval of `--snapshot-dir` in milliseconds.
@@ -118,6 +119,7 @@ pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, Co
     };
     if let Some(d) = &args.snapshot_dir {
         cfg.snapshot.dir = Some(d.clone());
+        cfg.snapshot.source_kind = Some(fastwaf_dataplane::SourceKind::Dir);
     }
     if let Some(ms) = args.snapshot_poll_millis {
         cfg.snapshot.poll_millis = ms;

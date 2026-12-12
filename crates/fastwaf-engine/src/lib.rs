@@ -13,6 +13,8 @@
 //! - [`decompress`]: streaming `gzip` / `deflate` / `br` request body decoding with output and
 //!   ratio limits.
 //! - [`multipart`]: the streaming `multipart/form-data` parser with part limits.
+//! - [`xml`]: the XML body parser (`quick-xml` events, no entity expansion, bounded) that
+//!   extracts element text and attribute values for signatures.
 //! - [`exclusions`]: step 8 exclusions.
 //! - [`policy`]: [`CompiledPolicy`] and [`compile_policy`] (signature rule sets from
 //!   `fastwaf-rules`, virtual patches, exclusions, body-level detectors).
@@ -35,6 +37,7 @@ pub mod pipeline;
 pub mod policy;
 pub mod schema;
 pub mod statics;
+pub mod xml;
 
 pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};
 pub use json::{Event, JsonError, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer, SinkStop};

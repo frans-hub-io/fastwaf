@@ -1,11 +1,13 @@
-//! Snapshot sources: the seam the controller push (`SnapshotSink`, §5.2) plugs into, and the
-//! directory source used by local tests, the go-ftw harness and `--snapshot-dir`.
+//! Snapshot sources: the controller push ([`SinkSnapshotSource`], `SnapshotSink` on 9444, §5.2)
+//! and the directory source ([`DirSource`]) used by local tests, the go-ftw harness and
+//! `--snapshot-dir`.
 //!
 //! A snapshot directory holds `manifest.json` (canonical JSON, §5.1) and one file per object
-//! under `objects/<64 hex>.json` with the object's canonical JSON. [`build_engine_snapshot`]
-//! turns a manifest and its object bytes into an [`EngineSnapshot`] following §5.3 (digest and
-//! size checks, decode, compile, binding check); the directory source and any other source use
-//! it, and apply through [`SnapshotApplier`], which keeps the last good snapshot on failure.
+//! under `objects/<64 hex>.json` with the object's canonical JSON. Every source builds
+//! snapshots with [`fastwaf_snapshot::apply::build_snapshot`] (the one builder, §14): the
+//! directory source after checking object sizes and digests itself, the sink after its own
+//! delivery checks. Both apply into the same store; [`SnapshotApplier`] keeps the last good
+//! snapshot on failure and records apply metrics, including the sink's ([`ApplyEvent`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -13,14 +15,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
-use fastwaf_core::{BoxFut, Diagnostic, Digest, PluginRegistry, SnapshotError};
-use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, compile_policy};
+use fastwaf_core::{BoxFut, Digest, PluginRegistry, SnapshotError};
+use fastwaf_engine::CompileLimits;
 use fastwaf_ir::{
-    ApiModel, BindingTableIr, ExtensionIr, PolicyIr, RuleSet, SettingsIr, UnmappedAction,
-    from_canonical_slice, to_canonical_vec,
+    ApiModel, BindingTableIr, ExtensionIr, PolicyIr, RuleSet, SettingsIr, to_canonical_vec,
 };
+use fastwaf_snapshot::apply::{ObjectBytes, build_snapshot};
 use fastwaf_snapshot::{
-    EngineSnapshot, EngineStore, MAX_OBJECT_BYTES, Manifest, ObjectKind, ObjectRef, Snapshot,
+    ApplyEvent, EngineSnapshot, EngineStore, MAX_OBJECT_BYTES, Manifest, ObjectKind, ObjectRef,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -78,6 +80,24 @@ impl SnapshotApplier {
             Err(_) => self.metrics.snapshot_apply_failed(elapsed),
         }
         result
+    }
+
+    /// Records an apply outcome reported by the sink (which swaps into the same store itself):
+    /// `fastwaf_snapshot_apply_total`, the apply duration, `fastwaf_snapshot_info` and the
+    /// snapshot age. No-ops change nothing.
+    pub fn record(&self, event: &ApplyEvent) {
+        if event.noop {
+            return;
+        }
+        match (&event.snapshot, event.ok) {
+            (Some(s), true) => self.metrics.snapshot_applied(s, event.elapsed),
+            _ => self.metrics.snapshot_apply_failed(event.elapsed),
+        }
+    }
+
+    /// Sets `fastwaf_controller_connected`.
+    pub fn set_controller_connected(&self, connected: bool) {
+        self.metrics.controller_connected.set(i64::from(connected));
     }
 }
 
@@ -219,12 +239,15 @@ impl SnapshotBuilder {
         registry: &PluginRegistry,
     ) -> Result<EngineSnapshot, SnapshotError> {
         let manifest = self.manifest(epoch, sequence, now())?;
-        build_engine_snapshot(
-            manifest,
-            &self.object_bytes(),
+        let objects = verify_objects(&manifest, &self.object_bytes())?;
+        build_snapshot(
+            &manifest,
+            &objects,
+            None,
             registry,
             &CompileLimits::default(),
         )
+        .map_err(first_error)
     }
 
     /// Writes the snapshot directory: objects first, the manifest last (renamed into place), so
@@ -260,35 +283,26 @@ fn now() -> DateTime<Utc> {
     DateTime::<Utc>::from(SystemTime::now())
 }
 
-fn decode<T: serde::de::DeserializeOwned>(d: &Digest, bytes: &[u8]) -> Result<T, SnapshotError> {
-    from_canonical_slice(bytes).map_err(|e| SnapshotError::Decode {
-        object: d.to_string(),
-        message: e.to_string(),
-    })
-}
-
-fn compile_error(object: &Digest, diagnostics: Vec<Diagnostic>) -> SnapshotError {
-    SnapshotError::Compile {
-        object: object.to_string(),
-        diagnostics,
+/// The first of the errors [`build_snapshot`] returns (it returns at least one); the rest are
+/// logged.
+fn first_error(errors: Vec<SnapshotError>) -> SnapshotError {
+    let mut it = errors.into_iter();
+    let first = it.next().unwrap_or(SnapshotError::Format {
+        message: "snapshot build failed".into(),
+    });
+    for more in it {
+        tracing::warn!(code = more.code(), error = %more, "further snapshot error");
     }
+    first
 }
 
-/// Builds an [`EngineSnapshot`] from a verified manifest and its object bytes (§5.3 steps 2–4):
-/// every object's sha256 and size are checked, objects are decoded and every `POLICY` is
-/// compiled; the `BINDINGS.unmapped` entry is authoritative for the unmapped action (§14).
-pub fn build_engine_snapshot(
-    manifest: Manifest,
+/// Verifies object bytes against the manifest (size bound and sha256), the delivery checks of
+/// §5.3 step 2 for sources that read objects themselves.
+fn verify_objects(
+    manifest: &Manifest,
     objects: &HashMap<Digest, Vec<u8>>,
-    registry: &PluginRegistry,
-    limits: &CompileLimits,
-) -> Result<EngineSnapshot, SnapshotError> {
-    manifest.verify()?;
-    manifest.check_plugins(registry)?;
-    let mut store = ObjectStore::new();
-    let mut policies_ir: Vec<(Digest, PolicyIr)> = Vec::new();
-    let mut settings: Option<SettingsIr> = None;
-    let mut bindings: Option<BindingTableIr> = None;
+) -> Result<ObjectBytes, SnapshotError> {
+    let mut out = ObjectBytes::with_capacity(manifest.objects.len());
     for o in &manifest.objects {
         let bytes = objects
             .get(&o.digest)
@@ -305,74 +319,9 @@ pub fn build_engine_snapshot(
                 object: o.digest.to_string(),
             });
         }
-        match o.kind {
-            ObjectKind::Settings => settings = Some(decode(&o.digest, bytes)?),
-            ObjectKind::Bindings => bindings = Some(decode(&o.digest, bytes)?),
-            ObjectKind::Policy => policies_ir.push((o.digest, decode(&o.digest, bytes)?)),
-            ObjectKind::Ruleset => store.insert_rule_set(o.digest, decode(&o.digest, bytes)?),
-            ObjectKind::ApiModel => store.insert_api_model(o.digest, decode(&o.digest, bytes)?),
-            ObjectKind::Extension => store.insert_extension(o.digest, decode(&o.digest, bytes)?),
-        }
+        out.insert(o.digest, Arc::from(bytes.as_slice()));
     }
-    let settings = settings.ok_or_else(|| SnapshotError::Format {
-        message: "SETTINGS object missing".into(),
-    })?;
-    let bindings = bindings.ok_or_else(|| SnapshotError::Format {
-        message: "BINDINGS object missing".into(),
-    })?;
-    let mut policies: HashMap<Digest, Arc<CompiledPolicy>> = HashMap::new();
-    for (digest, ir) in &policies_ir {
-        let compiled = compile_policy(ir, &store, registry, limits)
-            .map_err(|diags| compile_error(digest, diags))?;
-        if compiled.digest != *digest {
-            return Err(SnapshotError::Digest {
-                object: digest.to_string(),
-            });
-        }
-        policies.insert(*digest, Arc::new(compiled));
-    }
-    let unmapped = match (bindings.unmapped.action, bindings.unmapped.policy) {
-        (_, Some(d)) => policies.get(&d).cloned().ok_or_else(|| {
-            compile_error(
-                &manifest.bindings,
-                vec![Diagnostic::error(
-                    fastwaf_core::diag::codes::SNAPSHOT_UNBOUND_POLICY,
-                    format!("unmapped policy {d} is not in the snapshot"),
-                )],
-            )
-        })?,
-        (UnmappedAction::Baseline, None) => {
-            return Err(SnapshotError::Format {
-                message: "unmapped action baseline needs a baseline policy".into(),
-            });
-        }
-        (_, None) => match policies.values().next() {
-            Some(p) => Arc::clone(p),
-            None => placeholder_policy(registry, limits)?,
-        },
-    };
-    Snapshot::new(manifest, bindings, policies, unmapped, Arc::new(settings))
-}
-
-/// A policy that is never selected (unmapped action `failClosed`/`allow` without any policy in
-/// the snapshot); the store type needs one.
-fn placeholder_policy(
-    registry: &PluginRegistry,
-    limits: &CompileLimits,
-) -> Result<Arc<CompiledPolicy>, SnapshotError> {
-    let rules = RuleSet {
-        name: "empty".into(),
-        version: "0".into(),
-        rules: Vec::new(),
-    };
-    let mut store = ObjectStore::new();
-    let d = store
-        .add_rule_set(rules)
-        .map_err(|e| compile_error(&Digest::from_bytes([0; 32]), vec![e]))?;
-    let ir = PolicyIr::with_defaults(d);
-    compile_policy(&ir, &store, registry, limits)
-        .map(Arc::new)
-        .map_err(|diags| compile_error(&d, diags))
+    Ok(out)
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, SnapshotError> {
@@ -389,9 +338,20 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, SnapshotError> {
     })
 }
 
-/// Reads and builds the snapshot in `dir`.
+/// Reads and builds the snapshot in `dir` (objects verified by size and sha256, then
+/// [`build_snapshot`]).
 pub fn load_snapshot_dir(
     dir: &Path,
+    registry: &PluginRegistry,
+    limits: &CompileLimits,
+) -> Result<EngineSnapshot, SnapshotError> {
+    load_snapshot_dir_with(dir, None, registry, limits)
+}
+
+/// [`load_snapshot_dir`] reusing the compiled policies of `current` by digest.
+fn load_snapshot_dir_with(
+    dir: &Path,
+    current: Option<&EngineSnapshot>,
     registry: &PluginRegistry,
     limits: &CompileLimits,
 ) -> Result<EngineSnapshot, SnapshotError> {
@@ -404,7 +364,8 @@ pub fn load_snapshot_dir(
             .join(format!("{}.json", o.digest.to_hex()));
         objects.insert(o.digest, read_bounded(&path, MAX_OBJECT_BYTES)?);
     }
-    build_engine_snapshot(manifest, &objects, registry, limits)
+    let objects = verify_objects(&manifest, &objects)?;
+    build_snapshot(&manifest, &objects, current, registry, limits).map_err(first_error)
 }
 
 /// Polls a snapshot directory and applies it when `manifest.json` changes (mtime or size), or
@@ -462,8 +423,13 @@ impl SnapshotSource for DirSource {
                         }
                         let registry = applier2.registry().clone();
                         applier2
-                            .apply(|_| {
-                                load_snapshot_dir(&dir, &registry, &CompileLimits::default())
+                            .apply(|current| {
+                                load_snapshot_dir_with(
+                                    &dir,
+                                    current,
+                                    &registry,
+                                    &CompileLimits::default(),
+                                )
                             })
                             .map(Some)
                     })
@@ -595,7 +561,19 @@ mod tests {
             },
         })
         .expect("bindings");
-        assert!(b.build(1, 1, &PluginRegistry::new()).is_err());
+        let snap = b
+            .build(1, 1, &PluginRegistry::new())
+            .expect("falls back to SETTINGS.baselinePolicy");
+        assert_eq!(snap.bindings.unmapped.policy, None);
+        b.set_settings(&SettingsIr {
+            unmapped_action: UnmappedAction::Baseline,
+            baseline_policy: Digest::sha256(b"not a policy of the manifest"),
+            allow_sample_permille: 0,
+            test_mode: fastwaf_ir::TestModeIr::default(),
+        })
+        .expect("settings");
+        let err = b.build(1, 1, &PluginRegistry::new()).unwrap_err();
+        assert_eq!(err.code(), "compile");
     }
 
     #[tokio::test]

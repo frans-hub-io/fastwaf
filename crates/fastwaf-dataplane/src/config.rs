@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct DataPlaneConfig {
     /// Listen addresses.
     pub listen: ListenConfig,
-    /// TLS (gateway TLS is not available in this build; snapshot TLS belongs to the sink).
+    /// TLS (gateway TLS is not available in this build; `tls.snapshot` is the sink's mTLS).
     pub tls: TlsConfig,
     /// gRPC server settings (9002).
     pub grpc: GrpcConfig,
@@ -58,7 +58,7 @@ pub struct ListenConfig {
     pub grpc: SocketAddr,
     /// Forward-auth.
     pub http: SocketAddr,
-    /// `SnapshotSink` (served by the sink, not by this crate yet).
+    /// `SnapshotSink` (mTLS, served when `snapshot.source` is `sink`).
     pub snapshot: SocketAddr,
     /// `/metrics`, `/healthz`, `/readyz`.
     pub admin: SocketAddr,
@@ -201,18 +201,31 @@ pub enum NoSnapshotAction {
     Allow,
 }
 
+/// `snapshot.source`: where snapshots come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceKind {
+    /// The controller push: `SnapshotSink` on `listen.snapshot` with `tls.snapshot` (§5.2).
+    Sink,
+    /// Dev and tests: poll `snapshot.dir` (`fastwaf snapshot build` output).
+    Dir,
+}
+
 /// `snapshot`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct SnapshotConfig {
+    /// Snapshot source; when unset, `dir` if `snapshot.dir` is set, else `sink`
+    /// ([`SnapshotConfig::source`]).
+    #[serde(rename = "source")]
+    pub source_kind: Option<SourceKind>,
     /// Object cache bound (used by the sink).
     pub object_cache_bytes: u64,
     /// Largest object (used by the sink).
     pub max_object_bytes: u64,
     /// Requests before the first snapshot.
     pub no_snapshot_action: NoSnapshotAction,
-    /// Dev/test: load snapshots from this directory (`fastwaf snapshot build` output) instead of
-    /// the controller push.
+    /// Dev/test: the directory of `source: dir` (`fastwaf snapshot build` output).
     pub dir: Option<PathBuf>,
     /// Dev/test: poll interval of `dir`.
     pub poll_millis: u64,
@@ -221,11 +234,23 @@ pub struct SnapshotConfig {
 impl Default for SnapshotConfig {
     fn default() -> Self {
         SnapshotConfig {
+            source_kind: None,
             object_cache_bytes: 536_870_912,
             max_object_bytes: 67_108_864,
             no_snapshot_action: NoSnapshotAction::FailClosed,
             dir: None,
             poll_millis: 1000,
+        }
+    }
+}
+
+impl SnapshotConfig {
+    /// The effective source: `source` when set, else `dir` when `dir` is set, else `sink`.
+    pub fn source(&self) -> SourceKind {
+        match (self.source_kind, &self.dir) {
+            (Some(k), _) => k,
+            (None, Some(_)) => SourceKind::Dir,
+            (None, None) => SourceKind::Sink,
         }
     }
 }
@@ -343,6 +368,23 @@ impl DataPlaneConfig {
         if self.http.request_timeout_seconds == 0 {
             return Err(err("http.requestTimeoutSeconds", "must be positive"));
         }
+        match (self.snapshot.source(), &self.snapshot.dir) {
+            (SourceKind::Dir, None) => {
+                return Err(err("snapshot.dir", "required with source: dir"));
+            }
+            (SourceKind::Sink, Some(_)) => {
+                return Err(err("snapshot.dir", "only used with source: dir"));
+            }
+            (SourceKind::Sink, None) => {
+                if self.tls.snapshot.controller_san.trim().is_empty() {
+                    return Err(err("tls.snapshot.controllerSan", "must not be empty"));
+                }
+                if self.snapshot.object_cache_bytes == 0 {
+                    return Err(err("snapshot.objectCacheBytes", "must be positive"));
+                }
+            }
+            (SourceKind::Dir, Some(_)) => {}
+        }
         let mut seen = Vec::new();
         for (i, k) in self.adapters.order.iter().enumerate() {
             if !matches!(
@@ -390,6 +432,18 @@ logFormat: json
             DataPlaneConfig::from_yaml(b"").unwrap(),
             DataPlaneConfig::default()
         );
+        assert_eq!(cfg.snapshot.source(), SourceKind::Sink);
+    }
+
+    #[test]
+    fn snapshot_source_selection() {
+        let dir = DataPlaneConfig::from_yaml(b"snapshot: {dir: /tmp/snap}").unwrap();
+        assert_eq!(dir.snapshot.source(), SourceKind::Dir);
+        let explicit =
+            DataPlaneConfig::from_yaml(b"snapshot: {source: dir, dir: /tmp/snap}").unwrap();
+        assert_eq!(explicit.snapshot.source(), SourceKind::Dir);
+        let sink = DataPlaneConfig::from_yaml(b"snapshot: {source: sink}").unwrap();
+        assert_eq!(sink.snapshot.source(), SourceKind::Sink);
     }
 
     #[test]
@@ -404,6 +458,10 @@ logFormat: json
             b"listen: {grpc: nowhere}",
             b"http: {maxBodyBytes: 0}",
             b"logFormat: json\nlogFormat: text",
+            b"snapshot: {source: dir}",
+            b"snapshot: {source: sink, dir: /tmp/snap}",
+            b"snapshot: {source: push}",
+            b"tls: {snapshot: {controllerSan: ''}}",
         ] {
             assert!(
                 DataPlaneConfig::from_yaml(bad).is_err(),

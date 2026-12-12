@@ -180,6 +180,24 @@ impl FreeTextSet {
         self.text.len()
     }
 
+    /// Parent of top-level nodes (crate-internal builders).
+    pub(crate) const ROOT: u32 = NONE;
+
+    /// Adds a pointer node under `parent` (crate-internal builders, e.g. the XML parser).
+    pub(crate) fn push_node(&mut self, parent: u32, seg: &str) -> u32 {
+        self.add_node(parent, seg)
+    }
+
+    /// Adds a free-text field at `node`.
+    pub(crate) fn push_field(&mut self, node: u32, value: &str) {
+        self.add_field(node, value);
+    }
+
+    /// Adds a member name at `node`.
+    pub(crate) fn push_name(&mut self, node: u32, name: &str) {
+        self.add_name(node, name);
+    }
+
     fn add_node(&mut self, parent: u32, seg: &str) -> u32 {
         let s = self.segs.len() as u32;
         self.segs.push_str(seg);

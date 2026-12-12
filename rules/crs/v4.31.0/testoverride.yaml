@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: TestOverride
 metadata:
   name: "crs"
-  version: "4.31.0-fw.2"
+  version: "4.31.0-fw.3"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242"
 summary:
   rules: 629
@@ -52,7 +52,7 @@ variableMappings:
     note: "exclusions; regex selectors are case-insensitive"
   - variable: "XML:/* and XML://@*"
     targets: "body.freeText"
-    note: "XML text and attribute values reach rules only as body free-text fields the engine extracts"
+    note: "the engine's XML parser feeds element text as /root/child and attribute values as /root/child/@attr; XML element and attribute names are not body.names (CRS engines never expose them as ARGS_NAMES)"
   - variable: "REQUEST_FILENAME"
     targets: "path.raw, path.normalized"
     note: "superset: CRS engines inspect the decoded path; FastWAF inspects the raw path and the normalized (decoded, dot segments removed) path"
@@ -75,7 +75,7 @@ variableMappings:
     targets: "method"
   - variable: "REQUEST_BODY"
     targets: "body.raw"
-    note: "difference: fed only when no schema matched and the type is text"
+    note: "difference: fed only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - variable: "FILES"
     targets: "multipart.filenames"
   - variable: "MULTIPART_PART_HEADERS"
@@ -572,7 +572,7 @@ rules:
       - code: "target-approximation"
         detail: "REQUEST_URI inspected raw (uri.raw, as Coraza) and as its decoded parts (path.normalized, query names and values), not as one decoded string (ModSecurity v3)"
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "920280"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 549
@@ -817,10 +817,10 @@ rules:
     paranoia: 3
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "920300"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 1723
@@ -874,10 +874,10 @@ rules:
     paranoia: 4
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "920275"
     file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
     line: 1947
@@ -913,10 +913,10 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "921013"
     file: "REQUEST-921-PROTOCOL-ATTACK.conf"
     line: 366
@@ -1095,10 +1095,10 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "931013"
     file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
     line: 117
@@ -1392,10 +1392,10 @@ rules:
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "934015"
     file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
     line: 490
@@ -1414,10 +1414,10 @@ rules:
     paranoia: 3
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "934017"
     file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
     line: 535
@@ -2011,10 +2011,10 @@ rules:
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944110"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 66
@@ -2027,7 +2027,7 @@ rules:
       - code: "chain-xml"
         detail: "the chained condition also reads XML:/* in CRS; FastWAF checks it on the matched field only"
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944120"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 95
@@ -2038,17 +2038,17 @@ rules:
     engine: backtrack
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944130"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 127
     paranoia: 1
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944150"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 218
@@ -2087,50 +2087,50 @@ rules:
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944210"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 309
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944240"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 334
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944250"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 358
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944260"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 388
     paranoia: 2
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944015"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 410
@@ -2149,10 +2149,10 @@ rules:
     paranoia: 3
     status: differs
     reason: "target-approximation"
-    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
-        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text"
+        detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
   - id: "944017"
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 450

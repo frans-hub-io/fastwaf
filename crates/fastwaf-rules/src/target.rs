@@ -25,7 +25,7 @@ pub enum TargetKind {
     CookiesNames,
     /// `cookies.values`.
     CookiesValues,
-    /// `body.raw` (only fed when no schema matched and the type is text).
+    /// `body.raw` (only fed for text bodies without a structured parser).
     BodyRaw,
     /// `body.names`: member names of structured bodies.
     BodyNames,

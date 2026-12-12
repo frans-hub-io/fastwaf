@@ -1181,7 +1181,7 @@ pub const VARIABLE_MAPPINGS: &[(&str, &str, &str)] = &[
     (
         "XML:/* and XML://@*",
         "body.freeText",
-        "XML text and attribute values reach rules only as body free-text fields the engine extracts",
+        "the engine's XML parser feeds element text as /root/child and attribute values as /root/child/@attr; XML element and attribute names are not body.names (CRS engines never expose them as ARGS_NAMES)",
     ),
     (
         "REQUEST_FILENAME",
@@ -1217,7 +1217,7 @@ pub const VARIABLE_MAPPINGS: &[(&str, &str, &str)] = &[
     (
         "REQUEST_BODY",
         "body.raw",
-        "difference: fed only when no schema matched and the type is text",
+        "difference: fed only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)",
     ),
     ("FILES", "multipart.filenames", ""),
     ("MULTIPART_PART_HEADERS", "multipart.partHeaders", ""),
@@ -1421,7 +1421,7 @@ fn map_variable(v: &Variable) -> VarMap {
             vec!["body.raw".to_owned()],
             diff(
                 "target-approximation",
-                "REQUEST_BODY maps to body.raw, which the engine feeds only when no schema matched and the type is text",
+                "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)",
             ),
         ),
         "FILES" => VarMap::Targets(vec!["multipart.filenames".to_owned()], None),

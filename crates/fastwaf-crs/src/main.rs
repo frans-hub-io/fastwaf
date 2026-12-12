@@ -37,7 +37,7 @@ enum Cmd {
         #[arg(long)]
         crs_commit: String,
         /// Native rule set version suffix (`<crs-version>-fw.<n>`).
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 3)]
         fw_revision: u32,
     },
     /// Replays the CRS regression test inputs against the embedded rule set without HTTP (a
@@ -49,12 +49,34 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Summarizes a go-ftw run (`scripts/ftw/run.sh`): outcomes per family, expected failures
+    /// from `ftw-overrides.yaml`, failure causes, and the comparison with the offline replay.
+    FtwReport {
+        /// CRS regression tests directory (`tests/regression/tests`).
+        #[arg(long)]
+        tests: PathBuf,
+        /// go-ftw JSON result (`-o json -f <file> --report-triggered-rules`).
+        #[arg(long)]
+        results: PathBuf,
+        /// `ftw-overrides.yaml` (expected failures).
+        #[arg(long)]
+        overrides: PathBuf,
+        /// Skip the offline replay comparison.
+        #[arg(long)]
+        no_replay: bool,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Replay { tests, verbose } => replay(&tests, verbose),
+        Cmd::FtwReport {
+            tests,
+            results,
+            overrides,
+            no_replay,
+        } => ftw_report(&tests, &results, &overrides, !no_replay),
         Cmd::Transpile {
             rules_dir,
             out,
@@ -98,21 +120,75 @@ fn main() -> ExitCode {
     }
 }
 
-fn replay(tests: &std::path::Path, verbose: bool) -> ExitCode {
+fn compiled_crs() -> Option<fastwaf_rules::CompiledRuleSet> {
     use fastwaf_rules::crs::{crs_v4_31_0_compile_limits, load_crs_v4_31_0};
     use fastwaf_rules::{CompiledRuleSet, builtin_detectors};
-    let set = match load_crs_v4_31_0().and_then(|l| {
+    match load_crs_v4_31_0().and_then(|l| {
         CompiledRuleSet::compile(
             &l.rule_set,
             &builtin_detectors(),
             &crs_v4_31_0_compile_limits(),
         )
     }) {
-        Ok(out) => out.rule_set,
+        Ok(out) => Some(out.rule_set),
         Err(e) => {
             eprintln!("fastwaf-crs: {e:?}");
+            None
+        }
+    }
+}
+
+fn ftw_report(
+    tests: &std::path::Path,
+    results: &std::path::Path,
+    overrides: &std::path::Path,
+    with_replay: bool,
+) -> ExitCode {
+    use fastwaf_crs::ftw_report::{build, load_tests, parse_overrides, parse_results, render};
+    use fastwaf_crs::smoke::crs_id;
+    let Some(set) = compiled_crs() else {
+        return ExitCode::FAILURE;
+    };
+    let read = |p: &std::path::Path| {
+        std::fs::read_to_string(p).map_err(|e| eprintln!("fastwaf-crs: {}: {e}", p.display()))
+    };
+    let (Ok(results_text), Ok(overrides_text)) = (read(results), read(overrides)) else {
+        return ExitCode::FAILURE;
+    };
+    let parsed = match parse_results(&results_text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("fastwaf-crs: {}: {e}", results.display());
             return ExitCode::FAILURE;
         }
+    };
+    let cases = match load_tests(tests) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("fastwaf-crs: {}: {e}", tests.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let known = set.rules().map(|r| crs_id(r.id).to_owned()).collect();
+    let report = build(&cases, &parsed, &parse_overrides(&overrides_text), &known);
+    let replay = if with_replay {
+        match fastwaf_crs::smoke::replay(tests, &set) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("fastwaf-crs: replay: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    print!("{}", render(&report, replay.as_ref()));
+    ExitCode::SUCCESS
+}
+
+fn replay(tests: &std::path::Path, verbose: bool) -> ExitCode {
+    let Some(set) = compiled_crs() else {
+        return ExitCode::FAILURE;
     };
     let r = match fastwaf_crs::smoke::replay(tests, &set) {
         Ok(r) => r,
