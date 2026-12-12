@@ -16,6 +16,7 @@ allow = [
     "Zlib",
     "NCSA",
     "MIT-0",
+    "CDLA-Permissive-2.0",
 ]
 
 [licenses.private]
