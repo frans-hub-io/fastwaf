@@ -127,6 +127,7 @@ crds:
 cvePacks:
   install: true
   configMapName: fastwaf-cve-packs
+  default: true
   packs:
     strapi:
       enabled: true

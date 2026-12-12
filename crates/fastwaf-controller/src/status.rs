@@ -6,7 +6,9 @@ use fastwaf_core::{Digest, PolicyKey};
 
 use crate::analyze::Analysis;
 use crate::build::{PolicyResolution, Resolution, summarize};
-use crate::crd::{Condition, FastWafPolicyStatus, ParentReference, PolicyAncestorStatus};
+use crate::crd::{
+    Condition, FastWafPolicyStatus, PackSourceStatus, ParentReference, PolicyAncestorStatus,
+};
 use crate::model::PolicyView;
 use crate::plan::{Issue, Plan};
 
@@ -18,9 +20,9 @@ pub const RESOLVED_REFS: &str = "fastwaf.franshub.io/ResolvedRefs";
 pub const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
 /// `fastwaf.franshub.io/Licensed` (only on policies with Enterprise settings).
 pub const LICENSED: &str = "fastwaf.franshub.io/Licensed";
-/// `fastwaf.franshub.io/VirtualPatchPacks` (only on policies with `virtualPatchRefs`): always
-/// `True`; reason `Enabled`, `ReviewDue` (a rule is past its `reviewBy` date and keeps applying)
-/// or `AllDisabled`.
+/// `fastwaf.franshub.io/VirtualPatchPacks` (on policies with `virtualPatchRefs` or with packs
+/// installed with FastWAF): always `True`; reason `Enabled`, `ReviewDue` (a rule is past its
+/// `reviewBy` date and keeps applying) or `AllDisabled`.
 pub const VIRTUAL_PATCH_PACKS: &str = "fastwaf.franshub.io/VirtualPatchPacks";
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
@@ -100,6 +102,9 @@ pub struct StatusInput<'a> {
     pub delivery: &'a dyn Fn(&BTreeSet<Digest>) -> DeliveryState,
     /// RFC 3339 now (new transitions).
     pub now: String,
+    /// Packs installed with FastWAF apply by default (the pack condition then shows on every
+    /// policy).
+    pub installed_packs: bool,
 }
 
 /// Computes a policy's status. `lastTransitionTime` is kept from the current status when the
@@ -139,7 +144,8 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             .into_iter()
             .flatten()
             .any(|x| x.virtual_patch_refs.as_ref().is_some_and(|r| !r.is_empty()));
-        has_refs.then(|| packs_condition(&sv.packs, sv.generation))
+        (has_refs || !sv.packs.is_empty() || input.installed_packs)
+            .then(|| packs_condition(&sv.packs, sv.generation))
     });
     let mut ancestors = Vec::new();
     for (anc, targets) in ancestors_map.iter().take(MAX_ANCESTORS) {
@@ -375,22 +381,35 @@ fn packs_condition(packs: &[crate::crd::VirtualPatchPackStatus], generation: i64
             VIRTUAL_PATCH_PACKS,
             true,
             "AllDisabled",
-            "every referenced pack is turned off by virtualPatchOverrides.disabledPacks",
+            "no pack applies: referenced and installed packs are turned off (virtualPatchOverrides.disabledPacks, virtualPatchDefaults: false)",
             generation,
         );
     }
-    let list = packs
-        .iter()
-        .map(|p| {
-            let mut s = format!("{} {} ({} rules", p.pack, p.version, p.rules);
-            if p.disabled_rules > 0 {
-                s.push_str(&format!(", {} turned off", p.disabled_rules));
-            }
-            s.push(')');
-            s
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let describe = |p: &crate::crd::VirtualPatchPackStatus| {
+        let mut s = format!("{} {} ({} rules", p.pack, p.version, p.rules);
+        if p.disabled_rules > 0 {
+            s.push_str(&format!(", {} turned off", p.disabled_rules));
+        }
+        s.push(')');
+        s
+    };
+    let of = |source: PackSourceStatus| {
+        packs
+            .iter()
+            .filter(|p| p.source == source)
+            .map(describe)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let list = [
+        ("explicit", of(PackSourceStatus::Explicit)),
+        ("default", of(PackSourceStatus::Default)),
+    ]
+    .into_iter()
+    .filter(|(_, l)| !l.is_empty())
+    .map(|(k, l)| format!("{k}: {l}"))
+    .collect::<Vec<_>>()
+    .join("; ");
     let due: i64 = packs.iter().map(|p| p.review_due).sum();
     if due > 0 {
         cond(
@@ -516,6 +535,7 @@ mod tests {
             plan: &plan,
             delivery: &delivery,
             now: "2026-12-12T00:00:00Z".into(),
+            installed_packs: false,
         };
         let s = policy_status(&w.policies[1], &input);
         let gw = crate::plan::gateway_ref(&("infra".into(), "public".into()), None);

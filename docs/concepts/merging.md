@@ -23,7 +23,7 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 
 | Field kind | Rule |
 |---|---|
-| scalars (`mode`, `failureMode`, thresholds, limits) | replace |
+| scalars (`mode`, `failureMode`, `virtualPatchDefaults`, thresholds, limits) | replace |
 | objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
 | `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |

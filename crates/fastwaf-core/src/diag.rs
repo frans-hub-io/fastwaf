@@ -144,6 +144,11 @@ pub mod codes {
     pub const POLICY_PACK_REVIEW_DUE: &str = "policy.packReviewDue";
     /// A `virtualPatchOverrides` entry names no referenced pack or pack rule.
     pub const POLICY_PACK_OVERRIDE_UNKNOWN: &str = "policy.packOverrideUnknown";
+    /// The installed CVE rule packs could not be read in full (ConfigMap missing or
+    /// unreadable, or a pack document invalid); the last good packs keep applying.
+    pub const POLICY_PACK_DEFAULTS_UNAVAILABLE: &str = "policy.packDefaultsUnavailable";
+    /// An inline virtual patch or a referenced pack uses the id of an installed pack rule.
+    pub const POLICY_PACK_ID_CONFLICT: &str = "policy.packIdConflict";
     /// Enterprise field without entitlement.
     pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
 

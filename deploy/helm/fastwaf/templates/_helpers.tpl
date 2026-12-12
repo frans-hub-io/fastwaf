@@ -116,6 +116,8 @@ fastwaf-dataplane-tls
   "listen" (dict "admin" "0.0.0.0:9090")
   "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/tls/ca.crt"))
 -}}
+{{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
+{{- $_ := set $forced "cvePacks" (dict "configMap" .Values.cvePacks.configMapName "default" (ternary "on" "off" $packsOn)) -}}
 {{- if eq .Values.edition "enterprise" -}}
 {{- $_ := set $forced "license" (dict "secretName" (include "fastwaf.licenseSecretName" .) "key" .Values.license.key) -}}
 {{- end -}}

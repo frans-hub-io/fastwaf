@@ -323,6 +323,16 @@ Validation rules (CEL, evaluated by the API server):
 | `timeouts.messageTimeout` | `duration(self) >= duration('50ms') && duration(self) <= duration('5s')` | messageTimeout must be between 50ms and 5s |
 | `timeouts.requestCpuBudget` | `duration(self) >= duration('1ms')` | requestCpuBudget must be at least 1ms |
 
+### virtualPatchDefaults
+
+Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out
+every installed pack that `virtualPatchRefs` does not name; a more specific level
+replaces the value.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `virtualPatchDefaults` | boolean |  |  |  |  |
+
 ### virtualPatchOverrides
 
 Turns off whole packs or single pack rules (the only way to skip a pack rule).
@@ -413,13 +423,14 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi[].operations` | integer (int64) | yes |  |  | Imported operations. |
 | `openapi[].version` | string | yes |  |  | Spec version (`2.0`, `3.0.3`, `3.1.0`). |
 | `openapi[].warnings` | integer (int64) | yes |  |  | Import warnings. |
-| `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions (the policy's own `virtualPatchRefs` minus `virtualPatchOverrides.disabledPacks`). |
+| `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus `virtualPatchOverrides.disabledPacks`. |
 | `virtualPatchPacks[].digest` | string | yes |  |  | Digest of the pack document. |
 | `virtualPatchPacks[].disabledRules` | integer (int64) | yes |  |  | Rules turned off by `virtualPatchOverrides.disabledRules`. |
 | `virtualPatchPacks[].pack` | string | yes |  |  | Pack id. |
 | `virtualPatchPacks[].product` | string | yes |  |  | Protected product. |
 | `virtualPatchPacks[].reviewDue` | integer (int64) | yes |  |  | Rules past their `reviewBy` date (they keep applying). |
 | `virtualPatchPacks[].rules` | integer (int64) | yes |  |  | Rules that apply. |
+| `virtualPatchPacks[].source` | string |  | `"explicit"` | one of: `explicit`, `default` | `explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF). |
 | `virtualPatchPacks[].version` | string | yes |  |  | Pack version. |
 | `warnings` | []string |  |  | maxItems 10 | Warnings (≤ 10 entries, ≤ 256 bytes each). |
 

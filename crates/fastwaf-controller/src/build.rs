@@ -25,6 +25,7 @@ use fastwaf_rules::{
 };
 use fastwaf_snapshot::ObjectKind;
 
+use crate::config::{CvePackSettings, OnOff};
 use crate::crd::{
     ConfigMapKeyRef, FastWafPolicySpec, ModeSpec, OpenApiSourceSpec, OpenApiStatus, PolicySettings,
     VirtualPatchPackStatus, VirtualPatchRefSpec,
@@ -34,7 +35,7 @@ use crate::freeze::{EnterpriseSubset, decide};
 use crate::lower::{LowerInput, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
-use crate::packs::{ResolvedPack, pack_status};
+use crate::packs::{ResolvedPack, pack_status, uses_defaults};
 use crate::plugin::{
     ControllerPlugins, FetchedDocument, ReferenceGrantIndex, SourceCtx, SourceError, SourceKind,
     SourceLimits, SourceSpec,
@@ -163,6 +164,27 @@ type RulesResult = Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>>;
 type CombinedResult = Result<(Digest, Arc<[u8]>), Vec<Diagnostic>>;
 type PackResult = Result<Arc<VirtualPatchPack>, Vec<Diagnostic>>;
 
+/// The CVE rule packs installed with FastWAF (`cvePacks.configMap`).
+#[derive(Default)]
+struct InstalledPacks {
+    /// Last good pack per ConfigMap key.
+    by_key: BTreeMap<String, ResolvedPack>,
+    /// What applies: one pack per name, ordered by name.
+    applied: Vec<ResolvedPack>,
+    /// `resourceVersion` of the last read ConfigMap.
+    version: Option<String>,
+    /// The ConfigMap was missing at the last read.
+    missing: bool,
+    /// Problems of the last read; warnings of every policy that takes the default packs.
+    warnings: Vec<Diagnostic>,
+}
+
+fn defaults_unavailable(message: String) -> Diagnostic {
+    Diagnostic::warning(codes::POLICY_PACK_DEFAULTS_UNAVAILABLE, message)
+        .with_source("policy")
+        .with_pointer("/virtualPatchDefaults".to_owned())
+}
+
 struct CompileState {
     store: ObjectStore,
     inserted: HashSet<Digest>,
@@ -183,6 +205,7 @@ pub struct Resolver {
     compile: Arc<Mutex<CompileState>>,
     compile_limits: CompileLimits,
     last_good: HashMap<String, ResolvedPolicy>,
+    installed: InstalledPacks,
     /// Objects built in the current pass.
     objects: Objects,
     /// API models built in the current pass, by [`api_key`], with their source lists.
@@ -312,6 +335,7 @@ impl Resolver {
             })),
             compile_limits: CompileLimits::default(),
             last_good: HashMap::new(),
+            installed: InstalledPacks::default(),
             objects: Objects::new(),
             built_api: HashMap::new(),
             recovery: HashMap::new(),
@@ -494,10 +518,14 @@ impl Resolver {
     }
 
     fn load_pack(&mut self, doc: &FetchedDocument) -> PackResult {
-        if let Some(r) = self.pack_docs.get(&doc.digest) {
+        self.load_pack_bytes(doc.digest, &doc.bytes)
+    }
+
+    fn load_pack_bytes(&mut self, digest: Digest, bytes: &[u8]) -> PackResult {
+        if let Some(r) = self.pack_docs.get(&digest) {
             return r.clone();
         }
-        let r = match load_virtual_patch_pack_yaml(&doc.bytes, &LoadLimits::default()) {
+        let r = match load_virtual_patch_pack_yaml(bytes, &LoadLimits::default()) {
             Ok(l) => {
                 let errors: Vec<Diagnostic> = l
                     .diagnostics
@@ -515,8 +543,182 @@ impl Resolver {
         if self.pack_docs.len() > 256 {
             self.pack_docs.clear();
         }
-        self.pack_docs.insert(doc.digest, r.clone());
+        self.pack_docs.insert(digest, r.clone());
         r
+    }
+
+    /// The CVE rule packs installed with FastWAF that apply now (empty when
+    /// `cvePacks.default` is `off`).
+    pub fn installed_packs(&self) -> &[ResolvedPack] {
+        &self.installed.applied
+    }
+
+    /// Problems of the last read of the installed packs.
+    pub fn installed_pack_warnings(&self) -> &[Diagnostic] {
+        &self.installed.warnings
+    }
+
+    /// Reads the installation ConfigMap of CVE rule packs (`cvePacks.configMap` in
+    /// `namespace`) when its `resourceVersion` changed. Every key holds one pack document. A
+    /// missing ConfigMap applies no default pack; an unreadable one keeps the packs in force.
+    /// Call after [`Resolver::begin`] (packs are compile-checked against the built-in rules).
+    pub async fn refresh_installed_packs(
+        &mut self,
+        settings: &CvePackSettings,
+        namespace: &str,
+        env: &FetchEnv,
+    ) {
+        if settings.default == OnOff::Off {
+            self.installed = InstalledPacks::default();
+            return;
+        }
+        let name = settings.config_map.as_str();
+        let seen = env
+            .config_maps
+            .get(&(namespace.to_owned(), name.to_owned()));
+        match seen {
+            Some(v) if self.installed.version.as_ref() == Some(v) => return,
+            None if self.installed.missing => return,
+            _ => {}
+        }
+        let Some(client) = env.client.clone() else {
+            return;
+        };
+        let shown = format!("configmap:{namespace}/{name}");
+        let api: kube::Api<k8s_openapi::api::core::v1::ConfigMap> =
+            kube::Api::namespaced(client, namespace);
+        match api.get_opt(name).await {
+            Err(e) => {
+                tracing::warn!(configmap = %shown, error = %e, "installed CVE rule packs not readable; the packs in force keep applying");
+                self.installed.version = None;
+                self.installed.missing = false;
+                self.installed.warnings = vec![defaults_unavailable(format!(
+                    "installed CVE rule packs: {shown} is not readable ({e}); the packs in force keep applying"
+                ))];
+            }
+            Ok(None) => self.set_installed_docs(&shown, None, None).await,
+            Ok(Some(cm)) => {
+                let mut docs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+                for (k, v) in cm.binary_data.iter().flatten() {
+                    docs.insert(k.clone(), v.0.clone());
+                }
+                for (k, v) in cm.data.iter().flatten() {
+                    docs.insert(k.clone(), v.as_bytes().to_vec());
+                }
+                let version = cm.metadata.resource_version.clone();
+                self.set_installed_docs(&shown, Some(docs), version).await;
+            }
+        }
+    }
+
+    /// Replaces the installed pack documents (`None`: the ConfigMap is missing). A key whose
+    /// document does not load, does not compile or holds a pack name another key already
+    /// holds keeps its last good pack, with a warning; removed keys leave.
+    pub async fn set_installed_docs(
+        &mut self,
+        shown: &str,
+        docs: Option<BTreeMap<String, Vec<u8>>>,
+        version: Option<String>,
+    ) {
+        let Some(docs) = docs else {
+            if !self.installed.missing {
+                tracing::warn!(configmap = %shown, "installed CVE rule packs not found; no default pack applies");
+            }
+            self.installed = InstalledPacks {
+                missing: true,
+                warnings: vec![defaults_unavailable(format!(
+                    "installed CVE rule packs: {shown} not found; no default pack applies"
+                ))],
+                ..InstalledPacks::default()
+            };
+            return;
+        };
+        let mut warnings = Vec::new();
+        let mut by_key = BTreeMap::new();
+        let max = usize::try_from(self.limits.max_config_map_bytes).unwrap_or(usize::MAX);
+        for (key, bytes) in docs {
+            let origin = format!("{shown}#{key}");
+            let digest = Digest::sha256(&bytes);
+            let loaded = if bytes.len() > max {
+                Err(format!("larger than {max} bytes"))
+            } else {
+                match self.load_pack_bytes(digest, &bytes) {
+                    Ok(pack) => self.check_pack(&pack).await.map(|()| pack),
+                    Err(d) => Err(summarize("invalid", &d)),
+                }
+            };
+            match loaded {
+                Ok(pack) => {
+                    by_key.insert(
+                        key,
+                        ResolvedPack {
+                            digest,
+                            origin,
+                            pack,
+                        },
+                    );
+                }
+                Err(why) => {
+                    let kept = self.installed.by_key.get(&key).cloned();
+                    let head = match &kept {
+                        Some(k) => format!(
+                            "last good pack {} {} keeps applying",
+                            k.pack.name, k.pack.version
+                        ),
+                        None => "no pack applies from it".to_owned(),
+                    };
+                    tracing::warn!(document = %origin, problem = %why, "installed CVE rule pack rejected");
+                    warnings.push(defaults_unavailable(format!(
+                        "installed CVE rule pack {origin} rejected, {head}: {why}"
+                    )));
+                    if let Some(k) = kept {
+                        by_key.insert(key, k);
+                    }
+                }
+            }
+        }
+        let mut applied: BTreeMap<String, ResolvedPack> = BTreeMap::new();
+        for rp in by_key.values() {
+            if let Some(first) = applied.get(&rp.pack.name) {
+                warnings.push(defaults_unavailable(format!(
+                    "installed CVE rule packs: {} and {} both hold pack {}; {} applies",
+                    first.origin, rp.origin, rp.pack.name, first.origin
+                )));
+                continue;
+            }
+            applied.insert(rp.pack.name.clone(), rp.clone());
+        }
+        self.installed = InstalledPacks {
+            by_key,
+            applied: applied.into_values().collect(),
+            version,
+            missing: false,
+            warnings,
+        };
+    }
+
+    /// Compile-checks a pack on its own (so a pack that loads but does not compile never
+    /// reaches an effective policy).
+    async fn check_pack(&mut self, pack: &VirtualPatchPack) -> Result<(), String> {
+        let mut ir = crate::lower::baseline_policy(self.builtin.digest);
+        ir.virtual_patches = pack.rules.iter().map(|r| r.virtual_patch(pack)).collect();
+        if let Some(d) = ir.validate().into_iter().find(Diagnostic::is_error) {
+            return Err(d.to_string());
+        }
+        let bytes = to_canonical_vec(&ir).map_err(|e| e.to_string())?;
+        let digest = Digest::sha256(&bytes);
+        self.objects.insert(
+            self.builtin.digest,
+            (ObjectKind::Ruleset, Arc::clone(&self.builtin.bytes)),
+        );
+        match self
+            .compile_checks(vec![(digest, ir)])
+            .await
+            .remove(&digest)
+        {
+            Some(Err(d)) => Err(summarize("does not compile", &d)),
+            _ => Ok(()),
+        }
     }
 
     /// Fetches and loads the CVE rule packs of `settings.virtualPatchRefs` (ConfigMaps, with
@@ -900,6 +1102,10 @@ impl Resolver {
             Err(r) => return r,
         };
         let packs: Vec<ResolvedPack> = resolved_packs.iter().map(|(_, p)| p.clone()).collect();
+        let defaults = self.installed.applied.clone();
+        if uses_defaults(&merged) {
+            warnings.extend(self.installed.warnings.iter().cloned());
+        }
         let mut lowered = match lower(&LowerInput {
             settings: &merged,
             origins: Vec::new(),
@@ -907,6 +1113,7 @@ impl Resolver {
             api,
             now,
             packs: &packs,
+            defaults: &defaults,
         }) {
             Ok(l) => l,
             Err(diagnostics) => return Resolution::Invalid { diagnostics },
@@ -937,7 +1144,7 @@ impl Resolver {
             key: p.key.clone(),
             uid: p.uid.clone(),
             generation: p.generation,
-            packs: pack_status(&merged, &packs, now),
+            packs: pack_status(&merged, &packs, &defaults, now),
             resolved_packs,
             spec,
             warnings,
@@ -1024,6 +1231,7 @@ impl Resolver {
                 level: *level,
             })
             .collect();
+        let defaults = self.installed.applied.clone();
         let mut lowered = lower(&LowerInput {
             settings: &merged,
             origins,
@@ -1031,6 +1239,7 @@ impl Resolver {
             api,
             now,
             packs: &packs,
+            defaults: &defaults,
         })?;
         lowered.ir.extensions = self.compile_extensions(&merged, api)?;
         warnings.extend(lowered.warnings);
@@ -1051,9 +1260,11 @@ impl Resolver {
         ))
     }
 
-    /// Adds the baseline policy object and returns its digest.
-    pub fn baseline(&mut self) -> Digest {
-        let ir = crate::lower::baseline_policy(self.builtin.digest);
+    /// Adds the baseline policy object (with the installed CVE rule packs) and returns its
+    /// digest.
+    pub fn baseline(&mut self, now: DateTime<Utc>) -> Digest {
+        let ir =
+            crate::lower::baseline_with_packs(self.builtin.digest, &self.installed.applied, now);
         let bytes = to_canonical_vec(&ir).unwrap_or_default();
         let digest = Digest::sha256(&bytes);
         self.objects
@@ -1256,6 +1467,135 @@ mod tests {
         let objects = r.take_objects();
         assert!(objects.contains_key(&eff.digest));
         assert!(objects.values().any(|(k, _)| *k == ObjectKind::ApiModel));
+    }
+
+    const STRAPI: &str = include_str!("../../../rules/cve/strapi.yaml");
+
+    fn pack_ids(ir: &PolicyIr) -> Vec<String> {
+        ir.virtual_patches
+            .iter()
+            .filter(|p| p.owner.as_deref().is_some_and(|o| o.starts_with("pack:")))
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    fn docs(text: &str) -> Option<BTreeMap<String, Vec<u8>>> {
+        Some(BTreeMap::from([(
+            "strapi.yaml".to_owned(),
+            text.as_bytes().to_vec(),
+        )]))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn installed_packs_apply_by_default_and_keep_the_last_good() {
+        let mut r = Resolver::new(
+            ControllerPlugins::community("/nonexistent"),
+            small_rules(),
+            SourceLimits::default(),
+        );
+        r.begin(&HashSet::from(["uid-p".to_owned()]));
+        let shown = "configmap:fastwaf-system/fastwaf-cve-packs";
+        r.set_installed_docs(shown, docs(STRAPI), Some("1".into()))
+            .await;
+        assert!(r.installed_pack_warnings().is_empty());
+        assert_eq!(r.installed_packs().len(), 1);
+
+        let p = policy(
+            "shop",
+            "p",
+            1,
+            vec![target("HTTPRoute", "cms", None)],
+            PolicySettings::default(),
+        );
+        let ent = EntitlementState::community();
+        let res = r.resolve_policy(&p, &ent, None, &env(), crate::now()).await;
+        let Resolution::Ok(rp) = &res.current else {
+            panic!("{:?}", res.current)
+        };
+        assert_eq!(rp.packs.len(), 1);
+        assert_eq!(rp.packs[0].source, crate::crd::PackSourceStatus::Default);
+        let (_, ir, _) = r
+            .effective(&[(Level::Route, rp)], &env(), crate::now())
+            .await
+            .unwrap();
+        assert_eq!(pack_ids(&ir), ["strapi-0001", "strapi-0002"]);
+        let base = r.baseline(crate::now());
+        let objects = r.take_objects();
+        let (_, bytes) = objects.get(&base).unwrap();
+        let baseline: PolicyIr = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(pack_ids(&baseline), ["strapi-0001", "strapi-0002"]);
+
+        r.begin(&HashSet::from(["uid-p".to_owned()]));
+        let broken = STRAPI.replace(
+            "    reviewBy: \"2027-06-30\"\n",
+            "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
+        );
+        r.set_installed_docs(shown, docs(&broken), Some("2".into()))
+            .await;
+        assert_eq!(r.installed_packs().len(), 1, "the last good pack stays");
+        let w = r.installed_pack_warnings();
+        assert_eq!(w[0].code, codes::POLICY_PACK_DEFAULTS_UNAVAILABLE);
+        assert!(w[0].message.contains("keeps applying"), "{}", w[0].message);
+        let res = r.resolve_policy(&p, &ent, None, &env(), crate::now()).await;
+        let Resolution::Ok(rp) = &res.current else {
+            panic!("a broken installed pack never fails a policy")
+        };
+        assert!(
+            rp.warnings
+                .iter()
+                .any(|d| d.code == codes::POLICY_PACK_DEFAULTS_UNAVAILABLE)
+        );
+        let (_, ir, _) = r
+            .effective(&[(Level::Route, rp)], &env(), crate::now())
+            .await
+            .unwrap();
+        assert_eq!(pack_ids(&ir).len(), 2);
+
+        let opt_out = policy(
+            "shop",
+            "p",
+            2,
+            vec![target("HTTPRoute", "cms", None)],
+            PolicySettings {
+                virtual_patch_defaults: Some(false),
+                ..Default::default()
+            },
+        );
+        let res = r
+            .resolve_policy(&opt_out, &ent, None, &env(), crate::now())
+            .await;
+        let Resolution::Ok(rp) = &res.current else {
+            panic!("{:?}", res.current)
+        };
+        assert!(rp.packs.is_empty());
+        assert!(rp.warnings.is_empty(), "{:?}", rp.warnings);
+
+        r.set_installed_docs(shown, Some(BTreeMap::new()), Some("3".into()))
+            .await;
+        assert!(r.installed_packs().is_empty(), "a removed key leaves");
+        r.set_installed_docs(shown, None, None).await;
+        assert!(r.installed_packs().is_empty());
+        assert!(r.installed_pack_warnings()[0].message.contains("not found"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn installed_packs_off_apply_nothing() {
+        let mut r = Resolver::new(
+            ControllerPlugins::community("/nonexistent"),
+            small_rules(),
+            SourceLimits::default(),
+        );
+        r.begin(&HashSet::new());
+        r.set_installed_docs("cm", docs(STRAPI), Some("1".into()))
+            .await;
+        let off = CvePackSettings {
+            default: OnOff::Off,
+            ..CvePackSettings::default()
+        };
+        r.refresh_installed_packs(&off, "fastwaf-system", &env())
+            .await;
+        assert!(r.installed_packs().is_empty());
+        assert!(r.installed_pack_warnings().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

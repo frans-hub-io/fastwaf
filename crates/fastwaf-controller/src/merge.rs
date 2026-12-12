@@ -12,7 +12,7 @@
 //!
 //! | Field kind | Rule |
 //! |---|---|
-//! | scalars | replace |
+//! | scalars (including `virtualPatchDefaults`) | replace |
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
 //! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
@@ -137,6 +137,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             set(&mut d.disabled_rules, &s.disabled_rules);
         },
     );
+    set(&mut dst.virtual_patch_defaults, &src.virtual_patch_defaults);
     keyed(&mut dst.rate_limits, &src.rate_limits, |r| r.name.clone());
     deep(
         &mut dst.timeouts,
@@ -326,6 +327,30 @@ mod tests {
             ]);
             assert_eq!(got.mode, want, "{g:?} {r:?} {o:?}");
         }
+    }
+
+    #[test]
+    fn virtual_patch_defaults_replace_per_level() {
+        let d = |v: Option<bool>| PolicySettings {
+            virtual_patch_defaults: v,
+            ..s()
+        };
+        let got = chain(&[
+            (Level::Gateway, d(Some(true))),
+            (Level::Route, d(Some(false))),
+        ]);
+        assert_eq!(got.virtual_patch_defaults, Some(false));
+        let got = chain(&[(Level::Gateway, d(Some(false))), (Level::Route, d(None))]);
+        assert_eq!(got.virtual_patch_defaults, Some(false));
+        let got = chain(&[
+            (Level::Route, d(Some(false))),
+            (Level::Gateway, d(Some(true))),
+        ]);
+        assert_eq!(
+            got.virtual_patch_defaults,
+            Some(true),
+            "Gateway overrides win"
+        );
     }
 
     #[test]

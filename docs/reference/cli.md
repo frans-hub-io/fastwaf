@@ -80,6 +80,7 @@ Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from 
 | `targetConditions` | `true` | write `FastWafPolicyAffected` on Gateways |
 | `unmapped.action` | `baseline` | `baseline`, `failClosed` or `allow` for requests with no policy |
 | `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import |
+| `cvePacks.configMap`, `default` | `fastwaf-cve-packs`, `on` | ConfigMap in the controller namespace with one CVE rule pack per key; `on` applies every pack to every policy and the baseline policy, `off` only through `virtualPatchRefs` (the chart sets both from `cvePacks.*`) |
 | `license.secretName`, `key` | `fastwaf-license`, `license.json` | Enterprise only |
 | `leaderElection.leaseName`, `leaseSeconds`, `renewSeconds`, `retrySeconds` | `fastwaf-controller`, 15, 10, 2 | `retry < renew < lease` |
 | `listen.admin` | `0.0.0.0:9090` | metrics and health |

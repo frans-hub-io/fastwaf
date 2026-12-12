@@ -246,6 +246,7 @@ fn orders_remote(extra: Value) -> Value {
 }
 
 const STRAPI_PACK: &str = include_str!("../../../rules/cve/strapi.yaml");
+const STRAPI_SAMPLES: &str = include_str!("../../../rules/cve/samples/strapi.yaml");
 const PACK_CM: &str = "fastwaf-cve-packs";
 const WHERE_ATTACK: &str = "/api/articles?where[updatedBy][resetPasswordToken][$startsWith]=a";
 const FILTERS_ATTACK: &str = "/api/articles?filters[updatedBy][resetPasswordToken][$startsWith]=a";
@@ -967,6 +968,286 @@ async fn envtest_suite() {
                 (pack_ids(&p.ir).is_empty() && p.ir.api.is_none()).then_some(())
             })
             .await;
+        }
+    );
+
+    step!(
+        "CVE rule packs installed with FastWAF apply to every policy by default",
+        {
+            let samples: Value = serde_saphyr::from_str(STRAPI_SAMPLES).unwrap();
+            let attacks: Vec<String> = samples["attack"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["request"].as_str().unwrap().to_owned())
+                .collect();
+            let legitimate: Vec<String> = samples["legitimate"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_owned())
+                .collect();
+            assert!(attacks.len() >= 20);
+            let target_of = |request: &str| -> Option<String> {
+                let (method, target) = request.split_once(' ').unwrap();
+                (method == "GET").then(|| target.to_owned())
+            };
+            let installed = |data: Value| {
+                json!({"apiVersion": "v1", "kind": "ConfigMap",
+                       "metadata": {"name": PACK_CM, "namespace": CONTROLLER_NS},
+                       "data": data})
+            };
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            apply(&c, installed(json!({"strapi.yaml": STRAPI_PACK}))).await;
+            let compiled = eventually("a policy without refs gets the installed pack", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir) == ["strapi-0001", "strapi-0002"]).then_some(p)
+            })
+            .await;
+            for request in &attacks {
+                let Some(target) = target_of(request) else {
+                    continue;
+                };
+                let v = verdict(&compiled, &target);
+                assert_eq!(
+                    (v.action, v.reason),
+                    (
+                        fastwaf_core::Action::Block,
+                        fastwaf_core::Reason::VirtualPatch
+                    ),
+                    "{request}"
+                );
+            }
+            for request in &legitimate {
+                let Some(target) = target_of(request) else {
+                    continue;
+                };
+                let v = verdict(&compiled, &target);
+                assert_ne!(v.reason, fastwaf_core::Reason::VirtualPatch, "{request}");
+            }
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "fastwaf.franshub.io/VirtualPatchPacks",
+                "True",
+                "Enabled",
+            )
+            .await;
+            assert!(msg.contains("default: strapi 2026.12.0 (2 rules)"), "{msg}");
+            let st = policy(&c, "shop", "orders-api")
+                .await
+                .unwrap()
+                .status
+                .unwrap();
+            assert_eq!(st.virtual_patch_packs.len(), 1);
+            assert_eq!(
+                st.virtual_patch_packs[0].source,
+                fastwaf_controller::crd::PackSourceStatus::Default
+            );
+            eventually("the baseline policy carries the installed pack", || async {
+                let s = sink.snapshot()?;
+                (pack_ids(&s.unmapped.ir).len() == 2).then_some(())
+            })
+            .await;
+
+            route(&e, "catalog", "public-eg", EG, &["main"], None).await;
+            fwp(
+                &e,
+                "infra",
+                "edge",
+                gw_target("public-eg"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known", "virtualPatchDefaults": false}),
+            )
+            .await;
+            let compiled = eventually("route opt-out, Gateway level keeps the pack", || async {
+                let orders = sink_compiled(&sink, "orders")?;
+                let catalog = sink_compiled(&sink, "catalog")?;
+                (orders.ir.origins.len() == 2
+                    && pack_ids(&orders.ir).is_empty()
+                    && pack_ids(&catalog.ir).len() == 2)
+                    .then_some(orders)
+            })
+            .await;
+            assert_eq!(
+                verdict(&compiled, WHERE_ATTACK).action,
+                fastwaf_core::Action::Allow
+            );
+            assert_eq!(
+                verdict(&sink_compiled(&sink, "catalog").unwrap(), WHERE_ATTACK).reason,
+                fastwaf_core::Reason::VirtualPatch
+            );
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "fastwaf.franshub.io/VirtualPatchPacks",
+                "True",
+                "AllDisabled",
+            )
+            .await;
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known", "virtualPatchOverrides": {"disabledPacks": ["strapi"]}}),
+            )
+            .await;
+            eventually("disabledPacks turns the installed pack off", || async {
+                let orders = sink_compiled(&sink, "orders")?;
+                let catalog = sink_compiled(&sink, "catalog")?;
+                (pack_ids(&orders.ir).is_empty()
+                    && orders.ir.mode == fastwaf_core::Mode::EnforceKnown
+                    && pack_ids(&catalog.ir).len() == 2)
+                    .then_some(())
+            })
+            .await;
+            let st = policy(&c, "shop", "orders-api")
+                .await
+                .unwrap()
+                .status
+                .unwrap();
+            assert!(
+                !st.warnings
+                    .iter()
+                    .any(|w| w.contains("policy.packOverrideUnknown")),
+                "{:?}",
+                st.warnings
+            );
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            eventually("the pack is back on the route", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).len() == 2).then_some(())
+            })
+            .await;
+            apply(&c, installed(json!({}))).await;
+            eventually(
+                "a pack left out of the installation ConfigMap does not apply",
+                || async {
+                    let orders = sink_compiled(&sink, "orders")?;
+                    let catalog = sink_compiled(&sink, "catalog")?;
+                    let s = sink.snapshot()?;
+                    (pack_ids(&orders.ir).is_empty()
+                        && pack_ids(&catalog.ir).is_empty()
+                        && pack_ids(&s.unmapped.ir).is_empty())
+                    .then_some(())
+                },
+            )
+            .await;
+
+            apply(&c, installed(json!({"strapi.yaml": STRAPI_PACK}))).await;
+            eventually("the installed pack is back", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).len() == 2).then_some(())
+            })
+            .await;
+            apply(
+                &c,
+                installed(json!({"strapi.yaml": STRAPI_PACK
+                .replace("version: 2026.12.0", "version: 2026.12.9")
+                .replace(
+                    "    reviewBy: \"2027-06-30\"\n",
+                    "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
+                )})),
+            )
+            .await;
+            eventually("a broken installed pack is reported", || async {
+                let st = policy(&c, "shop", "orders-api").await?.status?;
+                st.warnings
+                    .iter()
+                    .any(|w| {
+                        w.contains("policy.packDefaultsUnavailable") && w.contains("keeps applying")
+                    })
+                    .then_some(())
+            })
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            for name in ["orders", "catalog"] {
+                let p = sink_compiled(&sink, name).unwrap();
+                assert_eq!(
+                    pack_ids(&p.ir).len(),
+                    2,
+                    "{name}: a broken pack update keeps the last good rules"
+                );
+                assert!(
+                    p.ir.virtual_patches
+                        .iter()
+                        .all(|v| v.owner.as_deref() == Some("pack:strapi@2026.12.0"))
+                );
+                assert_eq!(
+                    verdict(&p, WHERE_ATTACK).reason,
+                    fastwaf_core::Reason::VirtualPatch
+                );
+            }
+
+            delete(&c, "v1", "ConfigMap", CONTROLLER_NS, PACK_CM).await;
+            eventually(
+                "a missing installation ConfigMap applies no default pack",
+                || async {
+                    let p = sink_compiled(&sink, "orders")?;
+                    pack_ids(&p.ir).is_empty().then_some(())
+                },
+            )
+            .await;
+            eventually("a missing installation ConfigMap is a warning", || async {
+                let st = policy(&c, "shop", "orders-api").await?.status?;
+                st.warnings
+                    .iter()
+                    .any(|w| {
+                        w.contains("policy.packDefaultsUnavailable") && w.contains("not found")
+                    })
+                    .then_some(())
+            })
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            delete(&c, FWP, "FastWafPolicy", "infra", "edge").await;
+            delete(&c, GW, "HTTPRoute", "shop", "catalog").await;
         }
     );
 

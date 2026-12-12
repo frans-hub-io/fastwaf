@@ -20,7 +20,7 @@ kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancesto
 | `fastwaf.franshub.io/Programmed` | False | `Pending`, `ApplyFailed`, `NoDataPlane`, `GatewayUnsupported`, `GlueConflict`, `BufferLimitTooSmall`, `ExtensionRefMissing`, `AmbiguousRoute`, `DataPlaneMissingPlugin`, `EnterpriseStateLost` |
 | `fastwaf.franshub.io/Licensed` (only on policies that use Enterprise fields) | True | `Licensed`, `LicenseExpiring`, `LicenseGracePeriod` |
 | `fastwaf.franshub.io/Licensed` | False | `LicenseRequired`, `LicenseExpired`, `LicenseInvalid`, `LicenseNotYetValid` |
-| `fastwaf.franshub.io/VirtualPatchPacks` (only on policies with `virtualPatchRefs`) | True | `Enabled`, `ReviewDue`, `AllDisabled` |
+| `fastwaf.franshub.io/VirtualPatchPacks` (on policies with `virtualPatchRefs`, and on every policy while installed packs apply by default) | True | `Enabled`, `ReviewDue`, `AllDisabled` |
 
 `Programmed=True` means every data-plane pod that is Ready (or has a stream from the controller) has applied a snapshot that
 contains the current policy. The message says how many pods are at which sequence.

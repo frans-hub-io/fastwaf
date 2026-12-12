@@ -1103,6 +1103,9 @@ impl Ctl {
         now: DateTime<Utc>,
     ) -> BTreeMap<PolicyKey, PolicyResolution> {
         self.resolver.begin(live);
+        self.resolver
+            .refresh_installed_packs(&self.cfg.cve_packs, &self.cfg.pod.namespace, env)
+            .await;
         let mut resolutions = BTreeMap::new();
         for p in &world.policies {
             let r = self
@@ -1532,6 +1535,7 @@ impl Ctl {
                 *dp_state.entry(s).or_default() += 1;
             }
         }
+        let installed_packs = !self.resolver.installed_packs().is_empty();
         for p in &world.policies {
             let status = {
                 let delivery = |c: &BTreeSet<Digest>| self.delivery(c);
@@ -1542,6 +1546,7 @@ impl Ctl {
                     plan: &last.plan,
                     delivery: &delivery,
                     now: now.clone(),
+                    installed_packs,
                 };
                 policy_status(p, &input)
             };
@@ -1905,8 +1910,15 @@ pub async fn run_controller_with(
             })
             .collect(),
     };
+    let mut cm_namespaces = namespaces.clone();
+    if cfg.cve_packs.default == crate::config::OnOff::On
+        && !cm_namespaces.contains(&None)
+        && !cm_namespaces.contains(&Some(cfg.pod.namespace.clone()))
+    {
+        cm_namespaces.push(Some(cfg.pod.namespace.clone()));
+    }
     let config_maps = Stores {
-        stores: namespaces
+        stores: cm_namespaces
             .iter()
             .map(|ns| {
                 let api: Api<PartialObjectMeta<ConfigMap>> = match ns {

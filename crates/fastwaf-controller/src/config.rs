@@ -36,6 +36,8 @@ pub struct ControllerConfig {
     pub unmapped: UnmappedSettings,
     /// Spec sources.
     pub sources: SourceSettings,
+    /// CVE rule packs installed with FastWAF.
+    pub cve_packs: CvePackSettings,
     /// License Secret (Enterprise).
     pub license: LicenseSettings,
     /// Leader election.
@@ -75,6 +77,7 @@ impl Default for ControllerConfig {
             target_conditions: true,
             unmapped: UnmappedSettings::default(),
             sources: SourceSettings::default(),
+            cve_packs: CvePackSettings::default(),
             license: LicenseSettings::default(),
             leader_election: LeaderElectionSettings::default(),
             listen: ListenSettings::default(),
@@ -203,6 +206,38 @@ impl Default for SourceSettings {
             file_root: PathBuf::from("/etc/fastwaf/specs"),
             max_spec_bytes: 8 * 1024 * 1024,
             max_concurrent_large_imports: 1,
+        }
+    }
+}
+
+/// `on` or `off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnOff {
+    /// On.
+    #[default]
+    On,
+    /// Off.
+    Off,
+}
+
+/// `cvePacks`: the CVE rule packs installed with FastWAF.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct CvePackSettings {
+    /// ConfigMap in the controller namespace whose keys each hold one pack document.
+    pub config_map: String,
+    /// `on`: every policy and the baseline policy apply every pack of the ConfigMap (a policy
+    /// opts out with `virtualPatchDefaults: false` or `virtualPatchOverrides`); `off`: packs
+    /// apply only through `virtualPatchRefs`.
+    pub default: OnOff,
+}
+
+impl Default for CvePackSettings {
+    fn default() -> Self {
+        CvePackSettings {
+            config_map: "fastwaf-cve-packs".to_owned(),
+            default: OnOff::On,
         }
     }
 }
@@ -390,6 +425,9 @@ impl ControllerConfig {
         if self.data_plane.pod_selector.is_empty() {
             return Err(err("dataPlane.podSelector", "must not be empty"));
         }
+        if self.cve_packs.config_map.is_empty() || self.cve_packs.config_map.len() > 253 {
+            return Err(err("cvePacks.configMap", "must be a ConfigMap name"));
+        }
         if !matches!(self.log_format.as_str(), "json" | "text") {
             return Err(err("logFormat", "must be json or text"));
         }
@@ -455,6 +493,7 @@ traefik: {routeAttachment: manual}
 targetConditions: true
 unmapped: {action: baseline}
 sources: {fileRoot: /etc/fastwaf/specs, maxSpecBytes: 8388608, maxConcurrentLargeImports: 1}
+cvePacks: {configMap: fastwaf-cve-packs, default: on}
 license: {secretName: fastwaf-license, key: license.json}
 leaderElection: {leaseName: fastwaf-controller, leaseSeconds: 15, renewSeconds: 10}
 listen: {admin: 0.0.0.0:9090}
@@ -478,5 +517,9 @@ logFormat: json
         .unwrap();
         assert_eq!(cfg.traefik.route_attachment, RouteAttachment::Patch);
         assert_eq!(cfg.gateways.istio, Switch::Off);
+        let cfg = ControllerConfig::from_yaml(b"cvePacks: {default: off}").unwrap();
+        assert_eq!(cfg.cve_packs.default, OnOff::Off);
+        assert_eq!(cfg.cve_packs.config_map, "fastwaf-cve-packs");
+        assert!(ControllerConfig::from_yaml(b"cvePacks: {default: maybe}").is_err());
     }
 }

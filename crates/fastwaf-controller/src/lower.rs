@@ -39,6 +39,8 @@ pub struct LowerInput<'a> {
     pub now: DateTime<Utc>,
     /// Resolved CVE rule packs of `settings.virtualPatchRefs`.
     pub packs: &'a [ResolvedPack],
+    /// CVE rule packs installed with FastWAF (empty when `cvePacks.default` is `off`).
+    pub defaults: &'a [ResolvedPack],
 }
 
 /// A lowered policy and its warnings.
@@ -453,6 +455,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
     lower_packs(
         s,
         input.packs,
+        input.defaults,
         input.now,
         &mut ir,
         &mut cx.errors,
@@ -605,6 +608,26 @@ pub fn baseline_policy(rule_set: Digest) -> PolicyIr {
     PolicyIr::with_defaults(rule_set)
 }
 
+/// The baseline policy with the installed CVE rule packs (unmapped requests get them too).
+pub fn baseline_with_packs(
+    rule_set: Digest,
+    defaults: &[ResolvedPack],
+    now: DateTime<Utc>,
+) -> PolicyIr {
+    let mut ir = baseline_policy(rule_set);
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    lower_packs(
+        &PolicySettings::default(),
+        &[],
+        defaults,
+        now,
+        &mut ir,
+        &mut errors,
+        &mut warnings,
+    );
+    ir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,6 +646,7 @@ mod tests {
                 .unwrap()
                 .with_timezone(&Utc),
             packs: &[],
+            defaults: &[],
         }
     }
 

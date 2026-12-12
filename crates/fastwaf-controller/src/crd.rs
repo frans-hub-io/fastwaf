@@ -291,6 +291,11 @@ pub struct PolicySettings {
     /// Turns off whole packs or single pack rules (the only way to skip a pack rule).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_patch_overrides: Option<VirtualPatchOverridesSpec>,
+    /// Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out
+    /// every installed pack that `virtualPatchRefs` does not name; a more specific level
+    /// replaces the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_patch_defaults: Option<bool>,
     /// Rule exclusions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 512))]
@@ -1090,8 +1095,9 @@ pub struct FastWafPolicyStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
     pub openapi: Vec<OpenApiStatus>,
-    /// CVE rule packs that apply, with their versions (the policy's own `virtualPatchRefs`
-    /// minus `virtualPatchOverrides.disabledPacks`).
+    /// CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and
+    /// the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus
+    /// `virtualPatchOverrides.disabledPacks`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
     pub virtual_patch_packs: Vec<VirtualPatchPackStatus>,
@@ -1108,6 +1114,9 @@ pub struct FastWafPolicyStatus {
 pub struct VirtualPatchPackStatus {
     /// Pack id.
     pub pack: String,
+    /// `explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF).
+    #[serde(default)]
+    pub source: PackSourceStatus,
     /// Pack version.
     pub version: String,
     /// Protected product.
@@ -1120,6 +1129,27 @@ pub struct VirtualPatchPackStatus {
     pub disabled_rules: i64,
     /// Rules past their `reviewBy` date (they keep applying).
     pub review_due: i64,
+}
+
+/// Where a pack in `status.virtualPatchPacks` comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PackSourceStatus {
+    /// Named in the policy's `virtualPatchRefs`.
+    #[default]
+    Explicit,
+    /// Installed with FastWAF and applied to every policy.
+    Default,
+}
+
+impl PackSourceStatus {
+    /// `explicit` or `default`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PackSourceStatus::Explicit => "explicit",
+            PackSourceStatus::Default => "default",
+        }
+    }
 }
 
 /// One `status.ancestors[]` entry.

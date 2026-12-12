@@ -792,6 +792,13 @@ spec:
                         - message: requestCpuBudget must be at least 1ms
                           rule: duration(self) >= duration('1ms')
                     type: object
+                  virtualPatchDefaults:
+                    description: |-
+                      Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out
+                      every installed pack that `virtualPatchRefs` does not name; a more specific level
+                      replaces the value.
+                    nullable: true
+                    type: boolean
                   virtualPatchOverrides:
                     description: Turns off whole packs or single pack rules (the only way to skip a pack rule).
                     nullable: true
@@ -1738,6 +1745,13 @@ spec:
                         - message: requestCpuBudget must be at least 1ms
                           rule: duration(self) >= duration('1ms')
                     type: object
+                  virtualPatchDefaults:
+                    description: |-
+                      Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out
+                      every installed pack that `virtualPatchRefs` does not name; a more specific level
+                      replaces the value.
+                    nullable: true
+                    type: boolean
                   virtualPatchOverrides:
                     description: Turns off whole packs or single pack rules (the only way to skip a pack rule).
                     nullable: true
@@ -2095,8 +2109,9 @@ spec:
                 type: array
               virtualPatchPacks:
                 description: |-
-                  CVE rule packs that apply, with their versions (the policy's own `virtualPatchRefs`
-                  minus `virtualPatchOverrides.disabledPacks`).
+                  CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and
+                  the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus
+                  `virtualPatchOverrides.disabledPacks`.
                 items:
                   description: One `status.virtualPatchPacks[]` entry.
                   properties:
@@ -2121,6 +2136,13 @@ spec:
                       description: Rules that apply.
                       format: int64
                       type: integer
+                    source:
+                      default: explicit
+                      description: "`explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF)."
+                      enum:
+                      - explicit
+                      - default
+                      type: string
                     version:
                       description: Pack version.
                       type: string

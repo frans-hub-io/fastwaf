@@ -1084,7 +1084,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         }
     }
 
-    let baseline = pl.resolver.baseline();
+    let baseline = pl.resolver.baseline(input.now);
     pl.plan.baseline = baseline;
     route_bindings.sort_by(|x, y| {
         (x.kind, &x.namespace, &x.name, x.rule).cmp(&(y.kind, &y.namespace, &y.name, y.rule))

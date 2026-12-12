@@ -96,8 +96,8 @@ virtualPatches:
 
 ## CVE rule packs
 
-A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, loaded with
-`virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
+A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, loaded from the
+installation ConfigMap (on by default) or with `virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
 loaded as a signature rule set, and a rule set cannot be loaded as a pack.
 
 ```yaml

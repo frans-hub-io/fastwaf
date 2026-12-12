@@ -89,39 +89,50 @@ optional Prometheus Operator and Grafana objects.
 
 The chart renders the shipped CVE rule packs (`files/cve/`, a copy of `rules/cve/` kept in sync by
 `scripts/sync-chart-packs.sh`) into the ConfigMap `cvePacks.configMapName` (`fastwaf-cve-packs`) in
-the release namespace. The shipped packs are on by default and their rules block. A pack is a set of
-virtual patches for one product: its rules run before routing, block on a single hit, and are not
-affected by exclusions, signature families, type-aware scanning, the anomaly threshold,
-`x-fastwaf-skip-signatures` or a static `allow`. Pack rules never expire; a pack update replaces
-them. The documentation page `docs/concepts/cve-packs.md` explains them in full.
+the release namespace. A pack is a set of virtual patches for one product: its rules run before
+routing, block on a single hit, and are not affected by exclusions, signature families, type-aware
+scanning, the anomaly threshold, `x-fastwaf-skip-signatures` or a static `allow`. Pack rules never
+expire; a pack update replaces them. The documentation page `docs/concepts/cve-packs.md` explains
+them in full.
 
-A policy turns a pack on with `virtualPatchRefs`. Policies in other namespaces need a
-ReferenceGrant for the ConfigMap; list their namespaces in `cvePacks.referenceGrantNamespaces` and
-the chart renders one:
+The packs shipped with FastWAF are on by default and their rules block: every FastWafPolicy and the
+baseline policy for unmapped requests apply every pack of the ConfigMap, with no reference in the
+policy and no ReferenceGrant. The chart passes `cvePacks: {configMap, default}` to the controller
+configuration.
+
+Turn packs off for the installation:
+
+- `cvePacks.packs.<pack>.enabled: false` leaves one pack out of the ConfigMap;
+- `cvePacks.packs.<pack>.stage: count` keeps a pack but only logs its hits;
+- `cvePacks.default: false` stops applying the packs by default (policies can still reference
+  them with `virtualPatchRefs`);
+- `cvePacks.install: false` renders no ConfigMap and applies no pack by default.
+
+Turn packs off for one policy (a more specific level replaces the value, Gateway `overrides` win):
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
 metadata:
-  name: cms
+  name: shop-api
   namespace: shop
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: cms
+      name: shop-api
   defaults:
-    virtualPatchRefs:
-      - pack: strapi
-        configMapRef:
-          name: fastwaf-cve-packs
-          namespace: fastwaf-system
+    virtualPatchDefaults: false
 ```
 
 `virtualPatchOverrides.disabledPacks: [strapi]` turns a whole pack off for the policy;
-`virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. The policy status lists
-the packs that apply with their versions (`status.virtualPatchPacks`) and carries the condition
-`fastwaf.franshub.io/VirtualPatchPacks`.
+`virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. A policy can also name a
+pack explicitly with `virtualPatchRefs` (for example a pack kept in its own ConfigMap); an explicit
+reference wins over the installed pack with the same name. Policies that reference the chart's
+ConfigMap from other namespaces need a ReferenceGrant; list their namespaces in
+`cvePacks.referenceGrantNamespaces` and the chart renders one. The policy status lists the packs that
+apply with their versions and `source: default` or `source: explicit`
+(`status.virtualPatchPacks`) and carries the condition `fastwaf.franshub.io/VirtualPatchPacks`.
 
 ## Edition
 
@@ -285,7 +296,8 @@ the cluster-scoped RBAC objects are fixed.
 | `crds.install` / `crds.keep` | `true` / `true` | |
 | `cvePacks.install` | `true` | render the shipped CVE rule packs into a ConfigMap in the release namespace |
 | `cvePacks.configMapName` | `fastwaf-cve-packs` | name of that ConfigMap (`virtualPatchRefs[].configMapRef.name`) |
-| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`strapi`) | include the pack; a name without a shipped file fails the install |
+| `cvePacks.default` | `true` | apply every pack of the ConfigMap to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
+| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`strapi`) | include the pack (it then applies by default); a name without a shipped file fails the install |
 | `cvePacks.packs.<pack>.stage` | `block` | `block` or `count` (every rule of the pack only logs) |
 | `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may read the ConfigMap; renders a ReferenceGrant when not empty |
 

@@ -69,7 +69,14 @@ grep -q '^kind: ReferenceGrant$' "$packs_out/count.yaml" || fail "cvePacks.refer
 "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.enabled=false \
   --show-only templates/cve-packs.yaml > "$packs_out/none.yaml"
 grep -q '^data: {}$' "$packs_out/none.yaml" || fail "a disabled pack is still rendered"
-echo "packs ok: default block, count rewrite, ReferenceGrant, disabled"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/configmaps.yaml > "$packs_out/config-on.yaml"
+grep -q '"default": "on"' "$packs_out/config-on.yaml" || fail "the shipped packs do not apply by default"
+grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-on.yaml" || fail "the controller does not read the pack ConfigMap"
+for off in cvePacks.default=false cvePacks.install=false; do
+  "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set "$off" --show-only templates/configmaps.yaml > "$packs_out/config-off.yaml"
+  grep -q '"default": "off"' "$packs_out/config-off.yaml" || fail "$off did not turn the default packs off"
+done
+echo "packs ok: default block, applied by default, count rewrite, ReferenceGrant, disabled, opt-out"
 
 echo "== values that must be rejected"
 reject() {
@@ -92,6 +99,7 @@ reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
 reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=allow
 reject "CVE pack without a shipped file" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
+reject "CVE pack default neither on nor off" -f "$chart/ci/default-values.yaml" --set cvePacks.default=maybe
 
 echo "== security defaults"
 "$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml
