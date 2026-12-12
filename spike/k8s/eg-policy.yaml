@@ -1,0 +1,22 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: fastwaf-spike
+  namespace: demo
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: backend
+  extProc:
+    - backendRefs:
+        - name: fastwaf-spike
+          port: 9002
+      failOpen: false
+      processingMode:
+        request:
+          body: Buffered
+          attributes:
+            - xds.route_name
+            - request.path
+            - source.address

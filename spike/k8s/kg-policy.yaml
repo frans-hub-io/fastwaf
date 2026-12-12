@@ -1,0 +1,30 @@
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata:
+  name: fastwaf-spike
+  namespace: demo
+spec:
+  extProc:
+    grpcService:
+      backendRef:
+        name: fastwaf-spike
+        port: 9002
+    failOpen: false
+    processingMode:
+      requestBodyMode: BUFFERED
+    requestAttributes:
+      - xds.route_name
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata:
+  name: fastwaf-spike
+  namespace: demo
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: backend
+  extProc:
+    extensionRef:
+      name: fastwaf-spike

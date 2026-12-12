@@ -1,0 +1,95 @@
+name: spike
+
+on:
+  push:
+    branches: [spike]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.99.1
+  HELM_VERSION: v3.22.1
+  KIND_VERSION: v0.33.0
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+
+jobs:
+  build:
+    name: build the spike image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-musl
+      - name: build
+        working-directory: spike/server
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: image
+        run: |
+          cp spike/server/target/x86_64-unknown-linux-musl/release/fastwaf-spike spike/fastwaf-spike
+          docker build -t fastwaf-spike:ci spike
+          mkdir -p "$RUNNER_TEMP/images"
+          docker save -o "$RUNNER_TEMP/images/spike.tar" fastwaf-spike:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: spike-image
+          path: ${{ runner.temp }}/images/spike.tar
+          retention-days: 3
+
+  kind:
+    name: kind (${{ matrix.gateway }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        gateway: [eg, kg, traefik]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: install kind
+        run: |
+          bash .github/scripts/fetch.sh sha256 "$KIND_SHA256" "$RUNNER_TEMP/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: spike-image
+          path: ${{ runner.temp }}/images
+      - name: load the image
+        run: docker load -i "$RUNNER_TEMP/images/spike.tar"
+      - name: run
+        env:
+          SPIKE_OUT: ${{ runner.temp }}/spike-out
+        run: bash spike/run.sh "${{ matrix.gateway }}"
+      - name: cluster state on failure
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}"
+          kubectl get pods -A -o wide > "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}/pods.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}/events.txt" 2>&1 || true
+          kubectl get gateway,httproute -A -o yaml > "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}/routes.yaml" 2>&1 || true
+          kubectl logs -n demo deploy/fastwaf-spike --tail=-1 > "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}/spike.log" 2>&1 || true
+          kubectl get envoyextensionpolicy,trafficpolicy,gatewayextension,middleware -A -o yaml > "$RUNNER_TEMP/spike-out/${{ matrix.gateway }}/policy-status.yaml" 2>&1 || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: spike-out-${{ matrix.gateway }}
+          path: ${{ runner.temp }}/spike-out
+          retention-days: 14

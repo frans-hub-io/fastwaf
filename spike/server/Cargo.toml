@@ -1,0 +1,16 @@
+[package]
+name = "fastwaf-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+envoy-types = "=0.7.7"
+tonic = "=0.14.9"
+prost = "0.14.6"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio-stream = "0.1"
+axum = "0.8.9"
+regex = "1.13.2"
+serde_json = "1.0.154"
