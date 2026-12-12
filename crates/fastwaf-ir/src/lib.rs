@@ -52,7 +52,7 @@ pub use schema::{
     Additional, ArrayC, Format, JsonLiteral, NumberC, NumericBound, ObjectC, PatternId, Schema,
     SchemaId, SchemaNode, StringC, TypeSet, is_lexical_number,
 };
-pub use validate::{ApiLimits, max_reference_depth};
+pub use validate::{ApiLimits, MAX_VIRTUAL_PATCHES, max_reference_depth};
 
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
+| CVE rule packs for protected products (`virtualPatchRefs`), shipped with the chart | yes | yes |
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
 | Specification sources: ConfigMap, inline, file | yes | yes |
 | Local rate limiting (per client address, route) | yes | yes |

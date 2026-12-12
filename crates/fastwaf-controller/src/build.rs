@@ -20,17 +20,21 @@ use fastwaf_ir::{
     to_canonical_vec,
 };
 use fastwaf_openapi::{ImportLimits, ImportOptions, Imported, import};
-use fastwaf_rules::{LoadLimits, load_rule_set_yaml};
+use fastwaf_rules::{
+    LoadLimits, VirtualPatchPack, load_rule_set_yaml, load_virtual_patch_pack_yaml,
+};
 use fastwaf_snapshot::ObjectKind;
 
 use crate::crd::{
     ConfigMapKeyRef, FastWafPolicySpec, ModeSpec, OpenApiSourceSpec, OpenApiStatus, PolicySettings,
+    VirtualPatchPackStatus, VirtualPatchRefSpec,
 };
 use crate::entitlements::{EnterpriseField, EntitlementState};
 use crate::freeze::{EnterpriseSubset, decide};
 use crate::lower::{LowerInput, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
+use crate::packs::{ResolvedPack, pack_status};
 use crate::plugin::{
     ControllerPlugins, FetchedDocument, ReferenceGrantIndex, SourceCtx, SourceError, SourceKind,
     SourceLimits, SourceSpec,
@@ -84,6 +88,12 @@ pub struct ResolvedPolicy {
     pub warnings: Vec<Diagnostic>,
     /// `status.openapi`.
     pub openapi: Vec<OpenApiStatus>,
+    /// `status.virtualPatchPacks`.
+    pub packs: Vec<VirtualPatchPackStatus>,
+    /// The pack documents this generation resolved, by reference. Effective policies take
+    /// packs from here instead of fetching again, so a pack ConfigMap that turns invalid
+    /// leaves the last good rules in force (it never drops them).
+    pub resolved_packs: Vec<(VirtualPatchRefSpec, ResolvedPack)>,
 }
 
 /// Outcome of resolving one policy generation.
@@ -151,6 +161,7 @@ type ImportKey = (Digest, String, Option<String>, bool, bool);
 type ImportResult = Result<Arc<Imported>, Vec<Diagnostic>>;
 type RulesResult = Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>>;
 type CombinedResult = Result<(Digest, Arc<[u8]>), Vec<Diagnostic>>;
+type PackResult = Result<Arc<VirtualPatchPack>, Vec<Diagnostic>>;
 
 struct CompileState {
     store: ObjectStore,
@@ -167,6 +178,7 @@ pub struct Resolver {
     docs: HashMap<String, CachedDoc>,
     imports: HashMap<ImportKey, ImportResult>,
     rule_docs: HashMap<Digest, RulesResult>,
+    pack_docs: HashMap<Digest, PackResult>,
     combined: HashMap<Vec<Digest>, CombinedResult>,
     compile: Arc<Mutex<CompileState>>,
     compile_limits: CompileLimits,
@@ -264,6 +276,11 @@ pub fn normalize(spec: &mut FastWafPolicySpec, ns: &str) {
                 fill(&mut r.config_map_ref);
             }
         }
+        for r in s.virtual_patch_refs.iter_mut().flatten() {
+            if r.config_map_ref.namespace.is_none() {
+                r.config_map_ref.namespace = Some(ns.to_owned());
+            }
+        }
     }
 }
 
@@ -286,6 +303,7 @@ impl Resolver {
             docs: HashMap::new(),
             imports: HashMap::new(),
             rule_docs: HashMap::new(),
+            pack_docs: HashMap::new(),
             combined: HashMap::new(),
             compile: Arc::new(Mutex::new(CompileState {
                 store: ObjectStore::new(),
@@ -473,6 +491,89 @@ impl Resolver {
         };
         self.rule_docs.insert(doc.digest, r.clone());
         r
+    }
+
+    fn load_pack(&mut self, doc: &FetchedDocument) -> PackResult {
+        if let Some(r) = self.pack_docs.get(&doc.digest) {
+            return r.clone();
+        }
+        let r = match load_virtual_patch_pack_yaml(&doc.bytes, &LoadLimits::default()) {
+            Ok(l) => {
+                let errors: Vec<Diagnostic> = l
+                    .diagnostics
+                    .into_iter()
+                    .filter(Diagnostic::is_error)
+                    .collect();
+                if errors.is_empty() {
+                    Ok(Arc::new(l.pack))
+                } else {
+                    Err(errors)
+                }
+            }
+            Err(e) => Err(e.diagnostics),
+        };
+        if self.pack_docs.len() > 256 {
+            self.pack_docs.clear();
+        }
+        self.pack_docs.insert(doc.digest, r.clone());
+        r
+    }
+
+    /// Fetches and loads the CVE rule packs of `settings.virtualPatchRefs` (ConfigMaps, with
+    /// the same ReferenceGrant rules and watch-driven cache as other ConfigMap sources).
+    async fn resolve_packs(
+        &mut self,
+        settings: &PolicySettings,
+        policy: &PolicyKey,
+        env: &FetchEnv,
+    ) -> Result<Vec<(VirtualPatchRefSpec, ResolvedPack)>, Resolution> {
+        let mut out = Vec::new();
+        for r in settings.virtual_patch_refs.iter().flatten() {
+            let key_ref = r.key_ref();
+            let ns = key_ref.namespace.as_deref().unwrap_or(&policy.namespace);
+            if !env
+                .grants
+                .allows_config_map(&policy.namespace, ns, &key_ref.name)
+            {
+                return Err(Resolution::RefsFailed {
+                    reason: "RefNotPermitted",
+                    message: format!(
+                        "virtualPatchRef {}: configmap:{ns}/{}#{}: no ReferenceGrant",
+                        r.pack, key_ref.name, key_ref.key
+                    ),
+                });
+            }
+            let spec = SourceSpec::config_map(&format!("pack:{}", r.pack), &key_ref);
+            let doc = self
+                .fetch(&spec, policy, env)
+                .await
+                .map_err(|e| Resolution::RefsFailed {
+                    reason: e.reason(),
+                    message: format!("virtualPatchRef {}: {e}", r.pack),
+                })?;
+            let pack = self.load_pack(&doc).map_err(|d| Resolution::RefsFailed {
+                reason: "SpecInvalid",
+                message: summarize(&format!("virtualPatchRef {}", r.pack), &d),
+            })?;
+            if pack.name != r.pack {
+                return Err(Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: format!(
+                        "virtualPatchRef {}: {} holds pack {}",
+                        r.pack, doc.origin, pack.name
+                    ),
+                });
+            }
+            out.push((
+                r.clone(),
+                ResolvedPack {
+                    digest: doc.digest,
+                    origin: doc.origin.clone(),
+                    pack,
+                },
+            ));
+        }
+        Ok(out)
     }
 
     /// The `RULESET` for a list of user rule documents (empty = the built-in set).
@@ -794,12 +895,18 @@ impl Resolver {
             Ok(v) => v,
             Err(r) => return r,
         };
+        let resolved_packs = match self.resolve_packs(&merged, &p.key, env).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let packs: Vec<ResolvedPack> = resolved_packs.iter().map(|(_, p)| p.clone()).collect();
         let mut lowered = match lower(&LowerInput {
             settings: &merged,
             origins: Vec::new(),
             rule_set,
             api,
             now,
+            packs: &packs,
         }) {
             Ok(l) => l,
             Err(diagnostics) => return Resolution::Invalid { diagnostics },
@@ -830,6 +937,8 @@ impl Resolver {
             key: p.key.clone(),
             uid: p.uid.clone(),
             generation: p.generation,
+            packs: pack_status(&merged, &packs, now),
+            resolved_packs,
             spec,
             warnings,
             openapi,
@@ -879,6 +988,32 @@ impl Resolver {
             Err(Resolution::Invalid { diagnostics }) => return Err(diagnostics),
             Err(Resolution::Ok(_)) => return Err(Vec::new()),
         };
+        let mut packs = Vec::new();
+        for r in merged.virtual_patch_refs.iter().flatten() {
+            let held = chain
+                .iter()
+                .rev()
+                .flat_map(|(_, rp)| rp.resolved_packs.iter())
+                .find(|(x, _)| x == r)
+                .map(|(_, p)| p.clone());
+            match held {
+                Some(p) => packs.push(p),
+                None => {
+                    let single = PolicySettings {
+                        virtual_patch_refs: Some(vec![r.clone()]),
+                        ..PolicySettings::default()
+                    };
+                    match self.resolve_packs(&single, &blame, env).await {
+                        Ok(v) => packs.extend(v.into_iter().map(|(_, p)| p)),
+                        Err(Resolution::RefsFailed { message, .. }) => {
+                            return Err(vec![Diagnostic::error(codes::POLICY_INVALID, message)]);
+                        }
+                        Err(Resolution::Invalid { diagnostics }) => return Err(diagnostics),
+                        Err(Resolution::Ok(_)) => return Err(Vec::new()),
+                    }
+                }
+            }
+        }
         let origins: Vec<PolicyOrigin> = chain
             .iter()
             .rev()
@@ -895,6 +1030,7 @@ impl Resolver {
             rule_set,
             api,
             now,
+            packs: &packs,
         })?;
         lowered.ir.extensions = self.compile_extensions(&merged, api)?;
         warnings.extend(lowered.warnings);

@@ -323,6 +323,37 @@ Validation rules (CEL, evaluated by the API server):
 | `timeouts.messageTimeout` | `duration(self) >= duration('50ms') && duration(self) <= duration('5s')` | messageTimeout must be between 50ms and 5s |
 | `timeouts.requestCpuBudget` | `duration(self) >= duration('1ms')` | requestCpuBudget must be at least 1ms |
 
+### virtualPatchOverrides
+
+Turns off whole packs or single pack rules (the only way to skip a pack rule).
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `virtualPatchOverrides` | object |  |  |  |  |
+| `virtualPatchOverrides.disabledPacks` | []string |  |  | maxItems 16 | Pack ids whose rules do not apply. |
+| `virtualPatchOverrides.disabledRules` | []string |  |  | maxItems 1000 | Pack rule ids that do not apply. |
+
+### virtualPatchRefs
+
+CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
+stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
+unique by `pack`).
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `virtualPatchRefs` | []object |  |  | maxItems 16 |  |
+| `virtualPatchRefs[].configMapRef` | object | yes |  |  | ConfigMap holding the pack; cross-namespace only with a ReferenceGrant. |
+| `virtualPatchRefs[].configMapRef.key` | string |  |  | minLength 1; maxLength 253 | Key in `data` or `binaryData`; default `<pack>.yaml`. |
+| `virtualPatchRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253 | ConfigMap name. |
+| `virtualPatchRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63 | Namespace; default the policy's namespace. |
+| `virtualPatchRefs[].pack` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Pack id; must equal the pack document's `metadata.name` (merge key). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.pack == b.pack))` | virtualPatchRefs must be unique by pack |
+
 ### virtualPatches
 
 Virtual patches.
@@ -382,6 +413,14 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi[].operations` | integer (int64) | yes |  |  | Imported operations. |
 | `openapi[].version` | string | yes |  |  | Spec version (`2.0`, `3.0.3`, `3.1.0`). |
 | `openapi[].warnings` | integer (int64) | yes |  |  | Import warnings. |
+| `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions (the policy's own `virtualPatchRefs` minus `virtualPatchOverrides.disabledPacks`). |
+| `virtualPatchPacks[].digest` | string | yes |  |  | Digest of the pack document. |
+| `virtualPatchPacks[].disabledRules` | integer (int64) | yes |  |  | Rules turned off by `virtualPatchOverrides.disabledRules`. |
+| `virtualPatchPacks[].pack` | string | yes |  |  | Pack id. |
+| `virtualPatchPacks[].product` | string | yes |  |  | Protected product. |
+| `virtualPatchPacks[].reviewDue` | integer (int64) | yes |  |  | Rules past their `reviewBy` date (they keep applying). |
+| `virtualPatchPacks[].rules` | integer (int64) | yes |  |  | Rules that apply. |
+| `virtualPatchPacks[].version` | string | yes |  |  | Pack version. |
 | `warnings` | []string |  |  | maxItems 10 | Warnings (≤ 10 entries, ≤ 256 bytes each). |
 
 Condition types and reasons are listed in [Conditions and reasons](conditions.md).

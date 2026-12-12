@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "deploy/helm/fastwaf/README.md"
 OUT = ROOT / "docs/reference/helm-values.md"
-SECTIONS = ["Values", "Edition", "Internal mTLS (controller to data plane, port 9444)", "NetworkPolicy",
+SECTIONS = ["Values", "CVE rule packs", "Edition", "Internal mTLS (controller to data plane, port 9444)", "NetworkPolicy",
             "Security defaults", "Monitoring", "CRDs and upgrades"]
 
 

@@ -10,6 +10,9 @@ remote file inclusion, protocol attacks, scanners and more.
 | `crs-v4` (default, built in) | OWASP Core Rule Set v4.31.0 translated to the [native rule format](../reference/rule-format.md); embedded in the binary |
 | your own | native rule files in a ConfigMap, referenced with `signatures.ruleSetRefs` (up to 8) |
 
+Rules for known vulnerabilities in protected products are not signatures: they ship as
+[CVE rule packs](cve-packs.md), which run as virtual patches and are not affected by the tuning on this page.
+
 FastWAF does not run SecLang at runtime. The CRS is translated offline by a development tool, and the
 translated rules are committed with attribution (`rules/crs/v4.31.0/NOTICE`). This keeps the data path free of an
 interpreter, and rule changes are reviewable as data.

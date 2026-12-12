@@ -964,6 +964,7 @@ dependencies = [
  "quick-xml",
  "regex",
  "regex-syntax",
+ "serde-saphyr",
  "serde_json",
  "smallvec",
 ]

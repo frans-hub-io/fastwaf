@@ -46,6 +46,7 @@ Scale data-plane replicas horizontally; they share nothing. The per-request CPU 
 | Streams per data-plane pod | 10000 (`grpc.maxStreams`) | more are refused with `RESOURCE_EXHAUSTED` and the gateway applies its fail mode |
 | OpenAPI sources per policy | 16 | |
 | Exclusions, static rules, virtual patches per policy | 512, 256, 256 | |
+| CVE rule packs per policy, rules per pack, pack rules per policy | 16, 256, 1024 | |
 
 ## Controller
 

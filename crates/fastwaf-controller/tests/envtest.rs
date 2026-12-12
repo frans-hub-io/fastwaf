@@ -245,6 +245,54 @@ fn orders_remote(extra: Value) -> Value {
     v
 }
 
+const STRAPI_PACK: &str = include_str!("../../../rules/cve/strapi.yaml");
+const PACK_CM: &str = "fastwaf-cve-packs";
+const WHERE_ATTACK: &str = "/api/articles?where[updatedBy][resetPasswordToken][$startsWith]=a";
+const FILTERS_ATTACK: &str = "/api/articles?filters[updatedBy][resetPasswordToken][$startsWith]=a";
+const CMS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"cms","version":"1"},"paths":{"/api/articles":{"get":{"operationId":"listArticles","x-fastwaf-skip-signatures":true,"parameters":[{"name":"where[updatedBy][resetPasswordToken][$startsWith]","in":"query","schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"ok"}}}}}}"#;
+
+/// The route binding's compiled policy in the sink's applied snapshot.
+fn sink_compiled(sink: &Sink, name: &str) -> Option<Arc<fastwaf_engine::CompiledPolicy>> {
+    let (digest, _, _, _) = sink_route_policy(sink, name)?;
+    sink.snapshot()?.policy(&digest).cloned()
+}
+
+/// Runs a GET through a compiled policy from the data plane and returns its verdict.
+fn verdict(policy: &Arc<fastwaf_engine::CompiledPolicy>, target: &str) -> fastwaf_core::Verdict {
+    use fastwaf_core::Phases as _;
+    let headers = fastwaf_core::HeaderList::new();
+    let head = fastwaf_core::RequestHead {
+        method: b"GET",
+        path_and_query: target.as_bytes(),
+        authority: b"shop.example.com",
+        scheme: b"https",
+        headers: &headers,
+        client_ip: Some("198.51.100.7".parse().unwrap()),
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: true,
+    };
+    let meta = fastwaf_core::TxMeta {
+        request_id: fastwaf_core::RequestId::parse(b"req-envtest").unwrap(),
+        adapter: fastwaf_core::AdapterKind::ExtProc,
+        gateway: fastwaf_core::GatewayKind::EnvoyGateway,
+        started: std::time::Instant::now(),
+    };
+    let mut tx = fastwaf_engine::Transaction::new(Arc::clone(policy), meta);
+    match tx.on_request_headers(&head) {
+        fastwaf_core::Step::Done(v) => v,
+        _ => panic!("{target}: not decided at the headers"),
+    }
+}
+
+fn pack_ids(ir: &fastwaf_ir::PolicyIr) -> Vec<String> {
+    ir.virtual_patches
+        .iter()
+        .filter(|p| p.owner.as_deref().is_some_and(|o| o.starts_with("pack:")))
+        .map(|p| p.id.clone())
+        .collect()
+}
+
 macro_rules! step {
     ($name:expr, $body:expr) => {{
         let started = std::time::Instant::now();
@@ -599,6 +647,325 @@ async fn envtest_suite() {
                 "True",
                 "Accepted",
             )
+            .await;
+        }
+    );
+
+    step!(
+        "a CVE rule pack from a ConfigMap blocks and cannot be muted",
+        {
+            let pack_cm = |text: String| {
+                json!({"apiVersion": "v1", "kind": "ConfigMap",
+                       "metadata": {"name": PACK_CM, "namespace": CONTROLLER_NS},
+                       "data": {"strapi.yaml": text}})
+            };
+            apply(&c, pack_cm(STRAPI_PACK.to_owned())).await;
+            let route_settings = |extra: Value| {
+                let mut v = json!({
+                    "mode": "enforce-known",
+                    "openapi": {"sources": [{"name": "cms", "inline": CMS_SPEC}]},
+                    "signatures": {"typeAware": true},
+                    "virtualPatchRefs": [{"pack": "strapi", "configMapRef": {"name": PACK_CM, "namespace": CONTROLLER_NS}}]
+                });
+                if let (Some(m), Some(x)) = (v.as_object_mut(), extra.as_object()) {
+                    for (k, val) in x {
+                        m.insert(k.clone(), val.clone());
+                    }
+                }
+                v
+            };
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                route_settings(json!({})),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "False",
+                "RefNotPermitted",
+            )
+            .await;
+            assert!(msg.contains("virtualPatchRef strapi"), "{msg}");
+            apply(&c, json!({"apiVersion": "gateway.networking.k8s.io/v1beta1", "kind": "ReferenceGrant",
+                "metadata": {"name": "cve-packs", "namespace": CONTROLLER_NS},
+                "spec": {"from": [{"group": "fastwaf.franshub.io", "kind": "FastWafPolicy", "namespace": "shop"}],
+                         "to": [{"group": "", "kind": "ConfigMap", "name": PACK_CM}]}})).await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "True",
+                "ResolvedRefs",
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "fastwaf.franshub.io/VirtualPatchPacks",
+                "True",
+                "Enabled",
+            )
+            .await;
+            assert!(msg.contains("strapi 2026.12.0 (2 rules)"), "{msg}");
+            let st = policy(&c, "shop", "orders-api")
+                .await
+                .unwrap()
+                .status
+                .unwrap();
+            assert_eq!(st.virtual_patch_packs.len(), 1);
+            assert_eq!(st.virtual_patch_packs[0].pack, "strapi");
+            assert_eq!(st.virtual_patch_packs[0].version, "2026.12.0");
+            assert_eq!(st.virtual_patch_packs[0].rules, 2);
+
+            apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
+                "spec": {"targetRefs": gw_target("public-eg"), "defaults": {
+                    "exclusions": [
+                        {"comment": "CMS admin paths", "ruleIds": ["strapi-0001", "strapi-0002"], "paths": ["/api"]},
+                        {"comment": "CMS query field", "tags": ["cve-pack", "virtual-patch"], "fields": ["/query/where[updatedBy][resetPasswordToken][$startsWith]"]},
+                        {"comment": "custom rules", "families": ["custom"], "paths": ["/"]},
+                        {"comment": "CMS operation", "ruleIds": ["strapi-0001"], "operations": ["listArticles"]}
+                    ],
+                    "signatures": {
+                        "families": {"sqli": false, "xss": false, "rce": false, "lfi": false, "rfi": false, "protocol": false,
+                                     "scanner": false, "php": false, "java": false, "generic": false, "custom": false},
+                        "disabledRules": ["strapi-0001", "strapi-0002"],
+                        "inboundThreshold": 1000
+                    },
+                    "staticRules": [
+                        {"name": "cms", "action": "allow", "comment": "trusted CMS route", "match": {"paths": [{"type": "PathPrefix", "value": "/api"}]}},
+                        {"name": "office", "action": "allow", "comment": "office range", "match": {"sourceCIDRs": ["198.51.100.0/24"]}}
+                    ]
+                }}})).await;
+            wait_condition(
+                &c,
+                "infra",
+                "edge",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+            let compiled = eventually("muting settings and the pack in the sink", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (p.ir.origins.len() == 2
+                    && p.ir.signatures.threshold == 1000
+                    && !p.ir.static_rules.is_empty()
+                    && pack_ids(&p.ir).len() == 2
+                    && p.ir.api.is_some())
+                .then_some(p)
+            })
+            .await;
+            assert!(compiled.ir.exclusions.len() >= 4);
+            assert!(
+                compiled
+                    .ir
+                    .virtual_patches
+                    .iter()
+                    .all(|p| p.expires.is_none())
+            );
+            assert!(
+                compiled
+                    .ir
+                    .signatures
+                    .disabled_rules
+                    .contains("strapi-0001")
+            );
+            for target in [WHERE_ATTACK, FILTERS_ATTACK] {
+                let v = verdict(&compiled, target);
+                assert_eq!(
+                    (v.action, v.reason),
+                    (
+                        fastwaf_core::Action::Block,
+                        fastwaf_core::Reason::VirtualPatch
+                    ),
+                    "{target}"
+                );
+            }
+            let v = verdict(&compiled, "/api/articles?filters[title][$contains]=hello");
+            assert_eq!(v.action, fastwaf_core::Action::Allow);
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                route_settings(
+                    json!({"virtualPatchOverrides": {"disabledRules": ["strapi-0001"]}}),
+                ),
+            )
+            .await;
+            let compiled = eventually("strapi-0001 turned off", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir) == ["strapi-0002"]).then_some(p)
+            })
+            .await;
+            assert_eq!(
+                verdict(&compiled, WHERE_ATTACK).action,
+                fastwaf_core::Action::Allow
+            );
+            assert_eq!(
+                verdict(&compiled, FILTERS_ATTACK).reason,
+                fastwaf_core::Reason::VirtualPatch
+            );
+            eventually("status counts the disabled rule", || async {
+                let st = policy(&c, "shop", "orders-api").await?.status?;
+                let p = st.virtual_patch_packs.first()?;
+                (p.rules == 1 && p.disabled_rules == 1).then_some(())
+            })
+            .await;
+
+            apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
+                "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "enforce-known"},
+                         "overrides": {"virtualPatchOverrides": {"disabledRules": []}}}})).await;
+            eventually("Gateway overrides re-enable the rule", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).len() == 2).then_some(())
+            })
+            .await;
+            delete(&c, FWP, "FastWafPolicy", "infra", "edge").await;
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                route_settings(json!({"virtualPatchOverrides": {"disabledPacks": ["strapi"]}})),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "fastwaf.franshub.io/VirtualPatchPacks",
+                "True",
+                "AllDisabled",
+            )
+            .await;
+            eventually("a disabled pack leaves the policy", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).is_empty() && p.ir.origins.len() == 1).then_some(())
+            })
+            .await;
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                route_settings(json!({})),
+            )
+            .await;
+            apply(
+                &c,
+                pack_cm(
+                    STRAPI_PACK
+                        .replace("version: 2026.12.0", "version: 2026.12.1")
+                        .replace("2027-06-30", "2020-01-01"),
+                ),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "fastwaf.franshub.io/VirtualPatchPacks",
+                "True",
+                "ReviewDue",
+            )
+            .await;
+            assert!(
+                msg.contains("2026.12.1") && msg.contains("keep applying"),
+                "{msg}"
+            );
+            let compiled = eventually("rules past reviewBy still apply", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).len() == 2
+                    && p.ir
+                        .virtual_patches
+                        .iter()
+                        .any(|v| v.owner.as_deref() == Some("pack:strapi@2026.12.1")))
+                .then_some(p)
+            })
+            .await;
+            assert_eq!(
+                verdict(&compiled, WHERE_ATTACK).reason,
+                fastwaf_core::Reason::VirtualPatch
+            );
+            let st = policy(&c, "shop", "orders-api")
+                .await
+                .unwrap()
+                .status
+                .unwrap();
+            assert!(
+                st.warnings
+                    .iter()
+                    .any(|w| w.contains("policy.packReviewDue")),
+                "{:?}",
+                st.warnings
+            );
+
+            apply(
+                &c,
+                pack_cm(STRAPI_PACK.replace(
+                    "    reviewBy: \"2027-06-30\"\n",
+                    "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
+                )),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "False",
+                "SpecInvalid",
+            )
+            .await;
+            assert!(msg.contains("do not expire"), "{msg}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let p = sink_compiled(&sink, "orders").unwrap();
+            assert_eq!(
+                pack_ids(&p.ir).len(),
+                2,
+                "a rejected pack update keeps the last good rules"
+            );
+
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            delete(
+                &c,
+                "gateway.networking.k8s.io/v1beta1",
+                "ReferenceGrant",
+                CONTROLLER_NS,
+                "cve-packs",
+            )
+            .await;
+            delete(&c, "v1", "ConfigMap", CONTROLLER_NS, PACK_CM).await;
+            eventually("pack gone from the sink", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                (pack_ids(&p.ir).is_empty() && p.ir.api.is_none()).then_some(())
+            })
             .await;
         }
     );

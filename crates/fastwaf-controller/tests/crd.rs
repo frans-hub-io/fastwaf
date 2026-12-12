@@ -58,6 +58,11 @@ fn metadata_and_validation_rules() {
         "shadow requires mode monitor",
         "body requires contentType",
         "maxItems: 16",
+        "self.all(a, self.exists_one(b, a.pack == b.pack))",
+        "virtualPatchRefs:",
+        "virtualPatchOverrides:",
+        "disabledPacks:",
+        "virtualPatchPacks:",
         "maximum: 499",
         "minimum: 400",
     ] {

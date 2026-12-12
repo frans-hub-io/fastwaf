@@ -11,6 +11,9 @@ use crate::policy::{PathMatchType, PolicyIr};
 use crate::rules::RuleSet;
 use crate::schema::{JsonLiteral, Schema, SchemaId, SchemaNode, is_lexical_number};
 
+/// Most virtual patches in one policy: 256 inline patches plus 1024 rules from CVE rule packs.
+pub const MAX_VIRTUAL_PATCHES: usize = 1280;
+
 /// Budgets checked on an [`ApiSpec`] (defaults from the import limits, §4.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApiLimits {
@@ -496,8 +499,11 @@ impl PolicyIr {
                 }
             }
         }
-        if self.virtual_patches.len() > 256 {
-            bad("/virtualPatches", "at most 256 virtual patches");
+        if self.virtual_patches.len() > MAX_VIRTUAL_PATCHES {
+            bad(
+                "/virtualPatches",
+                "at most 1280 virtual patches (256 inline plus 1024 from rule packs)",
+            );
         }
         let mut ids = BTreeSet::new();
         for (i, p) in self.virtual_patches.iter().enumerate() {

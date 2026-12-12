@@ -13,9 +13,10 @@
 //! | Field kind | Rule |
 //! |---|---|
 //! | scalars | replace |
-//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`) | deep merge field by field |
+//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules` | replaced as a whole (a later layer wins, so Gateway `overrides` can re-enable a pack) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules` | union |
 //! | `signatures.families`, `openapi.violationActions` | key-wise replace |
@@ -27,7 +28,7 @@ use fastwaf_ir::Level;
 use crate::crd::{
     AuditSpec, BlockResponseSpec, BodyLimitsSpec, DecompressionSpec, ExclusionSpec, JsonLimitsSpec,
     LimitsSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PolicySettings,
-    SignaturesSpec, TimeoutsSpec, ViolationScoresSpec,
+    SignaturesSpec, TimeoutsSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
 };
 
 /// One layer of the merge chain.
@@ -125,6 +126,17 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
     keyed(&mut dst.virtual_patches, &src.virtual_patches, |p| {
         p.id.clone()
     });
+    keyed(&mut dst.virtual_patch_refs, &src.virtual_patch_refs, |r| {
+        r.pack.clone()
+    });
+    deep(
+        &mut dst.virtual_patch_overrides,
+        &src.virtual_patch_overrides,
+        |d: &mut VirtualPatchOverridesSpec, s| {
+            set(&mut d.disabled_packs, &s.disabled_packs);
+            set(&mut d.disabled_rules, &s.disabled_rules);
+        },
+    );
     keyed(&mut dst.rate_limits, &src.rate_limits, |r| r.name.clone());
     deep(
         &mut dst.timeouts,

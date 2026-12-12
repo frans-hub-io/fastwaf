@@ -444,6 +444,31 @@
         "keep": {"type": "boolean"}
       }
     },
+    "cvePacks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {"type": "boolean", "description": "Render the shipped CVE rule packs into a ConfigMap in the release namespace."},
+        "configMapName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 253},
+        "packs": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {"type": "boolean"},
+              "stage": {"type": "string", "enum": ["block", "count"]}
+            }
+          }
+        },
+        "referenceGrantNamespaces": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63}
+        }
+      }
+    },
     "global": {"type": "object"}
   }
 }

@@ -128,3 +128,43 @@ virtualPatches:
       match: {contains: "__proto__"}
       severity: critical
 ```
+
+## CVE rule packs
+
+A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, loaded with
+`virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
+loaded as a signature rule set, and a rule set cannot be loaded as a pack.
+
+```yaml
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: strapi
+  version: 2026.12.0
+  product: Strapi
+rules:
+  - id: strapi-0001
+    description: "where traverses into an admin-user relation"
+    advisories: [CVE-2026-27886, GHSA-rjg2-95x7-8qmx]
+    affects: "@strapi/strapi >= 4.0.0, < 5.37.0"
+    reviewBy: "2027-06-30"
+    targets: [query.raw]
+    transforms: [urlDecodeUni, lowercase]
+    match: {rx: '(?:^|&)where\[(?:[^&]*?\[)?(?:createdby|updatedby)\]'}
+```
+
+| Field | Values |
+|---|---|
+| `metadata.name` | pack id, `^[a-z0-9][a-z0-9.-]{0,62}$`; the `pack` of `virtualPatchRefs` |
+| `metadata.version`, `metadata.product` | required strings |
+| `rules[].id` | must start with `<metadata.name>-`; used by `virtualPatchOverrides.disabledRules` |
+| `rules[].advisories` | 1 to 16 advisory ids (CVE, GHSA, vendor) |
+| `rules[].reviewBy` | required date `YYYY-MM-DD`; a date in the past is reported and the rule keeps applying |
+| `rules[].stage` | `block` (default) or `count` |
+| `rules[].affects` | affected versions, free text |
+| `rules[].family`, `severity` | default `custom` and `critical` |
+| other rule fields | as for rule sets above |
+
+Rejected in packs, each with a diagnostic, and a pack with any error is rejected as a whole: `expires`, `action`
+(packs never allow), `exclusions`, target exclusions (`!target`) and `engine: backtrack`. At most 256 rules per
+pack and 1024 pack rules per policy.

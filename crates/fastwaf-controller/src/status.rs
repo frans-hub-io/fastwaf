@@ -18,6 +18,10 @@ pub const RESOLVED_REFS: &str = "fastwaf.franshub.io/ResolvedRefs";
 pub const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
 /// `fastwaf.franshub.io/Licensed` (only on policies with Enterprise settings).
 pub const LICENSED: &str = "fastwaf.franshub.io/Licensed";
+/// `fastwaf.franshub.io/VirtualPatchPacks` (only on policies with `virtualPatchRefs`): always
+/// `True`; reason `Enabled`, `ReviewDue` (a rule is past its `reviewBy` date and keeps applying)
+/// or `AllDisabled`.
+pub const VIRTUAL_PATCH_PACKS: &str = "fastwaf.franshub.io/VirtualPatchPacks";
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
 /// Largest number of ancestors reported.
@@ -129,6 +133,14 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
         .get(&p.key)
         .cloned()
         .unwrap_or_default();
+    let serving = res.and_then(|r| r.serving.as_ref());
+    let packs_cond = serving.and_then(|sv| {
+        let has_refs = [&sv.spec.defaults, &sv.spec.overrides]
+            .into_iter()
+            .flatten()
+            .any(|x| x.virtual_patch_refs.as_ref().is_some_and(|r| !r.is_empty()));
+        has_refs.then(|| packs_condition(&sv.packs, sv.generation))
+    });
     let mut ancestors = Vec::new();
     for (anc, targets) in ancestors_map.iter().take(MAX_ANCESTORS) {
         let found: Vec<_> = targets.iter().filter_map(|t| t.key.as_ref().ok()).collect();
@@ -306,18 +318,24 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
         let licensed = res
             .and_then(|r| r.licensed.as_ref())
             .map(|(ok, reason, msg)| cond(LICENSED, *ok, reason, msg.clone(), generation));
-        let conditions = [Some(accepted), Some(resolved), Some(programmed), licensed]
-            .into_iter()
-            .flatten()
-            .map(|mut c| {
-                c.last_transition_time = old
-                    .iter()
-                    .find(|o| o.r#type == c.r#type && o.status == c.status && o.reason == c.reason)
-                    .map(|o| o.last_transition_time.clone())
-                    .unwrap_or_else(|| input.now.clone());
-                c
-            })
-            .collect();
+        let conditions = [
+            Some(accepted),
+            Some(resolved),
+            Some(programmed),
+            licensed,
+            packs_cond.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|mut c| {
+            c.last_transition_time = old
+                .iter()
+                .find(|o| o.r#type == c.r#type && o.status == c.status && o.reason == c.reason)
+                .map(|o| o.last_transition_time.clone())
+                .unwrap_or_else(|| input.now.clone());
+            c
+        })
+        .collect();
         ancestors.push(PolicyAncestorStatus {
             ancestor_ref: anc.clone(),
             controller_name: input.controller_name.to_owned(),
@@ -346,7 +364,46 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             .and_then(|r| r.serving.as_ref())
             .map(|s| s.openapi.clone())
             .unwrap_or_default(),
+        virtual_patch_packs: serving.map(|s| s.packs.clone()).unwrap_or_default(),
         warnings,
+    }
+}
+
+fn packs_condition(packs: &[crate::crd::VirtualPatchPackStatus], generation: i64) -> Condition {
+    if packs.is_empty() {
+        return cond(
+            VIRTUAL_PATCH_PACKS,
+            true,
+            "AllDisabled",
+            "every referenced pack is turned off by virtualPatchOverrides.disabledPacks",
+            generation,
+        );
+    }
+    let list = packs
+        .iter()
+        .map(|p| {
+            let mut s = format!("{} {} ({} rules", p.pack, p.version, p.rules);
+            if p.disabled_rules > 0 {
+                s.push_str(&format!(", {} turned off", p.disabled_rules));
+            }
+            s.push(')');
+            s
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let due: i64 = packs.iter().map(|p| p.review_due).sum();
+    if due > 0 {
+        cond(
+            VIRTUAL_PATCH_PACKS,
+            true,
+            "ReviewDue",
+            format!(
+                "{list}; {due} rules are past their reviewBy date and keep applying (update the pack)"
+            ),
+            generation,
+        )
+    } else {
+        cond(VIRTUAL_PATCH_PACKS, true, "Enabled", list, generation)
     }
 }
 

@@ -123,3 +123,12 @@ otel:
 crds:
   install: true
   keep: true
+
+cvePacks:
+  install: true
+  configMapName: fastwaf-cve-packs
+  packs:
+    strapi:
+      enabled: true
+      stage: block
+  referenceGrantNamespaces: []

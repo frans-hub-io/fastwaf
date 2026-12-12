@@ -32,6 +32,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 echo "== CRD sync"
 "$root/scripts/sync-chart-crds.sh" --check
 
+echo "== CVE rule pack sync"
+"$root/scripts/sync-chart-packs.sh" --check
+
 echo "== helm lint"
 "$helm" lint --strict "$chart" --kube-version "$k8s_version" --namespace "$namespace"
 for values in "$chart"/ci/*-values.yaml; do
@@ -53,6 +56,21 @@ grep -q '^kind: Certificate$' "$out/auto-cert-manager.yaml" || fail "tls.interna
 grep -q '^kind: Secret$' "$out/default.yaml" || fail "tls.internal.mode auto without cert-manager did not render Helm certificates"
 echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yaml") objects"
 
+echo "== CVE rule packs"
+grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"
+grep -q '^  strapi.yaml: |$' "$out/default.yaml" || fail "the shipped strapi pack is not in the ConfigMap by default"
+if grep -q 'stage: count' "$out/default.yaml"; then fail "default packs are not in block"; fi
+packs_out="$work/cve-packs"
+mkdir -p "$packs_out"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=count \
+  --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/count.yaml"
+grep -q 'stage: count' "$packs_out/count.yaml" || fail "cvePacks.packs.strapi.stage=count did not rewrite the rules"
+grep -q '^kind: ReferenceGrant$' "$packs_out/count.yaml" || fail "cvePacks.referenceGrantNamespaces did not render a ReferenceGrant"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.enabled=false \
+  --show-only templates/cve-packs.yaml > "$packs_out/none.yaml"
+grep -q '^data: {}$' "$packs_out/none.yaml" || fail "a disabled pack is still rendered"
+echo "packs ok: default block, count rewrite, ReferenceGrant, disabled"
+
 echo "== values that must be rejected"
 reject() {
   local why="$1"
@@ -72,6 +90,8 @@ reject "existingSecrets mode without names" --set tls.internal.mode=existingSecr
 reject "license on community" --set license.existingSecret=fastwaf-license
 reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
+reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=allow
+reject "CVE pack without a shipped file" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
 
 echo "== security defaults"
 "$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml

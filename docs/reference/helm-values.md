@@ -48,18 +48,61 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.kubeApiCIDRs` | `[]` | API server CIDRs for controller egress |
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
-| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) for an OTLP collector, both components |
+| `networkPolicy.otelEgress` | `[]` | reserved with `otel.endpoint`: egress rules (`to`, `ports`) for an OTLP collector, both components; unused until OTLP export ships |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
 | `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` | `false` / `{}` / `10m` | |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
-| `otel.endpoint` | `""` | sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components |
+| `otel.endpoint` | `""` | reserved: only sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components; 0.1 binaries do not export traces or logs over OTLP yet, so it has no effect |
 | `crds.install` / `crds.keep` | `true` / `true` | |
+| `cvePacks.install` | `true` | render the shipped CVE rule packs into a ConfigMap in the release namespace |
+| `cvePacks.configMapName` | `fastwaf-cve-packs` | name of that ConfigMap (`virtualPatchRefs[].configMapRef.name`) |
+| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`strapi`) | include the pack; a name without a shipped file fails the install |
+| `cvePacks.packs.<pack>.stage` | `block` | `block` or `count` (every rule of the pack only logs) |
+| `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may read the ConfigMap; renders a ReferenceGrant when not empty |
 
 YAML 1.1 reads unquoted `on` and `off` as booleans; the chart accepts both spellings in
 `controller.config.gateways`, but quoting (`"off"`) is clearer.
+
+## CVE rule packs
+
+The chart renders the shipped CVE rule packs (`files/cve/`, a copy of `rules/cve/` kept in sync by
+`scripts/sync-chart-packs.sh`) into the ConfigMap `cvePacks.configMapName` (`fastwaf-cve-packs`) in
+the release namespace. The shipped packs are on by default and their rules block. A pack is a set of
+virtual patches for one product: its rules run before routing, block on a single hit, and are not
+affected by exclusions, signature families, type-aware scanning, the anomaly threshold,
+`x-fastwaf-skip-signatures` or a static `allow`. Pack rules never expire; a pack update replaces
+them. The documentation page `docs/concepts/cve-packs.md` explains them in full.
+
+A policy turns a pack on with `virtualPatchRefs`. Policies in other namespaces need a
+ReferenceGrant for the ConfigMap; list their namespaces in `cvePacks.referenceGrantNamespaces` and
+the chart renders one:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: cms
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: cms
+  defaults:
+    virtualPatchRefs:
+      - pack: strapi
+        configMapRef:
+          name: fastwaf-cve-packs
+          namespace: fastwaf-system
+```
+
+`virtualPatchOverrides.disabledPacks: [strapi]` turns a whole pack off for the policy;
+`virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. The policy status lists
+the packs that apply with their versions (`status.virtualPatchPacks`) and carries the condition
+`fastwaf.franshub.io/VirtualPatchPacks`.
 
 ## Edition
 
