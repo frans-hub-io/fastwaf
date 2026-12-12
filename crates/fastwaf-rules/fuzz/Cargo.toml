@@ -1,0 +1,29 @@
+[package]
+name = "fastwaf-rules-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+
+[dependencies.fastwaf-rules]
+path = ".."
+
+[dependencies.fastwaf-core]
+path = "../../fastwaf-core"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "rules_eval"
+path = "fuzz_targets/rules_eval.rs"
+test = false
+doc = false
+bench = false

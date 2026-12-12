@@ -159,6 +159,25 @@ pub mod codes {
     pub const DATAPLANE_MISSING_PLUGIN: &str = "dataplane.missingPlugin";
     /// A binding points to a policy that is not compiled in the snapshot.
     pub const SNAPSHOT_UNBOUND_POLICY: &str = "snapshot.unboundPolicy";
+
+    /// Unknown rule operator (the rule is rejected).
+    pub const RULE_UNKNOWN_OPERATOR: &str = "rule.unknownOperator";
+    /// Rule detector id not registered in this build (the rule is rejected).
+    pub const RULE_UNKNOWN_DETECTOR: &str = "rule.unknownDetector";
+    /// Regex does not parse or uses a construct the engine does not support.
+    pub const RULE_REGEX_INVALID: &str = "rule.regexInvalid";
+    /// A rule field is missing, has the wrong type or an invalid value.
+    pub const RULE_INVALID: &str = "rule.invalid";
+    /// The compiled rule set exceeds its size limit (the whole set is rejected).
+    pub const RULE_SET_TOO_LARGE: &str = "rule.setTooLarge";
+    /// Rule document too large.
+    pub const RULES_TOO_LARGE: &str = "rules.tooLarge";
+    /// Rule document nesting too deep.
+    pub const RULES_DEPTH: &str = "rules.depth";
+    /// Rule document has too many nodes, aliases or rules.
+    pub const RULES_NODES: &str = "rules.nodes";
+    /// Rule document does not parse or has the wrong `apiVersion`/`kind`/shape.
+    pub const RULES_INVALID: &str = "rules.invalid";
 }
 
 #[cfg(test)]

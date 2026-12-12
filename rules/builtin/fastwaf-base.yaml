@@ -1,0 +1,129 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: fastwaf-base
+  version: 0.1.0
+  source: "FastWAF hand-written illustrative rules (Apache-2.0)"
+rules:
+  - id: "fw-100"
+    description: "SQL injection found by the libinjection SQLi tokenizer"
+    family: sqli
+    paranoia: 1
+    severity: critical
+    targets: [query.values, query.names, body.freeText, body.names, cookies.values, "headers.values:referer", "headers.values:user-agent"]
+    transforms: [utf8ToUnicode, urlDecodeUni, removeNulls]
+    match: {detect: sqli}
+    tags: [attack-sqli, paranoia-level/1]
+  - id: "fw-110"
+    description: "Cross-site scripting found by the libinjection HTML5 tokenizer"
+    family: xss
+    paranoia: 1
+    severity: critical
+    targets: [query.values, query.names, body.freeText, cookies.values, "headers.values:referer", "headers.values:user-agent"]
+    transforms: [utf8ToUnicode, urlDecodeUni, htmlEntityDecode, jsDecode, cssDecode, removeNulls]
+    match: {detect: xss}
+    tags: [attack-xss, paranoia-level/1]
+  - id: "fw-120"
+    description: "Script tag opener"
+    family: xss
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, cookies.values, "headers.values:referer"]
+    transforms: [utf8ToUnicode, urlDecodeUni, htmlEntityDecode, jsDecode, removeNulls, lowercase]
+    match: {rx: "<script[\\s/>]"}
+    tags: [attack-xss, paranoia-level/1]
+  - id: "fw-130"
+    description: "UNION SELECT with comment and whitespace evasions removed"
+    family: sqli
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, cookies.values]
+    transforms: [utf8ToUnicode, urlDecodeUni, replaceComments, compressWhitespace, lowercase]
+    match: {rx: "union\\s+(?:all\\s+|distinct\\s+)?select\\b", prefilter: [union]}
+    tags: [attack-sqli, paranoia-level/1]
+  - id: "fw-140"
+    description: "Known attack tool in the User-Agent header"
+    family: scanner
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:user-agent"]
+    match: {pm: [sqlmap, nikto, nessus, masscan, "nmap scripting engine", dirbuster, wpscan]}
+    tags: [attack-reputation-scanner, paranoia-level/1]
+  - id: "fw-150"
+    description: "Path traversal sequence"
+    family: lfi
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, path.raw]
+    transforms: [urlDecodeUni, utf8ToUnicode, normalizePathWin]
+    match: {contains: "../"}
+    tags: [attack-lfi, paranoia-level/1]
+  - id: "fw-160"
+    description: "Shellshock function definition in a header value"
+    family: rce
+    paranoia: 1
+    severity: critical
+    targets: [headers.values]
+    transforms: [urlDecode]
+    match: {beginsWith: "() {"}
+    tags: [attack-rce, paranoia-level/1]
+  - id: "fw-170"
+    description: "Request for the Unix password file"
+    family: lfi
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, path.normalized]
+    transforms: [urlDecodeUni, normalizePathWin, lowercase]
+    match: {endsWith: "/etc/passwd"}
+    tags: [attack-lfi, paranoia-level/1]
+  - id: "fw-180"
+    description: "TRACE method"
+    family: protocol
+    paranoia: 1
+    severity: warning
+    targets: [method]
+    match: {eq: TRACE}
+    tags: [attack-protocol, paranoia-level/1]
+  - id: "fw-190"
+    description: "Client address from a documentation range announced in X-Real-IP"
+    family: custom
+    paranoia: 1
+    severity: notice
+    targets: ["headers.values:x-real-ip"]
+    match: {ipMatch: ["203.0.113.0/24", "2001:db8::/32"]}
+    tags: [example, paranoia-level/1]
+  - id: "fw-200"
+    description: "Very long query value"
+    family: protocol
+    paranoia: 2
+    severity: warning
+    targets: [query.values]
+    match: {lengthGt: 4096}
+    tags: [attack-protocol, paranoia-level/2]
+  - id: "fw-210"
+    description: "Control characters in query values or names"
+    family: protocol
+    paranoia: 2
+    severity: error
+    targets: [query.values, query.names]
+    transforms: [urlDecodeUni]
+    match: {rx: "[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]"}
+    tags: [attack-protocol, paranoia-level/2]
+  - id: "fw-220"
+    description: "Unix command chained after a shell separator"
+    family: rce
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, cookies.values]
+    transforms: [urlDecodeUni, lowercase]
+    match: {rx: "(?:;|\\||&&|\\$\\(|`)\\s*(?:cat|id|whoami|uname|wget|curl)\\b"}
+    tags: [attack-rce, paranoia-level/1]
+  - id: "fw-230"
+    description: "Prototype pollution key"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: [body.names, query.names]
+    transforms: [urlDecodeUni, lowercase]
+    match: {contains: "__proto__"}
+    tags: [attack-generic, paranoia-level/1]
