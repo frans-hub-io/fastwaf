@@ -9,12 +9,15 @@
 //! Dependency direction (§2.1): `core` ← `ir` ← `openapi`, `rules` ← `engine` ← `snapshot` ←
 //! `dataplane`. This crate may depend on `fastwaf-core`, `fastwaf-ir` and (from night 3)
 //! `fastwaf-engine`; it must never depend on `fastwaf-dataplane`, `fastwaf-controller`, `kube`,
-//! gateway glue types or Enterprise code. Until the engine exists, the compiled policy and the
-//! binding index are type parameters of [`Snapshot`] and [`Store`].
+//! gateway glue types or Enterprise code. The compiled policy and the binding index are type
+//! parameters of [`Snapshot`] and [`Store`]; [`EngineSnapshot`] instantiates them with the
+//! engine's `CompiledPolicy` and the binding table.
 
+pub mod engine;
 pub mod manifest;
 pub mod store;
 
+pub use engine::{EngineSnapshot, EngineStore};
 pub use manifest::{
     MANIFEST_FORMAT, MAX_OBJECT_BYTES, MAX_OBJECTS, Manifest, ObjectKind, ObjectRef,
     SUPPORTED_MANIFEST_FORMATS, SUPPORTED_OBJECT_FORMATS,

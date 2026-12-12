@@ -65,6 +65,9 @@ pub enum FindingKind {
     Openapi,
     /// A body-level detector plugin.
     Detector,
+    /// A request normalization problem scored outside strict normalization (§4.6), e.g.
+    /// double encoding or invalid UTF-8 in the path; `rule` holds the engine code.
+    Normalization,
 }
 
 /// One finding. Never carries field values or matched text (FW-R16).

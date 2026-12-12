@@ -159,6 +159,8 @@ pub mod codes {
     pub const DATAPLANE_MISSING_PLUGIN: &str = "dataplane.missingPlugin";
     /// A binding points to a policy that is not compiled in the snapshot.
     pub const SNAPSHOT_UNBOUND_POLICY: &str = "snapshot.unboundPolicy";
+    /// A policy references an object (`API_MODEL`, `RULESET`) that is not in the snapshot.
+    pub const POLICY_MISSING_OBJECT: &str = "policy.missingObject";
 }
 
 #[cfg(test)]

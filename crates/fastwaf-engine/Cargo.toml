@@ -1,0 +1,28 @@
+[package]
+name = "fastwaf-engine"
+description = "FastWAF inspection engine: normalization, protocol checks, positive model, streaming JSON validation, pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastwaf-core.workspace = true
+fastwaf-ir.workspace = true
+bytes.workspace = true
+matchit.workspace = true
+regex.workspace = true
+regex-syntax.workspace = true
+smallvec.workspace = true
+memchr.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

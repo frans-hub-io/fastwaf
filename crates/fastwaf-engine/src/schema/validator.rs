@@ -1,0 +1,1286 @@
+//! Streaming schema validator (ADR-16, FW-R31, FW-R43, FW-R53, FW-R56).
+//!
+//! Driven by tokenizer [`Event`]s, it evaluates every schema that applies to the current value
+//! as an *instance*: a value's instances live while the value is open (containers) and are
+//! finalized when it ends, reporting their result to the instance that spawned them (a
+//! property/item parent, or the `allOf`/`anyOf`/`oneOf`/`not` owner on the same value). The
+//! instance count is bounded ([`ValidatorConfig::max_instances`]), so the work per token is
+//! bounded and the whole pass is linear in the document. No tree is built: only values that an
+//! `enum`/`const` with container literals or a `uniqueItems` needs are captured, within a byte
+//! budget.
+//!
+//! Output: accept/reject, violations with JSON-pointer paths and the failing keyword (capped
+//! list, full count), and the free-text set (§4.5): every string value except those constrained
+//! by a schema that must hold (reached from the root through properties, items and `allOf`
+//! only) whose `enum`/`const`/format/safe-pattern check passed. Values under
+//! `additionalProperties` are always free text, as §4.5 states, even when the
+//! `additionalProperties` schema constrains them.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+
+use smallvec::SmallVec;
+
+use super::compile::{CAdditional, Canon, CompiledSchemas, NodeKind, tbits};
+use super::format::{FormatCheck, check_number, check_string};
+use crate::decimal::Decimal;
+use crate::json::{Event, JsonSink, SinkStop};
+
+const NONE: u32 = u32::MAX;
+const MAX_POINTER_BYTES: usize = 512;
+
+/// Validator budgets and switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValidatorConfig {
+    /// Live schema instances at once (bounds `anyOf`/`oneOf` branching and nesting).
+    pub max_instances: u32,
+    /// Violations kept with their pointer (all are counted).
+    pub max_violations: u32,
+    /// Bytes of captured values for `uniqueItems` per document.
+    pub unique_budget: usize,
+    /// Record the free-text set.
+    pub collect_free_text: bool,
+    /// Type-aware scanning (FW-R43); when false every string is free text.
+    pub type_aware: bool,
+}
+
+impl Default for ValidatorConfig {
+    fn default() -> Self {
+        ValidatorConfig {
+            max_instances: 4096,
+            max_violations: 32,
+            unique_budget: 1024 * 1024,
+            collect_free_text: true,
+            type_aware: true,
+        }
+    }
+}
+
+/// One schema violation (FW-R56): where and which keyword. Never carries the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Violation {
+    /// JSON pointer (at most 512 bytes, cut at a character boundary).
+    pub pointer: String,
+    /// The failing keyword (`type`, `required`, `maxLength`, `anyOf`, ...).
+    pub keyword: &'static str,
+}
+
+/// A validator budget ran out (`limit_exceeded`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidatorLimit {
+    /// Too many live schema instances.
+    Instances,
+    /// The `uniqueItems` capture budget ran out.
+    UniqueBudget,
+}
+
+impl ValidatorLimit {
+    /// Stable code for the audit log.
+    pub fn code(self) -> &'static str {
+        match self {
+            ValidatorLimit::Instances => "schema.instances",
+            ValidatorLimit::UniqueBudget => "schema.uniqueBudget",
+        }
+    }
+}
+
+/// Free-text strings with their JSON pointers, stored compactly: pointer segments are interned
+/// once per occurrence, so memory is linear in the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FreeTextSet {
+    nodes: Vec<(u32, u32, u32)>,
+    segs: String,
+    fields: Vec<(u32, u32, u32)>,
+    text: String,
+}
+
+/// One free-text field.
+#[derive(Clone, Copy, Debug)]
+pub struct FreeTextField<'a> {
+    set: &'a FreeTextSet,
+    index: usize,
+}
+
+impl<'a> FreeTextField<'a> {
+    /// The string value.
+    pub fn value(&self) -> &'a str {
+        let (_, s, e) = self.set.fields[self.index];
+        self.set.text.get(s as usize..e as usize).unwrap_or("")
+    }
+
+    /// The JSON pointer (escaped per RFC 6901).
+    pub fn pointer(&self) -> String {
+        let (mut node, _, _) = self.set.fields[self.index];
+        let mut segs: Vec<&str> = Vec::new();
+        while node != NONE {
+            let Some(&(parent, s, e)) = self.set.nodes.get(node as usize) else {
+                break;
+            };
+            segs.push(self.set.segs.get(s as usize..e as usize).unwrap_or(""));
+            node = parent;
+        }
+        let mut out = String::new();
+        for s in segs.iter().rev() {
+            out.push('/');
+            out.push_str(s);
+        }
+        out
+    }
+}
+
+impl FreeTextSet {
+    /// Number of fields.
+    pub fn len(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// True when empty.
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    /// Fields in document order.
+    pub fn iter(&self) -> impl Iterator<Item = FreeTextField<'_>> {
+        (0..self.fields.len()).map(move |index| FreeTextField { set: self, index })
+    }
+
+    /// Total bytes of free-text values.
+    pub fn text_bytes(&self) -> usize {
+        self.text.len()
+    }
+
+    fn add_node(&mut self, parent: u32, seg: &str) -> u32 {
+        let s = self.segs.len() as u32;
+        self.segs.push_str(seg);
+        self.nodes.push((parent, s, self.segs.len() as u32));
+        (self.nodes.len() - 1) as u32
+    }
+
+    fn add_field(&mut self, node: u32, value: &str) {
+        let s = self.text.len() as u32;
+        self.text.push_str(value);
+        self.fields.push((node, s, self.text.len() as u32));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rel {
+    Root,
+    Child,
+    AllOf,
+    AnyOf,
+    OneOf,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pend {
+    node: u32,
+    parent: u32,
+    rel: Rel,
+    must_hold: bool,
+    forced: bool,
+}
+
+type Subs = SmallVec<[(u32, Rel); 2]>;
+
+struct Slot {
+    node: u32,
+    ext: Subs,
+    ext_must: bool,
+    int: Subs,
+    must: bool,
+    state: u8,
+    inst: u32,
+}
+
+struct Inst {
+    node: u32,
+    subs: Subs,
+    must_hold: bool,
+    forced: bool,
+    ok: bool,
+    any_ok: u16,
+    one_ok: u16,
+    not_child_ok: bool,
+    str_constrained: bool,
+    req_seen: SmallVec<[u64; 1]>,
+    uniq: Option<HashSet<Canon>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VType {
+    Null,
+    Bool,
+    Int,
+    Num,
+    Str,
+    Arr,
+    Obj,
+}
+
+enum Scalar<'a> {
+    Str(&'a str),
+    Num(Decimal),
+    Bool(bool),
+    Null,
+}
+
+impl Scalar<'_> {
+    fn canon(&self) -> Canon {
+        match self {
+            Scalar::Str(s) => Canon::Str((*s).into()),
+            Scalar::Num(d) => Canon::Num(d.clone()),
+            Scalar::Bool(b) => Canon::Bool(*b),
+            Scalar::Null => Canon::Null,
+        }
+    }
+}
+
+struct Frame {
+    object: bool,
+    inst_start: u32,
+    inst_end: u32,
+    count: u32,
+    cap: bool,
+}
+
+enum CapNode {
+    Arr(Vec<Canon>),
+    Obj(Vec<(Box<str>, Canon)>, Option<Box<str>>),
+}
+
+struct Cap {
+    budget: usize,
+    weight: usize,
+    overflow: bool,
+    stack: Vec<CapNode>,
+    done: Option<Canon>,
+}
+
+impl Cap {
+    fn add(&mut self, c: Canon) {
+        match self.stack.last_mut() {
+            None => self.done = Some(c),
+            Some(CapNode::Arr(v)) => v.push(c),
+            Some(CapNode::Obj(v, key)) => {
+                if let Some(k) = key.take() {
+                    v.push((k, c));
+                }
+            }
+        }
+    }
+
+    fn event(&mut self, ev: &Event<'_>) {
+        if self.overflow || self.done.is_some() {
+            return;
+        }
+        let num = match ev {
+            Event::Number(n) => match Decimal::parse(n) {
+                Some(d) => Some(d),
+                None => {
+                    self.overflow = true;
+                    self.stack.clear();
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let w = match ev {
+            Event::String(s) | Event::Key(s) => s.len() + 8,
+            Event::Number(_) => num.as_ref().map_or(0, Decimal::weight),
+            Event::EndObject | Event::EndArray => 0,
+            _ => 8,
+        };
+        self.weight = self.weight.saturating_add(w);
+        if self.weight > self.budget {
+            self.overflow = true;
+            self.stack.clear();
+            return;
+        }
+        match ev {
+            Event::StartObject => self.stack.push(CapNode::Obj(Vec::new(), None)),
+            Event::StartArray => self.stack.push(CapNode::Arr(Vec::new())),
+            Event::Key(k) => {
+                if let Some(CapNode::Obj(_, key)) = self.stack.last_mut() {
+                    *key = Some((*k).into());
+                }
+            }
+            Event::EndObject | Event::EndArray => {
+                let c = match self.stack.pop() {
+                    Some(CapNode::Obj(mut v, _)) => {
+                        v.sort_by(|a, b| a.0.cmp(&b.0));
+                        Canon::Obj(v)
+                    }
+                    Some(CapNode::Arr(v)) => Canon::Arr(v),
+                    None => return,
+                };
+                self.add(c);
+            }
+            Event::String(s) => self.add(Canon::Str((*s).into())),
+            Event::Number(_) => {
+                if let Some(d) = num {
+                    self.add(Canon::Num(d));
+                }
+            }
+            Event::Bool(b) => self.add(Canon::Bool(*b)),
+            Event::Null => self.add(Canon::Null),
+        }
+    }
+}
+
+struct Mark {
+    before: usize,
+    node: u32,
+}
+
+/// The state of one validation pass. It holds no reference to the schemas, so it can live in
+/// a transaction across body chunks; [`ValidatorState::sink`] pairs it with the schemas.
+pub struct ValidatorState {
+    cfg: ValidatorConfig,
+    has_schema: bool,
+    insts: Vec<Inst>,
+    frames: Vec<Frame>,
+    pending: Vec<Pend>,
+    slots: Vec<Slot>,
+    slot_of: Vec<u32>,
+    stamp: Vec<u32>,
+    generation: u32,
+    order: Vec<u32>,
+    dfs: Vec<(u32, u32)>,
+    caps: Vec<Cap>,
+    path: String,
+    marks: Vec<Mark>,
+    violations: Vec<Violation>,
+    violation_count: u32,
+    free: FreeTextSet,
+    root_ok: Option<bool>,
+    complete: bool,
+    limit: Option<ValidatorLimit>,
+    unique_used: usize,
+    len_cache: Option<u64>,
+    value_forced: bool,
+}
+
+/// A [`ValidatorState`] paired with its schemas; implements [`JsonSink`].
+pub struct ValidatorSink<'a> {
+    state: &'a mut ValidatorState,
+    schemas: &'a CompiledSchemas,
+}
+
+fn type_matches(types: u8, vt: VType) -> bool {
+    if types == 0 {
+        return true;
+    }
+    let need = match vt {
+        VType::Null => tbits::NULL,
+        VType::Bool => tbits::BOOLEAN,
+        VType::Int => tbits::INTEGER | tbits::NUMBER,
+        VType::Num => tbits::NUMBER,
+        VType::Str => tbits::STRING,
+        VType::Arr => tbits::ARRAY,
+        VType::Obj => tbits::OBJECT,
+    };
+    types & need != 0
+}
+
+fn escape_into(out: &mut String, seg: &str) {
+    for c in seg.chars() {
+        match c {
+            '~' => out.push_str("~0"),
+            '/' => out.push_str("~1"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+impl ValidatorState {
+    /// A pass against schema node `root` of the paired schemas; `None` validates nothing and
+    /// only collects free text (unknown routes, undeclared bodies).
+    pub fn new(root: Option<u32>, cfg: ValidatorConfig) -> Self {
+        let mut pending = Vec::new();
+        if let Some(r) = root {
+            pending.push(Pend {
+                node: r,
+                parent: NONE,
+                rel: Rel::Root,
+                must_hold: true,
+                forced: false,
+            });
+        }
+        ValidatorState {
+            cfg,
+            has_schema: root.is_some(),
+            insts: Vec::new(),
+            frames: Vec::new(),
+            pending,
+            slots: Vec::new(),
+            slot_of: Vec::new(),
+            stamp: Vec::new(),
+            generation: 0,
+            order: Vec::new(),
+            dfs: Vec::new(),
+            caps: Vec::new(),
+            path: String::new(),
+            marks: Vec::new(),
+            violations: Vec::new(),
+            violation_count: 0,
+            free: FreeTextSet::default(),
+            root_ok: None,
+            complete: false,
+            limit: None,
+            unique_used: 0,
+            len_cache: None,
+            value_forced: false,
+        }
+    }
+
+    /// Pairs the state with the schemas it was created for.
+    pub fn sink<'a>(&'a mut self, schemas: &'a CompiledSchemas) -> ValidatorSink<'a> {
+        ValidatorSink {
+            state: self,
+            schemas,
+        }
+    }
+
+    /// `Some(valid)` once the root value ended.
+    pub fn result(&self) -> Option<bool> {
+        if !self.complete {
+            return None;
+        }
+        Some(if self.has_schema {
+            self.root_ok.unwrap_or(false)
+        } else {
+            true
+        })
+    }
+
+    /// Recorded violations (at most `max_violations`).
+    pub fn violations(&self) -> &[Violation] {
+        &self.violations
+    }
+
+    /// All violations, including those not recorded.
+    pub fn violation_count(&self) -> u32 {
+        self.violation_count
+    }
+
+    /// The budget that ran out, if any.
+    pub fn limit(&self) -> Option<ValidatorLimit> {
+        self.limit
+    }
+
+    /// The free-text set.
+    pub fn free_text(&self) -> &FreeTextSet {
+        &self.free
+    }
+
+    /// Takes the free-text set.
+    pub fn take_free_text(&mut self) -> FreeTextSet {
+        std::mem::take(&mut self.free)
+    }
+
+    fn record(&mut self, keyword: &'static str, extra: Option<&str>) {
+        self.violation_count = self.violation_count.saturating_add(1);
+        if self.violations.len() < self.cfg.max_violations as usize {
+            let mut pointer = cut(&self.path, MAX_POINTER_BYTES);
+            if let Some(e) = extra
+                && pointer.len() < MAX_POINTER_BYTES
+            {
+                pointer.push('/');
+                escape_into(&mut pointer, e);
+                pointer = cut(&pointer, MAX_POINTER_BYTES);
+            }
+            self.violations.push(Violation { pointer, keyword });
+        }
+    }
+
+    fn fail(&mut self, i: usize, keyword: &'static str) {
+        let Some(inst) = self.insts.get_mut(i) else {
+            return;
+        };
+        inst.ok = false;
+        if inst.must_hold {
+            self.record(keyword, None);
+        }
+    }
+
+    fn report(&mut self, parent: u32, rel: Rel, ok: bool) {
+        if parent == NONE {
+            self.root_ok = Some(ok);
+            return;
+        }
+        let Some(p) = self.insts.get_mut(parent as usize) else {
+            return;
+        };
+        match rel {
+            Rel::Root => {}
+            Rel::Child | Rel::AllOf => {
+                if !ok {
+                    p.ok = false;
+                }
+            }
+            Rel::AnyOf => {
+                if ok {
+                    p.any_ok = p.any_ok.saturating_add(1);
+                }
+            }
+            Rel::OneOf => {
+                if ok {
+                    p.one_ok = p.one_ok.saturating_add(1);
+                }
+            }
+            Rel::Not => p.not_child_ok = ok,
+        }
+    }
+
+    fn push_mark_key(&mut self, k: &str) {
+        self.marks.push(Mark {
+            before: self.path.len(),
+            node: NONE,
+        });
+        self.path.push('/');
+        escape_into(&mut self.path, k);
+    }
+
+    fn push_mark_index(&mut self, i: u32) {
+        self.marks.push(Mark {
+            before: self.path.len(),
+            node: NONE,
+        });
+        let _ = write!(self.path, "/{i}");
+    }
+
+    fn pop_mark(&mut self) {
+        if let Some(m) = self.marks.pop() {
+            self.path.truncate(m.before);
+        }
+    }
+
+    fn record_free_text(&mut self, value: &str) {
+        let mut parent = NONE;
+        for mi in 0..self.marks.len() {
+            if self.marks[mi].node == NONE {
+                let start = self.marks[mi].before + 1;
+                let end = self.marks.get(mi + 1).map_or(self.path.len(), |m| m.before);
+                let seg = self.path.get(start..end).unwrap_or("");
+                let id = self.free.add_node(parent, seg);
+                self.marks[mi].node = id;
+            }
+            parent = self.marks[mi].node;
+        }
+        self.free.add_field(parent, value);
+    }
+
+    fn parent_has_unique(&self) -> bool {
+        match self.frames.last() {
+            Some(f) if !f.object => (f.inst_start..f.inst_end).any(|i| {
+                self.insts
+                    .get(i as usize)
+                    .is_some_and(|x| x.uniq.is_some() && (x.ok || x.must_hold))
+            }),
+            _ => false,
+        }
+    }
+
+    fn on_key(&mut self, s: &CompiledSchemas, k: &str) {
+        let Some(f) = self.frames.last_mut() else {
+            return;
+        };
+        f.count = f.count.saturating_add(1);
+        let (start, end) = (f.inst_start as usize, f.inst_end as usize);
+        self.push_mark_key(k);
+        for i in start..end {
+            let (node_id, live, must_hold, forced) = match self.insts.get(i) {
+                Some(x) => (x.node, x.ok || x.must_hold, x.must_hold, x.forced),
+                None => continue,
+            };
+            if !live {
+                continue;
+            }
+            let Some(node) = s.node(node_id) else {
+                continue;
+            };
+            if !node.has_object_kw {
+                continue;
+            }
+            if let Ok(bit) = node.required.binary_search_by(|r| r.as_ref().cmp(k))
+                && let Some(inst) = self.insts.get_mut(i)
+                && let Some(word) = inst.req_seen.get_mut(bit / 64)
+            {
+                *word |= 1 << (bit % 64);
+            }
+            let mut matched = false;
+            if let Ok(pi) = node.props.binary_search_by(|(n, _)| n.as_ref().cmp(k)) {
+                self.pending.push(Pend {
+                    node: node.props[pi].1,
+                    parent: i as u32,
+                    rel: Rel::Child,
+                    must_hold,
+                    forced,
+                });
+                matched = true;
+            }
+            for (re, child) in &node.pattern_props {
+                if s.regexes
+                    .get(*re as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|r| r.is_match(k))
+                {
+                    self.pending.push(Pend {
+                        node: *child,
+                        parent: i as u32,
+                        rel: Rel::Child,
+                        must_hold,
+                        forced,
+                    });
+                    matched = true;
+                }
+            }
+            if !matched {
+                match node.additional {
+                    CAdditional::Allow => {}
+                    CAdditional::Deny => self.fail(i, "additionalProperties"),
+                    CAdditional::Schema(c) => self.pending.push(Pend {
+                        node: c,
+                        parent: i as u32,
+                        rel: Rel::Child,
+                        must_hold,
+                        forced: true,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn slot_for(&mut self, node: u32) -> u32 {
+        let n = node as usize;
+        if n >= self.stamp.len() {
+            self.stamp.resize(n + 1, 0);
+            self.slot_of.resize(n + 1, 0);
+        }
+        if self.stamp[n] == self.generation {
+            return self.slot_of[n];
+        }
+        self.stamp[n] = self.generation;
+        let id = self.slots.len() as u32;
+        self.slot_of[n] = id;
+        self.slots.push(Slot {
+            node,
+            ext: Subs::new(),
+            ext_must: false,
+            int: Subs::new(),
+            must: false,
+            state: 0,
+            inst: NONE,
+        });
+        id
+    }
+
+    /// Creates the instances for a value that is starting. Every schema node reachable from
+    /// the pending requests through combinators gets at most one instance per value, shared by
+    /// all requesters, so the instance count per value is bounded by the schema, not by the
+    /// branching of `anyOf`/`oneOf` across nesting levels.
+    fn expand(&mut self, s: &CompiledSchemas, vt: VType, scalar: Option<&Scalar<'_>>) {
+        self.len_cache = None;
+        self.value_forced = false;
+        if self.pending.is_empty() {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.iter_mut().for_each(|x| *x = 0);
+            self.generation = 1;
+        }
+        self.slots.clear();
+        self.order.clear();
+        let pending = std::mem::take(&mut self.pending);
+        let forced = pending.iter().any(|p| p.forced);
+        self.value_forced = forced;
+        let mut roots: SmallVec<[u32; 8]> = SmallVec::new();
+        for p in &pending {
+            let si = self.slot_for(p.node);
+            let slot = &mut self.slots[si as usize];
+            slot.ext.push((p.parent, p.rel));
+            slot.ext_must |= p.must_hold;
+            if !roots.contains(&si) {
+                roots.push(si);
+            }
+        }
+        self.pending = pending;
+        self.pending.clear();
+        for &root in &roots {
+            if self.slots[root as usize].state != 0 {
+                continue;
+            }
+            self.slots[root as usize].state = 1;
+            self.dfs.clear();
+            self.dfs.push((root, 0));
+            while let Some(&(si, ci)) = self.dfs.last() {
+                let node_id = self.slots[si as usize].node;
+                let child = s.node(node_id).and_then(|n| {
+                    let a = n.all_of.len();
+                    let b = a + n.any_of.len();
+                    let c = b + n.one_of.len();
+                    let ci = ci as usize;
+                    if ci < a {
+                        Some((n.all_of[ci], Rel::AllOf))
+                    } else if ci < b {
+                        Some((n.any_of[ci - a], Rel::AnyOf))
+                    } else if ci < c {
+                        Some((n.one_of[ci - b], Rel::OneOf))
+                    } else if ci == c {
+                        n.not.map(|x| (x, Rel::Not))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(top) = self.dfs.last_mut() {
+                    top.1 += 1;
+                }
+                match child {
+                    Some((kid, rel)) => {
+                        let ki = self.slot_for(kid);
+                        if self.slots[ki as usize].state == 1 {
+                            continue;
+                        }
+                        self.slots[ki as usize].int.push((si, rel));
+                        if self.slots[ki as usize].state == 0 {
+                            self.slots[ki as usize].state = 1;
+                            self.dfs.push((ki, 0));
+                        }
+                    }
+                    None => {
+                        let exhausted = s.node(node_id).is_none_or(|n| {
+                            ci as usize > n.all_of.len() + n.any_of.len() + n.one_of.len()
+                        });
+                        if exhausted {
+                            self.slots[si as usize].state = 2;
+                            self.order.push(si);
+                            self.dfs.pop();
+                        }
+                    }
+                }
+            }
+        }
+        let order = std::mem::take(&mut self.order);
+        for &si in order.iter().rev() {
+            let must = {
+                let slot = &self.slots[si as usize];
+                slot.ext_must
+                    || slot
+                        .int
+                        .iter()
+                        .any(|(p, rel)| *rel == Rel::AllOf && self.slots[*p as usize].must)
+            };
+            self.slots[si as usize].must = must;
+            let node_id = self.slots[si as usize].node;
+            let Some(node) = s.node(node_id) else {
+                continue;
+            };
+            if node.kind != NodeKind::Schema {
+                continue;
+            }
+            if self.insts.len() >= self.cfg.max_instances as usize {
+                self.limit = Some(ValidatorLimit::Instances);
+                self.order = order;
+                return;
+            }
+            let mut subs = self.slots[si as usize].ext.clone();
+            for (p, rel) in self.slots[si as usize].int.iter() {
+                subs.push((self.slots[*p as usize].inst, *rel));
+            }
+            let idx = self.insts.len();
+            self.slots[si as usize].inst = idx as u32;
+            self.insts.push(Inst {
+                node: node_id,
+                subs,
+                must_hold: must,
+                forced,
+                ok: true,
+                any_ok: 0,
+                one_ok: 0,
+                not_child_ok: false,
+                str_constrained: false,
+                req_seen: SmallVec::new(),
+                uniq: None,
+            });
+            self.eval_start(s, idx, vt, scalar);
+        }
+        for &si in order.iter().rev() {
+            let node_id = self.slots[si as usize].node;
+            let ok = match s.node(node_id).map(|n| n.kind) {
+                Some(NodeKind::Schema) => continue,
+                Some(NodeKind::True) => true,
+                Some(NodeKind::False) | None => false,
+            };
+            if !ok && self.slots[si as usize].must {
+                self.record("false", None);
+            }
+            let mut subs = self.slots[si as usize].ext.clone();
+            for (p, rel) in self.slots[si as usize].int.iter() {
+                subs.push((self.slots[*p as usize].inst, *rel));
+            }
+            for (parent, rel) in subs {
+                self.report(parent, rel, ok);
+            }
+        }
+        self.order = order;
+    }
+
+    fn eval_start(
+        &mut self,
+        s: &CompiledSchemas,
+        i: usize,
+        vt: VType,
+        scalar: Option<&Scalar<'_>>,
+    ) {
+        let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
+            return;
+        };
+        if !type_matches(node.types, vt) {
+            self.fail(i, "type");
+        }
+        match scalar {
+            Some(sc @ Scalar::Str(v)) => {
+                let mut constraint_ok = true;
+                if node.min_len.is_some() || node.max_len.is_some() {
+                    let n = *self
+                        .len_cache
+                        .get_or_insert_with(|| v.chars().count() as u64);
+                    if node.min_len.is_some_and(|m| n < m) {
+                        self.fail(i, "minLength");
+                    }
+                    if node.max_len.is_some_and(|m| n > m) {
+                        self.fail(i, "maxLength");
+                    }
+                }
+                if let Some(p) = node.pattern
+                    && let Some(Some(re)) = s.regexes.get(p as usize)
+                    && !re.is_match(v)
+                {
+                    self.fail(i, "pattern");
+                }
+                if let Some(f) = node.format {
+                    match check_string(f, v) {
+                        FormatCheck::Valid => {}
+                        FormatCheck::Invalid => self.fail(i, "format"),
+                        FormatCheck::Annotation(ok) => constraint_ok = ok,
+                    }
+                }
+                self.check_literals(s, i, Some(sc));
+                let string_typed = node.types == 0 || node.types & tbits::STRING != 0;
+                if let Some(inst) = self.insts.get_mut(i) {
+                    inst.str_constrained =
+                        node.string_constrained && inst.ok && constraint_ok && string_typed;
+                }
+            }
+            Some(sc @ Scalar::Num(d)) => {
+                if let Some((m, excl)) = &node.minimum {
+                    if *excl && d <= m {
+                        self.fail(i, "exclusiveMinimum");
+                    } else if !*excl && d < m {
+                        self.fail(i, "minimum");
+                    }
+                }
+                if let Some((m, excl)) = &node.maximum {
+                    if *excl && d >= m {
+                        self.fail(i, "exclusiveMaximum");
+                    } else if !*excl && d > m {
+                        self.fail(i, "maximum");
+                    }
+                }
+                if let Some(m) = &node.multiple_of
+                    && !d.is_multiple_of(m)
+                {
+                    self.fail(i, "multipleOf");
+                }
+                if let Some(f) = node.format
+                    && check_number(f, d) == Some(false)
+                {
+                    self.fail(i, "format");
+                }
+                self.check_literals(s, i, Some(sc));
+            }
+            Some(sc) => self.check_literals(s, i, Some(sc)),
+            None => {
+                if vt == VType::Obj && !node.required.is_empty() {
+                    let words = node.required.len().div_ceil(64);
+                    if let Some(inst) = self.insts.get_mut(i) {
+                        inst.req_seen = SmallVec::from_elem(0, words);
+                    }
+                }
+                if vt == VType::Arr
+                    && node.unique
+                    && let Some(inst) = self.insts.get_mut(i)
+                {
+                    inst.uniq = Some(HashSet::new());
+                }
+            }
+        }
+    }
+
+    fn check_literals(&mut self, s: &CompiledSchemas, i: usize, scalar: Option<&Scalar<'_>>) {
+        let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
+            return;
+        };
+        if node.enum_set.is_none() && node.const_val.is_none() {
+            return;
+        }
+        let canon = scalar.map(Scalar::canon);
+        if let Some(set) = &node.enum_set
+            && !canon.as_ref().is_some_and(|c| set.contains(c))
+        {
+            self.fail(i, "enum");
+        }
+        if let Some(c) = &node.const_val
+            && canon.as_ref() != Some(c)
+        {
+            self.fail(i, "const");
+        }
+    }
+
+    fn start_value(&mut self, s: &CompiledSchemas, vt: VType, scalar: Option<Scalar<'_>>) {
+        if self.complete {
+            return;
+        }
+        if let Some(f) = self.frames.last_mut()
+            && !f.object
+        {
+            let idx = f.count;
+            f.count = f.count.saturating_add(1);
+            let (start, end) = (f.inst_start as usize, f.inst_end as usize);
+            self.push_mark_index(idx);
+            for i in start..end {
+                let Some(inst) = self.insts.get(i) else {
+                    continue;
+                };
+                if !(inst.ok || inst.must_hold) {
+                    continue;
+                }
+                let Some(node) = s.node(inst.node) else {
+                    continue;
+                };
+                if !node.has_array_kw {
+                    continue;
+                }
+                let child = node.prefix.get(idx as usize).copied().or(node.items);
+                if let Some(c) = child {
+                    self.pending.push(Pend {
+                        node: c,
+                        parent: i as u32,
+                        rel: Rel::Child,
+                        must_hold: inst.must_hold,
+                        forced: inst.forced,
+                    });
+                }
+            }
+        }
+        let start = self.insts.len();
+        self.expand(s, vt, scalar.as_ref());
+        if self.limit.is_some() {
+            return;
+        }
+        if let Some(Scalar::Str(v)) = &scalar
+            && self.cfg.collect_free_text
+        {
+            let constrained = self.cfg.type_aware
+                && !self.value_forced
+                && self.insts[start..]
+                    .iter()
+                    .any(|x| x.must_hold && x.str_constrained);
+            if !constrained {
+                self.record_free_text(v);
+            }
+        }
+        match vt {
+            VType::Obj | VType::Arr => {
+                let unique = self.parent_has_unique();
+                let lit = self.insts[start..]
+                    .iter()
+                    .filter_map(|x| s.node(x.node))
+                    .map(|n| n.lit_budget)
+                    .max()
+                    .unwrap_or(0);
+                let cap = unique || lit > 0;
+                if cap {
+                    let budget = if unique {
+                        self.cfg.unique_budget.saturating_sub(self.unique_used)
+                    } else {
+                        lit
+                    };
+                    let mut c = Cap {
+                        budget,
+                        weight: 0,
+                        overflow: false,
+                        stack: Vec::new(),
+                        done: None,
+                    };
+                    c.event(if vt == VType::Obj {
+                        &Event::StartObject
+                    } else {
+                        &Event::StartArray
+                    });
+                    self.caps.push(c);
+                }
+                self.frames.push(Frame {
+                    object: vt == VType::Obj,
+                    inst_start: start as u32,
+                    inst_end: self.insts.len() as u32,
+                    count: 0,
+                    cap,
+                });
+            }
+            _ => {
+                let canon = if self.parent_has_unique() {
+                    scalar.as_ref().map(Scalar::canon)
+                } else {
+                    None
+                };
+                self.finish_value(s, start, canon);
+            }
+        }
+    }
+
+    fn end_container(&mut self, s: &CompiledSchemas) {
+        let Some(f) = self.frames.pop() else {
+            return;
+        };
+        let canon = if f.cap {
+            self.caps
+                .pop()
+                .and_then(|c| if c.overflow { None } else { c.done })
+        } else {
+            None
+        };
+        for i in f.inst_start as usize..f.inst_end as usize {
+            let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
+                continue;
+            };
+            let n = u64::from(f.count);
+            if f.object {
+                if node.min_props.is_some_and(|m| n < m) {
+                    self.fail(i, "minProperties");
+                }
+                if node.max_props.is_some_and(|m| n > m) {
+                    self.fail(i, "maxProperties");
+                }
+                for (bit, name) in node.required.iter().enumerate() {
+                    let seen = self
+                        .insts
+                        .get(i)
+                        .and_then(|x| x.req_seen.get(bit / 64))
+                        .is_some_and(|w| w & (1 << (bit % 64)) != 0);
+                    if !seen && let Some(inst) = self.insts.get_mut(i) {
+                        inst.ok = false;
+                        if inst.must_hold {
+                            self.record("required", Some(name));
+                        }
+                    }
+                }
+            } else {
+                if node.min_items.is_some_and(|m| n < m) {
+                    self.fail(i, "minItems");
+                }
+                if node.max_items.is_some_and(|m| n > m) {
+                    self.fail(i, "maxItems");
+                }
+            }
+            if let Some(set) = &node.enum_set
+                && !canon.as_ref().is_some_and(|c| set.contains(c))
+            {
+                self.fail(i, "enum");
+            }
+            if let Some(c) = &node.const_val
+                && canon.as_ref() != Some(c)
+            {
+                self.fail(i, "const");
+            }
+        }
+        let unique_needed = self.parent_has_unique();
+        if unique_needed && canon.is_none() {
+            self.limit = Some(ValidatorLimit::UniqueBudget);
+            return;
+        }
+        self.finish_value(s, f.inst_start as usize, canon);
+    }
+
+    fn finish_value(&mut self, s: &CompiledSchemas, start: usize, canon: Option<Canon>) {
+        if let Some(pf) = self.frames.last()
+            && !pf.object
+        {
+            let (ps, pe) = (pf.inst_start as usize, pf.inst_end as usize);
+            for i in ps..pe {
+                let wants = self
+                    .insts
+                    .get(i)
+                    .is_some_and(|x| x.uniq.is_some() && (x.ok || x.must_hold));
+                if !wants {
+                    continue;
+                }
+                let Some(c) = canon.as_ref() else {
+                    self.limit = Some(ValidatorLimit::UniqueBudget);
+                    return;
+                };
+                self.unique_used = self.unique_used.saturating_add(c.weight());
+                if self.unique_used > self.cfg.unique_budget {
+                    self.limit = Some(ValidatorLimit::UniqueBudget);
+                    return;
+                }
+                let dup = self
+                    .insts
+                    .get_mut(i)
+                    .and_then(|x| x.uniq.as_mut())
+                    .is_some_and(|set| !set.insert(c.clone()));
+                if dup {
+                    self.fail(i, "uniqueItems");
+                }
+            }
+        }
+        let mut i = self.insts.len();
+        while i > start {
+            i -= 1;
+            let (node_id, ok, any_ok, one_ok, not_ok, must_hold) = {
+                let x = &self.insts[i];
+                (
+                    x.node,
+                    x.ok,
+                    x.any_ok,
+                    x.one_ok,
+                    x.not_child_ok,
+                    x.must_hold,
+                )
+            };
+            let mut fin = ok;
+            let mut kw: Option<&'static str> = None;
+            if let Some(node) = s.node(node_id) {
+                if fin && !node.any_of.is_empty() && any_ok == 0 {
+                    fin = false;
+                    kw = Some("anyOf");
+                }
+                if fin && !node.one_of.is_empty() && one_ok != 1 {
+                    fin = false;
+                    kw = Some("oneOf");
+                }
+                if fin && node.not.is_some() && not_ok {
+                    fin = false;
+                    kw = Some("not");
+                }
+            }
+            if let Some(kw) = kw
+                && must_hold
+            {
+                self.record(kw, None);
+            }
+            let subs = std::mem::take(&mut self.insts[i].subs);
+            for (parent, rel) in subs {
+                self.report(parent, rel, fin);
+            }
+        }
+        self.insts.truncate(start);
+        if self.frames.is_empty() {
+            self.complete = true;
+        } else {
+            self.pop_mark();
+        }
+    }
+}
+
+impl JsonSink for ValidatorSink<'_> {
+    fn event(&mut self, ev: Event<'_>) -> Result<(), SinkStop> {
+        let st = &mut *self.state;
+        let s = self.schemas;
+        if st.limit.is_some() {
+            return Err(SinkStop);
+        }
+        for c in st.caps.iter_mut() {
+            c.event(&ev);
+        }
+        match ev {
+            Event::Key(k) => st.on_key(s, k),
+            Event::StartObject => st.start_value(s, VType::Obj, None),
+            Event::StartArray => st.start_value(s, VType::Arr, None),
+            Event::EndObject | Event::EndArray => st.end_container(s),
+            Event::String(v) => st.start_value(s, VType::Str, Some(Scalar::Str(v))),
+            Event::Number(n) => match Decimal::parse(n) {
+                Some(d) => {
+                    let vt = if d.is_integer() {
+                        VType::Int
+                    } else {
+                        VType::Num
+                    };
+                    st.start_value(s, vt, Some(Scalar::Num(d)));
+                }
+                None => st.start_value(s, VType::Str, Some(Scalar::Str(n))),
+            },
+            Event::Bool(b) => st.start_value(s, VType::Bool, Some(Scalar::Bool(b))),
+            Event::Null => st.start_value(s, VType::Null, Some(Scalar::Null)),
+        }
+        if st.limit.is_some() {
+            Err(SinkStop)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A small JSON value built from decoded parameters or form fields, fed to the validator as
+/// tokens. Depth is at most 3 by construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PVal {
+    /// `null`.
+    Null,
+    /// Boolean.
+    Bool(bool),
+    /// Number in JSON syntax.
+    Num(String),
+    /// String.
+    Str(String),
+    /// Array.
+    Arr(Vec<PVal>),
+    /// Object (keys unique).
+    Obj(Vec<(String, PVal)>),
+}
+
+/// Feeds a [`PVal`] to a sink as tokens.
+pub fn emit_pval(v: &PVal, sink: &mut dyn JsonSink) -> Result<(), SinkStop> {
+    emit_at(v, sink, 0)
+}
+
+fn emit_at(v: &PVal, sink: &mut dyn JsonSink, depth: u32) -> Result<(), SinkStop> {
+    if depth > 8 {
+        return Err(SinkStop);
+    }
+    match v {
+        PVal::Null => sink.event(Event::Null),
+        PVal::Bool(b) => sink.event(Event::Bool(*b)),
+        PVal::Num(n) => sink.event(Event::Number(n)),
+        PVal::Str(s) => sink.event(Event::String(s)),
+        PVal::Arr(items) => {
+            sink.event(Event::StartArray)?;
+            for i in items {
+                emit_at(i, sink, depth + 1)?;
+            }
+            sink.event(Event::EndArray)
+        }
+        PVal::Obj(props) => {
+            sink.event(Event::StartObject)?;
+            for (k, val) in props {
+                sink.event(Event::Key(k))?;
+                emit_at(val, sink, depth + 1)?;
+            }
+            sink.event(Event::EndObject)
+        }
+    }
+}

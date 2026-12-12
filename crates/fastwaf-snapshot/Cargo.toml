@@ -12,6 +12,7 @@ publish.workspace = true
 arc-swap.workspace = true
 chrono.workspace = true
 fastwaf-core.workspace = true
+fastwaf-engine = { path = "../fastwaf-engine" }
 fastwaf-ir.workspace = true
 serde.workspace = true
 serde_json.workspace = true
