@@ -11,6 +11,11 @@
 //! - linear `rx` rules without a required literal form one `RegexSet` (a multi-pattern
 //!   `regex-automata` meta regex) that runs on every value;
 //! - `pm` rules share one ASCII case-insensitive Aho-Corasick automaton;
+//! - `allOf` rules (every element must hold on the same value) whose first non-negated element
+//!   has required literals (a regex's extracted literals, or a phrase list's phrases) sit behind
+//!   the same prefilter; on a candidate, their elements run in order (each `rx` a meta regex,
+//!   each `pm` its own Aho-Corasick automaton) until one fails; `allOf` rules without such
+//!   literals are evaluated directly;
 //! - `contains`, `beginsWith`, `endsWith`, `eq`, `ipMatch`, `lengthGt`, `detect` and
 //!   `engine: backtrack` rules are evaluated directly.
 //!
@@ -25,14 +30,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use aho_corasick::{AhoCorasick, MatchKind as AcMatchKind};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{CompileError, CompiledDetector, Detector, Diagnostic};
-use fastwaf_ir::{Family, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+use fastwaf_ir::{AllOfItem, Family, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 use regex_automata::meta;
 use regex_automata::util::syntax;
 use regex_automata::{MatchKind, nfa::thompson::WhichCaptures};
 
 use crate::backtrack::BacktrackRegex;
 use crate::limits::CompileLimits;
-use crate::loader::{check_chain, parse_net, valid_rule_id};
+use crate::loader::{MAX_ALL_OF_ITEMS, check_chain, parse_net, valid_rule_id};
 use crate::prefilter;
 use crate::target::{Target, TargetKind};
 use crate::transform::{Transform, normalize_chain};
@@ -190,6 +195,34 @@ pub(crate) enum Op {
     Detect(usize),
     IpMatch(Vec<ipnet::IpNet>),
     LengthGt(u64),
+    AllOf(AllOfMatcher),
+}
+
+/// A compiled `allOf`: elements in rule order, each a linear matcher, optionally negated.
+pub(crate) struct AllOfMatcher {
+    pub(crate) parts: Vec<AllOfPart>,
+}
+
+pub(crate) struct AllOfPart {
+    pub(crate) negated: bool,
+    pub(crate) matcher: PartMatcher,
+}
+
+pub(crate) enum PartMatcher {
+    Rx(meta::Regex),
+    Pm(AhoCorasick),
+}
+
+impl AllOfMatcher {
+    fn memory(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|p| match &p.matcher {
+                PartMatcher::Rx(re) => re.memory_usage(),
+                PartMatcher::Pm(ac) => ac.memory_usage(),
+            })
+            .sum()
+    }
 }
 
 pub(crate) struct GroupRef {
@@ -503,6 +536,9 @@ impl CompiledRuleSet {
 
 type Err3 = (&'static str, String, String);
 
+/// Prefilter literals of a rule (`None`: evaluated without a prefilter).
+type Literals = Option<Vec<Vec<u8>>>;
+
 fn compile_rule(
     rule: &RuleIr,
     ptr: &str,
@@ -759,6 +795,11 @@ fn compile_rule(
             Op::IpMatch(nets)
         }
         Operator::LengthGt(n) => Op::LengthGt(*n),
+        Operator::AllOf(items) => {
+            let (m, lits) = compile_all_of(items, &op_at("allOf"), limits, syn)?;
+            literals = lits;
+            Op::AllOf(m)
+        }
     };
     Ok((
         Pending {
@@ -782,8 +823,96 @@ fn compile_rule(
     ))
 }
 
+/// Compiles an `allOf` list. Returns the matcher and the prefilter literals of its first
+/// non-negated element (`None` without a prefilter or when that element has no required
+/// literal; the rule is then evaluated directly).
+fn compile_all_of(
+    items: &[AllOfItem],
+    at: &str,
+    limits: &CompileLimits,
+    syn: &syntax::Config,
+) -> Result<(AllOfMatcher, Literals), Vec<Err3>> {
+    let invalid =
+        |p: String, m: &str| vec![(codes::RULE_INVALID, p, format!("{m}; rule rejected"))];
+    if items.is_empty() || items.len() > MAX_ALL_OF_ITEMS {
+        return Err(invalid(
+            at.to_owned(),
+            &format!("allOf must have 1 to {MAX_ALL_OF_ITEMS} elements"),
+        ));
+    }
+    let mut parts = Vec::with_capacity(items.len());
+    let mut literals: Option<Literals> = None;
+    for (j, item) in items.iter().enumerate() {
+        let (negated, inner, here) = match item {
+            AllOfItem::Not(inner) => (true, inner.as_ref(), format!("{at}/{j}/not")),
+            other => (false, other, format!("{at}/{j}")),
+        };
+        let matcher = match inner {
+            AllOfItem::Rx(p) => {
+                if p.is_empty() {
+                    return Err(invalid(format!("{here}/rx"), "empty pattern"));
+                }
+                if p.len() > limits.max_pattern_bytes {
+                    return Err(vec![(
+                        codes::RULE_REGEX_TOO_LARGE,
+                        format!("{here}/rx"),
+                        "pattern too long; rule rejected".into(),
+                    )]);
+                }
+                let re = meta::Builder::new()
+                    .configure(meta_config(limits, 1, false))
+                    .syntax(*syn)
+                    .build(p)
+                    .map_err(|e| {
+                        let (code, m) = regex_diag(&e);
+                        vec![(code, format!("{here}/rx"), m)]
+                    })?;
+                if !negated && literals.is_none() {
+                    literals = Some(if limits.prefilter {
+                        prefilter::extract(p, syn)
+                    } else {
+                        None
+                    });
+                }
+                PartMatcher::Rx(re)
+            }
+            AllOfItem::Pm(list) => {
+                if list.is_empty() || list.iter().any(String::is_empty) {
+                    return Err(invalid(format!("{here}/pm"), "pm needs non-empty phrases"));
+                }
+                let ac = ac_builder().build(list).map_err(|e| {
+                    invalid(
+                        format!("{here}/pm"),
+                        &format!("phrase automaton does not build: {e}"),
+                    )
+                })?;
+                if !negated && literals.is_none() {
+                    literals = Some(
+                        limits
+                            .prefilter
+                            .then(|| prefilter::normalize(list.iter().map(|s| s.as_bytes()))),
+                    );
+                }
+                PartMatcher::Pm(ac)
+            }
+            AllOfItem::Not(_) => {
+                return Err(invalid(here, "not may wrap only rx or pm"));
+            }
+        };
+        parts.push(AllOfPart { negated, matcher });
+    }
+    let Some(literals) = literals else {
+        return Err(invalid(
+            at.to_owned(),
+            "allOf needs at least one element that is not negated",
+        ));
+    };
+    Ok((AllOfMatcher { parts }, literals))
+}
+
 fn op_memory(op: &Op) -> usize {
     match op {
+        Op::AllOf(m) => m.memory(),
         Op::Rx(Some(re)) => re.memory_usage(),
         Op::Rx(None) | Op::Pm | Op::Detect(_) | Op::LengthGt(_) => 0,
         Op::Backtrack(re) => re.approx_bytes(),
@@ -833,7 +962,7 @@ fn build_matcher(
                 set_rules.push(r);
                 set_patterns.push(p.rx_pattern.as_deref().unwrap_or(""));
             }
-            Op::Rx(Some(_)) => {
+            Op::Rx(Some(_)) | Op::AllOf(_) if p.literals.is_some() => {
                 let local = pf_rules.len() as u32;
                 pf_rules.push(r);
                 for lit in p.literals.iter().flatten() {

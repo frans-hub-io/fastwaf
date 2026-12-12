@@ -25,6 +25,7 @@ struct FakeTx {
     behaviour: Behaviour,
     finished: Arc<AtomicUsize>,
     findings: Findings,
+    limited: Vec<String>,
 }
 
 impl Phases for FakeTx {
@@ -89,6 +90,9 @@ impl Inspect for FakeTx {
     fn detail(&self) -> Option<&'static str> {
         None
     }
+    fn backtrack_limited_rules(&self) -> Vec<String> {
+        self.limited.clone()
+    }
 }
 
 fn head<'a>(headers: &'a HeaderList, path: &'a [u8], eos: bool) -> RequestHead<'a> {
@@ -125,6 +129,7 @@ fn fake(
             behaviour,
             finished: Arc::clone(&finished),
             findings: Findings::new(),
+            limited: Vec::new(),
         }),
         Facts::default(),
     );
@@ -203,6 +208,58 @@ async fn message_deadline_applies_the_failure_mode_and_finishes_in_background() 
         finished.load(Ordering::SeqCst),
         1,
         "finish runs exactly once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backtrack_limit_hits_are_counted_and_noted_without_failing() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let policy = snap.policy(&p.policy).cloned();
+    let mut cfg = DataPlaneConfig::default();
+    cfg.test_mode.enabled = true;
+    let (shared, capture) = shared(cfg, Some(snap));
+    let snapshot = shared.snapshot();
+    let mut ex = Exchange::with_phases(
+        Arc::clone(&shared),
+        AdapterKind::ExtProc,
+        GatewayKind::EnvoyGateway,
+        RequestId::generate(),
+        snapshot,
+        policy,
+        Box::new(FakeTx {
+            behaviour: Behaviour::NeedBody,
+            finished: Arc::new(AtomicUsize::new(0)),
+            findings: Findings::new(),
+            limited: vec!["941310".to_owned()],
+        }),
+        Facts::default(),
+    );
+    let h = HeaderList::new();
+    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    let step = ex
+        .body(
+            b"x".to_vec(),
+            true,
+            true,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    assert!(matches!(step, Step::Done(ref v) if v.action == Action::Allow));
+    ex.finish(StreamEnd::Completed);
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.decision.reason, Reason::Allowed);
+    assert_eq!(ev.notes, vec![AuditNote::backtrack_limit("941310")]);
+    let line = crate::audit::audit_line(&ev, std::time::SystemTime::now()).expect("line");
+    assert!(line.contains("\"ruleId\":\"941310\""), "{line}");
+    assert!(!line.contains("\"rule\":\"941310\""), "{line}");
+    let text = shared.metrics.encode();
+    assert!(
+        text.contains("fastwaf_rule_backtrack_limit_total{rule=\"941310\"} 1"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("fastwaf_failure_mode_applied_total{"),
+        "{text}"
     );
 }
 

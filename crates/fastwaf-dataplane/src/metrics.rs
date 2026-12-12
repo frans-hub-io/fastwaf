@@ -35,6 +35,7 @@ labels!(AdapterGatewayLabels { adapter: &'static str, gateway: &'static str });
 labels!(AdapterPhaseLabels { adapter: &'static str, phase: &'static str });
 labels!(PolicyLabels { policy: String });
 labels!(RuleLabels { rule: String, family: String, counted: &'static str });
+labels!(RuleIdLabels { rule: String });
 labels!(PolicyClassLabels { policy: String, class: &'static str });
 labels!(AdapterLabels { adapter: &'static str });
 labels!(ParserLabels { parser: &'static str, reason: &'static str });
@@ -81,6 +82,8 @@ pub struct Metrics {
     pub anomaly_score: Family<PolicyLabels, Histogram, HistFn>,
     /// `fastwaf_rule_hits_total`.
     pub rule_hits: Family<RuleLabels, Counter>,
+    /// `fastwaf_rule_backtrack_limit_total`.
+    pub rule_backtrack_limit: Family<RuleIdLabels, Counter>,
     /// `fastwaf_exclusion_hits_total`.
     pub exclusion_hits: Family<PolicyLabels, Counter>,
     /// `fastwaf_openapi_violations_total`.
@@ -131,6 +134,7 @@ impl Metrics {
         let phase_duration = Family::new_with_constructor(duration_buckets as HistFn);
         let anomaly_score = Family::new_with_constructor(score_buckets as HistFn);
         let rule_hits = Family::default();
+        let rule_backtrack_limit = Family::default();
         let exclusion_hits = Family::default();
         let openapi_violations = Family::default();
         let body_bytes = Family::default();
@@ -175,6 +179,11 @@ impl Metrics {
             base(m::RULE_HITS_TOTAL),
             "Signature rule hits",
             rule_hits.clone(),
+        );
+        registry.register(
+            base(m::RULE_BACKTRACK_LIMIT_TOTAL),
+            "Backtracking rules that hit their backtrack limit (counted as no match)",
+            rule_backtrack_limit.clone(),
         );
         registry.register(
             base(m::EXCLUSION_HITS_TOTAL),
@@ -281,6 +290,7 @@ impl Metrics {
             phase_duration,
             anomaly_score,
             rule_hits,
+            rule_backtrack_limit,
             exclusion_hits,
             openapi_violations,
             body_bytes,

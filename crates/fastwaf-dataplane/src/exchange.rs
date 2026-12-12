@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use fastwaf_core::names::labels;
 use fastwaf_core::{
-    Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditOrigin,
-    AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse, BodyChunk, BodyFlavor,
-    Enforcement, Finding, FindingKind, Findings, GatewayKind, HeaderList, Mode, PendingOutcome,
-    Phases, Reason, RequestHead, RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta,
-    Verdict,
+    Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote,
+    AuditOrigin, AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse,
+    BodyChunk, BodyFlavor, Enforcement, Finding, FindingKind, Findings, GatewayKind, HeaderList,
+    Mode, PendingOutcome, Phases, Reason, RequestHead, RequestId, RouteKind, SnapshotRef, Step,
+    StreamEnd, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
 use fastwaf_ir::FailureMode;
@@ -24,8 +24,8 @@ use crate::config::NoSnapshotAction;
 use crate::mapping::Resolved;
 use crate::metrics::{
     AdapterGatewayLabels, AdapterLabels, AdapterPhaseLabels, FailureLabels, KindLabels,
-    LimitLabels, ParserLabels, PolicyClassLabels, PolicyLabels, RequestLabels, RuleLabels,
-    StreamResultLabels,
+    LimitLabels, ParserLabels, PolicyClassLabels, PolicyLabels, RequestLabels, RuleIdLabels,
+    RuleLabels, StreamResultLabels,
 };
 use crate::state::Shared;
 
@@ -53,6 +53,10 @@ pub trait Inspect: Phases + Send + 'static {
     fn mode(&self) -> Mode;
     /// Stable code of the hard reason or notable condition.
     fn detail(&self) -> Option<&'static str>;
+    /// Ids of rules that hit their backtrack limit (counted as no match), each once.
+    fn backtrack_limited_rules(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl Inspect for Transaction {
@@ -82,6 +86,9 @@ impl Inspect for Transaction {
     }
     fn detail(&self) -> Option<&'static str> {
         Transaction::detail(self)
+    }
+    fn backtrack_limited_rules(&self) -> Vec<String> {
+        Transaction::backtrack_limited_rules(self)
     }
 }
 
@@ -647,6 +654,7 @@ struct TxFacts {
     query_names: Vec<String>,
     mode: Mode,
     detail: Option<&'static str>,
+    backtrack_limited: Vec<String>,
     summary: Option<(Action, Reason, u32, Enforcement)>,
 }
 
@@ -659,6 +667,7 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
             query_names: tx.query_names(),
             mode: tx.mode(),
             detail: tx.detail(),
+            backtrack_limited: tx.backtrack_limited_rules(),
             summary: None,
         };
         let s = tx.finish(end);
@@ -833,6 +842,14 @@ impl Record {
                 _ => {}
             }
         }
+        let no_rules = Vec::new();
+        let limited = tx.as_ref().map_or(&no_rules, |t| &t.backtrack_limited);
+        for rule in limited {
+            metrics
+                .rule_backtrack_limit
+                .get_or_create(&RuleIdLabels { rule: rule.clone() })
+                .inc();
+        }
         let empty = Vec::new();
         let findings = tx.as_ref().map_or(&empty, |t| &t.findings);
         for f in findings {
@@ -951,6 +968,10 @@ impl Record {
             } else {
                 None
             },
+            notes: limited
+                .iter()
+                .map(|r| AuditNote::backtrack_limit(r))
+                .collect(),
         };
         shared.audit.emit(&event);
     }

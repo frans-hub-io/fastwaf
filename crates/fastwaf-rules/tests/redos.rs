@@ -1,12 +1,13 @@
 //! ReDoS: a classic catastrophic pattern stays linear under `engine: linear`; under
-//! `engine: backtrack` it hits the backtrack limit and the evaluation reports it.
+//! `engine: backtrack` it hits the backtrack limit, which counts as "no match" for that rule and
+//! field and is recorded in the scan state; it never fails the evaluation.
 
 mod common;
 
 use std::time::{Duration, Instant};
 
 use common::{compile_yaml, rule};
-use fastwaf_core::{Findings, Reason};
+use fastwaf_core::Findings;
 use fastwaf_rules::{EvalError, Pair, RequestFields, RuleFilter, ScanBudget, ScanState};
 
 fn eval_one(
@@ -80,17 +81,37 @@ fn catastrophic_pattern_hits_the_backtrack_limit_under_backtrack() {
     let (r, out, took) = eval_one(&set, &attack(40));
     assert_eq!(
         r,
-        Err(EvalError::BacktrackLimit {
-            rule: "bt-redos".into()
-        })
+        Ok(()),
+        "a backtrack-limit hit is not an evaluation error"
     );
-    assert_eq!(r.unwrap_err().reason(), Reason::BudgetExceeded);
     assert!(out.is_empty());
     assert!(
         took < Duration::from_secs(2),
         "limit stops the search: {took:?}"
     );
     println!("backtrack limit hit after {took:?}");
+
+    let sel = set.select(&RuleFilter::paranoia(1, 1));
+    let long = attack(40);
+    let query = [Pair::new(b"a", &long), Pair::new(b"b", b"aaaa")];
+    let mut state = ScanState::new();
+    let mut out = Findings::new();
+    set.evaluate(
+        &sel,
+        &RequestFields {
+            query: &query,
+            ..RequestFields::default()
+        },
+        &mut state,
+        &mut ScanBudget::unlimited(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(state.backtrack_limited(), ["bt-redos".to_owned()]);
+    assert_eq!(out.len(), 1, "the rule still fires on the next field");
+    assert_eq!(out.iter().next().unwrap().field.as_deref(), Some("b"));
+    state.reset();
+    assert!(state.backtrack_limited().is_empty());
 }
 
 #[test]

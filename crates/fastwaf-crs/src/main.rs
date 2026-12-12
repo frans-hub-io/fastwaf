@@ -37,7 +37,7 @@ enum Cmd {
         #[arg(long)]
         crs_commit: String,
         /// Native rule set version suffix (`<crs-version>-fw.<n>`).
-        #[arg(long, default_value_t = 3)]
+        #[arg(long, default_value_t = 4)]
         fw_revision: u32,
     },
     /// Replays the CRS regression test inputs against the embedded rule set without HTTP (a

@@ -18,6 +18,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_phase_duration_seconds` | histogram | adapter, phase |
 | `fastwaf_anomaly_score` | histogram (buckets 0, 1, 2, 3, 5, 8, 13, 21, 50) | policy |
 | `fastwaf_rule_hits_total` | counter | rule, family, counted |
+| `fastwaf_rule_backtrack_limit_total` | counter | rule; a backtracking rule hit its backtrack limit and counted as no match (the request was not failed) |
 | `fastwaf_exclusion_hits_total` | counter | policy |
 | `fastwaf_openapi_violations_total` | counter | policy, class |
 | `fastwaf_body_bytes_inspected_total` | counter | adapter |

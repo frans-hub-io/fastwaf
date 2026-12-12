@@ -29,7 +29,7 @@ pub mod request;
 pub mod shared;
 
 pub use audit::{
-    AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditOrigin, AuditPolicy,
+    AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote, AuditOrigin, AuditPolicy,
     AuditRequest, SnapshotRef,
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};

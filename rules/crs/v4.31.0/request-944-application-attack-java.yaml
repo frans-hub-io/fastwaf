@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-944-application-attack-java"
-  version: "4.31.0-fw.3"
+  version: "4.31.0-fw.4"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-944-APPLICATION-ATTACK-JAVA.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "944100"
@@ -21,9 +21,10 @@ rules:
     severity: critical
     targets: ["query.values", "body.freeText", "query.names", "body.names", "cookies.values", "cookies.names", "body.raw", "headers.values", "!headers.values:cookie"]
     match:
-      rx: "(?sm-u)\\A(?=(?s:.)*?(?:(?i)(?:unmarshaller|base64data|java\\.)))(?s:.)*?(?:(?i)(?:runtime|processbuilder))"
+      allOf:
+        - rx: "(?sm-u)(?i)(?:runtime|processbuilder)"
+        - rx: "(?sm-u)(?i)(?:unmarshaller|base64data|java\\.)"
     tags: ["application-multi", "language-java", "platform-multi", "attack-rce", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-JAVA", "capec/1000/152/248"]
-    engine: backtrack
   - id: "944120"
     description: "Remote Command Execution: Java serialization (CVE-2015-4852)"
     family: java
@@ -31,9 +32,10 @@ rules:
     severity: critical
     targets: ["query.values", "body.freeText", "query.names", "body.names", "cookies.values", "cookies.names", "body.raw", "headers.values", "!headers.values:cookie"]
     match:
-      rx: "(?sm-u)\\A(?=(?s:.)*?(?:(?i)(?:runtime|processbuilder)))(?s:.)*?(?:(?i)(?:clonetransform|xmldecod)er|f(?:orclosure|ilewriter)|in(?:stantiate(?:factory|transformer)|vokertransformer)|(?:prototype(?:clone|serialization)factor|getpropert)y|whileclosure)"
+      allOf:
+        - rx: "(?sm-u)(?i)(?:clonetransform|xmldecod)er|f(?:orclosure|ilewriter)|in(?:stantiate(?:factory|transformer)|vokertransformer)|(?:prototype(?:clone|serialization)factor|getpropert)y|whileclosure"
+        - rx: "(?sm-u)(?i)(?:runtime|processbuilder)"
     tags: ["application-multi", "language-java", "platform-multi", "attack-rce", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-JAVA", "capec/1000/152/248"]
-    engine: backtrack
   - id: "944130"
     description: "Suspicious Java class detected"
     family: java

@@ -47,6 +47,36 @@ pub struct AuditEvent {
     /// `X-CRS-Test` header value in test mode (FW-R83).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ftw_marker: Option<String>,
+    /// Notable conditions that did not change the decision (omitted when empty).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<AuditNote>,
+}
+
+/// A notable condition of a request that did not change its decision.
+///
+/// The rule id is serialized as `ruleId`, not `rule`, so that tools reading fired rules from
+/// `"rule":"<id>"` in findings (go-ftw's `custom_log_id_regex`) do not count a note as a hit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditNote {
+    /// Stable code, e.g. [`AuditNote::RULE_BACKTRACK_LIMIT`].
+    pub code: &'static str,
+    /// The rule the note is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+}
+
+impl AuditNote {
+    /// An `engine: backtrack` rule hit its backtrack limit; it counted as not matching.
+    pub const RULE_BACKTRACK_LIMIT: &'static str = "rule.backtrackLimit";
+
+    /// The note for a rule that hit its backtrack limit.
+    pub fn backtrack_limit(rule: &str) -> Self {
+        AuditNote {
+            code: Self::RULE_BACKTRACK_LIMIT,
+            rule_id: Some(rule.to_owned()),
+        }
+    }
 }
 
 /// Binding kind in the audit event.
@@ -205,6 +235,7 @@ mod tests {
             findings: vec![],
             duration_micros: 412,
             ftw_marker: None,
+            notes: vec![],
         };
         assert_eq!(ev.request.path.len(), 256);
         let v = serde_json::to_value(&ev).unwrap();
@@ -217,5 +248,11 @@ mod tests {
         assert_eq!(v["decision"]["reason"], "signature_score");
         assert_eq!(v["durationMicros"], 412);
         assert!(v.get("ftwMarker").is_none());
+        assert!(v.get("notes").is_none());
+        let mut ev = ev;
+        ev.notes.push(AuditNote::backtrack_limit("941310"));
+        let line = serde_json::to_string(&ev).unwrap();
+        assert!(line.contains(r#""notes":[{"code":"rule.backtrackLimit","ruleId":"941310"}]"#));
+        assert!(!line.contains(r#""rule":"941310""#));
     }
 }

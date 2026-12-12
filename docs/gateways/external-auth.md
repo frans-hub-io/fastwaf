@@ -4,6 +4,13 @@
     The `ExternalAuth` filter is a Gateway API feature; support in gateways varies, and path semantics are not yet
     verified for every implementation. Use the gateway-specific pages where they exist.
 
+!!! warning "Not supported on Envoy Gateway 1.10"
+    Envoy Gateway 1.10 does not implement `ExternalAuth`: it sets the route to `Accepted: False`
+    (`UnsupportedValue`) and the route answers 500. Worse, an `ExternalAuth` filter with `forwardBody.maxSize`
+    above 65535 cannot be decoded by the Envoy Gateway 1.10 controller at all, and that single route stops it from
+    reading any HTTPRoute in the cluster until the route is fixed. On Envoy Gateway use the generated
+    [ext_proc glue](envoy-gateway.md) instead.
+
 Gateways that implement the `ExternalAuth` HTTP filter can call the FastWAF forward-auth endpoint directly, without
 any generated glue. You write the filter yourself:
 
@@ -14,15 +21,19 @@ filters:
       protocol: HTTP
       backendRef: {name: fastwaf-dataplane, namespace: fastwaf-system, port: 8081}
       http: {path: /v1/check/shop/fastwaf-orders-api}
-      forwardBody: {maxSize: 1048576}
+      forwardBody: {maxSize: 65535}
 ```
 
 - The path prefix `/v1/check/<namespace>/<policy-glue-name>` selects the policy binding. The controller registers
   a binding for each `FastWafPolicy` target, so the path works without generated objects.
 - The original request line comes from the path suffix appended by the gateway (the method of the call and the
   original path and query). A client-sent `X-Forwarded-Uri` is never used for this kind of binding.
-- Request-only: no response inspection and no streaming bodies. Keep `forwardBody.maxSize` at least as large
-  as the policy's `maxBodyBytes`.
+- Request-only: no response inspection and no streaming bodies.
+- Keep `forwardBody.maxSize` at or below **65535**: some implementations store it as a 16-bit number (Envoy Gateway
+  1.10 rejects larger values in a way that breaks its HTTPRoute handling, see above). The gateway sends at most
+  `maxSize` bytes of a body (Gateway API truncates larger bodies), so FastWAF cannot inspect the rest: keep the
+  policy's `maxBodyBytes` at or below `maxSize`, or use the gateway-specific glue when larger bodies must be
+  inspected.
 - A cross-namespace `backendRef` needs a `ReferenceGrant` in `fastwaf-system`.
 
 ## Forward-auth contract

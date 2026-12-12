@@ -43,7 +43,9 @@ pub use eval::{
     ScanState, split_base,
 };
 pub use limits::{CompileLimits, LoadLimits};
-pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};
+pub use loader::{
+    API_VERSION, KIND, LoadedRuleSet, MAX_ALL_OF_ITEMS, OPERATORS, from_value, load_rule_set_yaml,
+};
 pub use pack::{
     LoadedPack, PACK_KIND, PackRule, ReviewDate, VirtualPatchPack, load_virtual_patch_pack_yaml,
     pack_from_value,

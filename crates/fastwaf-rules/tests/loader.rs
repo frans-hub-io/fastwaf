@@ -27,7 +27,7 @@ fn base_rule_file_loads_cleanly() {
     let rs = &loaded.rule_set;
     assert_eq!(rs.name, "fastwaf-base");
     assert_eq!(rs.version, "0.1.0");
-    assert_eq!(rs.rules.len(), 14);
+    assert_eq!(rs.rules.len(), 15);
     assert!(rs.validate().is_empty());
     let ops: Vec<&str> = rs
         .rules
@@ -42,6 +42,7 @@ fn base_rule_file_loads_cleanly() {
             Operator::Detect(_) => "detect",
             Operator::IpMatch(_) => "ipMatch",
             Operator::LengthGt(_) => "lengthGt",
+            Operator::AllOf(_) => "allOf",
         })
         .collect();
     for op in fastwaf_rules::OPERATORS {
@@ -101,6 +102,61 @@ fn bad_rules_are_rejected_and_the_rest_loads() {
             "    family: sqli\n    severity: critical\n    targets: [query.values]\n    transforms: [lowercase, urldecode]\n    match: {detect: sqli}\n",
             codes::RULE_UNKNOWN_TRANSFORM,
             "/rules/0/transforms/1",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: []}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: {rx: a}}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{not: {rx: a}}]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}, {not: {not: {rx: b}}}]}\n",
+            codes::RULE_UNKNOWN_OPERATOR,
+            "/rules/0/match/allOf/1/not/not",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}, {contains: b}]}\n",
+            codes::RULE_UNKNOWN_OPERATOR,
+            "/rules/0/match/allOf/1/contains",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a, pm: [b]}]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf/0",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: \"\"}]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf/0/rx",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}, {pm: []}]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf/1/pm",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}, {rx: b}, {rx: c}, {rx: d}, {rx: e}, {rx: f}, {rx: g}, {rx: h}, {rx: i}, {rx: j}, {rx: k}, {rx: l}, {rx: m}, {rx: n}, {rx: o}, {rx: p}, {rx: q}]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/allOf",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}], prefilter: [a]}\n",
+            codes::RULE_INVALID,
+            "/rules/0/match/prefilter",
+        ),
+        (
+            "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {allOf: [{rx: a}]}\n    engine: backtrack\n",
+            codes::RULE_INVALID,
+            "/rules/0/engine",
         ),
         (
             "    family: sqli\n    severity: critical\n    targets: [query.values]\n    match: {validateByteRange: \"1-255\"}\n",

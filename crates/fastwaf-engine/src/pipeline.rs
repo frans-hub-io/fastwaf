@@ -511,6 +511,25 @@ impl Transaction {
         self.detail
     }
 
+    /// Ids of signature and virtual-patch rules that hit their backtrack limit during this
+    /// request, each once. They counted as not matching the field and did not fail the
+    /// request; the data plane counts them in `fastwaf_rule_backtrack_limit_total` and adds an
+    /// audit note.
+    pub fn backtrack_limited_rules(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in self
+            .sig_state
+            .backtrack_limited()
+            .iter()
+            .chain(self.patch_state.backtrack_limited())
+        {
+            if !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
     /// The verdict, once decided.
     pub fn verdict(&self) -> Option<&Verdict> {
         self.verdict.as_ref()
@@ -862,7 +881,6 @@ impl Transaction {
     fn eval_error(&mut self, e: &EvalError) {
         match e {
             EvalError::BudgetExceeded => self.set_failure(e.reason(), "budget.exceeded"),
-            EvalError::BacktrackLimit { .. } => self.set_failure(e.reason(), "budget.backtrack"),
         }
     }
 
