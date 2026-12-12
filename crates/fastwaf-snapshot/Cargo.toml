@@ -1,0 +1,21 @@
+[package]
+name = "fastwaf-snapshot"
+description = "FastWAF snapshot manifest and the atomic snapshot store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+chrono.workspace = true
+fastwaf-core.workspace = true
+fastwaf-ir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

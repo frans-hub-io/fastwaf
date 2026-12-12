@@ -1,0 +1,448 @@
+//! Data-plane plugin traits (contract §2.3, FW-L1).
+//!
+//! Community registers built-ins, Enterprise adds its own; both only through these traits.
+//! The built-ins (sqli, xss, local governor limiter, stdout exporter) live in downstream crates,
+//! so the binary assembles the Community registry; core only provides the container.
+
+use std::fmt;
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+
+use crate::audit::AuditEvent;
+use crate::decision::Reason;
+use crate::error::{CompileError, InspectError};
+use crate::finding::{FieldRef, Findings};
+use crate::ids::HeaderPair;
+use crate::phase::TxView;
+use crate::request::ResponseHead;
+use crate::shared::{MediaRange, RateLimitIr};
+
+/// Async without extra crates.
+pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Enterprise feature ids (§8.1). Serialized as the license feature id string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Feature {
+    /// `openapi.remoteSources`.
+    #[serde(rename = "openapi.remoteSources")]
+    OpenapiRemoteSources,
+    /// `openapi.violationActions`.
+    #[serde(rename = "openapi.violationActions")]
+    OpenapiViolationActions,
+    /// `response.validation`.
+    #[serde(rename = "response.validation")]
+    ResponseValidation,
+    /// `response.dlp`.
+    #[serde(rename = "response.dlp")]
+    ResponseDlp,
+    /// `graphql.schema`.
+    #[serde(rename = "graphql.schema")]
+    GraphqlSchema,
+    /// `grpc.schema`.
+    #[serde(rename = "grpc.schema")]
+    GrpcSchema,
+    /// `ratelimit.distributed`.
+    #[serde(rename = "ratelimit.distributed")]
+    RatelimitDistributed,
+    /// `ratelimit.identityKeys`.
+    #[serde(rename = "ratelimit.identityKeys")]
+    RatelimitIdentityKeys,
+    /// `feeds.virtualPatches`.
+    #[serde(rename = "feeds.virtualPatches")]
+    FeedsVirtualPatches,
+    /// `feeds.ipReputation`.
+    #[serde(rename = "feeds.ipReputation")]
+    FeedsIpReputation,
+    /// `export.siem`.
+    #[serde(rename = "export.siem")]
+    ExportSiem,
+    /// `console`.
+    #[serde(rename = "console")]
+    Console,
+    /// `compliance.evidence`.
+    #[serde(rename = "compliance.evidence")]
+    ComplianceEvidence,
+}
+
+impl Feature {
+    /// Every feature.
+    pub const ALL: [Feature; 13] = [
+        Feature::OpenapiRemoteSources,
+        Feature::OpenapiViolationActions,
+        Feature::ResponseValidation,
+        Feature::ResponseDlp,
+        Feature::GraphqlSchema,
+        Feature::GrpcSchema,
+        Feature::RatelimitDistributed,
+        Feature::RatelimitIdentityKeys,
+        Feature::FeedsVirtualPatches,
+        Feature::FeedsIpReputation,
+        Feature::ExportSiem,
+        Feature::Console,
+        Feature::ComplianceEvidence,
+    ];
+
+    /// The feature id string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Feature::OpenapiRemoteSources => "openapi.remoteSources",
+            Feature::OpenapiViolationActions => "openapi.violationActions",
+            Feature::ResponseValidation => "response.validation",
+            Feature::ResponseDlp => "response.dlp",
+            Feature::GraphqlSchema => "graphql.schema",
+            Feature::GrpcSchema => "grpc.schema",
+            Feature::RatelimitDistributed => "ratelimit.distributed",
+            Feature::RatelimitIdentityKeys => "ratelimit.identityKeys",
+            Feature::FeedsVirtualPatches => "feeds.virtualPatches",
+            Feature::FeedsIpReputation => "feeds.ipReputation",
+            Feature::ExportSiem => "export.siem",
+            Feature::Console => "console",
+            Feature::ComplianceEvidence => "compliance.evidence",
+        }
+    }
+
+    /// Looks up a feature id; unknown ids return `None` (licenses ignore them).
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == id)
+    }
+}
+
+impl fmt::Display for Feature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Feature {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Feature::from_id(s).ok_or(())
+    }
+}
+
+/// Registered once at startup by the binary. Community registers built-ins; Enterprise adds its own.
+#[derive(Clone, Default)]
+pub struct PluginRegistry {
+    /// Detectors.
+    pub detectors: Vec<Arc<dyn Detector>>,
+    /// Response processors.
+    pub response_processors: Vec<Arc<dyn ResponseProcessor>>,
+    /// Decision exporters.
+    pub exporters: Vec<Arc<dyn DecisionExporter>>,
+    /// Rate limiter backends.
+    pub limiter_backends: Vec<Arc<dyn LimiterBackend>>,
+}
+
+impl PluginRegistry {
+    /// Plugin version advertised for every plugin: the traits carry no version, so it is the
+    /// config format version 1.
+    pub const PLUGIN_VERSION: u32 = 1;
+
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advertised to the controller in HelloAck.
+    pub fn plugin_ids(&self) -> Vec<PluginId> {
+        let mk = |id: &'static str, feature: Option<Feature>| PluginId {
+            id: id.to_owned(),
+            version: Self::PLUGIN_VERSION,
+            feature,
+        };
+        let mut ids: Vec<PluginId> = Vec::new();
+        ids.extend(self.detectors.iter().map(|p| mk(p.id(), p.feature())));
+        ids.extend(
+            self.response_processors
+                .iter()
+                .map(|p| mk(p.id(), p.feature())),
+        );
+        ids.extend(self.exporters.iter().map(|p| mk(p.id(), p.feature())));
+        ids.extend(
+            self.limiter_backends
+                .iter()
+                .map(|p| mk(p.id(), p.feature())),
+        );
+        ids
+    }
+
+    /// The detector with this id.
+    pub fn detector(&self, id: &str) -> Option<&Arc<dyn Detector>> {
+        self.detectors.iter().find(|d| d.id() == id)
+    }
+
+    /// The limiter backend with this id.
+    pub fn limiter_backend(&self, id: &str) -> Option<&Arc<dyn LimiterBackend>> {
+        self.limiter_backends.iter().find(|d| d.id() == id)
+    }
+}
+
+impl fmt::Debug for PluginRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginRegistry")
+            .field("plugins", &self.plugin_ids())
+            .finish()
+    }
+}
+
+/// A plugin as advertised to the controller.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PluginId {
+    /// Plugin id.
+    pub id: String,
+    /// Plugin config format version.
+    pub version: u32,
+    /// feature None = Community
+    pub feature: Option<Feature>,
+}
+
+/// A detector plugin (sqli, xss, graphql-schema, ...).
+pub trait Detector: Send + Sync + 'static {
+    /// "sqli", "xss", "graphql-schema", ...
+    fn id(&self) -> &'static str;
+    /// Enterprise feature, `None` for Community.
+    fn feature(&self) -> Option<Feature>;
+    /// `config` is the detector's object from the snapshot (already validated by the controller).
+    fn compile(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<Box<dyn CompiledDetector>, CompileError>;
+}
+
+/// A compiled detector, part of a compiled policy.
+pub trait CompiledDetector: Send + Sync {
+    /// empty = field-level only
+    fn media_types(&self) -> &[MediaRange];
+    /// Field-level: called for each scanned field after transforms (rule op `detect: <id>`).
+    fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings);
+    /// Body-level: whole body for a claimed media type, within the request byte budget.
+    fn inspect_body(
+        &self,
+        body: &[u8],
+        ctx: &TxView<'_>,
+        out: &mut Findings,
+    ) -> Result<(), InspectError>;
+}
+
+/// A response processor plugin (Enterprise 0.2; Community registers none).
+pub trait ResponseProcessor: Send + Sync + 'static {
+    /// Plugin id.
+    fn id(&self) -> &'static str;
+    /// Enterprise feature, `None` for Community.
+    fn feature(&self) -> Option<Feature>;
+    /// Compiles the processor's object from the snapshot.
+    fn compile(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<Box<dyn CompiledResponseProcessor>, CompileError>;
+}
+
+/// What a compiled response processor needs from the gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResponseNeeds {
+    /// Response headers.
+    pub headers: bool,
+    /// Response body.
+    pub body: bool,
+    /// Largest body the processor inspects.
+    pub max_body_bytes: u64,
+}
+
+/// A compiled response processor.
+pub trait CompiledResponseProcessor: Send + Sync {
+    /// What it needs.
+    fn needs(&self) -> ResponseNeeds;
+    /// Response headers.
+    fn on_headers(&self, head: &ResponseHead<'_>, tx: &TxView<'_>) -> ResponseAction;
+    /// A response body chunk.
+    fn on_body(&self, chunk: &[u8], end_of_stream: bool, tx: &TxView<'_>) -> ResponseAction;
+}
+
+/// What a response processor wants done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResponseAction {
+    /// Pass through.
+    Continue,
+    /// Replace the response with a block.
+    Block(Reason),
+    /// Change headers and optionally the body.
+    Mutate {
+        /// Headers to set.
+        set_headers: Vec<HeaderPair>,
+        /// Replacement body.
+        body: Option<Bytes>,
+    },
+}
+
+/// A decision exporter plugin (stdout built-in; SIEM in Enterprise).
+pub trait DecisionExporter: Send + Sync + 'static {
+    /// Plugin id.
+    fn id(&self) -> &'static str;
+    /// Enterprise feature, `None` for Community.
+    fn feature(&self) -> Option<Feature>;
+    /// Must not block: enqueue and return. Dropped events are counted, never retried on the hot path.
+    fn export(&self, event: &AuditEvent);
+}
+
+/// A rate limiter backend plugin.
+pub trait LimiterBackend: Send + Sync + 'static {
+    /// "local" (governor), "valkey"
+    fn id(&self) -> &'static str;
+    /// Enterprise feature, `None` for Community.
+    fn feature(&self) -> Option<Feature>;
+    /// Compiles one rate limit of a policy.
+    fn compile(&self, rule: &RateLimitIr) -> Result<Box<dyn CompiledLimiter>, CompileError>;
+}
+
+/// A compiled rate limiter.
+pub trait CompiledLimiter: Send + Sync {
+    /// Synchronous backends return Ready; network backends return Pending (handled through Step::Pending).
+    fn check<'a>(&'a self, key: &'a LimitKey) -> LimitCheck<'a>;
+}
+
+/// The key a request is counted under. Opaque bytes built by the engine from the rule's key
+/// kind, so backends can hash or send it without knowing how it was derived.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LimitKey(pub Bytes);
+
+impl LimitKey {
+    /// `clientIP` key.
+    pub fn client_ip(ip: IpAddr) -> Self {
+        LimitKey(Bytes::from(format!("ip:{ip}")))
+    }
+
+    /// `route` key.
+    pub fn route(route: &str) -> Self {
+        LimitKey(Bytes::from(format!("route:{route}")))
+    }
+
+    /// `clientIPAndRoute` key.
+    pub fn client_ip_and_route(ip: IpAddr, route: &str) -> Self {
+        LimitKey(Bytes::from(format!("ip:{ip}|route:{route}")))
+    }
+}
+
+/// Result of [`CompiledLimiter::check`].
+pub enum LimitCheck<'a> {
+    /// Answered synchronously.
+    Ready(LimitOutcome),
+    /// Answer pending (network backend).
+    Pending(BoxFut<'a, LimitOutcome>),
+}
+
+/// Outcome of a rate limit check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitOutcome {
+    /// Under the limit.
+    Allowed,
+    /// Over the limit.
+    Limited {
+        /// When to retry.
+        retry_after: Duration,
+    },
+    /// The backend failed (failure mode decides).
+    BackendError,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Noop;
+    impl Detector for Noop {
+        fn id(&self) -> &'static str {
+            "noop"
+        }
+        fn feature(&self) -> Option<Feature> {
+            None
+        }
+        fn compile(
+            &self,
+            _: &serde_json::Value,
+        ) -> Result<Box<dyn CompiledDetector>, CompileError> {
+            Ok(Box::new(NoopCompiled))
+        }
+    }
+    struct NoopCompiled;
+    impl CompiledDetector for NoopCompiled {
+        fn media_types(&self) -> &[MediaRange] {
+            &[]
+        }
+        fn inspect_field(&self, _: &FieldRef<'_>, _: &mut Findings) {}
+        fn inspect_body(
+            &self,
+            _: &[u8],
+            _: &TxView<'_>,
+            _: &mut Findings,
+        ) -> Result<(), InspectError> {
+            Ok(())
+        }
+    }
+
+    struct Local;
+    impl LimiterBackend for Local {
+        fn id(&self) -> &'static str {
+            "local"
+        }
+        fn feature(&self) -> Option<Feature> {
+            Some(Feature::RatelimitDistributed)
+        }
+        fn compile(&self, _: &RateLimitIr) -> Result<Box<dyn CompiledLimiter>, CompileError> {
+            Ok(Box::new(Always))
+        }
+    }
+    struct Always;
+    impl CompiledLimiter for Always {
+        fn check<'a>(&'a self, _: &'a LimitKey) -> LimitCheck<'a> {
+            LimitCheck::Ready(LimitOutcome::Allowed)
+        }
+    }
+
+    #[test]
+    fn registry_advertises_plugins() {
+        let mut reg = PluginRegistry::new();
+        reg.detectors.push(Arc::new(Noop));
+        reg.limiter_backends.push(Arc::new(Local));
+        let ids = reg.plugin_ids();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0].id, "noop");
+        assert_eq!(ids[1].feature, Some(Feature::RatelimitDistributed));
+        assert!(reg.detector("noop").is_some());
+        let lim = reg
+            .limiter_backend("local")
+            .unwrap()
+            .compile(&RateLimitIr {
+                name: "per-client".into(),
+                key: crate::shared::RateLimitKey::ClientIp,
+                requests: 100,
+                period_ms: 1000,
+                burst: 200,
+            })
+            .unwrap();
+        let key = LimitKey::client_ip("203.0.113.10".parse().unwrap());
+        assert!(matches!(
+            lim.check(&key),
+            LimitCheck::Ready(LimitOutcome::Allowed)
+        ));
+    }
+
+    #[test]
+    fn feature_ids_round_trip() {
+        for f in Feature::ALL {
+            assert_eq!(Feature::from_id(f.as_str()), Some(f));
+            assert_eq!(
+                serde_json::to_string(&f).unwrap(),
+                format!("\"{}\"", f.as_str())
+            );
+        }
+        assert_eq!(Feature::from_id("future.thing"), None);
+    }
+}

@@ -1,0 +1,58 @@
+//! FastWAF intermediate representation (contract §4.2, §5.1, §7.2).
+//!
+//! This crate owns the IR the controller compiles `FastWafPolicy` objects and OpenAPI specs
+//! into and the data plane compiles from: [`PolicyIr`], [`ApiModel`] with its [`SchemaNode`]
+//! arena, [`RuleSet`], and the installation objects ([`SettingsIr`], [`BindingTableIr`],
+//! [`ExtensionIr`]). Every IR value serializes with serde (camelCase fields) to canonical JSON
+//! ([`canonical`]); its digest is the sha256 of those bytes (ADR-04). [`validate`] holds the IR
+//! self-checks.
+//!
+//! Pipeline order the IR feeds (§4.1): parse and normalize, static rules, virtual patches,
+//! protocol checks and limits, route match and parameters, head signatures, early blocking,
+//! body limits and schema validation, body signatures, exclusions, scoring.
+//!
+//! Dependency direction (§2.1): `core` ← `ir` ← `openapi`, `rules` ← `engine` ← `snapshot`.
+//! This crate depends only on `fastwaf-core` among FastWAF crates and must never depend on the
+//! importer, rules, engine, snapshot, data-plane or controller crates, on an async runtime, on
+//! Kubernetes or gateway crates, or on Enterprise code. It performs no I/O and compiles nothing
+//! (no regexes, no tries): the data plane compiles from the IR.
+//!
+//! The snapshot `Manifest` and object kinds live in `fastwaf-snapshot` (§2.1: "Manifest/objects
+//! codec").
+
+pub mod api;
+pub mod canonical;
+pub mod objects;
+pub mod policy;
+pub mod rules;
+pub mod schema;
+pub mod validate;
+
+pub use api::{
+    ApiModel, ApiSpec, FastwafExt, Method, Operation, Param, ParamIn, RequestBodyIr, SecurityReq,
+    SecuritySchemeIr, ServerBinding, SpecVersion, Style,
+};
+pub use canonical::{
+    CanonicalError, CanonicalJson, canonicalize_bytes, from_canonical_slice, to_canonical_vec,
+};
+pub use fastwaf_core::{BlockContentType, MediaRange, Mode, RateLimitIr, RateLimitKey};
+pub use objects::{
+    BindingTableIr, ExtensionIr, ForwardSource, GlueBindingIr, RouteBindingIr, SettingsIr,
+    TestModeIr, UnmappedAction, UnmappedBindingIr,
+};
+pub use policy::{
+    AuditIr, BlockResponseIr, BodyIr, BodyMode, DecompressionIr, DecompressionMode, ExclusionIr,
+    ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType, JsonLimitsIr, Level, LimitsIr,
+    MultipartLimitsIr, NormalizationIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType,
+    PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
+    ViolationScoresIr, VirtualPatchIr,
+};
+pub use rules::{Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+pub use schema::{
+    Additional, ArrayC, Format, JsonLiteral, NumberC, NumericBound, ObjectC, PatternId, Schema,
+    SchemaId, SchemaNode, StringC, TypeSet, is_lexical_number,
+};
+pub use validate::{ApiLimits, max_reference_depth};
+
+#[cfg(test)]
+mod tests;
