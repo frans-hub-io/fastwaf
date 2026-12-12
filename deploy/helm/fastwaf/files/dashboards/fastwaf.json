@@ -1,0 +1,105 @@
+{
+  "title": "FastWAF",
+  "uid": "fastwaf-overview",
+  "tags": ["fastwaf", "waf"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "30s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {
+    "list": [
+      {"name": "datasource", "label": "Data source", "type": "datasource", "query": "prometheus", "current": {}},
+      {
+        "name": "namespace",
+        "label": "Namespace",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${datasource}"},
+        "query": {"query": "label_values(fastwaf_build_info, namespace)", "refId": "namespace"},
+        "refresh": 2,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests by action",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "sum by (action) (rate(fastwaf_requests_total{namespace=\"$namespace\"}[$__rate_interval]))", "legendFormat": "{{action}}"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "WAF time per request (p50, p99)",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(fastwaf_request_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "p50"},
+        {"refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(fastwaf_request_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Blocks by reason",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "sum by (reason) (rate(fastwaf_requests_total{namespace=\"$namespace\", action=\"block\"}[$__rate_interval]))", "legendFormat": "{{reason}}"}]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Unmapped requests and internal errors",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum by (reason) (rate(fastwaf_unmapped_requests_total{namespace=\"$namespace\"}[$__rate_interval]))", "legendFormat": "unmapped {{reason}}"},
+        {"refId": "B", "expr": "sum by (kind) (rate(fastwaf_internal_errors_total{namespace=\"$namespace\"}[$__rate_interval]))", "legendFormat": "error {{kind}}"}
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Snapshot age per data-plane pod",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "max by (pod) (fastwaf_snapshot_age_seconds{namespace=\"$namespace\"})", "legendFormat": "{{pod}}"}]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Data planes by sync state (leader view)",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "max by (state) (fastwaf_controller_dataplanes{namespace=\"$namespace\"})", "legendFormat": "{{state}}"}]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Policies by state",
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "max by (state) (fastwaf_policies{namespace=\"$namespace\"})", "legendFormat": "{{state}}"}]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Rule hits (top 10)",
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "topk(10, sum by (rule) (increase(fastwaf_rule_hits_total{namespace=\"$namespace\"}[$__range])))", "legendFormat": "{{rule}}"}]
+    }
+  ]
+}

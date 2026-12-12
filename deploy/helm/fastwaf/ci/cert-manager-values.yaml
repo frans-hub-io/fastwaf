@@ -1,0 +1,55 @@
+tls:
+  internal:
+    mode: certManager
+    certManager:
+      caDuration: 87600h
+      duration: 2160h
+      renewBefore: 720h
+  gateway:
+    enabled: false
+networkPolicy:
+  enabled: true
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: shop
+      podSelector:
+        matchLabels:
+          gateway.networking.k8s.io/gateway-name: shop-gateway
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+  dashboard:
+    configMap: true
+dataplane:
+  replicas: 3
+  resources:
+    requests:
+      cpu: 500m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  autoscaling:
+    enabled: false
+  config:
+    shutdown:
+      drainSeconds: 20
+    snapshot:
+      objectCacheBytes: 268435456
+      noSnapshotAction: failClosed
+    adapters:
+      order:
+        - envoy-gateway
+        - kgateway

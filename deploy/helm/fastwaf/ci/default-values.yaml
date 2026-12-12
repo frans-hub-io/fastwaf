@@ -1,0 +1,6 @@
+edition: community
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system

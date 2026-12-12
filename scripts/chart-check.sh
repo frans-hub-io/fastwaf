@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+chart="$root/deploy/helm/fastwaf"
+helm="${HELM:-helm}"
+kubeconform="${KUBECONFORM:-kubeconform}"
+python="${PYTHON:-python3}"
+k8s_version="${K8S_VERSION:-1.35.0}"
+namespace="${CHART_NAMESPACE:-fastwaf-system}"
+work="${WORK_DIR:-}"
+if [ -z "$work" ]; then
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+fi
+k8s_schemas="${K8S_SCHEMA_DIR:-$work/k8s-schemas}"
+crd_schemas="${CRD_SCHEMA_DIR:-$work/crd-schemas}"
+schema_repo="https://raw.githubusercontent.com/yannh/kubernetes-json-schema"
+schema_commit="${K8S_SCHEMA_COMMIT:-8f3a9bddccbbf525cf0ec3580f752659011e1fa8}"
+k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2"
+k8s_local_kinds="customresourcedefinition-apiextensions-v1 _definitions"
+crd_sources=(
+  "cert-manager.crds.yaml|https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml|29810b2a84c8ee0731a79679ee1dfd7e93cd750eb0244542eec47fa8700f2749"
+  "monitoring-servicemonitors.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml|373fabaf6f5b68c5a155fa94486d4e8a2863c4aa6478b066a62d0767cd86ab1f"
+  "monitoring-prometheusrules.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml|76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb"
+)
+capabilities=(--api-versions cert-manager.io/v1/Certificate --api-versions cert-manager.io/v1/Issuer --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule)
+render=(template fastwaf "$chart" --namespace "$namespace" --kube-version "$k8s_version")
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+echo "== CRD sync"
+"$root/scripts/sync-chart-crds.sh" --check
+
+echo "== helm lint"
+"$helm" lint --strict "$chart" --kube-version "$k8s_version" --namespace "$namespace"
+for values in "$chart"/ci/*-values.yaml; do
+  "$helm" lint --strict "$chart" --kube-version "$k8s_version" --namespace "$namespace" -f "$values" >/dev/null \
+    || fail "helm lint with $(basename "$values")"
+  echo "lint ok: $(basename "$values")"
+done
+
+echo "== helm template"
+out="$work/rendered"
+mkdir -p "$out"
+for values in "$chart"/ci/*-values.yaml; do
+  name="$(basename "$values" -values.yaml)"
+  "$helm" "${render[@]}" -f "$values" > "$out/$name.yaml"
+  echo "rendered $name: $(grep -c '^kind:' "$out/$name.yaml") objects"
+done
+"$helm" "${render[@]}" "${capabilities[@]}" -f "$chart/ci/default-values.yaml" > "$out/auto-cert-manager.yaml"
+grep -q '^kind: Certificate$' "$out/auto-cert-manager.yaml" || fail "tls.internal.mode auto did not pick cert-manager"
+grep -q '^kind: Secret$' "$out/default.yaml" || fail "tls.internal.mode auto without cert-manager did not render Helm certificates"
+echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yaml") objects"
+
+echo "== values that must be rejected"
+reject() {
+  local why="$1"
+  shift
+  if "$helm" "${render[@]}" "$@" >/dev/null 2>&1; then
+    fail "accepted: $why"
+  fi
+  echo "rejected: $why"
+}
+reject "unknown edition" --set edition=free
+reject "gateway TLS (not in 0.1)" --set tls.gateway.enabled=true
+reject "unknown controller config key" --set controller.config.unknown=1
+reject "unknown top-level key" --set unknownKey=1
+reject "gRPC message limit below the body maximum" --set dataplane.config.grpc.maxMessageBytes=1048576
+reject "data-plane listen override" --set dataplane.config.listen.grpc=0.0.0.0:1
+reject "existingSecrets mode without names" --set tls.internal.mode=existingSecrets
+reject "license on community" --set license.existingSecret=fastwaf-license
+reject "image tag latest" --set image.tag=latest
+reject "network policy without gateway selectors" --set networkPolicy.enabled=true
+
+echo "== security defaults"
+"$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml
+
+echo "== schemas"
+if [ ! -d "$k8s_schemas/v$k8s_version-standalone-strict" ]; then
+  mkdir -p "$k8s_schemas/v$k8s_version-standalone-strict"
+  for kind in $k8s_kinds; do
+    curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
+      "$schema_repo/$schema_commit/v$k8s_version-standalone-strict/$kind.json"
+  done
+  for kind in $k8s_local_kinds; do
+    curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
+      "$schema_repo/$schema_commit/v$k8s_version-local/$kind.json"
+  done
+fi
+if [ ! -d "$crd_schemas/cert-manager.io" ]; then
+  src="$work/crd-sources"
+  mkdir -p "$src" "$crd_schemas"
+  for entry in "${crd_sources[@]}"; do
+    IFS='|' read -r file url sum <<<"$entry"
+    curl -fsSL --retry 3 -o "$src/$file" "$url"
+    echo "$sum  $src/$file" | sha256sum -c --quiet - || fail "$file checksum"
+  done
+  "$python" "$root/scripts/crd-schemas/crd2jsonschema.py" convert "$crd_schemas" "$src"/*.yaml "$chart"/files/crds/*.yaml >/dev/null
+fi
+
+echo "== kubeconform (Kubernetes $k8s_version, strict)"
+"$kubeconform" -strict -summary -kubernetes-version "$k8s_version" \
+  -schema-location "$k8s_schemas/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
+  -schema-location "$crd_schemas/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
+  "$out"/*.yaml
+
+echo "chart check passed"

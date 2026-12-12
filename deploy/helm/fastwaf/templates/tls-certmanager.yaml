@@ -1,0 +1,96 @@
+{{- if eq (include "fastwaf.tlsMode" .) "certManager" }}
+{{- $cm := .Values.tls.internal.certManager -}}
+{{- $issuerRef := $cm.issuerRef -}}
+{{- if not $issuerRef }}
+{{- $issuerRef = dict "name" "fastwaf-internal-ca" "kind" "Issuer" "group" "cert-manager.io" -}}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fastwaf-internal-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: fastwaf-internal-ca
+  secretName: fastwaf-internal-ca
+  duration: {{ $cm.caDuration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: fastwaf-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-internal-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: fastwaf-internal-ca
+---
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  secretName: fastwaf-controller-tls
+  commonName: {{ include "fastwaf.controllerSan" . }}
+  dnsNames:
+    - {{ include "fastwaf.controllerSan" . }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages:
+    - digital signature
+    - client auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $issuerRef | nindent 4 }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  secretName: fastwaf-dataplane-tls
+  commonName: {{ include "fastwaf.dataplaneSan" . }}
+  dnsNames:
+    - {{ include "fastwaf.dataplaneSan" . }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $issuerRef | nindent 4 }}
+{{- end }}

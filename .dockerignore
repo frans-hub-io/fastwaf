@@ -1,0 +1,6 @@
+.git
+target
+**/target
+**/fuzz/corpus
+**/fuzz/artifacts
+deploy/helm

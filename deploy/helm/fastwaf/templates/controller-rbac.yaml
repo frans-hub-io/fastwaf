@@ -1,0 +1,159 @@
+{{- $cfg := .Values.controller.config | default dict -}}
+{{- $watchNamespaces := dig "watchNamespaces" (list) $cfg -}}
+{{- $traefikPatch := and (include "fastwaf.gatewayOn" (dict "root" . "kind" "traefik")) (eq (dig "traefik" "routeAttachment" "manual" $cfg) "patch") -}}
+{{- $glueVerbs := list "get" "list" "watch" "create" "update" "patch" "delete" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses, gateways, httproutes, grpcroutes, referencegrants]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways/status]
+    verbs: [patch]
+  {{- if $traefikPatch }}
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [patch]
+  {{- end }}
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafpolicies/status]
+    verbs: [patch]
+  {{- if not $watchNamespaces }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+  {{- end }}
+  {{- if include "fastwaf.gatewayOn" (dict "root" . "kind" "envoyGateway") }}
+  - apiGroups: [gateway.envoyproxy.io]
+    resources: [envoyextensionpolicies, clienttrafficpolicies, backendtrafficpolicies]
+    verbs: {{ toJson $glueVerbs }}
+  {{- end }}
+  {{- if include "fastwaf.gatewayOn" (dict "root" . "kind" "kgateway") }}
+  - apiGroups: [gateway.kgateway.dev]
+    resources: [gatewayextensions, trafficpolicies, listenerpolicies, backendconfigpolicies]
+    verbs: {{ toJson $glueVerbs }}
+  {{- end }}
+  {{- if include "fastwaf.gatewayOn" (dict "root" . "kind" "istio") }}
+  - apiGroups: [networking.istio.io]
+    resources: [envoyfilters, destinationrules]
+    verbs: {{ toJson $glueVerbs }}
+  {{- end }}
+  {{- if include "fastwaf.gatewayOn" (dict "root" . "kind" "traefik") }}
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: {{ toJson $glueVerbs }}
+  {{- end }}
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [kube-system]
+    verbs: [get]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "fastwaf.controllerName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "fastwaf.leaseName" . | quote }}]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [referencegrants]
+    verbs: [create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fastwaf-controller-state]
+    verbs: [get, update, patch]
+  {{- if eq .Values.edition "enterprise" }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [update, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ include "fastwaf.licenseSecretName" . | quote }}]
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.controllerName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- range $ns := $watchNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.controllerName" $ }}-sources
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.controllerName" $ }}-sources
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.controllerName" $ }}-sources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

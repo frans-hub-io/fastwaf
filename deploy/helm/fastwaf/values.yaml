@@ -1,0 +1,125 @@
+edition: community
+
+image:
+  repository: docker.io/franshub/fastwaf
+  enterpriseRepository: docker.io/franshub/fastwaf-enterprise
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+controller:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  config: {}
+  specVolumes: []
+  extraEnv: []
+  podAnnotations: {}
+  podLabels: {}
+  serviceAccount:
+    annotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+
+dataplane:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  config: {}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 0
+  service:
+    annotations: {}
+  extraEnv: []
+  podAnnotations: {}
+  podLabels: {}
+  serviceAccount:
+    annotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+
+tls:
+  internal:
+    mode: auto
+    certManager:
+      issuerRef: {}
+      caDuration: 87600h
+      duration: 2160h
+      renewBefore: 720h
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 730
+      renewBeforeDays: 180
+    existingSecrets:
+      controller: ""
+      dataplane: ""
+  gateway:
+    enabled: false
+    existingSecret: ""
+
+networkPolicy:
+  enabled: true
+  gatewaySelectors: []
+  metricsFrom: []
+  kubeApiCIDRs: []
+  kubeApiPorts:
+    - 443
+    - 6443
+  dnsSelector:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  otelEgress: []
+  controllerExtraEgress: []
+
+license:
+  existingSecret: ""
+  key: license.json
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+    disconnectedFor: 10m
+  dashboard:
+    configMap: false
+    labels:
+      grafana_dashboard: "1"
+    annotations: {}
+
+otel:
+  endpoint: ""
+
+crds:
+  install: true
+  keep: true

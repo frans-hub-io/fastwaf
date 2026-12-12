@@ -1,0 +1,256 @@
+# FastWAF Helm chart
+
+Installs FastWAF, a web application firewall for Kubernetes Gateway API: the leader-elected
+controller and the data plane (ext_proc / ext_authz on 9002, forward-auth on 8081) as two
+Deployments from one image, the `FastWafPolicy` CRD, RBAC, NetworkPolicies, internal mTLS and
+optional Prometheus Operator and Grafana objects.
+
+| | |
+|---|---|
+| Chart version | 0.1.0 |
+| App version | 0.1.0 |
+| Kubernetes | 1.33 or newer (the three newest minors are tested) |
+| Gateway API | v1.7 (standard; experimental for GRPCRoute features) |
+| Gateways | Envoy Gateway 1.10, kgateway 2.5, Istio 1.32, Traefik v3 |
+
+## Install on a clean cluster
+
+1. Gateway API CRDs:
+
+   ```sh
+   kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+   ```
+
+2. A gateway, for example Envoy Gateway, and a Gateway for the application namespace:
+
+   ```sh
+   helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
+     --namespace envoy-gateway-system --create-namespace
+   kubectl create namespace shop
+   kubectl apply -f - <<'EOF'
+   apiVersion: gateway.networking.k8s.io/v1
+   kind: GatewayClass
+   metadata:
+     name: eg
+   spec:
+     controllerName: gateway.envoyproxy.io/gatewayclass-controller
+   ---
+   apiVersion: gateway.networking.k8s.io/v1
+   kind: Gateway
+   metadata:
+     name: shop-gateway
+     namespace: shop
+   spec:
+     gatewayClassName: eg
+     listeners:
+       - name: http
+         protocol: HTTP
+         port: 80
+         hostname: shop.example.com
+   EOF
+   ```
+
+3. FastWAF, allowing only the Envoy Gateway proxies to call the data plane:
+
+   ```sh
+   helm install fastwaf deploy/helm/fastwaf --namespace fastwaf-system --create-namespace \
+     --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
+   kubectl -n fastwaf-system rollout status deployment/fastwaf-controller
+   kubectl -n fastwaf-system rollout status deployment/fastwaf-dataplane
+   ```
+
+   Data-plane pods become Ready only after the leader controller has pushed the first snapshot.
+
+4. A policy for the Gateway:
+
+   ```sh
+   kubectl apply -f - <<'EOF'
+   apiVersion: fastwaf.franshub.io/v1alpha1
+   kind: FastWafPolicy
+   metadata:
+     name: shop-baseline
+     namespace: shop
+   spec:
+     targetRefs:
+       - group: gateway.networking.k8s.io
+         kind: Gateway
+         name: shop-gateway
+     defaults:
+       mode: monitor
+   EOF
+   kubectl -n shop get fastwafpolicies
+   ```
+
+   The controller writes the gateway glue (for Envoy Gateway an `EnvoyExtensionPolicy` and a
+   `ClientTrafficPolicy`) next to the policy and reports `Accepted` and
+   `fastwaf.franshub.io/Programmed` in the policy status.
+
+## Edition
+
+`edition: community` (default) runs `docker.io/franshub/fastwaf`; `edition: enterprise` runs
+`image.enterpriseRepository` (`docker.io/franshub/fastwaf-enterprise`). Both use the same tag
+(`image.tag`, default the chart `appVersion`) and an optional `image.digest`.
+
+The Enterprise license is never part of the chart. Create the Secret yourself and point the chart
+at it:
+
+```sh
+kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
+helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values \
+  --set edition=enterprise --set license.existingSecret=fastwaf-license
+```
+
+The controller reads the Secret through the API (a Role allows `get` on that one name only); it is
+not mounted into any pod and the data plane never sees it. Without the Secret the Enterprise image
+behaves exactly as Community.
+
+## Internal mTLS (controller to data plane, port 9444)
+
+The leader controller pushes snapshots to every data-plane pod over gRPC with mutual TLS. The
+controller certificate carries the DNS SAN `fastwaf-controller.<namespace>.svc` (the data plane
+accepts no other client identity); the data-plane certificate carries
+`fastwaf-dataplane.<namespace>.svc`. Both binaries re-read the certificate files every 60 seconds,
+so renewals need no restart.
+
+| `tls.internal.mode` | What the chart does |
+|---|---|
+| `auto` (default) | `certManager` when the cluster serves `cert-manager.io/v1`, otherwise `helm` |
+| `certManager` | a self-signed Issuer bootstraps a namespace CA (ECDSA P-256, `caDuration`); a CA Issuer signs both leaf certificates (`duration`, `renewBefore`). Set `certManager.issuerRef` to use your own Issuer or ClusterIssuer instead; it must fill `ca.crt` in the Secrets (CA and Vault issuers do) |
+| `helm` | Helm generates an ECDSA CA and both leaf certificates and stores them in Secrets. On upgrades the chart reads them back (`lookup`) and keeps them; a certificate is reissued by the first upgrade within `helm.renewBeforeDays` of its expiry (leaf default 730 days, CA 3650 days) |
+| `existingSecrets` | you provide two `kubernetes.io/tls` Secrets with `tls.crt`, `tls.key` and `ca.crt` and the SANs above |
+
+`helm template` and GitOps tools that render without cluster access cannot `lookup`, so `helm`
+mode would issue new certificates on every render. Use `certManager` or `existingSecrets` there.
+When the CA changes, both sides pick up the new files within about two minutes (kubelet Secret
+sync plus the 60-second poll); snapshot delivery pauses for that window while data planes keep
+serving their last snapshot.
+
+`tls.gateway` (TLS on 9002/8081) is reserved: FastWAF 0.1 does not serve it and the chart refuses
+`tls.gateway.enabled: true`.
+
+## NetworkPolicy
+
+`networkPolicy.enabled: true` (default) renders one policy per component.
+
+Data plane:
+
+- ingress on 9002 and 8081 from `networkPolicy.gatewaySelectors` (NetworkPolicy peers). The list is
+  required while `networkPolicy.enabled` is true: the install fails with a clear message when it is
+  empty, so the data plane is never open to every namespace by accident. Set it to the namespaces
+  and pod labels of your gateway proxies;
+- ingress on 9444 only from the controller pods;
+- ingress on 9090 (metrics, health) only from `networkPolicy.metricsFrom`; kubelet probes are not
+  subject to NetworkPolicy in common CNIs;
+- no egress; with `networkPolicy.otelEgress` set, those rules plus DNS.
+
+Controller:
+
+- ingress on 9090 only from `networkPolicy.metricsFrom`;
+- egress to the API server on `kubeApiPorts` (443, 6443): to `kubeApiCIDRs` when set, otherwise
+  to any address on those ports. Set the CIDRs to the endpoint addresses of the `kubernetes`
+  Service (`kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`).
+  CNIs that model the API server as a special entity (for example Cilium's `kube-apiserver`
+  entity) may need a CNI-specific policy instead;
+- egress to DNS (`networkPolicy.dnsSelector`, default kube-dns in `kube-system`), to data-plane
+  pods on 9444, `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
+
+The CNI must enforce NetworkPolicy; on clusters without enforcement the policies are inert.
+
+## Security defaults
+
+Both pods run under the restricted Pod Security Standard: `runAsNonRoot: true`, UID and GID
+65532, `fsGroup: 65532`, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`,
+`privileged: false`, `capabilities.drop: [ALL]`, `readOnlyRootFilesystem: true`, no host
+namespaces or hostPath volumes, CPU and memory requests and limits, liveness `/healthz` and
+readiness `/readyz` probes on 9090, `enableServiceLinks: false`. These are fixed, not values.
+
+The data plane has its own ServiceAccount with `automountServiceAccountToken: false` and no RBAC
+binding. The controller RBAC is the set its envtest exercises:
+
+| Scope | Rules |
+|---|---|
+| ClusterRole | Gateway API gatewayclasses, gateways, httproutes, grpcroutes, referencegrants get/list/watch; gateways/status patch; httproutes patch only with `controller.config.traefik.routeAttachment: patch` |
+| ClusterRole | fastwafpolicies get/list/watch, fastwafpolicies/status patch |
+| ClusterRole | configmaps get/list/watch (per-namespace Roles instead when `controller.config.watchNamespaces` is set) |
+| ClusterRole | glue objects get/list/watch/create/update/patch/delete, per gateway unless `controller.config.gateways.<gateway>` is `off`: Envoy Gateway envoyextensionpolicies, clienttrafficpolicies, backendtrafficpolicies; kgateway gatewayextensions, trafficpolicies, listenerpolicies, backendconfigpolicies; Istio envoyfilters, destinationrules; Traefik middlewares |
+| ClusterRole | namespaces get on `kube-system` only (cluster id); events.k8s.io events create/patch |
+| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); referencegrants create/update/patch/delete; configmaps create and get/update/patch on `fastwaf-controller-state` |
+| Role, Enterprise only | secrets get on the license Secret name; configmaps update/patch/delete (Enterprise state) |
+
+## Monitoring
+
+`metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services;
+`metrics.prometheusRule.enabled` adds alerts (no leader, data plane without controller stream,
+snapshot apply failures, data planes out of sync, caught panics, policies not accepted);
+`metrics.dashboard.configMap` ships a Grafana dashboard ConfigMap labelled for the Grafana
+sidecar (`grafana_dashboard: "1"`). Allow Prometheus in `networkPolicy.metricsFrom`.
+
+## CRDs and upgrades
+
+The CRD is rendered from `files/crds/` (a copy of `deploy/crds/`, kept in sync by
+`scripts/sync-chart-crds.sh` and checked by `scripts/chart-check.sh`) when `crds.install` is true,
+so `helm upgrade` updates it. With `crds.keep: true` (default) it carries
+`helm.sh/resource-policy: keep`, so `helm uninstall` leaves the CRD and all policies in place.
+Set `crds.install: false` when CRDs are managed elsewhere.
+
+Rolling upgrades keep capacity (`maxUnavailable: 0`); the controller and the data plane may differ
+by one minor version during an upgrade. Run one installation per cluster: the controller name and
+the cluster-scoped RBAC objects are fixed.
+
+## Values
+
+| Key | Default | Description |
+|---|---|---|
+| `edition` | `community` | `community` or `enterprise`; selects the image repository |
+| `image.repository` | `docker.io/franshub/fastwaf` | Community image |
+| `image.enterpriseRepository` | `docker.io/franshub/fastwaf-enterprise` | Enterprise image |
+| `image.tag` | `""` | defaults to the chart `appVersion`; `latest` is rejected |
+| `image.digest` | `""` | `sha256:<hex>`, appended as `@digest` |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `imagePullSecrets` | `[]` | |
+| `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
+| `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
+| `controller.config` | `{}` | controller configuration (contract 10.2), validated by the schema: `controllerName`, `watchNamespaces`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `targetConditions`, `unmapped.action`, `sources`, `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
+| `controller.specVolumes` | `[]` | `{name, path, source}`: `source` is one Kubernetes volume source, mounted read-only at `<sources.fileRoot>/<path or name>` for `file` spec sources |
+| `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
+| `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
+| `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
+| `dataplane.replicas` | `2` | ignored when autoscaling is on; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
+| `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
+| `dataplane.config` | `{}` | data-plane configuration (contract 10.2): `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
+| `dataplane.autoscaling` | disabled, 2 to 10, CPU 70 % | HorizontalPodAutoscaler; `targetMemoryUtilizationPercentage: 0` disables the memory metric |
+| `dataplane.service.annotations` | `{}` | |
+| `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
+| `tls.internal.mode` | `auto` | `auto`, `certManager`, `helm`, `existingSecrets` |
+| `tls.internal.certManager.issuerRef` | `{}` | your Issuer (`name`, `kind`, `group`); empty = chart-managed CA |
+| `tls.internal.certManager.caDuration` / `duration` / `renewBefore` | `87600h` / `2160h` / `720h` | |
+| `tls.internal.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | |
+| `tls.internal.existingSecrets.controller` / `dataplane` | `""` | Secret names for `existingSecrets` mode |
+| `tls.gateway.enabled` / `existingSecret` | `false` / `""` | reserved, not available in 0.1 |
+| `networkPolicy.enabled` | `true` | |
+| `networkPolicy.gatewaySelectors` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 9002/8081 |
+| `networkPolicy.metricsFrom` | `[]` | peers allowed on 9090 |
+| `networkPolicy.kubeApiCIDRs` | `[]` | API server CIDRs for controller egress |
+| `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
+| `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
+| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) for an OTLP collector, both components |
+| `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
+| `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
+| `license.key` | `license.json` | key in that Secret |
+| `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
+| `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` | `false` / `{}` / `10m` | |
+| `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
+| `otel.endpoint` | `""` | sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components |
+| `crds.install` / `crds.keep` | `true` / `true` | |
+
+YAML 1.1 reads unquoted `on` and `off` as booleans; the chart accepts both spellings in
+`controller.config.gateways`, but quoting (`"off"`) is clearer.
+
+## Checks
+
+`scripts/chart-check.sh` runs `helm lint --strict`, renders every `ci/*-values.yaml`, checks
+values that must be rejected, runs `scripts/chart-policy-check.py` (the security defaults above)
+and validates all objects with kubeconform in strict mode against Kubernetes 1.35 schemas and the
+cert-manager, Prometheus Operator and FastWAF CRD schemas. Tool paths and schema directories come
+from `HELM`, `KUBECONFORM`, `PYTHON`, `K8S_VERSION`, `K8S_SCHEMA_DIR`, `CRD_SCHEMA_DIR` and
+`WORK_DIR`; schemas are downloaded (pinned) when the directories are not given.

@@ -1,0 +1,63 @@
+edition: enterprise
+image:
+  repository: docker.io/franshub/fastwaf
+  enterpriseRepository: docker.io/franshub/fastwaf-enterprise
+  tag: 0.1.0
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  pullPolicy: IfNotPresent
+license:
+  existingSecret: fastwaf-license
+  key: license.json
+controller:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  config:
+    watchNamespaces:
+      - shop
+    gateways:
+      envoyGateway: "on"
+      kgateway: "off"
+      istio: false
+      traefik: auto
+    traefik:
+      routeAttachment: patch
+    unmapped:
+      action: failClosed
+    leaderElection:
+      leaseName: fastwaf-controller
+      leaseSeconds: 20
+      renewSeconds: 12
+      retrySeconds: 3
+  specVolumes:
+    - name: shop-specs
+      path: shop
+      source:
+        configMap:
+          name: shop-openapi
+networkPolicy:
+  enabled: true
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/component: proxy
+  kubeApiCIDRs:
+    - 198.51.100.10/32
+  otelEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+      ports:
+        - port: 4317
+          protocol: TCP
+otel:
+  endpoint: http://otel-collector.observability.svc:4317
