@@ -19,6 +19,8 @@ fastwaf-openapi.workspace = true
 fastwaf-rules.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-dataplane.workspace = true
+fastwaf-controller.workspace = true
+k8s-openapi = { workspace = true, features = ["v1_35"] }
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 serde.workspace = true

@@ -1,0 +1,482 @@
+//! `fastwaf controller` configuration (contract §10.2).
+//!
+//! Keys beyond §10.2 (documented here, all optional): `leaderElection.retrySeconds`,
+//! `reconcile.debounceMillis`, `reconcile.resyncSeconds`, `reconcile.statusMillis`.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use fastwaf_core::ConfigError;
+use fastwaf_ir::UnmappedAction;
+use serde::{Deserialize, Serialize};
+
+/// Largest configuration file.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+/// Default configuration path.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/fastwaf/controller.yaml";
+
+/// Controller configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ControllerConfig {
+    /// `status.ancestors[].controllerName`.
+    pub controller_name: String,
+    /// Namespaces to watch; empty = cluster-wide.
+    pub watch_namespaces: Vec<String>,
+    /// Data-plane Service and pods.
+    pub data_plane: DataPlaneSettings,
+    /// Gateway integrations.
+    pub gateways: GatewaySwitches,
+    /// Traefik attachment.
+    pub traefik: TraefikSettings,
+    /// Write `FastWafPolicyAffected` on targets.
+    pub target_conditions: bool,
+    /// Unmapped requests.
+    pub unmapped: UnmappedSettings,
+    /// Spec sources.
+    pub sources: SourceSettings,
+    /// License Secret (Enterprise).
+    pub license: LicenseSettings,
+    /// Leader election.
+    pub leader_election: LeaderElectionSettings,
+    /// Listen addresses.
+    pub listen: ListenSettings,
+    /// TLS files.
+    pub tls: TlsSettings,
+    /// `json` or `text`.
+    pub log_format: String,
+    /// Reconcile timing.
+    pub reconcile: ReconcileSettings,
+    /// Process identity (downward API); not read from the file.
+    #[serde(skip)]
+    pub pod: PodIdentity,
+}
+
+/// Downward-API identity of the controller pod.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PodIdentity {
+    /// `POD_NAME`.
+    pub name: String,
+    /// `POD_NAMESPACE`.
+    pub namespace: String,
+    /// `POD_UID`.
+    pub uid: String,
+}
+
+impl Default for ControllerConfig {
+    fn default() -> Self {
+        ControllerConfig {
+            controller_name: crate::crd::CONTROLLER_NAME.to_owned(),
+            watch_namespaces: Vec::new(),
+            data_plane: DataPlaneSettings::default(),
+            gateways: GatewaySwitches::default(),
+            traefik: TraefikSettings::default(),
+            target_conditions: true,
+            unmapped: UnmappedSettings::default(),
+            sources: SourceSettings::default(),
+            license: LicenseSettings::default(),
+            leader_election: LeaderElectionSettings::default(),
+            listen: ListenSettings::default(),
+            tls: TlsSettings::default(),
+            log_format: "json".to_owned(),
+            reconcile: ReconcileSettings::default(),
+            pod: PodIdentity::default(),
+        }
+    }
+}
+
+/// `dataPlane`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct DataPlaneSettings {
+    /// Service name.
+    pub service: String,
+    /// Label selector of data-plane pods (in the controller namespace).
+    pub pod_selector: BTreeMap<String, String>,
+    /// ext_proc / ext_authz port.
+    pub grpc_port: u16,
+    /// Forward-auth port.
+    pub http_port: u16,
+    /// Snapshot port (a container port named `snapshot` on the pod wins).
+    pub snapshot_port: u16,
+    /// Admin port (`/readyz` health checks in glue).
+    pub admin_port: u16,
+    /// Cluster DNS domain.
+    pub cluster_domain: String,
+}
+
+impl Default for DataPlaneSettings {
+    fn default() -> Self {
+        DataPlaneSettings {
+            service: "fastwaf-dataplane".to_owned(),
+            pod_selector: BTreeMap::from([(
+                "app.kubernetes.io/component".to_owned(),
+                "dataplane".to_owned(),
+            )]),
+            grpc_port: 9002,
+            http_port: 8081,
+            snapshot_port: 9444,
+            admin_port: 9090,
+            cluster_domain: "cluster.local".to_owned(),
+        }
+    }
+}
+
+/// `auto` (on when the CRDs exist), `on` or `off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Switch {
+    /// On when the CRDs exist.
+    #[default]
+    Auto,
+    /// Always on (applies fail when CRDs are missing).
+    On,
+    /// Off.
+    Off,
+}
+
+/// `gateways`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct GatewaySwitches {
+    /// Envoy Gateway.
+    pub envoy_gateway: Switch,
+    /// kgateway.
+    pub kgateway: Switch,
+    /// Istio.
+    pub istio: Switch,
+    /// Traefik.
+    pub traefik: Switch,
+}
+
+/// `traefik.routeAttachment`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteAttachment {
+    /// The user adds the ExtensionRef filter.
+    #[default]
+    Manual,
+    /// The controller applies it.
+    Patch,
+}
+
+/// `traefik`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TraefikSettings {
+    /// Attachment mode.
+    pub route_attachment: RouteAttachment,
+}
+
+/// `unmapped`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct UnmappedSettings {
+    /// Action.
+    pub action: UnmappedAction,
+}
+
+impl Default for UnmappedSettings {
+    fn default() -> Self {
+        UnmappedSettings {
+            action: UnmappedAction::Baseline,
+        }
+    }
+}
+
+/// `sources`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct SourceSettings {
+    /// Root of `file` sources.
+    pub file_root: PathBuf,
+    /// Largest spec document.
+    pub max_spec_bytes: u64,
+    /// Imports of large documents running at once.
+    pub max_concurrent_large_imports: usize,
+}
+
+impl Default for SourceSettings {
+    fn default() -> Self {
+        SourceSettings {
+            file_root: PathBuf::from("/etc/fastwaf/specs"),
+            max_spec_bytes: 8 * 1024 * 1024,
+            max_concurrent_large_imports: 1,
+        }
+    }
+}
+
+/// `license`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct LicenseSettings {
+    /// Secret name.
+    pub secret_name: String,
+    /// Key.
+    pub key: String,
+}
+
+impl Default for LicenseSettings {
+    fn default() -> Self {
+        LicenseSettings {
+            secret_name: "fastwaf-license".to_owned(),
+            key: "license.json".to_owned(),
+        }
+    }
+}
+
+/// `leaderElection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct LeaderElectionSettings {
+    /// Lease name.
+    pub lease_name: String,
+    /// `leaseDurationSeconds`.
+    pub lease_seconds: u64,
+    /// Renew deadline.
+    pub renew_seconds: u64,
+    /// Retry period.
+    pub retry_seconds: u64,
+}
+
+impl Default for LeaderElectionSettings {
+    fn default() -> Self {
+        LeaderElectionSettings {
+            lease_name: "fastwaf-controller".to_owned(),
+            lease_seconds: 15,
+            renew_seconds: 10,
+            retry_seconds: 2,
+        }
+    }
+}
+
+/// `listen`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ListenSettings {
+    /// Admin server (`/metrics`, `/healthz`, `/readyz`).
+    pub admin: SocketAddr,
+}
+
+impl Default for ListenSettings {
+    fn default() -> Self {
+        ListenSettings {
+            admin: SocketAddr::from(([0, 0, 0, 0], 9090)),
+        }
+    }
+}
+
+/// `tls`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TlsSettings {
+    /// Snapshot client TLS.
+    pub snapshot: SnapshotTls,
+}
+
+/// `tls.snapshot`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct SnapshotTls {
+    /// Client certificate.
+    pub cert_file: PathBuf,
+    /// Client key.
+    pub key_file: PathBuf,
+    /// CA.
+    pub ca_file: PathBuf,
+}
+
+impl Default for SnapshotTls {
+    fn default() -> Self {
+        SnapshotTls {
+            cert_file: PathBuf::from("/etc/fastwaf/tls/tls.crt"),
+            key_file: PathBuf::from("/etc/fastwaf/tls/tls.key"),
+            ca_file: PathBuf::from("/etc/fastwaf/tls/ca.crt"),
+        }
+    }
+}
+
+/// `reconcile` (extension of §10.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ReconcileSettings {
+    /// Quiet time after a change before reconciling.
+    pub debounce_millis: u64,
+    /// Full reconcile at least this often.
+    pub resync_seconds: u64,
+    /// `Programmed` status refresh interval.
+    pub status_millis: u64,
+}
+
+impl Default for ReconcileSettings {
+    fn default() -> Self {
+        ReconcileSettings {
+            debounce_millis: 200,
+            resync_seconds: 60,
+            status_millis: 2000,
+        }
+    }
+}
+
+impl ControllerConfig {
+    /// Parses YAML (unknown keys rejected).
+    pub fn from_yaml(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let text = std::str::from_utf8(bytes).map_err(|e| err("<config>", e))?;
+        let cfg: ControllerConfig = serde_saphyr::from_str(text).map_err(|e| err("<config>", e))?;
+        cfg.check()?;
+        Ok(cfg)
+    }
+
+    /// Reads `path` (default path may be absent) and applies the environment
+    /// (`FASTWAF_WATCH_NAMESPACES`, `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_NAMESPACE`, `POD_UID`).
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let (p, explicit) = match path {
+            Some(p) => (p.to_path_buf(), true),
+            None => (PathBuf::from(DEFAULT_CONFIG_PATH), false),
+        };
+        let mut cfg = if explicit || p.exists() {
+            let shown = p.display().to_string();
+            let meta = std::fs::metadata(&p).map_err(|e| err(&shown, e))?;
+            if meta.len() > MAX_CONFIG_BYTES {
+                return Err(err(&shown, "configuration file larger than 1 MiB"));
+            }
+            let bytes = std::fs::read(&p).map_err(|e| err(&shown, e))?;
+            Self::from_yaml(&bytes).map_err(|e| ConfigError {
+                path: shown,
+                message: e.message,
+            })?
+        } else {
+            ControllerConfig::default()
+        };
+        if let Ok(ns) = std::env::var("FASTWAF_WATCH_NAMESPACES") {
+            cfg.watch_namespaces = ns
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        if let Ok(f) = std::env::var("FASTWAF_LOG_FORMAT") {
+            cfg.log_format = f;
+        }
+        cfg.pod = PodIdentity {
+            name: std::env::var("POD_NAME").unwrap_or_default(),
+            namespace: std::env::var("POD_NAMESPACE").unwrap_or_default(),
+            uid: std::env::var("POD_UID").unwrap_or_default(),
+        };
+        cfg.check()?;
+        Ok(cfg)
+    }
+
+    /// Consistency checks.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        let le = &self.leader_election;
+        if le.lease_seconds == 0 || le.renew_seconds == 0 || le.retry_seconds == 0 {
+            return Err(err("leaderElection", "durations must be at least 1 second"));
+        }
+        if le.renew_seconds >= le.lease_seconds {
+            return Err(err(
+                "leaderElection",
+                "renewSeconds must be lower than leaseSeconds",
+            ));
+        }
+        if le.retry_seconds >= le.renew_seconds {
+            return Err(err(
+                "leaderElection",
+                "retrySeconds must be lower than renewSeconds",
+            ));
+        }
+        if self.data_plane.pod_selector.is_empty() {
+            return Err(err("dataPlane.podSelector", "must not be empty"));
+        }
+        if !matches!(self.log_format.as_str(), "json" | "text") {
+            return Err(err("logFormat", "must be json or text"));
+        }
+        Ok(())
+    }
+
+    /// Checks the downward-API identity (`run_controller` needs it).
+    pub fn check_identity(&self) -> Result<(), ConfigError> {
+        if self.pod.name.is_empty() || self.pod.namespace.is_empty() {
+            return Err(err("env", "POD_NAME and POD_NAMESPACE are required"));
+        }
+        Ok(())
+    }
+
+    /// The data-plane endpoint the glue points at.
+    pub fn data_plane_endpoint(&self) -> fastwaf_glue::DataPlaneEndpoint {
+        fastwaf_glue::DataPlaneEndpoint {
+            namespace: self.pod.namespace.clone(),
+            service: self.data_plane.service.clone(),
+            grpc_port: self.data_plane.grpc_port,
+            http_port: self.data_plane.http_port,
+            admin_port: self.data_plane.admin_port,
+            cluster_domain: self.data_plane.cluster_domain.clone(),
+        }
+    }
+
+    /// The name the data-plane certificate must carry (`<service>.<namespace>.svc`).
+    pub fn data_plane_server_name(&self) -> String {
+        format!("{}.{}.svc", self.data_plane.service, self.pod.namespace)
+    }
+
+    /// The pod label selector string.
+    pub fn pod_selector(&self) -> String {
+        self.data_plane
+            .pod_selector
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn err(path: &str, e: impl std::fmt::Display) -> ConfigError {
+    ConfigError {
+        path: path.to_owned(),
+        message: e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contract_example_parses() {
+        let yaml = br#"
+controllerName: fastwaf.franshub.io/controller
+watchNamespaces: []
+dataPlane: {service: fastwaf-dataplane, podSelector: {app.kubernetes.io/component: dataplane},
+            grpcPort: 9002, httpPort: 8081, snapshotPort: 9444}
+gateways: {envoyGateway: auto, kgateway: auto, istio: auto, traefik: auto}
+traefik: {routeAttachment: manual}
+targetConditions: true
+unmapped: {action: baseline}
+sources: {fileRoot: /etc/fastwaf/specs, maxSpecBytes: 8388608, maxConcurrentLargeImports: 1}
+license: {secretName: fastwaf-license, key: license.json}
+leaderElection: {leaseName: fastwaf-controller, leaseSeconds: 15, renewSeconds: 10}
+listen: {admin: 0.0.0.0:9090}
+tls: {snapshot: {certFile: /etc/fastwaf/tls/tls.crt, keyFile: /etc/fastwaf/tls/tls.key, caFile: /etc/fastwaf/tls/ca.crt}}
+logFormat: json
+"#;
+        let cfg = ControllerConfig::from_yaml(yaml).unwrap();
+        assert_eq!(cfg, ControllerConfig::default());
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_timing_are_rejected() {
+        assert!(ControllerConfig::from_yaml(b"nope: 1").is_err());
+        assert!(
+            ControllerConfig::from_yaml(b"leaderElection: {leaseSeconds: 5, renewSeconds: 5}")
+                .is_err()
+        );
+        let cfg = ControllerConfig::from_yaml(
+            b"traefik: {routeAttachment: patch}\ngateways: {istio: off}",
+        )
+        .unwrap();
+        assert_eq!(cfg.traefik.route_attachment, RouteAttachment::Patch);
+        assert_eq!(cfg.gateways.istio, Switch::Off);
+    }
+}

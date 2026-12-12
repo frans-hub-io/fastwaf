@@ -73,6 +73,21 @@ pub enum Family {
 }
 
 impl Family {
+    /// Every family.
+    pub const ALL: [Family; 11] = [
+        Family::Sqli,
+        Family::Xss,
+        Family::Rce,
+        Family::Lfi,
+        Family::Rfi,
+        Family::Protocol,
+        Family::Scanner,
+        Family::Php,
+        Family::Java,
+        Family::Generic,
+        Family::Custom,
+    ];
+
     /// Metric label / audit spelling.
     pub fn as_str(self) -> &'static str {
         match self {

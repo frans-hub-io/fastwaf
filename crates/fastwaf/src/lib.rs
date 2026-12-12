@@ -5,8 +5,11 @@
 //!   `/etc/fastwaf/dataplane.yaml`), environment and flags; runs [`fastwaf_dataplane::run_dataplane`].
 //! - `fastwaf version`: version and edition (`community`).
 //! - `fastwaf snapshot build`: [`devsnap::build_snapshot`].
+//! - `fastwaf controller`: [`fastwaf_controller::run_controller`] with the Community plugins.
+//! - `fastwaf crd`: the FastWafPolicy CRD.
 
 pub mod cli;
+pub mod controller_cmd;
 pub mod devsnap;
 
 /// The edition this binary reports.

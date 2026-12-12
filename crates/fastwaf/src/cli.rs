@@ -31,6 +31,10 @@ pub struct Cli {
 pub enum Command {
     /// Run the data plane (ext_proc, ext_authz, forward-auth, admin).
     Dataplane(DataplaneArgs),
+    /// Run the controller (leader-elected; watches policies, writes glue, pushes snapshots).
+    Controller(crate::controller_cmd::ControllerArgs),
+    /// Print the FastWafPolicy CustomResourceDefinition.
+    Crd,
     /// Print the version and edition.
     Version,
     /// Snapshot tooling.
@@ -137,7 +141,8 @@ pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, Co
     Ok(cfg)
 }
 
-fn init_logging(format: LogFormat) {
+/// Initializes logging.
+pub fn init_logging(format: LogFormat) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
@@ -147,7 +152,8 @@ fn init_logging(format: LogFormat) {
     };
 }
 
-async fn shutdown_signal(token: CancellationToken) {
+/// Cancels `token` on SIGTERM or Ctrl-C.
+pub async fn shutdown_signal(token: CancellationToken) {
     #[cfg(unix)]
     {
         let mut term =
@@ -208,6 +214,8 @@ pub fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Dataplane(args) => run_dataplane(&args),
+        Command::Controller(args) => crate::controller_cmd::run_controller(&args),
+        Command::Crd => crate::controller_cmd::print_crd(),
         Command::Version => {
             println!("fastwaf {}", env!("CARGO_PKG_VERSION"));
             println!("edition: {}", crate::EDITION);

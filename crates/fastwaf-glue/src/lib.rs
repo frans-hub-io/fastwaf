@@ -72,11 +72,14 @@ pub trait GlueGenerator: Send + Sync + 'static {
     }
 }
 
-/// The built-in generators with default options, in the order the controller tries them.
+/// The built-in generators, in the order the controller tries them. kgateway's cross-namespace
+/// data-plane backend is on (with a ReferenceGrant entry), as decided in §14 (K2).
 pub fn community_generators() -> Vec<Arc<dyn GlueGenerator>> {
     vec![
         Arc::new(envoy_gateway::EnvoyGatewayGlue::default()),
-        Arc::new(kgateway::KgatewayGlue::default()),
+        Arc::new(kgateway::KgatewayGlue {
+            cross_namespace_backend: true,
+        }),
         Arc::new(istio::IstioGlue),
         Arc::new(traefik::TraefikGlue::default()),
     ]

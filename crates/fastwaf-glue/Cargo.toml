@@ -11,12 +11,13 @@ publish.workspace = true
 [dependencies]
 fastwaf-core.workspace = true
 fastwaf-ir.workspace = true
-k8s-openapi = { workspace = true, features = ["v1_35"] }
+k8s-openapi.workspace = true
 kube = { workspace = true, default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+k8s-openapi = { workspace = true, features = ["v1_35"] }
 envoy-types.workspace = true
 fastwaf-dataplane.workspace = true
 serde-saphyr.workspace = true

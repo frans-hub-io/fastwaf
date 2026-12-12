@@ -161,12 +161,15 @@ impl RuleFilter {
         RuleFilter {
             detection_paranoia: sig.detection_pl,
             blocking_paranoia: sig.blocking_pl,
-            disabled_families: sig
-                .families
-                .iter()
-                .filter(|(_, on)| !**on)
-                .map(|(f, _)| *f)
-                .collect(),
+            disabled_families: if sig.enabled {
+                sig.families
+                    .iter()
+                    .filter(|(_, on)| !**on)
+                    .map(|(f, _)| *f)
+                    .collect()
+            } else {
+                Family::ALL.into_iter().collect()
+            },
             disabled_rules: sig.disabled_rules.clone(),
         }
     }
@@ -815,4 +818,20 @@ fn ip_match(v: &[u8], nets: &[ipnet::IpNet]) -> bool {
     };
     nets.iter()
         .any(|n| n.contains(&ip) || mapped.is_some_and(|m| n.contains(&m)))
+}
+
+#[cfg(test)]
+mod signature_switch_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_signatures_disable_every_family() {
+        let mut sig = SignatureIr::with_rule_set(fastwaf_core::Digest::sha256(b"rules"));
+        sig.families.insert(Family::Php, false);
+        let on = RuleFilter::from_signature_ir(&sig);
+        assert_eq!(on.disabled_families.len(), 1);
+        sig.enabled = false;
+        let off = RuleFilter::from_signature_ir(&sig);
+        assert_eq!(off.disabled_families.len(), Family::ALL.len());
+    }
 }

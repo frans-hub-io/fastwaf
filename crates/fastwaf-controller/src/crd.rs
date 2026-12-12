@@ -1,0 +1,1159 @@
+//! `FastWafPolicy` (`fastwaf.franshub.io/v1alpha1`, contract §6).
+//!
+//! Every settings field is optional so that the GEP-713 merge (§6.4) can tell "not set" from
+//! "set to the default"; built-in defaults are applied after the merge ([`crate::lower`]).
+//! Schema validation and CEL rules (`x-kubernetes-validations`) follow §6.3 and §14; the
+//! controller re-validates the merged result because CEL cannot see across policies.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use kube::CustomResource;
+use kube::core::CustomResourceExt;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+
+/// API group.
+pub const GROUP: &str = "fastwaf.franshub.io";
+/// API version.
+pub const VERSION: &str = "v1alpha1";
+/// `apiVersion`.
+pub const API_VERSION: &str = "fastwaf.franshub.io/v1alpha1";
+/// Kind.
+pub const KIND: &str = "FastWafPolicy";
+/// Default controller name (`status.ancestors[].controllerName`).
+pub const CONTROLLER_NAME: &str = "fastwaf.franshub.io/controller";
+
+/// `FastWafPolicy` spec.
+#[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[kube(
+    group = "fastwaf.franshub.io",
+    version = "v1alpha1",
+    kind = "FastWafPolicy",
+    plural = "fastwafpolicies",
+    shortname = "fwp",
+    category = "gateway-api",
+    category = "fastwaf",
+    namespaced,
+    status = "FastWafPolicyStatus",
+    label("gateway.networking.k8s.io/policy", "inherited"),
+    printcolumn = r#"{"name":"Mode","type":"string","jsonPath":".spec.defaults.mode"}"#,
+    printcolumn = r#"{"name":"Accepted","type":"string","jsonPath":".status.ancestors[0].conditions[?(@.type==\"Accepted\")].status"}"#,
+    printcolumn = r#"{"name":"Programmed","type":"string","jsonPath":".status.ancestors[0].conditions[?(@.type==\"fastwaf.franshub.io/Programmed\")].status"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.defaults) || has(self.overrides)", "message": "defaults or overrides is required"}
+]))]
+pub struct FastWafPolicySpec {
+    /// Targets: Gateways (or one listener with `sectionName`), HTTPRoutes and GRPCRoutes (or
+    /// one named rule with `sectionName`), in the policy's namespace.
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self.all(a, self.exists_one(b, a.kind == b.kind && a.name == b.name && (has(a.sectionName) ? a.sectionName : '') == (has(b.sectionName) ? b.sectionName : '')))",
+        "message": "targetRefs must be unique by kind, name and sectionName"
+    }]))]
+    pub target_refs: Vec<PolicyTargetRef>,
+    /// Settings that more specific policies may override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<PolicySettings>,
+    /// Settings that win over every more specific policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<PolicySettings>,
+}
+
+/// One `targetRefs[]` entry (GEP-713 `LocalPolicyTargetReferenceWithSectionName`).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyTargetRef {
+    /// `gateway.networking.k8s.io`.
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self == 'gateway.networking.k8s.io'", "message": "group must be gateway.networking.k8s.io"}]))]
+    #[schemars(length(max = 253))]
+    pub group: String,
+    /// `Gateway`, `HTTPRoute` or `GRPCRoute`.
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['Gateway', 'HTTPRoute', 'GRPCRoute']", "message": "kind must be Gateway, HTTPRoute or GRPCRoute"}]))]
+    #[schemars(length(min = 1, max = 63))]
+    pub kind: String,
+    /// Target name.
+    #[schemars(length(min = 1, max = 253))]
+    pub name: String,
+    /// Listener name (Gateway) or rule name (route).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    ))]
+    pub section_name: Option<String>,
+}
+
+/// A Kubernetes quantity: an integer or a quantity string (`2Mi`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Quantity {
+    /// Plain integer.
+    Int(i64),
+    /// Quantity string.
+    Str(String),
+}
+
+impl JsonSchema for Quantity {
+    fn schema_name() -> Cow<'static, str> {
+        "Quantity".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"x-kubernetes-int-or-string": true})
+    }
+}
+
+impl Quantity {
+    /// Value in bytes, `None` when malformed, negative, fractional or too large.
+    pub fn bytes(&self) -> Option<u64> {
+        match self {
+            Quantity::Int(i) => u64::try_from(*i).ok(),
+            Quantity::Str(s) => parse_quantity(s),
+        }
+    }
+}
+
+/// Parses a Kubernetes quantity into a whole number (binary and decimal suffixes, exponents).
+pub fn parse_quantity(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 64 {
+        return None;
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+'))
+        .unwrap_or(s.len());
+    let (num, suffix) = s.split_at(split);
+    let num = num.strip_prefix('+').unwrap_or(num);
+    let (int_part, frac_part) = num.split_once('.').unwrap_or((num, ""));
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    if !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (mult_num, mult_den): (u128, u128) = match suffix {
+        "" => (1, 1),
+        "Ki" => (1 << 10, 1),
+        "Mi" => (1 << 20, 1),
+        "Gi" => (1 << 30, 1),
+        "Ti" => (1 << 40, 1),
+        "Pi" => (1 << 50, 1),
+        "Ei" => (1 << 60, 1),
+        "m" => (1, 1000),
+        "k" => (1_000, 1),
+        "M" => (1_000_000, 1),
+        "G" => (1_000_000_000, 1),
+        "T" => (1_000_000_000_000, 1),
+        "P" => (1_000_000_000_000_000, 1),
+        "E" => (1_000_000_000_000_000_000, 1),
+        e if e.starts_with(['e', 'E']) => {
+            let exp: u32 = e[1..].parse().ok()?;
+            if exp > 18 {
+                return None;
+            }
+            (10u128.pow(exp), 1)
+        }
+        _ => return None,
+    };
+    if frac_part.len() > 18 || int_part.len() > 20 {
+        return None;
+    }
+    let int: u128 = if int_part.is_empty() {
+        0
+    } else {
+        int_part.parse().ok()?
+    };
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        frac_part.parse().ok()?
+    };
+    let scale = 10u128.pow(frac_part.len() as u32);
+    let numerator = (int * scale + frac).checked_mul(mult_num)?;
+    let denominator = scale * mult_den;
+    if numerator % denominator != 0 {
+        return None;
+    }
+    u64::try_from(numerator / denominator).ok()
+}
+
+/// Parses a Kubernetes/Go duration string (`200ms`, `1m30s`) into milliseconds; sub-millisecond
+/// remainders are rejected.
+pub fn parse_duration_ms(s: &str) -> Option<u64> {
+    if s.is_empty() || s.len() > 64 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut total_us: u128 = 0;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        let num = &s[start..i];
+        if num.is_empty() {
+            return None;
+        }
+        let ustart = i;
+        while i < bytes.len() && !(bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        let unit_us: u128 = match &s[ustart..i] {
+            "us" | "µs" => 1,
+            "ms" => 1_000,
+            "s" => 1_000_000,
+            "m" => 60_000_000,
+            "h" => 3_600_000_000,
+            _ => return None,
+        };
+        let (ip, fp) = num.split_once('.').unwrap_or((num, ""));
+        if fp.len() > 9 || ip.len() > 12 || (ip.is_empty() && fp.is_empty()) {
+            return None;
+        }
+        let ipv: u128 = if ip.is_empty() { 0 } else { ip.parse().ok()? };
+        let fpv: u128 = if fp.is_empty() { 0 } else { fp.parse().ok()? };
+        let scale = 10u128.pow(fp.len() as u32);
+        let us = (ipv * scale + fpv) * unit_us;
+        if !us.is_multiple_of(scale) {
+            return None;
+        }
+        total_us += us / scale;
+    }
+    if !total_us.is_multiple_of(1000) {
+        return None;
+    }
+    u64::try_from(total_us / 1000).ok()
+}
+
+/// Policy settings, used for both `defaults` and `overrides` (§6.3).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.shadow) || !self.shadow || (has(self.mode) && self.mode == 'monitor')", "message": "shadow requires mode monitor"}
+]))]
+pub struct PolicySettings {
+    /// `monitor`, `enforce-known` (default) or `strict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ModeSpec>,
+    /// Shadow processing (only with `mode: monitor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
+    /// `failClosed` (default) or `failOpen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_mode: Option<FailureModeSpec>,
+    /// Block response (status 400–499, ADR-34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_response: Option<BlockResponseSpec>,
+    /// Body limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_limits: Option<BodyLimitsSpec>,
+    /// Header, argument, JSON and multipart limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<LimitsSpec>,
+    /// Path normalization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<NormalizationSpec>,
+    /// Signature (rule set) settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signatures: Option<SignaturesSpec>,
+    /// Positive model from OpenAPI specs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi: Option<OpenApiSpec>,
+    /// Static allow/deny rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 256))]
+    pub static_rules: Option<Vec<StaticRuleSpec>>,
+    /// Virtual patches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 256))]
+    pub virtual_patches: Option<Vec<VirtualPatchSpec>>,
+    /// Rule exclusions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 512))]
+    pub exclusions: Option<Vec<ExclusionSpec>>,
+    /// Local rate limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 16))]
+    pub rate_limits: Option<Vec<RateLimitSpec>>,
+    /// Timeouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeouts: Option<TimeoutsSpec>,
+    /// Audit sampling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditSpec>,
+    /// Response inspection (Enterprise, 0.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_object")]
+    pub response_inspection: Option<serde_json::Value>,
+}
+
+fn free_object(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "object", "x-kubernetes-preserve-unknown-fields": true})
+}
+
+/// Policy mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum ModeSpec {
+    /// Never blocks.
+    #[serde(rename = "monitor")]
+    Monitor,
+    /// Blocks violations on known routes.
+    #[serde(rename = "enforce-known")]
+    EnforceKnown,
+    /// Unknown routes and parameters are violations too.
+    #[serde(rename = "strict")]
+    Strict,
+}
+
+/// Failure mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum FailureModeSpec {
+    /// 503 on internal failure.
+    #[serde(rename = "failClosed")]
+    FailClosed,
+    /// Allow on internal failure.
+    #[serde(rename = "failOpen")]
+    FailOpen,
+}
+
+/// `blockResponse`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.body) || has(self.contentType)", "message": "body requires contentType"},
+    {"rule": "!has(self.body) || !self.body.replace('{requestId}', '').replace('{status}', '').matches('\\\\{[A-Za-z_][A-Za-z0-9_]*\\\\}')", "message": "only {requestId} and {status} placeholders are allowed"}
+]))]
+pub struct BlockResponseSpec {
+    /// HTTP status, 400–499 (default 403).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 400, max = 499))]
+    pub status: Option<i32>,
+    /// `json`, `html` or `text`; omitted = problem+json or an HTML page by `Accept`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<BlockContentTypeSpec>,
+    /// Body template (≤ 8 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 8192))]
+    pub body: Option<String>,
+}
+
+/// Block response content type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockContentTypeSpec {
+    /// `application/json`.
+    Json,
+    /// `text/html`.
+    Html,
+    /// `text/plain`.
+    Text,
+}
+
+/// `bodyLimits`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)", "message": "oversizeAction allowUninspected requires oversizeComment"},
+    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1Ki and 16Mi"}
+]))]
+pub struct BodyLimitsSpec {
+    /// Largest inspected body, 1Ki–16Mi (default 1Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<Quantity>,
+    /// `bufferedPartial` (default) or `streamed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_mode: Option<BodyModeSpec>,
+    /// `block` (413, default) or `allowUninspected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oversize_action: Option<OversizeActionSpec>,
+    /// Why uninspected bodies are allowed (required with `allowUninspected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 1024))]
+    pub oversize_comment: Option<String>,
+    /// Decompression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decompression: Option<DecompressionSpec>,
+}
+
+/// Body mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyModeSpec {
+    /// Buffered up to the limit.
+    BufferedPartial,
+    /// Streamed chunks.
+    Streamed,
+}
+
+/// Oversize action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum OversizeActionSpec {
+    /// 413.
+    Block,
+    /// Allowed uninspected and logged.
+    AllowUninspected,
+}
+
+/// `bodyLimits.decompression`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxBytes) || (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))", "message": "maxBytes must be a positive integer or quantity"}
+]))]
+pub struct DecompressionSpec {
+    /// `decompress` (default), `block` or `passThrough`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DecompressionModeSpec>,
+    /// Largest decompressed size (default 8Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<Quantity>,
+    /// Largest decompression ratio (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub max_ratio: Option<i64>,
+}
+
+/// Decompression mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DecompressionModeSpec {
+    /// Decompress and inspect.
+    Decompress,
+    /// Block compressed bodies.
+    Block,
+    /// Pass compressed bodies uninspected.
+    PassThrough,
+}
+
+/// `limits`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxHeaderBytes) || (type(self.maxHeaderBytes) == int ? self.maxHeaderBytes >= 1 : (isQuantity(self.maxHeaderBytes) && quantity(self.maxHeaderBytes).isGreaterThan(quantity('0'))))", "message": "maxHeaderBytes must be a positive integer or quantity"},
+    {"rule": "!has(self.maxTotalHeaderBytes) || (type(self.maxTotalHeaderBytes) == int ? self.maxTotalHeaderBytes >= 1 : (isQuantity(self.maxTotalHeaderBytes) && quantity(self.maxTotalHeaderBytes).isGreaterThan(quantity('0'))))", "message": "maxTotalHeaderBytes must be a positive integer or quantity"}
+]))]
+pub struct LimitsSpec {
+    /// Header count (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10000))]
+    pub max_headers: Option<i64>,
+    /// One header in bytes (default 8Ki).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_header_bytes: Option<Quantity>,
+    /// All headers in bytes (default 64Ki).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_header_bytes: Option<Quantity>,
+    /// Query and form arguments (default 1000, at most 100000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub max_args: Option<i64>,
+    /// JSON limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<JsonLimitsSpec>,
+    /// Multipart limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multipart: Option<MultipartLimitsSpec>,
+}
+
+/// `limits.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxStringBytes) || (type(self.maxStringBytes) == int ? self.maxStringBytes >= 1 : (isQuantity(self.maxStringBytes) && quantity(self.maxStringBytes).isGreaterThan(quantity('0'))))", "message": "maxStringBytes must be a positive integer or quantity"}
+]))]
+pub struct JsonLimitsSpec {
+    /// Nesting depth, 1–256 (default 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_depth: Option<i64>,
+    /// Keys per object (default 1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000))]
+    pub max_keys_per_object: Option<i64>,
+    /// Array length (default 10000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10000000))]
+    pub max_array_length: Option<i64>,
+    /// One string in bytes (default 1Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_string_bytes: Option<Quantity>,
+}
+
+/// `limits.multipart`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxPartHeaderBytes) || (type(self.maxPartHeaderBytes) == int ? self.maxPartHeaderBytes >= 1 : (isQuantity(self.maxPartHeaderBytes) && quantity(self.maxPartHeaderBytes).isGreaterThan(quantity('0'))))", "message": "maxPartHeaderBytes must be a positive integer or quantity"},
+    {"rule": "!has(self.maxFilenameBytes) || (type(self.maxFilenameBytes) == int ? self.maxFilenameBytes >= 1 : (isQuantity(self.maxFilenameBytes) && quantity(self.maxFilenameBytes).isGreaterThan(quantity('0'))))", "message": "maxFilenameBytes must be a positive integer or quantity"}
+]))]
+pub struct MultipartLimitsSpec {
+    /// Parts (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub max_parts: Option<i64>,
+    /// Headers of one part in bytes (default 4Ki).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_part_header_bytes: Option<Quantity>,
+    /// Filename in bytes (default 255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_filename_bytes: Option<Quantity>,
+}
+
+/// `normalization`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizationSpec {
+    /// Strict normalization (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
+}
+
+/// A ConfigMap key reference; cross-namespace only with a ReferenceGrant (FW-R64).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigMapKeyRef {
+    /// ConfigMap name.
+    #[schemars(length(min = 1, max = 253))]
+    pub name: String,
+    /// Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+    #[schemars(length(min = 1, max = 253))]
+    pub key: String,
+    /// Namespace; default the policy's namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 63))]
+    pub namespace: Option<String>,
+}
+
+/// `signatures.ruleSetRefs[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSetRefSpec {
+    /// ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`).
+    pub config_map_ref: ConfigMapKeyRef,
+}
+
+/// `signatures`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.blockingParanoia) || !has(self.detectionParanoia) || self.blockingParanoia <= self.detectionParanoia", "message": "blockingParanoia must not exceed detectionParanoia"}
+]))]
+pub struct SignaturesSpec {
+    /// Signatures on (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Embedded rule set (default `crs-v4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    pub rule_set: Option<String>,
+    /// User rule sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 8))]
+    pub rule_set_refs: Option<Vec<RuleSetRefSpec>>,
+    /// Detection paranoia level 1–4 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    pub detection_paranoia: Option<i64>,
+    /// Blocking paranoia level 1–4 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    pub blocking_paranoia: Option<i64>,
+    /// Inbound anomaly threshold 1–1000 (default 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub inbound_threshold: Option<i64>,
+    /// Block after the head phase when the threshold is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_blocking: Option<bool>,
+    /// Type-aware scanning (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_aware: Option<bool>,
+    /// Family switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self.all(k, k in ['sqli', 'xss', 'rce', 'lfi', 'rfi', 'protocol', 'scanner', 'php', 'java', 'generic', 'custom'])",
+        "message": "unknown rule family"
+    }]))]
+    pub families: Option<BTreeMap<String, bool>>,
+    /// Disabled rule ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 1000))]
+    #[schemars(inner(regex(pattern = r"^[0-9A-Za-z_.-]{1,32}$")))]
+    pub disabled_rules: Option<Vec<String>>,
+}
+
+/// `openapi`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiSpec {
+    /// Specs (replace the whole list when merged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 16))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "source names must be unique"}]))]
+    pub sources: Option<Vec<OpenApiSourceSpec>>,
+    /// Score per violation class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub violation_scores: Option<ViolationScoresSpec>,
+    /// Action per violation class (Enterprise `openapi.violationActions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(k, self[k] in ['block', 'log', 'ignore'])", "message": "actions are block, log or ignore"}]))]
+    pub violation_actions: Option<BTreeMap<String, String>>,
+}
+
+/// `openapi.sources[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1", "message": "exactly one of configMapRef, inline, file, url, git, oci is required"}
+]))]
+pub struct OpenApiSourceSpec {
+    /// Source name (unique in the list).
+    #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
+    pub name: String,
+    /// ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_map_ref: Option<ConfigMapKeyRef>,
+    /// Inline document (≤ 256 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 262144))]
+    pub inline: Option<String>,
+    /// File under the controller's spec root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileSourceSpec>,
+    /// URL source (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_object")]
+    pub url: Option<serde_json::Value>,
+    /// Git source (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_object")]
+    pub git: Option<serde_json::Value>,
+    /// OCI source (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_object")]
+    pub oci: Option<serde_json::Value>,
+    /// Refresh interval of remote sources (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    pub refresh_interval: Option<String>,
+    /// Signature verification of remote sources (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_object")]
+    pub signature: Option<serde_json::Value>,
+    /// Base path override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 1024))]
+    #[schemars(regex(pattern = r"^/"))]
+    pub base_path: Option<String>,
+    /// Match `:authority` against the spec's server hosts (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_hosts: Option<bool>,
+    /// Expected sha256 of the document (hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[a-f0-9]{64}$"))]
+    pub sha256: Option<String>,
+}
+
+/// `openapi.sources[].file`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSourceSpec {
+    /// Relative path under the spec root, no `..`.
+    #[schemars(length(min = 1, max = 1024))]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "!self.startsWith('/') && !self.split('/').exists(s, s == '..')",
+        "message": "path must be relative and must not contain '..'"
+    }]))]
+    pub path: String,
+}
+
+/// `openapi.violationScores`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ViolationScoresSpec {
+    /// Undefined endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub undefined_endpoint: Option<i64>,
+    /// Undefined parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub undefined_parameter: Option<i64>,
+    /// Type mismatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub type_mismatch: Option<i64>,
+    /// Required parameter missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub required_missing: Option<i64>,
+    /// Body schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub body_schema: Option<i64>,
+    /// Content type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub content_type: Option<i64>,
+    /// Authentication missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub auth_missing: Option<i64>,
+}
+
+/// `staticRules[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticRuleSpec {
+    /// Name (merge key).
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+    /// `deny` or `allow`.
+    pub action: StaticActionSpec,
+    /// Why the rule exists.
+    #[schemars(length(min = 1, max = 1024))]
+    pub comment: String,
+    /// Conditions (all must hold).
+    #[serde(default, rename = "match")]
+    pub r#match: StaticMatchSpec,
+}
+
+/// Static rule action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StaticActionSpec {
+    /// Block.
+    #[default]
+    Deny,
+    /// Skip route validation and signatures.
+    Allow,
+}
+
+/// `staticRules[].match`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticMatchSpec {
+    /// Source CIDRs.
+    #[serde(default, rename = "sourceCIDRs", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 256))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(c, isCIDR(c))", "message": "sourceCIDRs must be CIDRs"}]))]
+    #[schemars(inner(length(max = 64)))]
+    pub source_cidrs: Vec<String>,
+    /// HTTP methods.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    #[schemars(inner(regex(pattern = r"^[A-Z]{1,16}$")))]
+    pub methods: Vec<String>,
+    /// Path matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64))]
+    pub paths: Vec<PathMatchSpec>,
+    /// Header matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub headers: Vec<HeaderMatchSpec>,
+}
+
+/// Path match.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PathMatchSpec {
+    /// `Exact`, `PathPrefix` or `RegularExpression`.
+    #[serde(default = "default_path_type")]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['Exact', 'PathPrefix', 'RegularExpression']", "message": "type must be Exact, PathPrefix or RegularExpression"}]))]
+    pub r#type: String,
+    /// Value (linear regex ≤ 1 KiB for `RegularExpression`).
+    #[schemars(length(min = 1, max = 1024))]
+    pub value: String,
+}
+
+fn default_path_type() -> String {
+    "PathPrefix".into()
+}
+
+/// Header match.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderMatchSpec {
+    /// `Exact` or `RegularExpression`.
+    #[serde(default = "default_header_type")]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['Exact', 'RegularExpression']", "message": "type must be Exact or RegularExpression"}]))]
+    pub r#type: String,
+    /// Header name.
+    #[schemars(length(min = 1, max = 256))]
+    pub name: String,
+    /// Value.
+    #[schemars(length(max = 1024))]
+    pub value: String,
+}
+
+fn default_header_type() -> String {
+    "Exact".into()
+}
+
+/// `virtualPatches[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchSpec {
+    /// Patch id (merge key).
+    #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[0-9A-Za-z_.-]{1,63}$"))]
+    pub id: String,
+    /// Why the patch exists.
+    #[schemars(length(min = 1, max = 1024))]
+    pub comment: String,
+    /// Owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 253))]
+    pub owner: Option<String>,
+    /// Expiry (RFC 3339); expired patches drop out with a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub expires: Option<String>,
+    /// `count` or `block` (default block).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<PatchStageSpec>,
+    /// The rule.
+    pub rule: PatchRuleSpec,
+}
+
+/// Virtual patch stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PatchStageSpec {
+    /// Log only.
+    Count,
+    /// Block.
+    Block,
+}
+
+/// Virtual patch rule (native rule format subset, §4.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchRuleSpec {
+    /// Targets (`body.names`, `query.values`, ...).
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 128)))]
+    pub targets: Vec<String>,
+    /// Transforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    #[schemars(inner(length(min = 1, max = 64)))]
+    pub transforms: Vec<String>,
+    /// Operator: exactly one key (`rx`, `pm`, `contains`, `beginsWith`, `endsWith`, `eq`,
+    /// `detect`, `ipMatch`, `lengthGt`).
+    #[serde(rename = "match")]
+    #[schemars(schema_with = "patch_match_schema")]
+    pub r#match: serde_json::Value,
+    /// `critical` (default), `error`, `warning` or `notice`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<SeveritySpec>,
+}
+
+fn patch_match_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "object",
+        "properties": {
+            "rx": {"type": "string", "maxLength": 4096},
+            "pm": {"type": "array", "maxItems": 1024, "items": {"type": "string", "maxLength": 256}},
+            "contains": {"type": "string", "maxLength": 1024},
+            "beginsWith": {"type": "string", "maxLength": 1024},
+            "endsWith": {"type": "string", "maxLength": 1024},
+            "eq": {"type": "string", "maxLength": 1024},
+            "detect": {"type": "string", "maxLength": 64},
+            "ipMatch": {"type": "array", "maxItems": 256, "items": {"type": "string", "maxLength": 64}},
+            "lengthGt": {"type": "integer", "minimum": 0},
+            "prefilter": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}}
+        },
+        "x-kubernetes-validations": [{
+            "rule": "[has(self.rx), has(self.pm), has(self.contains), has(self.beginsWith), has(self.endsWith), has(self.eq), has(self.detect), has(self.ipMatch), has(self.lengthGt)].filter(x, x).size() == 1",
+            "message": "exactly one operator is required"
+        }]
+    })
+}
+
+/// Rule severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SeveritySpec {
+    /// Score 5.
+    Critical,
+    /// Score 4.
+    Error,
+    /// Score 3.
+    Warning,
+    /// Score 2.
+    Notice,
+}
+
+/// `exclusions[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "size(self.operations) + size(self.paths) + size(self.fields) > 0", "message": "at least one of operations, paths or fields is required"},
+    {"rule": "size(self.ruleIds) + size(self.tags) + size(self.families) > 0", "message": "at least one of ruleIds, tags or families is required"}
+]))]
+pub struct ExclusionSpec {
+    /// Why the exclusion exists (logged with every excluded finding).
+    #[schemars(length(min = 1, max = 1024))]
+    pub comment: String,
+    /// Rule ids.
+    #[serde(default)]
+    #[schemars(length(max = 1000))]
+    #[schemars(inner(length(min = 1, max = 64)))]
+    pub rule_ids: Vec<String>,
+    /// Rule tags.
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    #[schemars(inner(length(min = 1, max = 128)))]
+    pub tags: Vec<String>,
+    /// Rule families (`sqli`, `xss`, ...).
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    #[schemars(inner(length(min = 1, max = 32)))]
+    pub families: Vec<String>,
+    /// Operation ids.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    #[schemars(inner(length(min = 1, max = 256)))]
+    pub operations: Vec<String>,
+    /// Paths.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    #[schemars(inner(length(min = 1, max = 1024)))]
+    pub paths: Vec<String>,
+    /// Fields: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    #[schemars(inner(length(min = 1, max = 1024)))]
+    pub fields: Vec<String>,
+}
+
+/// `rateLimits[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitSpec {
+    /// Name (merge key).
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+    /// `clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise).
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
+    #[schemars(length(min = 1, max = 32))]
+    pub key: String,
+    /// Requests per period.
+    #[schemars(range(min = 1, max = 1000000000))]
+    pub requests: i64,
+    /// Period (duration, default 1s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1ms')", "message": "period must be at least 1ms"}]))]
+    pub period: Option<String>,
+    /// Burst (default = requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000000))]
+    pub burst: Option<i64>,
+    /// Distributed counting (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distributed: Option<bool>,
+    /// JWT claim or API key header for identity keys (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub identity: Option<String>,
+}
+
+/// `timeouts`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeoutsSpec {
+    /// ext_proc message timeout, 50ms–5s (default 200ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('50ms') && duration(self) <= duration('5s')", "message": "messageTimeout must be between 50ms and 5s"}]))]
+    pub message_timeout: Option<String>,
+    /// Per-request CPU budget, at least 1ms (default 50ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1ms')", "message": "requestCpuBudget must be at least 1ms"}]))]
+    pub request_cpu_budget: Option<String>,
+}
+
+/// `audit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditSpec {
+    /// Sampled allows per mille, 0–1000 (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub allow_sample_permille: Option<i64>,
+}
+
+/// `FastWafPolicy` status (§6.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FastWafPolicyStatus {
+    /// Per-ancestor conditions (≤ 16).
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub ancestors: Vec<PolicyAncestorStatus>,
+    /// Imported OpenAPI sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub openapi: Vec<OpenApiStatus>,
+    /// Warnings (≤ 10 entries, ≤ 256 bytes each).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 10))]
+    #[schemars(inner(length(max = 256)))]
+    pub warnings: Vec<String>,
+}
+
+/// One `status.ancestors[]` entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyAncestorStatus {
+    /// The ancestor (Gateway, or the route itself when it has no accepted parent).
+    pub ancestor_ref: ParentReference,
+    /// `fastwaf.franshub.io/controller`.
+    pub controller_name: String,
+    /// Conditions.
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub conditions: Vec<Condition>,
+}
+
+/// Gateway API `ParentReference`.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ParentReference {
+    /// Group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Name.
+    pub name: String,
+    /// Section name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_name: Option<String>,
+}
+
+/// `metav1.Condition`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Condition {
+    /// Type.
+    pub r#type: String,
+    /// `True`, `False` or `Unknown`.
+    pub status: String,
+    /// Reason.
+    pub reason: String,
+    /// Message.
+    #[serde(default)]
+    pub message: String,
+    /// Generation the condition was computed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+    /// Last status change (RFC 3339).
+    pub last_transition_time: String,
+}
+
+/// One `status.openapi[]` entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiStatus {
+    /// Source name.
+    pub name: String,
+    /// Digest of the fetched document.
+    pub digest: String,
+    /// Spec version (`2.0`, `3.0.3`, `3.1.0`).
+    pub version: String,
+    /// Imported operations.
+    pub operations: i64,
+    /// Import warnings.
+    pub warnings: i64,
+}
+
+/// The CustomResourceDefinition.
+pub fn crd() -> CustomResourceDefinition {
+    FastWafPolicy::crd()
+}
+
+/// The CustomResourceDefinition as YAML (`fastwaf crd`, `deploy/crds/fastwafpolicies.yaml`).
+pub fn crd_yaml() -> String {
+    let value = serde_json::to_value(crd()).unwrap_or_default();
+    let body = serde_saphyr::to_string(&value).unwrap_or_default();
+    format!("---\n{body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantities() {
+        assert_eq!(parse_quantity("2Mi"), Some(2 * 1024 * 1024));
+        assert_eq!(parse_quantity("1Ki"), Some(1024));
+        assert_eq!(parse_quantity("1500"), Some(1500));
+        assert_eq!(parse_quantity("1.5Ki"), Some(1536));
+        assert_eq!(parse_quantity("1k"), Some(1000));
+        assert_eq!(parse_quantity("1e3"), Some(1000));
+        assert_eq!(parse_quantity("1500m"), None);
+        assert_eq!(parse_quantity("2000m"), Some(2));
+        assert_eq!(parse_quantity("-1"), None);
+        assert_eq!(parse_quantity("Mi"), None);
+        assert_eq!(parse_quantity("1Xi"), None);
+        assert_eq!(parse_quantity("99999999999Ei"), None);
+        assert_eq!(Quantity::Int(5).bytes(), Some(5));
+        assert_eq!(Quantity::Int(-5).bytes(), None);
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration_ms("200ms"), Some(200));
+        assert_eq!(parse_duration_ms("1s"), Some(1000));
+        assert_eq!(parse_duration_ms("1m30s"), Some(90_000));
+        assert_eq!(parse_duration_ms("1.5s"), Some(1500));
+        assert_eq!(parse_duration_ms("1h"), Some(3_600_000));
+        assert_eq!(parse_duration_ms("500us"), None);
+        assert_eq!(parse_duration_ms("1000us"), Some(1));
+        assert_eq!(parse_duration_ms("s"), None);
+        assert_eq!(parse_duration_ms("10"), None);
+        assert_eq!(parse_duration_ms(""), None);
+    }
+
+    #[test]
+    fn spec_example_parses() {
+        let yaml = include_str!("../tests/data/orders-api.yaml");
+        let p: FastWafPolicy = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(p.spec.target_refs.len(), 2);
+        let d = p.spec.defaults.unwrap();
+        assert_eq!(d.mode, Some(ModeSpec::EnforceKnown));
+        assert_eq!(
+            d.body_limits.unwrap().max_body_bytes.unwrap().bytes(),
+            Some(2 * 1024 * 1024)
+        );
+    }
+}

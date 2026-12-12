@@ -11,6 +11,7 @@ members = [
     "crates/fastwaf-crs",
     "crates/fastwaf-dataplane",
     "crates/fastwaf-glue",
+    "crates/fastwaf-controller",
     "crates/fastwaf",
 ]
 exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz"]
@@ -34,6 +35,7 @@ fastwaf-openapi = { path = "crates/fastwaf-openapi" }
 fastwaf-dataplane = { path = "crates/fastwaf-dataplane" }
 fastwaf-crs = { path = "crates/fastwaf-crs" }
 fastwaf-glue = { path = "crates/fastwaf-glue" }
+fastwaf-controller = { path = "crates/fastwaf-controller" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"

@@ -434,6 +434,19 @@ pub struct SignatureIr {
     pub disabled_rules: BTreeSet<String>,
     /// Type-aware scanning (FW-R43).
     pub type_aware: bool,
+    /// `signatures.enabled` (default true). When false the rule set's rules do not run;
+    /// virtual patches still do. Omitted from canonical JSON when true, so digests of
+    /// policies that leave signatures on are unchanged.
+    #[serde(default = "enabled_default", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
+}
+
+fn enabled_default() -> bool {
+    true
+}
+
+fn is_enabled(v: &bool) -> bool {
+    *v
 }
 
 impl SignatureIr {
@@ -448,6 +461,7 @@ impl SignatureIr {
             families: BTreeMap::new(),
             disabled_rules: BTreeSet::new(),
             type_aware: true,
+            enabled: true,
         }
     }
 }

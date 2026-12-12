@@ -1,0 +1,705 @@
+//! Merged settings → `PolicyIr` (contract §4.2, §6.3): built-in defaults, unit conversion and
+//! the controller's re-validation after merge (CEL cannot see merged results).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use fastwaf_core::diag::codes;
+use fastwaf_core::{BlockContentType, Diagnostic, Digest, Mode, RateLimitIr, RateLimitKey};
+use fastwaf_glue::GlueSettings;
+use fastwaf_ir::{
+    BodyMode, DecompressionMode, ExclusionIr, FailureMode, Family, HeaderMatchIr, HeaderMatchType,
+    MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType, PolicyIr, PolicyOrigin,
+    RegexEngine, RuleIr, RuleSeverity, StaticAction, StaticMatchIr, StaticRuleIr, VirtualPatchIr,
+};
+
+use crate::crd::{
+    BlockContentTypeSpec, BodyModeSpec, DecompressionModeSpec, FailureModeSpec, ModeSpec,
+    OversizeActionSpec, PatchStageSpec, PolicySettings, Quantity, SeveritySpec, StaticActionSpec,
+    parse_duration_ms,
+};
+
+/// Name of the embedded CRS rule set in `signatures.ruleSet`.
+pub const BUILTIN_RULE_SET: &str = "crs-v4";
+
+/// What [`lower`] needs besides the settings.
+#[derive(Clone, Debug)]
+pub struct LowerInput<'a> {
+    /// Merged settings.
+    pub settings: &'a PolicySettings,
+    /// Contributing policies, most specific first.
+    pub origins: Vec<PolicyOrigin>,
+    /// `RULESET` object (built-in CRS plus user rule sets).
+    pub rule_set: Digest,
+    /// `API_MODEL` object.
+    pub api: Option<Digest>,
+    /// Now (virtual patch expiry).
+    pub now: DateTime<Utc>,
+}
+
+/// A lowered policy and its warnings.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    /// The IR.
+    pub ir: PolicyIr,
+    /// Warnings (expired patches, ...).
+    pub warnings: Vec<Diagnostic>,
+}
+
+fn bad(pointer: &str, message: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(codes::POLICY_INVALID, message)
+        .with_source("policy")
+        .with_pointer(pointer.to_owned())
+}
+
+struct Ctx {
+    errors: Vec<Diagnostic>,
+}
+
+impl Ctx {
+    fn bytes(&mut self, q: &Option<Quantity>, pointer: &str, default: u64) -> u64 {
+        match q {
+            None => default,
+            Some(q) => match q.bytes() {
+                Some(v) => v,
+                None => {
+                    self.errors
+                        .push(bad(pointer, "not a whole, non-negative quantity"));
+                    default
+                }
+            },
+        }
+    }
+
+    fn int<T: TryFrom<i64> + Copy>(&mut self, v: Option<i64>, pointer: &str, default: T) -> T {
+        match v {
+            None => default,
+            Some(i) => match T::try_from(i) {
+                Ok(x) => x,
+                Err(_) => {
+                    self.errors.push(bad(pointer, "out of range"));
+                    default
+                }
+            },
+        }
+    }
+
+    fn duration(&mut self, v: &Option<String>, pointer: &str, default: u64) -> u64 {
+        match v {
+            None => default,
+            Some(s) => match parse_duration_ms(s) {
+                Some(ms) => ms,
+                None => {
+                    self.errors
+                        .push(bad(pointer, "not a duration in whole milliseconds"));
+                    default
+                }
+            },
+        }
+    }
+}
+
+/// Lowers merged settings. Errors are `policy.invalid` diagnostics with a pointer into the
+/// merged settings (`/bodyLimits/maxBodyBytes`), plus the IR's own checks.
+pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
+    let s = input.settings;
+    let mut cx = Ctx { errors: Vec::new() };
+    let mut warnings = Vec::new();
+    let mut ir = PolicyIr::with_defaults(input.rule_set);
+    ir.origins = input.origins.clone();
+    ir.api = input.api;
+    ir.mode = match s.mode {
+        None | Some(ModeSpec::EnforceKnown) => Mode::EnforceKnown,
+        Some(ModeSpec::Monitor) => Mode::Monitor,
+        Some(ModeSpec::Strict) => Mode::Strict,
+    };
+    ir.shadow = s.shadow.unwrap_or(false);
+    ir.failure_mode = match s.failure_mode {
+        None | Some(FailureModeSpec::FailClosed) => FailureMode::FailClosed,
+        Some(FailureModeSpec::FailOpen) => FailureMode::FailOpen,
+    };
+    if let Some(b) = &s.block_response {
+        ir.block_response.status = cx.int(b.status.map(i64::from), "/blockResponse/status", 403u16);
+        ir.block_response.content_type = b.content_type.map(|c| match c {
+            BlockContentTypeSpec::Json => BlockContentType::Json,
+            BlockContentTypeSpec::Html => BlockContentType::Html,
+            BlockContentTypeSpec::Text => BlockContentType::Text,
+        });
+        ir.block_response.body = b.body.clone();
+        if let Some(body) = &b.body {
+            let stripped = body.replace("{requestId}", "").replace("{status}", "");
+            if has_placeholder(&stripped) {
+                cx.errors.push(bad(
+                    "/blockResponse/body",
+                    "only {requestId} and {status} placeholders are allowed",
+                ));
+            }
+        }
+    }
+    if let Some(b) = &s.body_limits {
+        ir.body.max_body_bytes = cx.bytes(
+            &b.max_body_bytes,
+            "/bodyLimits/maxBodyBytes",
+            ir.body.max_body_bytes,
+        );
+        ir.body.mode = match b.body_mode {
+            None | Some(BodyModeSpec::BufferedPartial) => BodyMode::BufferedPartial,
+            Some(BodyModeSpec::Streamed) => BodyMode::Streamed,
+        };
+        ir.body.oversize_action = match b.oversize_action {
+            None | Some(OversizeActionSpec::Block) => OversizeAction::Block,
+            Some(OversizeActionSpec::AllowUninspected) => {
+                if b.oversize_comment.as_deref().is_none_or(str::is_empty) {
+                    cx.errors.push(bad(
+                        "/bodyLimits/oversizeComment",
+                        "allowUninspected requires oversizeComment",
+                    ));
+                }
+                OversizeAction::AllowUninspected
+            }
+        };
+        if let Some(d) = &b.decompression {
+            ir.body.decompression.mode = match d.mode {
+                None | Some(DecompressionModeSpec::Decompress) => DecompressionMode::Decompress,
+                Some(DecompressionModeSpec::Block) => DecompressionMode::Block,
+                Some(DecompressionModeSpec::PassThrough) => DecompressionMode::PassThrough,
+            };
+            ir.body.decompression.max_bytes = cx.bytes(
+                &d.max_bytes,
+                "/bodyLimits/decompression/maxBytes",
+                ir.body.decompression.max_bytes,
+            );
+            ir.body.decompression.max_ratio = cx.int(
+                d.max_ratio,
+                "/bodyLimits/decompression/maxRatio",
+                ir.body.decompression.max_ratio,
+            );
+        }
+    }
+    if let Some(l) = &s.limits {
+        let d = ir.limits.clone();
+        ir.limits.max_headers = cx.int(l.max_headers, "/limits/maxHeaders", d.max_headers);
+        ir.limits.max_header_bytes = cx.bytes(
+            &l.max_header_bytes,
+            "/limits/maxHeaderBytes",
+            d.max_header_bytes,
+        );
+        ir.limits.max_total_header_bytes = cx.bytes(
+            &l.max_total_header_bytes,
+            "/limits/maxTotalHeaderBytes",
+            d.max_total_header_bytes,
+        );
+        ir.limits.max_args = cx.int(l.max_args, "/limits/maxArgs", d.max_args);
+        if let Some(j) = &l.json {
+            ir.limits.json.max_depth =
+                cx.int(j.max_depth, "/limits/json/maxDepth", d.json.max_depth);
+            ir.limits.json.max_keys_per_object = cx.int(
+                j.max_keys_per_object,
+                "/limits/json/maxKeysPerObject",
+                d.json.max_keys_per_object,
+            );
+            ir.limits.json.max_array_length = cx.int(
+                j.max_array_length,
+                "/limits/json/maxArrayLength",
+                d.json.max_array_length,
+            );
+            ir.limits.json.max_string_bytes = cx.bytes(
+                &j.max_string_bytes,
+                "/limits/json/maxStringBytes",
+                d.json.max_string_bytes,
+            );
+        }
+        if let Some(m) = &l.multipart {
+            ir.limits.multipart.max_parts = cx.int(
+                m.max_parts,
+                "/limits/multipart/maxParts",
+                d.multipart.max_parts,
+            );
+            ir.limits.multipart.max_part_header_bytes = cx.bytes(
+                &m.max_part_header_bytes,
+                "/limits/multipart/maxPartHeaderBytes",
+                d.multipart.max_part_header_bytes,
+            );
+            ir.limits.multipart.max_filename_bytes = cx.bytes(
+                &m.max_filename_bytes,
+                "/limits/multipart/maxFilenameBytes",
+                d.multipart.max_filename_bytes,
+            );
+        }
+    }
+    if let Some(n) = &s.normalization {
+        ir.normalization.strict = n.strict.unwrap_or(false);
+    }
+    if let Some(sig) = &s.signatures {
+        if let Some(name) = &sig.rule_set
+            && name != BUILTIN_RULE_SET
+        {
+            cx.errors.push(bad(
+                "/signatures/ruleSet",
+                format!("unknown embedded rule set {name:?}; available: {BUILTIN_RULE_SET}"),
+            ));
+        }
+        let si = &mut ir.signatures;
+        si.enabled = sig.enabled.unwrap_or(true);
+        si.detection_pl = cx.int(
+            sig.detection_paranoia,
+            "/signatures/detectionParanoia",
+            si.detection_pl,
+        );
+        si.blocking_pl = cx.int(
+            sig.blocking_paranoia,
+            "/signatures/blockingParanoia",
+            si.blocking_pl,
+        );
+        si.threshold = cx.int(
+            sig.inbound_threshold,
+            "/signatures/inboundThreshold",
+            si.threshold,
+        );
+        si.early_blocking = sig.early_blocking.unwrap_or(false);
+        si.type_aware = sig.type_aware.unwrap_or(true);
+        let mut families = BTreeMap::new();
+        for (k, v) in sig.families.iter().flatten() {
+            match parse_family(k) {
+                Some(f) => {
+                    families.insert(f, *v);
+                }
+                None => cx.errors.push(bad(
+                    "/signatures/families",
+                    format!("unknown rule family {k:?}"),
+                )),
+            }
+        }
+        si.families = families;
+        si.disabled_rules = sig
+            .disabled_rules
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+    }
+    if let Some(o) = &s.openapi
+        && let Some(v) = &o.violation_scores
+    {
+        let d = ir.violation_scores.clone();
+        let vs = &mut ir.violation_scores;
+        vs.undefined_endpoint = cx.int(
+            v.undefined_endpoint,
+            "/openapi/violationScores/undefinedEndpoint",
+            d.undefined_endpoint,
+        );
+        vs.undefined_parameter = cx.int(
+            v.undefined_parameter,
+            "/openapi/violationScores/undefinedParameter",
+            d.undefined_parameter,
+        );
+        vs.type_mismatch = cx.int(
+            v.type_mismatch,
+            "/openapi/violationScores/typeMismatch",
+            d.type_mismatch,
+        );
+        vs.required_missing = cx.int(
+            v.required_missing,
+            "/openapi/violationScores/requiredMissing",
+            d.required_missing,
+        );
+        vs.body_schema = cx.int(
+            v.body_schema,
+            "/openapi/violationScores/bodySchema",
+            d.body_schema,
+        );
+        vs.content_type = cx.int(
+            v.content_type,
+            "/openapi/violationScores/contentType",
+            d.content_type,
+        );
+        vs.auth_missing = cx.int(
+            v.auth_missing,
+            "/openapi/violationScores/authMissing",
+            d.auth_missing,
+        );
+    }
+    for (i, r) in s.static_rules.iter().flatten().enumerate() {
+        let p = format!("/staticRules/{i}");
+        let mut m = StaticMatchIr::default();
+        for (j, c) in r.r#match.source_cidrs.iter().enumerate() {
+            match c.parse::<ipnet::IpNet>() {
+                Ok(net) => m.source_cidrs.push(net),
+                Err(_) => match c.parse::<std::net::IpAddr>() {
+                    Ok(ip) => m.source_cidrs.push(ipnet::IpNet::from(ip)),
+                    Err(_) => cx
+                        .errors
+                        .push(bad(&format!("{p}/match/sourceCIDRs/{j}"), "not a CIDR")),
+                },
+            }
+        }
+        m.methods = r
+            .r#match
+            .methods
+            .iter()
+            .map(|x| x.to_ascii_uppercase())
+            .collect();
+        for (j, pm) in r.r#match.paths.iter().enumerate() {
+            let t = match pm.r#type.as_str() {
+                "Exact" => PathMatchType::Exact,
+                "PathPrefix" => PathMatchType::PathPrefix,
+                "RegularExpression" => PathMatchType::RegularExpression,
+                _ => {
+                    cx.errors.push(bad(
+                        &format!("{p}/match/paths/{j}/type"),
+                        "unknown path match type",
+                    ));
+                    continue;
+                }
+            };
+            m.paths.push(PathMatchIr {
+                r#type: t,
+                value: pm.value.clone(),
+            });
+        }
+        for (j, hm) in r.r#match.headers.iter().enumerate() {
+            let t = match hm.r#type.as_str() {
+                "Exact" => HeaderMatchType::Exact,
+                "RegularExpression" => HeaderMatchType::RegularExpression,
+                _ => {
+                    cx.errors.push(bad(
+                        &format!("{p}/match/headers/{j}/type"),
+                        "unknown header match type",
+                    ));
+                    continue;
+                }
+            };
+            m.headers.push(HeaderMatchIr {
+                r#type: t,
+                name: hm.name.to_ascii_lowercase(),
+                value: hm.value.clone(),
+            });
+        }
+        ir.static_rules.push(StaticRuleIr {
+            name: r.name.clone(),
+            action: match r.action {
+                StaticActionSpec::Deny => StaticAction::Deny,
+                StaticActionSpec::Allow => StaticAction::Allow,
+            },
+            comment: r.comment.clone(),
+            r#match: m,
+        });
+    }
+    for (i, vp) in s.virtual_patches.iter().flatten().enumerate() {
+        let p = format!("/virtualPatches/{i}");
+        let expires = match &vp.expires {
+            None => None,
+            Some(e) => match DateTime::parse_from_rfc3339(e) {
+                Ok(t) => Some(t.with_timezone(&Utc)),
+                Err(_) => {
+                    cx.errors
+                        .push(bad(&format!("{p}/expires"), "not an RFC 3339 time"));
+                    None
+                }
+            },
+        };
+        if expires.is_some_and(|t| t <= input.now) {
+            warnings.push(
+                Diagnostic::warning(
+                    codes::POLICY_PATCH_EXPIRED,
+                    format!("virtual patch {} expired; it no longer applies", vp.id),
+                )
+                .with_source("policy")
+                .with_pointer(p.clone()),
+            );
+            continue;
+        }
+        let m: MatchIr = match serde_json::from_value(vp.rule.r#match.clone()) {
+            Ok(m) => m,
+            Err(_) => {
+                cx.errors.push(bad(
+                    &format!("{p}/rule/match"),
+                    "match must have exactly one known operator",
+                ));
+                continue;
+            }
+        };
+        ir.virtual_patches.push(VirtualPatchIr {
+            id: vp.id.clone(),
+            comment: vp.comment.clone(),
+            owner: vp.owner.clone(),
+            expires,
+            stage: match vp.stage {
+                None | Some(PatchStageSpec::Block) => PatchStage::Block,
+                Some(PatchStageSpec::Count) => PatchStage::Count,
+            },
+            rule: RuleIr {
+                id: vp.id.clone(),
+                family: Family::Custom,
+                paranoia: 1,
+                severity: match vp.rule.severity {
+                    None | Some(SeveritySpec::Critical) => RuleSeverity::Critical,
+                    Some(SeveritySpec::Error) => RuleSeverity::Error,
+                    Some(SeveritySpec::Warning) => RuleSeverity::Warning,
+                    Some(SeveritySpec::Notice) => RuleSeverity::Notice,
+                },
+                targets: vp.rule.targets.clone(),
+                transforms: vp.rule.transforms.clone(),
+                r#match: m,
+                tags: vec!["virtual-patch".to_owned()],
+                engine: RegexEngine::Linear,
+            },
+        });
+    }
+    for (i, e) in s.exclusions.iter().flatten().enumerate() {
+        let mut tags = e.tags.clone();
+        for f in &e.families {
+            if parse_family(f).is_none() {
+                cx.errors.push(bad(
+                    &format!("/exclusions/{i}/families"),
+                    format!("unknown rule family {f:?}"),
+                ));
+            }
+            tags.push(format!("family/{f}"));
+        }
+        if e.rule_ids.is_empty() && tags.is_empty() {
+            cx.errors.push(bad(
+                &format!("/exclusions/{i}"),
+                "at least one of ruleIds, tags or families is required",
+            ));
+        }
+        if e.operations.is_empty() && e.paths.is_empty() && e.fields.is_empty() {
+            cx.errors.push(bad(
+                &format!("/exclusions/{i}"),
+                "at least one of operations, paths or fields is required",
+            ));
+        }
+        ir.exclusions.push(ExclusionIr {
+            comment: e.comment.clone(),
+            rule_ids: e.rule_ids.clone(),
+            tags,
+            operations: e.operations.clone(),
+            paths: e.paths.clone(),
+            fields: e.fields.clone(),
+        });
+    }
+    for (i, r) in s.rate_limits.iter().flatten().enumerate() {
+        let p = format!("/rateLimits/{i}");
+        let key = match r.key.as_str() {
+            "clientIP" => RateLimitKey::ClientIp,
+            "route" => RateLimitKey::Route,
+            "clientIPAndRoute" => RateLimitKey::ClientIpAndRoute,
+            _ => {
+                cx.errors.push(bad(
+                    &format!("{p}/key"),
+                    "key is not available in this edition",
+                ));
+                continue;
+            }
+        };
+        let requests: u32 = cx.int(Some(r.requests), &format!("{p}/requests"), 1);
+        let period_ms = cx.duration(&r.period, &format!("{p}/period"), 1000);
+        if period_ms == 0 {
+            cx.errors
+                .push(bad(&format!("{p}/period"), "period must be at least 1ms"));
+        }
+        let burst: u32 = cx.int(r.burst, &format!("{p}/burst"), requests);
+        ir.rate_limits.push(RateLimitIr {
+            name: r.name.clone(),
+            key,
+            requests,
+            period_ms,
+            burst,
+        });
+    }
+    if let Some(t) = &s.timeouts {
+        ir.timeouts.message_timeout_ms = cx.duration(
+            &t.message_timeout,
+            "/timeouts/messageTimeout",
+            ir.timeouts.message_timeout_ms,
+        );
+        ir.timeouts.request_cpu_budget_ms = cx.duration(
+            &t.request_cpu_budget,
+            "/timeouts/requestCpuBudget",
+            ir.timeouts.request_cpu_budget_ms,
+        );
+    }
+    if !(50..=5000).contains(&ir.timeouts.message_timeout_ms) {
+        cx.errors.push(bad(
+            "/timeouts/messageTimeout",
+            "messageTimeout must be between 50ms and 5s",
+        ));
+    }
+    if ir.timeouts.request_cpu_budget_ms == 0 {
+        cx.errors.push(bad(
+            "/timeouts/requestCpuBudget",
+            "requestCpuBudget must be at least 1ms",
+        ));
+    }
+    if let Some(a) = &s.audit {
+        ir.audit.allow_sample_permille =
+            cx.int(a.allow_sample_permille, "/audit/allowSamplePermille", 0u16);
+    }
+    cx.errors
+        .extend(ir.validate().into_iter().filter(Diagnostic::is_error));
+    if cx.errors.is_empty() {
+        Ok(Lowered { ir, warnings })
+    } else {
+        Err(cx.errors)
+    }
+}
+
+fn has_placeholder(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'{' {
+            let mut j = i + 1;
+            if j < b.len() && (b[j].is_ascii_alphabetic() || b[j] == b'_') {
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                if j < b.len() && b[j] == b'}' {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A rule family by its CRD spelling.
+pub fn parse_family(s: &str) -> Option<Family> {
+    Family::ALL.into_iter().find(|f| f.as_str() == s)
+}
+
+/// Gateway-facing settings of an effective policy (glue input, before the ADR-19 union).
+pub fn glue_settings(ir: &PolicyIr) -> GlueSettings {
+    let body_targets = ir
+        .virtual_patches
+        .iter()
+        .any(|p| p.rule.targets.iter().any(|t| t.starts_with("body")));
+    GlueSettings {
+        fail_open: ir.failure_mode == FailureMode::FailOpen,
+        message_timeout: Duration::from_millis(ir.timeouts.message_timeout_ms),
+        body_mode: ir.body.mode,
+        max_body_bytes: ir.body.max_body_bytes,
+        request_body: ir.signatures.enabled || ir.api.is_some() || body_targets,
+        response_headers: false,
+        response_body: false,
+        shadow: ir.shadow,
+    }
+}
+
+/// The installation's baseline policy (ADR-07): signatures PL1, default limits, no OpenAPI,
+/// `failClosed`.
+pub fn baseline_policy(rule_set: Digest) -> PolicyIr {
+    PolicyIr::with_defaults(rule_set)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crd::{
+        BodyLimitsSpec, ExclusionSpec, PatchRuleSpec, SignaturesSpec, TimeoutsSpec,
+        VirtualPatchSpec,
+    };
+
+    fn input(s: &PolicySettings) -> LowerInput<'_> {
+        LowerInput {
+            settings: s,
+            origins: Vec::new(),
+            rule_set: Digest::sha256(b"rules"),
+            api: None,
+            now: DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        }
+    }
+
+    #[test]
+    fn defaults_match_the_builtin_policy() {
+        let s = PolicySettings::default();
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(l.ir, PolicyIr::with_defaults(Digest::sha256(b"rules")));
+    }
+
+    #[test]
+    fn example_lowers() {
+        let yaml = include_str!("../tests/data/orders-api.yaml");
+        let p: crate::crd::FastWafPolicy = serde_saphyr::from_str(yaml).unwrap();
+        let mut d = p.spec.defaults.unwrap();
+        d.openapi = None;
+        d.virtual_patches.as_mut().unwrap()[0].expires = Some("2027-01-31T00:00:00Z".into());
+        let l = lower(&input(&d)).unwrap();
+        assert_eq!(l.ir.body.max_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(l.ir.signatures.detection_pl, 2);
+        assert_eq!(l.ir.static_rules.len(), 2);
+        assert_eq!(l.ir.virtual_patches.len(), 1);
+        assert_eq!(l.ir.rate_limits[0].period_ms, 1000);
+        assert_eq!(l.ir.limits.max_header_bytes, 8 * 1024);
+        let gs = glue_settings(&l.ir);
+        assert_eq!(gs.max_body_bytes, 2 * 1024 * 1024);
+        assert!(!gs.fail_open);
+    }
+
+    #[test]
+    fn errors_have_pointers() {
+        let s = PolicySettings {
+            body_limits: Some(BodyLimitsSpec {
+                max_body_bytes: Some(Quantity::Str("64Mi".into())),
+                ..Default::default()
+            }),
+            shadow: Some(true),
+            timeouts: Some(TimeoutsSpec {
+                request_cpu_budget: Some("0ms".into()),
+                ..Default::default()
+            }),
+            signatures: Some(SignaturesSpec {
+                rule_set: Some("other".into()),
+                ..Default::default()
+            }),
+            exclusions: Some(vec![ExclusionSpec {
+                comment: "c".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let errs = lower(&input(&s)).unwrap_err();
+        let pointers: Vec<&str> = errs.iter().filter_map(|d| d.pointer.as_deref()).collect();
+        for want in [
+            "/timeouts/requestCpuBudget",
+            "/signatures/ruleSet",
+            "/exclusions/0",
+            "/shadow",
+            "/body/maxBodyBytes",
+        ] {
+            assert!(pointers.contains(&want), "{want} missing in {pointers:?}");
+        }
+    }
+
+    #[test]
+    fn expired_patches_drop_with_a_warning() {
+        let s = PolicySettings {
+            virtual_patches: Some(vec![VirtualPatchSpec {
+                id: "vp-1".into(),
+                comment: "c".into(),
+                expires: Some("2026-01-01T00:00:00Z".into()),
+                rule: PatchRuleSpec {
+                    targets: vec!["body.names".into()],
+                    r#match: serde_json::json!({"contains": "x"}),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert!(l.ir.virtual_patches.is_empty());
+        assert_eq!(l.warnings[0].code, codes::POLICY_PATCH_EXPIRED);
+    }
+
+    #[test]
+    fn placeholders() {
+        assert!(has_placeholder("x {foo} y"));
+        assert!(!has_placeholder(r#"{"error":"blocked"}"#));
+        assert!(!has_placeholder("{1}"));
+    }
+}

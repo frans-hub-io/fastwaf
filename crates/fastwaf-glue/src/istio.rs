@@ -153,6 +153,81 @@ fn listener_match(port: Option<u16>, with_filter: bool) -> Value {
     }
 }
 
+/// One entry of a Gateway's merged `EnvoyFilter`: the listener port (`None` = every listener),
+/// the binding name sent as `x-fastwaf-binding` (`<gateway namespace>/<binding>`) and the
+/// settings of the effective policy behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayFilterEntry {
+    /// Listener port; `None` = the whole Gateway.
+    pub port: Option<u16>,
+    /// Binding name (a `Glue{namespace, name}` key in the binding table).
+    pub binding: String,
+    /// Glue settings of the effective policy.
+    pub settings: GlueSettings,
+}
+
+/// Name of the controller-owned `EnvoyFilter` of a Gateway (`fastwaf-<gateway>`).
+pub fn gateway_filter_name(gateway: &str) -> String {
+    truncate_name(&format!("fastwaf-{gateway}"))
+}
+
+/// The one controller-owned `EnvoyFilter` per Gateway (§14), merged across the Gateway- and
+/// listener-level policies: one ext_proc filter per entry (whole Gateway or per listener port),
+/// each with its own binding, and the listener buffer sized for the entry's body limit. Owned
+/// by the Gateway (same namespace) when `owner` is given; labelled with the Gateway label.
+pub fn gateway_envoy_filter(
+    namespace: &str,
+    gateway: &str,
+    entries: &[GatewayFilterEntry],
+    dp: &DataPlaneEndpoint,
+    owner: Option<k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference>,
+) -> GlueOutput {
+    let mut out = GlueOutput::default();
+    if entries.is_empty() {
+        return out;
+    }
+    let name = gateway_filter_name(gateway);
+    let mut filter_patches = Vec::new();
+    let mut listener_patches = Vec::new();
+    for e in entries {
+        let filter = ext_proc_filter(
+            &e.settings,
+            dp,
+            &format!("{namespace}/{}", e.binding),
+            &mut out.warnings,
+        );
+        filter_patches.push(json!({
+            "applyTo": "HTTP_FILTER",
+            "match": listener_match(e.port, true),
+            "patch": {"operation": "INSERT_BEFORE", "value": filter},
+        }));
+        listener_patches.push(json!({
+            "applyTo": "LISTENER",
+            "match": listener_match(e.port, false),
+            "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer_for(e.settings.max_body_bytes)}},
+        }));
+        out.binding_keys.push(BindingKey::Glue {
+            namespace: namespace.to_owned(),
+            name: e.binding.clone(),
+        });
+    }
+    filter_patches.extend(listener_patches);
+    out.objects.push(object(
+        ENVOY_FILTER_API_VERSION,
+        "EnvoyFilter",
+        namespace,
+        &name,
+        crate::names::gateway_labels(gateway),
+        owner,
+        json!({"spec": {
+            "workloadSelector": {"labels": {GATEWAY_NAME_LABEL: gateway}},
+            "configPatches": filter_patches,
+        }}),
+    ));
+    out.warnings.dedup();
+    out
+}
+
 impl GlueGenerator for IstioGlue {
     fn gateway_kind(&self) -> GatewayKind {
         GatewayKind::Istio
@@ -254,5 +329,51 @@ impl GlueGenerator for IstioGlue {
             )],
             ..GlueOutput::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merged_gateway_filter_has_one_entry_per_binding() {
+        let dp = DataPlaneEndpoint::default();
+        let open = GlueSettings {
+            fail_open: true,
+            ..GlueSettings::default()
+        };
+        let entries = vec![
+            GatewayFilterEntry {
+                port: Some(80),
+                binding: "fastwaf-public-http".into(),
+                settings: GlueSettings::default(),
+            },
+            GatewayFilterEntry {
+                port: Some(443),
+                binding: "fastwaf-public-https".into(),
+                settings: open,
+            },
+        ];
+        let out = gateway_envoy_filter("infra", "public", &entries, &dp, None);
+        assert_eq!(out.objects.len(), 1);
+        let f = &out.objects[0];
+        assert_eq!(f.metadata.name.as_deref(), Some("fastwaf-public"));
+        let patches = f.data["spec"]["configPatches"].as_array().unwrap();
+        assert_eq!(patches.len(), 4);
+        assert_eq!(patches[0]["match"]["listener"]["portNumber"], 80);
+        let md =
+            &patches[1]["patch"]["value"]["typed_config"]["grpc_service"]["initial_metadata"][0];
+        assert_eq!(md["value"], "infra/fastwaf-public-https");
+        assert_eq!(
+            patches[1]["patch"]["value"]["typed_config"]["failure_mode_allow"],
+            true
+        );
+        assert_eq!(out.binding_keys.len(), 2);
+        assert!(
+            gateway_envoy_filter("infra", "public", &[], &dp, None)
+                .objects
+                .is_empty()
+        );
     }
 }

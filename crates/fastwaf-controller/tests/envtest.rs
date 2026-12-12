@@ -1,0 +1,1007 @@
+//! Integration suite against a real kube-apiserver + etcd (envtest binaries).
+//!
+//! Gated: runs only when `FASTWAF_ENVTEST_DIR` (etcd, kube-apiserver) is set. Also reads
+//! `FASTWAF_TEST_CRDS` (colon-separated CRD files: Gateway API standard and experimental, Envoy
+//! Gateway, kgateway, Istio, Traefik) and `FASTWAF_TEST_HOST_IP` (a non-loopback address of
+//! this host: fake data-plane Pods point at in-process snapshot sinks listening there).
+//!
+//! One apiserver serves every scenario in order; each scenario cleans up after itself.
+
+mod support;
+
+use std::io::Write as _;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fastwaf_controller::config::RouteAttachment;
+use fastwaf_core::{Digest, RouteKind};
+use serde_json::{Value, json};
+use support::*;
+
+const EG: &str = "gateway.envoyproxy.io/gatewayclass-controller";
+const KG: &str = "kgateway.dev/kgateway";
+const ISTIO: &str = "istio.io/gateway-controller";
+const TRAEFIK: &str = "traefik.io/gateway-controller";
+const GW: &str = "gateway.networking.k8s.io/v1";
+const FWP: &str = "fastwaf.franshub.io/v1alpha1";
+const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
+const RESOLVED: &str = "fastwaf.franshub.io/ResolvedRefs";
+
+struct Env {
+    cluster: Cluster,
+    host: IpAddr,
+}
+
+fn env() -> Option<(PathBuf, Vec<PathBuf>, IpAddr)> {
+    let dir = std::env::var_os("FASTWAF_ENVTEST_DIR")?;
+    let crds = std::env::var("FASTWAF_TEST_CRDS")
+        .expect("FASTWAF_TEST_CRDS is required with FASTWAF_ENVTEST_DIR");
+    let host: IpAddr = std::env::var("FASTWAF_TEST_HOST_IP")
+        .expect("FASTWAF_TEST_HOST_IP is required with FASTWAF_ENVTEST_DIR")
+        .parse()
+        .expect("FASTWAF_TEST_HOST_IP");
+    assert!(
+        !host.is_loopback(),
+        "FASTWAF_TEST_HOST_IP must not be a loopback address"
+    );
+    Some((
+        PathBuf::from(dir),
+        crds.split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        host,
+    ))
+}
+
+async fn gateway_class(e: &Env, name: &str, controller: &str) {
+    apply(&e.cluster.client, json!({"apiVersion": GW, "kind": "GatewayClass", "metadata": {"name": name}, "spec": {"controllerName": controller}})).await;
+}
+
+async fn gateway(e: &Env, name: &str, class: &str) {
+    apply(
+        &e.cluster.client,
+        json!({"apiVersion": GW, "kind": "Gateway", "metadata": {"name": name, "namespace": "infra"},
+               "spec": {"gatewayClassName": class, "listeners": [
+                   {"name": "http", "port": 80, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "All"}}},
+                   {"name": "https", "port": 8443, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "All"}}}]}}),
+    )
+    .await;
+}
+
+async fn route(
+    e: &Env,
+    name: &str,
+    gw: &str,
+    controller: &str,
+    rules: &[&str],
+    filters: Option<Value>,
+) {
+    let rules: Vec<Value> = rules
+        .iter()
+        .map(|r| {
+            let mut v = json!({"name": r, "backendRefs": [{"name": "orders", "port": 8080}]});
+            if let Some(f) = &filters {
+                v["filters"] = f.clone();
+            }
+            v
+        })
+        .collect();
+    apply(
+        &e.cluster.client,
+        json!({"apiVersion": GW, "kind": "HTTPRoute", "metadata": {"name": name, "namespace": "shop"},
+               "spec": {"parentRefs": [{"name": gw, "namespace": "infra"}], "hostnames": ["shop.example.com"], "rules": rules}}),
+    )
+    .await;
+    accept_route(
+        &e.cluster.client,
+        "HTTPRoute",
+        "shop",
+        name,
+        &[("infra", gw, controller)],
+    )
+    .await;
+}
+
+async fn fwp(e: &Env, ns: &str, name: &str, targets: Value, defaults: Value) {
+    apply(
+        &e.cluster.client,
+        json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": name, "namespace": ns},
+               "spec": {"targetRefs": targets, "defaults": defaults}}),
+    )
+    .await;
+}
+
+fn route_target(name: &str) -> Value {
+    json!([{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": name}])
+}
+
+fn gw_target(name: &str) -> Value {
+    json!([{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": name}])
+}
+
+/// The route binding's policy in the sink's applied snapshot.
+fn sink_route_policy(
+    sink: &Sink,
+    name: &str,
+) -> Option<(Digest, std::sync::Arc<fastwaf_ir::PolicyIr>, u64, u64)> {
+    let s = sink.snapshot()?;
+    let b = s.bindings.routes.iter().find(|r| {
+        r.kind == RouteKind::HttpRoute
+            && r.namespace == "shop"
+            && r.name == name
+            && r.rule.is_none()
+    })?;
+    let p = s.policy(&b.policy)?;
+    Some((
+        b.policy,
+        std::sync::Arc::clone(&p.ir),
+        s.manifest.epoch,
+        s.manifest.sequence,
+    ))
+}
+
+async fn cleanup(e: &Env) {
+    let c = &e.cluster.client;
+    for (ns, kind, av) in [
+        ("shop", "FastWafPolicy", FWP),
+        ("infra", "FastWafPolicy", FWP),
+        ("shop", "HTTPRoute", GW),
+        ("infra", "Gateway", GW),
+        ("shop", "ConfigMap", "v1"),
+    ] {
+        for n in list_names(c, av, kind).await {
+            let (ons, name) = n.split_once('/').unwrap();
+            if ons == ns && (kind != "ConfigMap" || name.starts_with("orders")) {
+                delete(c, av, kind, ns, name).await;
+            }
+        }
+    }
+    eventually("glue cleaned up", || async {
+        let mut left = Vec::new();
+        for (av, kind) in [
+            ("gateway.envoyproxy.io/v1alpha1", "EnvoyExtensionPolicy"),
+            ("gateway.envoyproxy.io/v1alpha1", "ClientTrafficPolicy"),
+            ("gateway.kgateway.dev/v1alpha1", "TrafficPolicy"),
+            ("gateway.kgateway.dev/v1alpha1", "GatewayExtension"),
+            ("networking.istio.io/v1alpha3", "EnvoyFilter"),
+            ("traefik.io/v1alpha1", "Middleware"),
+            ("gateway.networking.k8s.io/v1beta1", "ReferenceGrant"),
+        ] {
+            left.extend(list_names(c, av, kind).await);
+        }
+        left.is_empty().then_some(())
+    })
+    .await;
+}
+
+macro_rules! step {
+    ($name:expr, $body:expr) => {{
+        let started = std::time::Instant::now();
+        eprintln!("== scenario: {}", $name);
+        $body;
+        eprintln!(
+            "== passed: {} ({:.1}s)",
+            $name,
+            started.elapsed().as_secs_f64()
+        );
+    }};
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn envtest_suite() {
+    let Some((dir, crds, host)) = env() else {
+        eprintln!("FASTWAF_ENVTEST_DIR not set; skipping the envtest suite");
+        return;
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .with_test_writer()
+        .try_init();
+    let cluster = Cluster::start(&dir).await;
+    let mut files = crds.clone();
+    files.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/crds/fastwafpolicies.yaml"),
+    );
+    cluster.install_crds(&files).await;
+    for ns in ["shop", "infra", CONTROLLER_NS] {
+        cluster.namespace(ns).await;
+    }
+    let rbac = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rbac.yaml"),
+    )
+    .unwrap();
+    let docs: Vec<Value> = serde_saphyr::from_str_multiple(&rbac).unwrap();
+    for doc in docs {
+        apply(&cluster.client, doc).await;
+    }
+    let e = Env { cluster, host };
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    gateway_class(&e, "eg", EG).await;
+    gateway_class(&e, "kgateway", KG).await;
+    gateway_class(&e, "istio", ISTIO).await;
+    gateway_class(&e, "traefik", TRAEFIK).await;
+    let sink = Sink::start(&c, e.host, "dp-0").await;
+    let a = Controller::start(&cc, "ctl-a", RouteAttachment::Manual).await;
+
+    step!("policy on an Envoy Gateway HTTPRoute", {
+        gateway(&e, "public-eg", "eg").await;
+        route(&e, "orders", "public-eg", EG, &["main"], None).await;
+        fwp(
+            &e,
+            "shop",
+            "orders-api",
+            route_target("orders"),
+            json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
+        )
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            "Accepted",
+            "True",
+            "Accepted",
+        )
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            RESOLVED,
+            "True",
+            "ResolvedRefs",
+        )
+        .await;
+        let eep = eventually("EnvoyExtensionPolicy", || {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "EnvoyExtensionPolicy",
+                "shop",
+                "fastwaf-orders-api",
+            )
+        })
+        .await;
+        assert_eq!(eep.data["spec"]["targetRefs"][0]["name"], "orders");
+        assert_eq!(eep.data["spec"]["extProc"][0]["failOpen"], false);
+        assert_eq!(
+            eep.metadata.owner_references.as_ref().unwrap()[0].kind,
+            "FastWafPolicy"
+        );
+        let ctp = eventually("ClientTrafficPolicy", || {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "ClientTrafficPolicy",
+                "infra",
+                "fastwaf-public-eg",
+            )
+        })
+        .await;
+        assert_eq!(ctp.data["spec"]["connection"]["bufferLimit"], "3Mi");
+        let rg = eventually("ReferenceGrant", || {
+            get(
+                &c,
+                "gateway.networking.k8s.io/v1beta1",
+                "ReferenceGrant",
+                CONTROLLER_NS,
+                "fastwaf-glue",
+            )
+        })
+        .await;
+        assert!(
+            rg.data["spec"]["from"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["namespace"] == "shop")
+        );
+        let (_, _, generation, msg) = wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        assert_eq!(generation, 1);
+        assert!(msg.contains("1/1 data-plane pods"), "{msg}");
+        let (_, ir, epoch, _) = eventually("sink has the route binding", || async {
+            sink_route_policy(&sink, "orders")
+        })
+        .await;
+        assert_eq!(ir.body.max_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(ir.origins[0].key.name, "orders-api");
+        assert_eq!(epoch, 0);
+        let gwobj = get(&c, GW, "Gateway", "infra", "public-eg").await.unwrap();
+        let affected = gwobj.data["status"]["conditions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|x| x["type"] == "fastwaf.franshub.io/FastWafPolicyAffected");
+        assert!(affected, "Gateway carries FastWafPolicyAffected");
+    });
+
+    step!("Gateway-level and route-level policies merge", {
+        fwp(
+            &e,
+            "infra",
+            "edge",
+            gw_target("public-eg"),
+            json!({"mode": "monitor", "failureMode": "failOpen", "limits": {"maxHeaders": 50}}),
+        )
+        .await;
+        apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
+            "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "monitor", "failureMode": "failOpen", "limits": {"maxHeaders": 50}},
+                     "overrides": {"signatures": {"inboundThreshold": 7}}}})).await;
+        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"mode": "strict", "bodyLimits": {"maxBodyBytes": "2Mi"}, "signatures": {"inboundThreshold": 3}})).await;
+        wait_condition(
+            &c,
+            "infra",
+            "edge",
+            "public-eg",
+            "Accepted",
+            "True",
+            "Accepted",
+        )
+        .await;
+        let ir = eventually("merged policy in the sink", || async {
+            let (_, ir, _, _) = sink_route_policy(&sink, "orders")?;
+            (ir.origins.len() == 2
+                && ir.mode == fastwaf_core::Mode::Strict
+                && ir.signatures.threshold == 7)
+                .then_some(ir)
+        })
+        .await;
+        assert_eq!(ir.origins[0].key.name, "orders-api", "most specific first");
+        assert_eq!(ir.origins[1].key.name, "edge");
+        assert_eq!(
+            ir.failure_mode,
+            fastwaf_ir::FailureMode::FailOpen,
+            "gateway default kept"
+        );
+        assert_eq!(ir.limits.max_headers, 50);
+        assert_eq!(ir.body.max_body_bytes, 2 * 1024 * 1024);
+        wait_condition(
+            &c,
+            "infra",
+            "edge",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        delete(&c, FWP, "FastWafPolicy", "infra", "edge").await;
+    });
+
+    step!("conflicting policies at the same level", {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        fwp(
+            &e,
+            "shop",
+            "orders-late",
+            route_target("orders"),
+            json!({"mode": "monitor"}),
+        )
+        .await;
+        let (_, _, _, msg) = wait_condition(
+            &c,
+            "shop",
+            "orders-late",
+            "public-eg",
+            "Accepted",
+            "False",
+            "Conflicted",
+        )
+        .await;
+        assert!(msg.contains("shop/orders-api"), "{msg}");
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            "Accepted",
+            "True",
+            "Accepted",
+        )
+        .await;
+        let (_, ir, _, _) = sink_route_policy(&sink, "orders").unwrap();
+        assert_eq!(
+            ir.origins[0].key.name, "orders-api",
+            "the older policy keeps the route"
+        );
+        delete(&c, FWP, "FastWafPolicy", "shop", "orders-late").await;
+    });
+
+    step!("a ConfigMap OpenAPI change triggers a new snapshot", {
+        let spec_v1 = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
+        apply(&c, json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "orders-openapi", "namespace": "shop"}, "data": {"openapi.json": spec_v1}})).await;
+        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"openapi": {"sources": [{"name": "orders", "configMapRef": {"name": "orders-openapi", "key": "openapi.json"}}]}})).await;
+        let (d1, ir1, _, seq1) = eventually("API model v1 in the sink", || async {
+            let (d, ir, ep, seq) = sink_route_policy(&sink, "orders")?;
+            ir.api.is_some().then_some((d, ir, ep, seq))
+        })
+        .await;
+        let s1 = policy(&c, "shop", "orders-api")
+            .await
+            .unwrap()
+            .status
+            .unwrap();
+        assert_eq!(s1.openapi[0].operations, 1);
+        let spec_v2 = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"2"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}},"post":{"responses":{"201":{"description":"ok"}}}},"/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],"responses":{"200":{"description":"ok"}}}}}}"#;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(spec_v2.as_bytes()).unwrap();
+        let gz = gz.finish().unwrap();
+        let b64 = base64_encode(&gz);
+        let cms: kube::Api<k8s_openapi::api::core::v1::ConfigMap> =
+            kube::Api::namespaced(c.clone(), "shop");
+        cms.patch(
+            "orders-openapi",
+            &kube::api::PatchParams::default(),
+            &kube::api::Patch::Merge(json!({"data": null, "binaryData": {"openapi.json": b64}})),
+        )
+        .await
+        .unwrap();
+        let (d2, ir2, _, seq2) = eventually("API model v2 in the sink", || async {
+            let (d, ir, ep, seq) = sink_route_policy(&sink, "orders")?;
+            (ir.api.is_some() && ir.api != ir1.api).then_some((d, ir, ep, seq))
+        })
+        .await;
+        assert_ne!(d1, d2);
+        assert!(seq2 > seq1, "new manifest sequence ({seq1} -> {seq2})");
+        let _ = ir2;
+        eventually("status shows 3 operations", || async {
+            let s = policy(&c, "shop", "orders-api").await?.status?;
+            (s.openapi.first()?.operations == 3).then_some(())
+        })
+        .await;
+    });
+
+    step!(
+        "an invalid spec is rejected and the last good generation keeps serving",
+        {
+            let (good, _, _, _) = sink_route_policy(&sink, "orders").unwrap();
+            let p = policy(&c, "shop", "orders-api").await.unwrap();
+            let gen_good = p.metadata.generation.unwrap();
+            fwp(&e, "shop", "orders-api", route_target("orders"), json!({
+            "openapi": {"sources": [{"name": "orders", "configMapRef": {"name": "orders-openapi", "key": "openapi.json"}}]},
+            "signatures": {"ruleSet": "crs-v9"}
+        }))
+        .await;
+            let (_, _, observed, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "False",
+                "Invalid",
+            )
+            .await;
+            assert_eq!(observed, gen_good + 1);
+            assert!(msg.contains("/signatures/ruleSet"), "{msg}");
+            let (_, _, served, pmsg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            assert_eq!(served, gen_good);
+            assert!(
+                pmsg.contains(&format!("serving generation {gen_good}")),
+                "{pmsg}"
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (still, _, _, _) = sink_route_policy(&sink, "orders").unwrap();
+            assert_eq!(good, still, "the data plane keeps the last good policy");
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+        }
+    );
+
+    step!(
+        "an Enterprise field is LicenseRequired and the Community subset applies",
+        {
+            fwp(&e, "shop", "orders-api", route_target("orders"), json!({
+            "mode": "monitor",
+            "openapi": {"sources": [{"name": "remote", "url": {"url": "https://example.com/openapi.json"}}]}
+        }))
+        .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "False",
+                "LicenseRequired",
+            )
+            .await;
+            assert!(
+                msg.contains("spec.defaults.openapi.sources[0].url"),
+                "{msg}"
+            );
+            eventually("Community subset applied", || async {
+                let (_, ir, _, _) = sink_route_policy(&sink, "orders")?;
+                (ir.mode == fastwaf_core::Mode::Monitor && ir.api.is_none()).then_some(())
+            })
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+        }
+    );
+
+    step!("kgateway and Istio glue", {
+        gateway(&e, "public-kg", "kgateway").await;
+        route(&e, "catalog", "public-kg", KG, &["main"], None).await;
+        fwp(
+            &e,
+            "shop",
+            "catalog-api",
+            route_target("catalog"),
+            json!({"bodyLimits": {"maxBodyBytes": "4Mi"}}),
+        )
+        .await;
+        let ge = eventually("GatewayExtension", || {
+            get(
+                &c,
+                "gateway.kgateway.dev/v1alpha1",
+                "GatewayExtension",
+                "shop",
+                "fastwaf-catalog-api",
+            )
+        })
+        .await;
+        assert_eq!(ge.data["spec"]["extProc"]["failOpen"], false);
+        assert_eq!(
+            ge.data["spec"]["extProc"]["grpcService"]["backendRef"]["namespace"],
+            CONTROLLER_NS
+        );
+        eventually("TrafficPolicy", || {
+            get(
+                &c,
+                "gateway.kgateway.dev/v1alpha1",
+                "TrafficPolicy",
+                "shop",
+                "fastwaf-catalog-api",
+            )
+        })
+        .await;
+        let lp = eventually("ListenerPolicy", || {
+            get(
+                &c,
+                "gateway.kgateway.dev/v1alpha1",
+                "ListenerPolicy",
+                "infra",
+                "fastwaf-public-kg",
+            )
+        })
+        .await;
+        assert_eq!(
+            lp.data["spec"]["default"]["perConnectionBufferLimitBytes"],
+            5 * 1024 * 1024
+        );
+        eventually("BackendConfigPolicy", || {
+            get(
+                &c,
+                "gateway.kgateway.dev/v1alpha1",
+                "BackendConfigPolicy",
+                CONTROLLER_NS,
+                "fastwaf-dataplane",
+            )
+        })
+        .await;
+        eventually("ReferenceGrant lists the GatewayExtension", || async {
+            let rg = get(
+                &c,
+                "gateway.networking.k8s.io/v1beta1",
+                "ReferenceGrant",
+                CONTROLLER_NS,
+                "fastwaf-glue",
+            )
+            .await?;
+            rg.data["spec"]["from"]
+                .as_array()?
+                .iter()
+                .any(|f| f["kind"] == "GatewayExtension" && f["namespace"] == "shop")
+                .then_some(())
+        })
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "catalog-api",
+            "public-kg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        eventually("kgateway glue binding in the sink", || async {
+            let s = sink.snapshot()?;
+            s.bindings
+                .glue
+                .iter()
+                .any(|g| g.name == "fastwaf-catalog-api" && g.glue_kind == "TrafficPolicy")
+                .then_some(())
+        })
+        .await;
+
+        gateway(&e, "public-istio", "istio").await;
+        fwp(
+            &e,
+            "infra",
+            "edge-istio",
+            gw_target("public-istio"),
+            json!({"failureMode": "failOpen"}),
+        )
+        .await;
+        let ef = eventually("EnvoyFilter", || {
+            get(
+                &c,
+                "networking.istio.io/v1alpha3",
+                "EnvoyFilter",
+                "infra",
+                "fastwaf-public-istio",
+            )
+        })
+        .await;
+        assert_eq!(
+            ef.metadata.owner_references.as_ref().unwrap()[0].kind,
+            "Gateway"
+        );
+        let typed = &ef.data["spec"]["configPatches"][0]["patch"]["value"]["typed_config"];
+        assert_eq!(typed["failure_mode_allow"], true);
+        assert_eq!(
+            typed["grpc_service"]["initial_metadata"][0]["value"],
+            "infra/fastwaf-public-istio"
+        );
+        eventually("DestinationRule", || {
+            get(
+                &c,
+                "networking.istio.io/v1",
+                "DestinationRule",
+                CONTROLLER_NS,
+                "fastwaf-dataplane",
+            )
+        })
+        .await;
+        fwp(&e, "infra", "edge-istio-https", json!([{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "public-istio", "sectionName": "https"}]), json!({"mode": "monitor"})).await;
+        eventually("merged EnvoyFilter with per-listener entries", || async {
+            let ef = get(
+                &c,
+                "networking.istio.io/v1alpha3",
+                "EnvoyFilter",
+                "infra",
+                "fastwaf-public-istio",
+            )
+            .await?;
+            let n = ef.data["spec"]["configPatches"].as_array()?.len();
+            (n == 4).then_some(())
+        })
+        .await;
+        assert_eq!(
+            list_names(&c, "networking.istio.io/v1alpha3", "EnvoyFilter")
+                .await
+                .len(),
+            1,
+            "one EnvoyFilter per Gateway"
+        );
+        wait_condition(
+            &c,
+            "infra",
+            "edge-istio",
+            "public-istio",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        delete(&c, FWP, "FastWafPolicy", "infra", "edge-istio-https").await;
+    });
+
+    step!(
+        "Traefik manual attachment reports ExtensionRefMissing until the filter is added",
+        {
+            gateway(&e, "public-traefik", "traefik").await;
+            route(&e, "cart", "public-traefik", TRAEFIK, &["main"], None).await;
+            fwp(&e, "shop", "cart-api", route_target("cart"), json!({})).await;
+            let mw = eventually("Middleware", || {
+                get(
+                    &c,
+                    "traefik.io/v1alpha1",
+                    "Middleware",
+                    "shop",
+                    "fastwaf-cart-api",
+                )
+            })
+            .await;
+            assert!(
+                mw.data["spec"]["forwardAuth"]["address"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/v1/check/shop/fastwaf-cart-api")
+            );
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "cart-api",
+                "public-traefik",
+                PROGRAMMED,
+                "False",
+                "ExtensionRefMissing",
+            )
+            .await;
+            assert!(msg.contains("HTTPRoute/shop/cart"), "{msg}");
+            let filter = json!([{"type": "ExtensionRef", "extensionRef": {"group": "traefik.io", "kind": "Middleware", "name": "fastwaf-cart-api"}}]);
+            route(
+                &e,
+                "cart",
+                "public-traefik",
+                TRAEFIK,
+                &["main"],
+                Some(filter),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "cart-api",
+                "public-traefik",
+                PROGRAMMED,
+                "True",
+                "Programmed",
+            )
+            .await;
+            eventually("Traefik glue binding in the sink", || async {
+                let s = sink.snapshot()?;
+                s.bindings
+                    .glue
+                    .iter()
+                    .any(|g| {
+                        g.name == "fastwaf-cart-api"
+                            && g.forward_source
+                                == Some(fastwaf_ir::ForwardSource::XForwardedHeaders)
+                    })
+                    .then_some(())
+            })
+            .await;
+        }
+    );
+
+    step!("deleting policies cleans up their glue", {
+        delete(&c, FWP, "FastWafPolicy", "shop", "orders-api").await;
+        eventually("EnvoyExtensionPolicy deleted", || async {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "EnvoyExtensionPolicy",
+                "shop",
+                "fastwaf-orders-api",
+            )
+            .await
+            .is_none()
+            .then_some(())
+        })
+        .await;
+        eventually("ClientTrafficPolicy deleted", || async {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "ClientTrafficPolicy",
+                "infra",
+                "fastwaf-public-eg",
+            )
+            .await
+            .is_none()
+            .then_some(())
+        })
+        .await;
+        eventually("route binding gone from the sink", || async {
+            sink_route_policy(&sink, "orders").is_none().then_some(())
+        })
+        .await;
+        eventually("FastWafPolicyAffected removed", || async {
+            let g = get(&c, GW, "Gateway", "infra", "public-eg").await?;
+            let has = g.data["status"]["conditions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["type"] == "fastwaf.franshub.io/FastWafPolicyAffected");
+            (!has).then_some(())
+        })
+        .await;
+        cleanup(&e).await;
+    });
+
+    step!("leader failover between two controllers", {
+        let b = Controller::start(&cc, "ctl-b", RouteAttachment::Manual).await;
+        gateway(&e, "public-eg", "eg").await;
+        route(&e, "orders", "public-eg", EG, &["main"], None).await;
+        fwp(
+            &e,
+            "shop",
+            "orders-api",
+            route_target("orders"),
+            json!({"mode": "monitor"}),
+        )
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(a.metric("fastwaf_controller_leader ").await, 1.0);
+        assert_eq!(b.metric("fastwaf_controller_leader ").await, 0.0);
+        assert_eq!(
+            b.metric("fastwaf_controller_reconcile_total{kind=\"full\",result=\"ok\"}")
+                .await,
+            0.0,
+            "the follower never reconciles (writes nothing)"
+        );
+        let lease: kube::Api<k8s_openapi::api::coordination::v1::Lease> =
+            kube::Api::namespaced(c.clone(), CONTROLLER_NS);
+        let holder = lease
+            .get("fastwaf-controller")
+            .await
+            .unwrap()
+            .spec
+            .unwrap()
+            .holder_identity
+            .unwrap();
+        assert!(holder.starts_with("ctl-a_"), "{holder}");
+        let (_, _, epoch_a, _) = sink_route_policy(&sink, "orders").unwrap();
+        a.stop().await;
+        eventually("ctl-b leads", || async {
+            (b.metric("fastwaf_controller_leader ").await == 1.0).then_some(())
+        })
+        .await;
+        fwp(
+            &e,
+            "shop",
+            "orders-api",
+            route_target("orders"),
+            json!({"mode": "strict"}),
+        )
+        .await;
+        let (_, _, epoch_b, _) = eventually("ctl-b publishes with a higher epoch", || async {
+            let (d, ir, ep, seq) = sink_route_policy(&sink, "orders")?;
+            (ir.mode == fastwaf_core::Mode::Strict).then_some((d, ir, ep, seq))
+        })
+        .await;
+        assert!(epoch_b > epoch_a, "epoch {epoch_a} -> {epoch_b}");
+        wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        assert!(
+            b.metric("fastwaf_controller_reconcile_total{kind=\"full\",result=\"ok\"}")
+                .await
+                > 0.0
+        );
+        cleanup(&e).await;
+        b.stop().await;
+    });
+
+    step!("Traefik patch mode attaches the filter to the HTTPRoute", {
+        let p = Controller::start(&cc, "ctl-patch", RouteAttachment::Patch).await;
+        gateway(&e, "public-traefik", "traefik").await;
+        route(&e, "cart", "public-traefik", TRAEFIK, &["main"], None).await;
+        fwp(&e, "shop", "cart-api", route_target("cart"), json!({})).await;
+        eventually("HTTPRoute patched with the ExtensionRef", || async {
+            let r = get(&c, GW, "HTTPRoute", "shop", "cart").await?;
+            let f = &r.data["spec"]["rules"][0]["filters"][0];
+            (f["extensionRef"]["name"] == "fastwaf-cart-api").then_some(())
+        })
+        .await;
+        wait_condition(
+            &c,
+            "shop",
+            "cart-api",
+            "public-traefik",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        delete(&c, FWP, "FastWafPolicy", "shop", "cart-api").await;
+        eventually("filter removed after the policy is deleted", || async {
+            let r = get(&c, GW, "HTTPRoute", "shop", "cart").await?;
+            r.data["spec"]["rules"][0]["filters"]
+                .as_array()
+                .is_none_or(|f| f.is_empty())
+                .then_some(())
+        })
+        .await;
+        cleanup(&e).await;
+        p.stop().await;
+    });
+
+    sink.stop(&c).await;
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
