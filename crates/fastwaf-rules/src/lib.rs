@@ -17,10 +17,14 @@
 //! rules (bounded by their backtrack limit), memory per request is bounded (transform output
 //! ≤ 2 × field, findings ≤ rules), every scan is charged to the budget, and no input panics.
 //!
+//! - [`crs`]: the embedded OWASP CRS v4.31.0 rule set ([`CRS_V4_31_0`]) written by the
+//!   `fastwaf-crs` transpiler, with its `testoverride.yaml` and `NOTICE`.
+//!
 //! Dependency direction (§2.1): `core` ← `ir` ← `rules` ← `engine`. This crate does no I/O.
 
 mod backtrack;
 pub mod compile;
+pub mod crs;
 pub mod detectors;
 pub mod eval;
 pub mod limits;
@@ -39,6 +43,11 @@ pub use limits::{CompileLimits, LoadLimits};
 pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};
 pub use target::{Target, TargetKind};
 pub use transform::{Transform, TransformBuffers, apply_chain, normalize_chain};
+
+pub use crs::{
+    CRS_V4_31_0, CRS_V4_31_0_NOTICE, CRS_V4_31_0_TESTOVERRIDE, CRS_V4_31_0_VERSION,
+    crs_v4_31_0_compile_limits, load_crs_v4_31_0,
+};
 
 /// The hand-written illustrative base rule file `rules/builtin/fastwaf-base.yaml` (one rule per
 /// operator kind; the CRS set comes from the transpiler).

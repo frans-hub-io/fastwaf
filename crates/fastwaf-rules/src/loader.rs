@@ -8,6 +8,9 @@
 //! with the document itself (size, depth, YAML syntax, `apiVersion`, `kind`, `metadata`,
 //! `rules` not a list) reject the whole document with a [`CompileError`].
 //!
+//! Targets may carry selectors and exclusions (`query.values:id`, `!cookies.values:/^_ga/`,
+//! see [`crate::target::Target`]); a rule needs at least one positive target.
+//!
 //! Accepted rule keys: `id`, `family`, `paranoia` (default 1), `severity`, `targets`,
 //! `transforms` (default empty), `match`, `tags` (default empty), `engine` (default `linear`)
 //! and `description` (free text for humans, not kept in the IR). Any other key rejects the rule,
@@ -339,14 +342,27 @@ fn parse_rule(item: &Value, ptr: &str) -> Result<RuleIr, Vec<RuleErr>> {
     };
     let targets = match string_list(obj.get("targets")) {
         Some(list) if !list.is_empty() => {
+            let mut positive = false;
+            let mut unknown = false;
             for (j, t) in list.iter().enumerate() {
-                if Target::parse(t).is_none() {
-                    bad(
-                        codes::RULE_UNKNOWN_TARGET,
-                        &format!("targets/{j}"),
-                        "unknown target",
-                    );
+                match Target::parse(t) {
+                    Some(t) => positive |= !t.negated,
+                    None => {
+                        unknown = true;
+                        bad(
+                            codes::RULE_UNKNOWN_TARGET,
+                            &format!("targets/{j}"),
+                            "unknown target",
+                        );
+                    }
                 }
+            }
+            if !positive && !unknown {
+                bad(
+                    codes::RULE_INVALID,
+                    "targets",
+                    "only exclusions, no positive target",
+                );
             }
             list
         }

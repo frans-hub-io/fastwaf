@@ -83,6 +83,11 @@ impl<'a> Pair<'a> {
 /// | `body.freeText` | `body_free_text` | `value` | `name` (JSON pointer) |
 /// | `multipart.filenames` | `multipart_filenames` | `value` (file name) | `name` (part name) |
 /// | `multipart.partHeaders` | `multipart_part_headers` | `value` (header line) | `name` (part name) |
+/// | `client.ip` | `client_ip` | the client address as text (`198.51.100.7`, `2001:db8::1`) | none |
+///
+/// Selectors (`query.values:id`, `headers.values:/^x-/`) and exclusions
+/// (`!cookies.values:/^_ga/`) test the pair's `name`: the parameter, header or cookie name, or
+/// the JSON pointer for body fields.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RequestFields<'a> {
     /// Request method.
@@ -109,6 +114,8 @@ pub struct RequestFields<'a> {
     pub multipart_filenames: &'a [Pair<'a>],
     /// Multipart part headers: `name` = part name, `value` = header line.
     pub multipart_part_headers: &'a [Pair<'a>],
+    /// Client address as text (the address the gateway reports for the downstream peer).
+    pub client_ip: Option<&'a [u8]>,
 }
 
 /// Which rules run and which count (computed once per policy, not per request).
@@ -432,6 +439,9 @@ impl CompiledRuleSet {
                 TargetKind::BodyRaw => {
                     self.scalar(kind, fields.body_raw, selection, state, budget, out)?
                 }
+                TargetKind::ClientIp => {
+                    self.scalar(kind, fields.client_ip, selection, state, budget, out)?
+                }
                 TargetKind::PathSegments => {
                     for (i, seg) in fields.path_segments.iter().enumerate() {
                         self.field(
@@ -515,16 +525,16 @@ impl CompiledRuleSet {
         let mut cur_chain = u32::MAX;
         let mut val: &[u8] = value;
         for g in &self.targets[kind.index()] {
-            if let Some(s) = &g.selector
-                && !name.eq_ignore_ascii_case(s.as_bytes())
-            {
-                continue;
-            }
             let m = &self.matchers[g.matcher as usize];
             if !m
                 .members
                 .iter()
                 .any(|r| sel.is_active(*r) && !bit(matched, *r))
+            {
+                continue;
+            }
+            if let Some(si) = g.selector
+                && !self.selector_matches(si, name, budget)?
             {
                 continue;
             }
@@ -542,8 +552,11 @@ impl CompiledRuleSet {
                 if bit(matched, r) {
                     continue;
                 }
-                set_bit(matched, r);
                 let rule = &self.rules[r as usize];
+                if self.excluded(&rule.exclusions, kind, name, budget)? {
+                    continue;
+                }
+                set_bit(matched, r);
                 out.push(Finding {
                     kind: FindingKind::Signature,
                     rule: Some(rule.id.clone()),
@@ -561,6 +574,33 @@ impl CompiledRuleSet {
             }
         }
         Ok(())
+    }
+
+    fn selector_matches(
+        &self,
+        si: u32,
+        name: &[u8],
+        budget: &mut ScanBudget,
+    ) -> Result<bool, EvalError> {
+        let s = &self.selectors[si as usize];
+        let (bytes, calls) = s.cost(name);
+        budget.charge(bytes, calls)?;
+        Ok(s.matches(name))
+    }
+
+    fn excluded(
+        &self,
+        exclusions: &[(TargetKind, u32)],
+        kind: TargetKind,
+        name: &[u8],
+        budget: &mut ScanBudget,
+    ) -> Result<bool, EvalError> {
+        for (k, si) in exclusions {
+            if *k == kind && self.selector_matches(*si, name, budget)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     #[allow(clippy::too_many_arguments)]

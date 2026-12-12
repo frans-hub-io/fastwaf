@@ -43,6 +43,7 @@ proptest! {
             body_free_text: &pairs,
             multipart_filenames: &pairs,
             multipart_part_headers: &pairs,
+            client_ip: chunks.get(3).copied(),
         };
         let mut out = Findings::new();
         let mut b = ScanBudget::new(budget, budget / 10);

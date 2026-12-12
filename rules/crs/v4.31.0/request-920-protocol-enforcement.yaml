@@ -1,0 +1,177 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-920-protocol-enforcement"
+  version: "4.31.0-fw.1"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "920210"
+    description: "Multiple/Conflicting Connection Header Data Found"
+    family: protocol
+    paranoia: 1
+    severity: warning
+    targets: ["headers.values:connection"]
+    match:
+      rx: "(?sm-u)\\b(?:keep-alive|close),\\s?(?:keep-alive|close)\\b"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920260"
+    description: "Unicode Full/Half Width Abuse Attack Attempt"
+    family: protocol
+    paranoia: 1
+    severity: warning
+    targets: ["path.raw", "query.names", "query.values", "body.raw"]
+    match:
+      rx: "(?sm-u)(?i)%uff[0-9a-f]{2}"
+    tags: ["application-multi", "language-multi", "platform-iis", "platform-windows", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153/267/72"]
+  - id: "920270"
+    description: "Invalid character in request (null character)"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?s-u)[^\\x01-\\xff]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920290"
+    description: "Empty Host Header"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:host"]
+    match:
+      rx: "(?sm-u)^$"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920330"
+    description: "Empty User Agent Header"
+    family: protocol
+    paranoia: 1
+    severity: notice
+    targets: ["headers.values:user-agent"]
+    match:
+      rx: "(?sm-u)^$"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920350"
+    description: "Host header is a numeric IP address"
+    family: protocol
+    paranoia: 1
+    severity: warning
+    targets: ["headers.values:host"]
+    match:
+      rx: "(?sm-u)(?:^([\\d.]+|\\[[\\da-f:]+\\]|[\\da-f:]+)(:[\\d]+)?$)"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920530"
+    description: "Multiple charsets detected in content type header"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:content-type"]
+    match:
+      rx: "(?sm-u)(?i)charset.*?charset"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153"]
+  - id: "920500"
+    description: "Attempt to access a backup or working file"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "path.normalized"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)\\.[^.~]+~(?:/.*|)$"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920520"
+    description: "Accept-Encoding header exceeded sensible length"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["headers.values:accept-encoding"]
+    match:
+      lengthGt: 100
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153"]
+  - id: "920540"
+    description: "Possible Unicode character bypass detected"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    match:
+      rx: "(?sm-u)(?i)\\x5cu[0-9a-f]{4}"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153/267/72"]
+  - id: "920610"
+    description: "Raw (unencoded) fragment in request URI"
+    family: protocol
+    paranoia: 1
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values"]
+    match:
+      contains: "#"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT"]
+  - id: "920230"
+    description: "Multiple URL Encoding Detected"
+    family: protocol
+    paranoia: 2
+    severity: warning
+    targets: ["query.values", "body.freeText"]
+    match:
+      rx: "(?sm-u)%[0-9a-fA-F]{2}"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/255/153/267/120"]
+  - id: "920271"
+    description: "Invalid character in request (non printable characters)"
+    family: protocol
+    paranoia: 2
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?s-u)[^\\x09-\\x0a\\x0d\\x20-\\x7e\\x80-\\xff]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920121"
+    description: "Attempted multipart/form-data bypass"
+    family: protocol
+    paranoia: 2
+    severity: critical
+    targets: ["multipart.filenames"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)['\";=\\x5c]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920272"
+    description: "Invalid character in request (outside of printable chars below ascii 127)"
+    family: protocol
+    paranoia: 3
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names", "body.raw"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?s-u)[^\\x20-\\x24\\x26-\\x7e]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/3", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920273"
+    description: "Invalid character in request (outside of very strict set)"
+    family: protocol
+    paranoia: 4
+    severity: critical
+    targets: ["query.values", "body.freeText", "query.names", "body.names", "body.raw"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?s-u)[^\\x26\\x2c-\\x2e\\x30-\\x3a\\x3d\\x41-\\x5a\\x5f\\x61-\\x7a]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/4", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920274"
+    description: "Invalid character in request headers (outside of very strict set)"
+    family: protocol
+    paranoia: 4
+    severity: critical
+    targets: ["headers.values", "!headers.values:user-agent", "!headers.values:referer", "!headers.values:cookie", "!headers.values:sec-fetch-user", "!headers.values:sec-ch-ua", "!headers.values:sec-ch-ua-mobile"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?s-u)[^\\x20\\x22\\x26\\x2a-\\x3b\\x3d\\x41-\\x5a\\x5f\\x61-\\x7a]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/4", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/210/272"]
+  - id: "920460"
+    description: "Abnormal character escapes in request"
+    family: protocol
+    paranoia: 4
+    severity: critical
+    targets: ["path.raw", "query.names", "query.values", "headers.values", "body.freeText", "body.names"]
+    transforms: ["htmlEntityDecode"]
+    match:
+      rx: "(?sm-u)(?i)(?:^|[^\\x5c])\\x5c[cdeghijklmpqwxyz123456789]"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-protocol", "paranoia-level/4", "OWASP_CRS", "OWASP_CRS/PROTOCOL-ENFORCEMENT", "capec/1000/153/267"]
