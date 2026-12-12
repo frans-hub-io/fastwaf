@@ -15,6 +15,11 @@
 //! field values must be UTF-8; a field or JSON part with a `charset` other than UTF-8 is
 //! refused; the body must end with the closing delimiter. A preamble and an epilogue are
 //! allowed and ignored.
+//!
+//! Quoted `Content-Disposition` parameters (`name`, `filename`): a backslash escapes only a
+//! double quote or another backslash; any other backslash is kept literally, as ModSecurity
+//! does and as browsers send Windows paths (RFC 7578 §4.2 does not define backslash escapes),
+//! so `filename="..\1.7z"` keeps its backslash for the rules.
 
 use memchr::memmem::Finder;
 
@@ -498,10 +503,17 @@ fn parse_disposition(v: &[u8]) -> Result<Disposition, MultipartError> {
                         i += 1;
                         break;
                     }
-                    Some(b'\\') => {
-                        out.push(*v.get(i + 1).ok_or(MultipartError::Disposition)?);
-                        i += 2;
-                    }
+                    Some(b'\\') => match v.get(i + 1) {
+                        Some(c @ (b'"' | b'\\')) => {
+                            out.push(*c);
+                            i += 2;
+                        }
+                        Some(_) => {
+                            out.push(b'\\');
+                            i += 1;
+                        }
+                        None => return Err(MultipartError::Disposition),
+                    },
                     Some(c) => {
                         out.push(*c);
                         i += 1;
@@ -604,6 +616,17 @@ Content-Type: text/plain\r\n\r\nfile\r\n--body\r\n--XyZ\r\n\r\nno-headers\r\n--X
                 assert_eq!(got, whole, "split at {i}/{j}");
             }
         }
+    }
+
+    #[test]
+    fn quoted_parameters_keep_lone_backslashes() {
+        let d = parse_disposition(br#"form-data; name="a\b"; filename="..\1.7z""#).unwrap();
+        assert_eq!(d.name, "a\\b");
+        assert_eq!(d.filenames, vec!["..\\1.7z".to_owned()]);
+        let d = parse_disposition(br#"form-data; name="q\"x"; filename="C:\\dir\\f.txt""#).unwrap();
+        assert_eq!(d.name, "q\"x");
+        assert_eq!(d.filenames, vec!["C:\\dir\\f.txt".to_owned()]);
+        assert!(parse_disposition(br#"form-data; name="a\"#).is_err());
     }
 
     #[test]

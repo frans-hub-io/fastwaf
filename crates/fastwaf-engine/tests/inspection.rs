@@ -1353,6 +1353,11 @@ fn body_level_detector_plugins() {
     let xml =
         "<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>";
     let o = drive(&p, req("POST", "/other").body("application/xml", xml));
+    assert_block(&o, Reason::ParseError, 400);
+    assert_eq!(o.tx.detail(), Some("xml.entityDeclaration"));
+    let cdata =
+        "<?xml version=\"1.0\"?><a><![CDATA[<!ENTITY x SYSTEM \"file:///etc/passwd\">]]></a>";
+    let o = drive(&p, req("POST", "/other").body("application/xml", cdata));
     assert_block(&o, Reason::SignatureScore, 403);
     assert_eq!(o.finding("xml-entity").kind, FindingKind::Detector);
     let o = drive(
@@ -1559,4 +1564,212 @@ fn rule_id_exclusions_and_disabled_ids_cover_split_rules() {
     });
     let o = drive(&disabled, req("GET", "/?x=boom"));
     assert!(o.rules().is_empty(), "{:?}", o.rules());
+}
+
+fn round2_rules() -> RuleSet {
+    let mut set = base_rules();
+    set.rules.push(custom_rule(
+        "r2-xname",
+        &["body.names"],
+        Operator::Contains("java.lang".into()),
+    ));
+    set.rules.push(custom_rule(
+        "r2-file",
+        &["multipart.filenames"],
+        Operator::Contains("..\\".into()),
+    ));
+    set
+}
+
+fn round2_policy(f: impl FnOnce(&mut PolicyIr)) -> Arc<CompiledPolicy> {
+    setup().compile_rules(round2_rules(), f)
+}
+
+fn count(o: &Outcome, rule: &str) -> usize {
+    o.rules().iter().filter(|r| *r == rule).count()
+}
+
+#[test]
+fn authority_is_fed_to_rules_as_host() {
+    let mut set = base_rules();
+    set.rules.push(custom_rule(
+        "r2-host",
+        &["headers.values:host"],
+        Operator::Eq("api.example.com".into()),
+    ));
+    set.rules.push(custom_rule(
+        "r2-hname",
+        &["headers.names"],
+        Operator::Eq("host".into()),
+    ));
+    let p = setup().compile_rules(set, |_| {});
+    let o = drive(&p, req("GET", "/other"));
+    assert_eq!(count(&o, "r2-host"), 1, "{:?}", o.tx.findings());
+    assert_eq!(count(&o, "r2-hname"), 1);
+    assert_eq!(
+        o.finding("r2-host").location,
+        Location::Header,
+        "the authority is reported as the host header"
+    );
+    let o = drive(&p, req("GET", "/other").header("host", "api.example.com"));
+    assert_eq!(count(&o, "r2-host"), 1);
+    let o = drive(&p, req("GET", "/other").header("host", "evil.example.com"));
+    assert_block(&o, Reason::ProtocolViolation, 400);
+    assert_eq!(o.tx.detail(), Some("protocol.hostAuthorityMismatch"));
+}
+
+#[test]
+fn form_decoding_problems_are_scored_and_fields_still_inspected() {
+    let p = round2_policy(|_| {});
+    let form = "application/x-www-form-urlencoded";
+    let o = drive(&p, req("POST", "/other").body(form, "a=%zz&b=50%"));
+    assert_eq!(o.verdict.action, Action::Log);
+    assert_eq!(o.verdict.reason, Reason::ParseError);
+    let f = o.finding("form.invalidEscape");
+    assert_eq!(
+        (f.kind, f.score, f.location, f.field.as_deref()),
+        (FindingKind::Normalization, 3, Location::Body, Some("/a"))
+    );
+    assert_eq!(count(&o, "form.invalidEscape"), 1, "one finding per code");
+
+    let o = drive(
+        &p,
+        req("POST", "/other").body(form, "x=%lbsod;&q=1%27%20OR%20%271%27%3D%271"),
+    );
+    assert_block(&o, Reason::SignatureScore, 403);
+    assert!(o.rules().contains(&"fw-100".to_owned()), "{:?}", o.rules());
+    assert_eq!(o.finding("fw-100").field.as_deref(), Some("/q"));
+
+    let o = drive(
+        &p,
+        req("POST", "/other").body(form, "q=%ff%27%20OR%20%271%27%3D%271"),
+    );
+    assert!(o.rules().contains(&"form.invalidUtf8".to_owned()));
+    assert!(o.rules().contains(&"fw-100".to_owned()), "{:?}", o.rules());
+
+    let strict = round2_policy(|ir| ir.mode = Mode::Strict);
+    let o = drive(&strict, req("POST", "/other").body(form, "a=%zz"));
+    assert_block(&o, Reason::ParseError, 400);
+    assert_eq!(o.tx.detail(), Some("form.invalidEscape"));
+    let strict_norm = round2_policy(|ir| ir.normalization.strict = true);
+    let o = drive(&strict_norm, req("POST", "/other").body(form, "a=%zz"));
+    assert_block(&o, Reason::ParseError, 400);
+}
+
+#[test]
+fn query_decoding_problems_are_scored() {
+    let p = round2_policy(|_| {});
+    let o = drive(&p, req("GET", "/other?x=%zz&y=1"));
+    let f = o.finding("query.invalidEscape");
+    assert_eq!(
+        (f.score, f.location, f.field.as_deref()),
+        (3, Location::Query, Some("x"))
+    );
+    assert_eq!(o.verdict.reason, Reason::ParseError);
+    let o = drive(&p, req("GET", "/other?q=%zz1%27%20OR%20%271%27%3D%271"));
+    assert!(o.rules().contains(&"fw-100".to_owned()), "{:?}", o.rules());
+    let strict = round2_policy(|ir| ir.mode = Mode::Strict);
+    let o = drive(&strict, req("GET", "/other?x=%zz"));
+    assert_block(&o, Reason::ParseError, 400);
+    assert_eq!(o.tx.detail(), Some("query.invalidEscape"));
+}
+
+#[test]
+fn xml_text_and_attribute_values_reach_signatures() {
+    let p = round2_policy(|_| {});
+    let o = drive(
+        &p,
+        req("POST", "/other").body(
+            "application/xml",
+            "<?xml version=\"1.0\"?><r><a v=\"1&apos; OR &apos;1&apos;=&apos;1\">ok</a></r>",
+        ),
+    );
+    assert_block(&o, Reason::SignatureScore, 403);
+    assert_eq!(o.finding("fw-100").field.as_deref(), Some("/r/a/@v"));
+    assert!(
+        !o.rules().contains(&"t-920".to_owned()),
+        "a parsed XML body is not scanned raw"
+    );
+
+    let o = drive(
+        &p,
+        req("POST", "/other").body("text/xml", format!("<r><t>{SQLI}</t></r>")),
+    );
+    assert_eq!(o.finding("fw-100").field.as_deref(), Some("/r/t"));
+
+    let o = drive(
+        &p,
+        req("POST", "/other").body(
+            "application/soap+xml",
+            "<r><java.lang.Runtime java.lang.x=\"v\">fine</java.lang.Runtime></r>",
+        ),
+    );
+    assert!(
+        o.rules().is_empty(),
+        "XML names are not body.names (CRS ARGS_NAMES): {:?}",
+        o.rules()
+    );
+    assert!(
+        o.tx.body_free_text()
+            .names()
+            .any(|n| n.value() == "java.lang.Runtime" && n.pointer() == "/r/java.lang.Runtime"),
+        "names stay available in the free-text set"
+    );
+}
+
+#[test]
+fn xml_errors_limits_and_entities() {
+    let p = round2_policy(|_| {});
+    let o = drive(
+        &p,
+        req("POST", "/other").body("application/xml", format!("<r>{SQLI}")),
+    );
+    assert!(
+        o.rules().contains(&"xml.syntax".to_owned()),
+        "{:?}",
+        o.rules()
+    );
+    assert!(
+        o.rules().contains(&"t-920".to_owned()),
+        "an ill-formed XML body is scanned raw: {:?}",
+        o.rules()
+    );
+    let o = drive(
+        &p,
+        req("POST", "/other").body("application/xml; charset=utf-16", "<r>x</r>"),
+    );
+    assert!(o.rules().contains(&"xml.charset".to_owned()));
+
+    let strict = round2_policy(|ir| ir.mode = Mode::Strict);
+    let o = drive(
+        &strict,
+        req("POST", "/other").body("application/xml", "<r>"),
+    );
+    assert_block(&o, Reason::ParseError, 400);
+    assert_eq!(o.tx.detail(), Some("xml.syntax"));
+
+    let bomb = "<?xml version=\"1.0\"?><!DOCTYPE lolz [<!ENTITY lol \"lol\"><!ENTITY lol2 \"&lol;&lol;&lol;\">]><lolz>&lol2;</lolz>";
+    let o = drive(&p, req("POST", "/other").body("application/xml", bomb));
+    assert_block(&o, Reason::ParseError, 400);
+    assert_eq!(o.tx.detail(), Some("xml.entityDeclaration"));
+
+    let deep = format!("{}{}", "<a>".repeat(40), "</a>".repeat(40));
+    let o = drive(&p, req("POST", "/other").body("application/xml", deep));
+    assert_block(&o, Reason::LimitExceeded, 400);
+    assert_eq!(o.tx.detail(), Some("xml.depth"));
+}
+
+#[test]
+fn multipart_filenames_keep_backslashes() {
+    let p = round2_policy(|_| {});
+    let body = multipart(
+        &[(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"..\\1.7z\"",
+            "data",
+        )],
+        B,
+    );
+    let o = drive(&p, req("POST", "/other").body(&mp_type(), &body));
+    assert_eq!(o.tx.multipart_filenames()[0].1, "..\\1.7z");
+    assert!(o.rules().contains(&"r2-file".to_owned()), "{:?}", o.rules());
 }

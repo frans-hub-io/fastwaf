@@ -8,7 +8,7 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::time::SystemTime;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use fastwaf_core::names::AUDIT_TARGET;
+use fastwaf_core::names::{AUDIT_TARGET, FTW_MARKER_HEADER};
 use fastwaf_core::{AuditEvent, DecisionExporter};
 
 use crate::metrics::{ExporterLabels, Metrics};
@@ -16,10 +16,19 @@ use crate::metrics::{ExporterLabels, Metrics};
 /// Queue depth of the stdout writer.
 const QUEUE: usize = 8192;
 
-/// Formats one audit line: `{"timestamp", "level", "target", "fields"}`.
+/// Formats one audit line: `{"timestamp", "level", "target", "fields"}`. In test mode an event
+/// with an `X-CRS-Test` marker also carries it under the literal header name
+/// (`"x-crs-test":"<value>"`, next to `ftwMarker`), so go-ftw finds the marker line by header
+/// name and value without rewriting the log (FW-R83).
 pub fn audit_line(event: &AuditEvent, at: SystemTime) -> Option<String> {
     let ts = DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true);
-    let fields = serde_json::to_value(event).ok()?;
+    let mut fields = serde_json::to_value(event).ok()?;
+    if let (Some(marker), Some(map)) = (event.ftw_marker.as_ref(), fields.as_object_mut()) {
+        map.insert(
+            FTW_MARKER_HEADER.to_owned(),
+            serde_json::Value::String(marker.clone()),
+        );
+    }
     let line = serde_json::json!({
         "timestamp": ts,
         "level": "INFO",

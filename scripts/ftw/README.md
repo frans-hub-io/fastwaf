@@ -14,11 +14,11 @@ embedded CRS v4.31.0 rule set, detection at `FTW_DETECTION_PL` (default 4) and b
 
 go-ftw sends a marker request with an `X-CRS-Test: <stage id>` header before and after each test
 stage and reads the WAF log between the two marker lines. In test mode the data plane writes an
-audit line for every request, allows included, with the header value in `ftwMarker` and the
-matched rules in `findings[].rule`. go-ftw needs the header name itself on the marker line, so
-`run.sh` passes the audit stream through `awk`, which renames the `ftwMarker` key to
-`x-crs-test`, and sets `custom_log_id_regex: '"rule":"(\d+)'` so go-ftw reads rule ids from the
-findings.
+audit line for every request, allows included, with the header value in `ftwMarker` and, under
+the literal header name, in `x-crs-test` (go-ftw looks for a line holding both the header name
+and the stage id), and the matched rules in `findings[].rule`. The audit stream goes to
+`waf.log` unchanged; `run.sh` sets `custom_log_id_regex: '"rule":"(\d+)'` so go-ftw reads rule
+ids from the findings.
 
 ## Inputs
 
@@ -35,7 +35,7 @@ findings.
 | `FTW_OVERRIDES` | no | expected failures, default `rules/crs/v4.31.0/ftw-overrides.yaml` |
 | `PYTHON` | no | Python 3 interpreter for the echo backend and port selection, default `python3` |
 
-`curl` and `awk` must be on `PATH`.
+`curl` must be on `PATH`.
 
 ```sh
 FASTWAF_BIN=target/release/fastwaf FASTWAF_CRS_BIN=target/release/fastwaf-crs \

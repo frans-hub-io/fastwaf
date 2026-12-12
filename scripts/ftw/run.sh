@@ -79,9 +79,7 @@ EOF
 PIDS+=("$!")
 
 : > "$OUT/waf.log"
-FASTWAF_CONFIG="$OUT/dataplane.yaml" "$FASTWAF_BIN" dataplane \
-  > >(awk '{ gsub(/"ftwMarker":/, "\"x-crs-test\":"); print; fflush() }' >> "$OUT/waf.log") \
-  2> "$OUT/dataplane.err" &
+FASTWAF_CONFIG="$OUT/dataplane.yaml" "$FASTWAF_BIN" dataplane >> "$OUT/waf.log" 2> "$OUT/dataplane.err" &
 PIDS+=("$!")
 
 wait_http() {

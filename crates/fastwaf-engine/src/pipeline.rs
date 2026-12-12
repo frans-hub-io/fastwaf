@@ -5,14 +5,22 @@
 //! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`); 3
 //! protocol checks and header limits; 4 route match, parameters, security presence; 5
 //! signatures on head fields (type-aware: constrained parameter values are not scanned; the raw
-//! targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed as received); 5a
-//! early blocking. Body: 6 body limits, decompression (`gzip`, `deflate`, `br` with output and
-//! ratio limits, or pass-through / block by policy), content type, streaming parse (JSON,
-//! form, multipart) with schema validation and free-text extraction; 7 virtual patches and
-//! signatures on body fields (free text, member names, multipart file names and part headers,
-//! the raw body only for text types without a structured parser; form fields and multipart text
-//! parts are named `/<name>` even when repeated, like ModSecurity `ARGS:<name>`), body-level
-//! detectors. End: 8 exclusions; 9 scoring and the decision per mode.
+//! targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed as received; a
+//! request without a `host` header has its `:authority` fed as `host`); 5a early blocking.
+//! Body: 6 body limits, decompression (`gzip`, `deflate`, `br` with output and ratio limits, or
+//! pass-through / block by policy), content type, parse (JSON, form, multipart, XML) with schema
+//! validation and free-text extraction; 7 virtual patches and signatures on body fields (free
+//! text, member names, multipart file names and part headers, the raw body only for text types
+//! without a structured parser; form fields and multipart text parts are named `/<name>` even
+//! when repeated, like ModSecurity `ARGS:<name>`; XML text and attribute values are named
+//! `/root/child` and `/root/child/@attr`), body-level detectors. End: 8 exclusions; 9 scoring
+//! and the decision per mode.
+//!
+//! Lenient decoding (CRS parity): invalid percent escapes and invalid UTF-8 in the query string
+//! or a form body, and ill-formed XML, are scored `parse_error`-class findings outside strict
+//! parsing (`strict` mode or strict normalization), and the leniently decoded fields (invalid
+//! escapes kept literally, as ModSecurity and Coraza do) are still inspected; in strict parsing
+//! they are hard `parse_error`s.
 //!
 //! Body presence comes from the gateway ([`RequestHead::end_of_stream`]), never from
 //! `content-length` / `transfer-encoding`, so HTTP/2 and HTTP/3 bodies without a length are
@@ -57,6 +65,7 @@ use crate::schema::{
     CompiledSchemas, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation, emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
+use crate::xml::{XmlLimits, is_xml_media, parse_xml};
 
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
@@ -143,6 +152,9 @@ struct BodyState {
 fn normalization_score(issue: PathIssues) -> u32 {
     if issue == PathIssues::NUL { 5 } else { 3 }
 }
+
+/// Score of a lenient decoding finding outside strict parsing (severity warning).
+const PARSE_ISSUE_SCORE: u32 = 3;
 
 /// Media types whose raw body is scanned (`body.raw`) when no structured parser applies.
 fn is_text_media(m: &MediaType) -> bool {
@@ -262,18 +274,28 @@ fn segments(path: Option<&NormalizedPath>) -> Vec<&[u8]> {
     .unwrap_or_default()
 }
 
+/// The `:authority` value fed to rules as a `host` header when the request has no `host`
+/// header (HTTP/2 and HTTP/3, or a gateway that moved `Host` to `:authority`), so rules on
+/// `headers.values:host` and `headers.names` see the host as CRS engines do. Protocol checks
+/// read the head directly and never see this pair.
+fn synthetic_host<'a>(head: &RequestHead<'a>) -> Option<Pair<'a>> {
+    (!head.authority.is_empty() && head.headers.first(b"host").is_none())
+        .then(|| Pair::new(b"host", head.authority))
+}
+
 /// Every head field, untyped (virtual patches, and signatures without a matched operation).
 fn all_head_pairs<'a>(
     query: &'a [Arg],
     cookies: &'a [Cookie],
-    headers: &'a HeaderList,
+    head: &RequestHead<'a>,
     path: Option<&'a NormalizedPath>,
 ) -> HeadPairs<'a> {
+    let headers = head.headers;
     HeadPairs {
         query: query.iter().map(|a| Pair::new(&a.name, &a.value)).collect(),
-        headers: headers
-            .iter()
-            .map(|h| Pair::new(&h.name[..], &h.value[..]))
+        headers: synthetic_host(head)
+            .into_iter()
+            .chain(headers.iter().map(|h| Pair::new(&h.name[..], &h.value[..])))
             .collect(),
         cookies: cookies
             .iter()
@@ -290,9 +312,10 @@ fn typed_head_pairs<'a>(
     free: &'a [HeadField],
     query: &'a [Arg],
     cookies: &'a [Cookie],
-    headers: &'a HeaderList,
+    head: &RequestHead<'a>,
     path: Option<&'a NormalizedPath>,
 ) -> HeadPairs<'a> {
+    let headers = head.headers;
     let is_free = |loc: Location, name: &[u8]| {
         free.iter().any(|f| {
             f.location == loc
@@ -314,16 +337,16 @@ fn typed_head_pairs<'a>(
         .map(|f| Pair::new(f.name.as_bytes(), f.value.as_bytes()))
         .collect();
     q.extend(query.iter().map(|a| Pair::new(&a.name, b"")));
-    let hs = headers
-        .iter()
-        .map(|h| {
+    let hs = synthetic_host(head)
+        .into_iter()
+        .chain(headers.iter().map(|h| {
             let n = &h.name[..];
             if declared(ParamIn::Header, n) && !is_free(Location::Header, n) {
                 Pair::new(n, b"")
             } else {
                 Pair::new(n, &h.value[..])
             }
-        })
+        }))
         .collect();
     let cs = cookies
         .iter()
@@ -378,6 +401,7 @@ pub struct Transaction {
     head_free: Vec<HeadField>,
     body_free: FreeTextSet,
     flat_body: FlatBody,
+    xml_body: bool,
     client_ip_text: Option<String>,
     multipart_filenames: Vec<(String, String)>,
     multipart_headers: Vec<(String, String)>,
@@ -421,6 +445,7 @@ impl Transaction {
             head_free: Vec::new(),
             body_free: FreeTextSet::default(),
             flat_body: FlatBody::None,
+            xml_body: false,
             client_ip_text: None,
             multipart_filenames: Vec::new(),
             multipart_headers: Vec::new(),
@@ -680,7 +705,8 @@ impl Transaction {
             }
         }
         best.map(|f| match f.kind {
-            FindingKind::Normalization => Reason::PathNormalization,
+            FindingKind::Normalization if f.location == Location::Path => Reason::PathNormalization,
+            FindingKind::Normalization => Reason::ParseError,
             FindingKind::Openapi if f.class == Some(ViolationClass::ContentType) => {
                 Reason::ContentTypeMismatch
             }
@@ -846,8 +872,7 @@ impl Transaction {
             return false;
         };
         let (found, r) = {
-            let pairs =
-                all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref());
+            let pairs = all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref());
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
             eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget)
@@ -881,12 +906,10 @@ impl Transaction {
                     &self.head_free,
                     &self.query,
                     &self.cookies,
-                    head.headers,
+                    head,
                     self.path.as_ref(),
                 ),
-                None => {
-                    all_head_pairs(&self.query, &self.cookies, head.headers, self.path.as_ref())
-                }
+                None => all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref()),
             };
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
@@ -926,11 +949,14 @@ impl Transaction {
             .iter()
             .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
             .collect();
-        let names: Vec<(String, &str)> = self
-            .body_free
-            .names()
-            .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
-            .collect();
+        let names: Vec<(String, &str)> = if self.xml_body {
+            Vec::new()
+        } else {
+            self.body_free
+                .names()
+                .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
+                .collect()
+        };
         let free_pairs: Vec<Pair<'_>> = free
             .iter()
             .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
@@ -1142,6 +1168,21 @@ impl Transaction {
                 self.path = Some(np);
                 return self.done();
             }
+        }
+        let issues: Vec<(&'static str, String)> = self
+            .query
+            .iter()
+            .filter(|a| a.malformed)
+            .map(|a| {
+                (
+                    "query.invalidEscape",
+                    String::from_utf8_lossy(&a.name).into_owned(),
+                )
+            })
+            .collect();
+        if self.parse_issues(Location::Query, issues) {
+            self.path = Some(np);
+            return self.done();
         }
         self.cookies = parse_cookies(head.headers);
         self.path = Some(np);
@@ -1776,6 +1817,13 @@ impl Transaction {
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
+                } else if raw_text
+                    && self
+                        .body_media
+                        .as_ref()
+                        .is_some_and(|m| is_xml_media(&m.main, &m.sub))
+                {
+                    self.xml_body(&policy, buf);
                 } else if raw_text {
                     let text = self.body_media.is_some() || std::str::from_utf8(&buf).is_ok();
                     if text {
@@ -1841,6 +1889,45 @@ impl Transaction {
         self.body_free = val.take_free_text();
     }
 
+    /// XML bodies: text and attribute values become free-text fields (`/root/child`,
+    /// `/root/child/@attr`). Element and attribute names are kept in the free-text set
+    /// ([`FreeTextSet::names`]) but not fed to `body.names`, because CRS engines never expose
+    /// XML names as `ARGS_NAMES` (the CRS regression tests assert it). Limits and entity
+    /// declarations are hard; an ill-formed body or a non-UTF-8 charset is a parse issue
+    /// ([`Transaction::parse_issues`]) after which the raw body is scanned instead.
+    fn xml_body(&mut self, policy: &CompiledPolicy, buf: Vec<u8>) {
+        if !self
+            .body_media
+            .as_ref()
+            .is_none_or(MediaType::charset_is_utf8)
+        {
+            if !self.parse_issues(Location::Body, vec![("xml.charset", String::new())]) {
+                self.body_raw = Some(buf);
+            }
+            return;
+        }
+        let j = &policy.ir.limits.json;
+        let limits = XmlLimits {
+            max_depth: j.max_depth,
+            max_attributes: j.max_keys_per_object,
+            max_text_bytes: j.max_string_bytes,
+            ..XmlLimits::default()
+        };
+        match parse_xml(&buf, &limits) {
+            Ok(set) => {
+                self.body_free = set;
+                self.xml_body = true;
+            }
+            Err(e) if e.is_limit() => self.set_hard(Reason::LimitExceeded, 400, e.code()),
+            Err(e) if e.is_ill_formed() => {
+                if !self.parse_issues(Location::Body, vec![(e.code(), String::new())]) {
+                    self.body_raw = Some(buf);
+                }
+            }
+            Err(e) => self.set_hard(Reason::ParseError, 400, e.code()),
+        }
+    }
+
     fn op_skips_signatures(&self) -> bool {
         self.policy
             .as_ref()
@@ -1863,19 +1950,23 @@ impl Transaction {
             }
         };
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        let mut issues: Vec<(&'static str, String)> = Vec::new();
         for a in &args {
+            let name = String::from_utf8_lossy(&a.name).into_owned();
+            let value = String::from_utf8_lossy(&a.value).into_owned();
             if a.malformed {
-                self.set_hard(Reason::ParseError, 400, "form.invalidEscape");
-                return;
+                issues.push(("form.invalidEscape", pointer_segment(&name)));
             }
-            let (Some(name), Some(value)) = (a.name_str(), a.value_str()) else {
-                self.set_hard(Reason::ParseError, 400, "form.invalidUtf8");
-                return;
-            };
-            match groups.iter_mut().find(|(n, _)| n == name) {
-                Some((_, vs)) => vs.push(value.to_owned()),
-                None => groups.push((name.to_owned(), vec![value.to_owned()])),
+            if a.name_str().is_none() || a.value_str().is_none() {
+                issues.push(("form.invalidUtf8", pointer_segment(&name)));
             }
+            match groups.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, vs)) => vs.push(value),
+                None => groups.push((name, vec![value])),
+            }
+        }
+        if !issues.is_empty() && self.parse_issues(Location::Body, issues) {
+            return;
         }
         let empty = CompiledSchemas::default();
         let (schemas, root) = match schema {
@@ -1916,6 +2007,53 @@ impl Transaction {
             return;
         }
         self.collect_body_result(&mut val);
+    }
+
+    /// True when structural decoding problems are hard (`strict` mode or strict
+    /// normalization); otherwise they are scored findings and inspection goes on.
+    fn strict_parsing(&self) -> bool {
+        self.mode == Mode::Strict
+            || self
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.ir.normalization.strict)
+    }
+
+    /// Records decoding problems of a query string, form body or XML body (invalid percent
+    /// escapes, invalid UTF-8 after decoding, ill-formed XML). In strict parsing the first one
+    /// is a hard `parse_error` and true is returned; otherwise each distinct code is one scored
+    /// normalization finding (warning, 3; [`Reason::ParseError`] when it dominates) and the
+    /// leniently decoded fields are still inspected.
+    fn parse_issues(&mut self, location: Location, issues: Vec<(&'static str, String)>) -> bool {
+        let Some((code, _)) = issues.first() else {
+            return false;
+        };
+        if self.strict_parsing() {
+            self.set_hard(Reason::ParseError, 400, code);
+            return true;
+        }
+        let mut seen: Vec<&'static str> = Vec::new();
+        for (code, field) in issues {
+            if seen.contains(&code) {
+                continue;
+            }
+            seen.push(code);
+            self.findings.push(Finding {
+                kind: FindingKind::Normalization,
+                rule: Some(code.to_owned()),
+                family: Some("protocol".to_owned()),
+                paranoia: Some(1),
+                class: None,
+                keyword: None,
+                score: PARSE_ISSUE_SCORE,
+                counted: true,
+                location,
+                field: Some(field.chars().take(512).collect()),
+                transforms: Vec::new(),
+                excluded_by: None,
+            });
+        }
+        false
     }
 
     /// Validates a parsed multipart body as one object keyed by part name: text fields are

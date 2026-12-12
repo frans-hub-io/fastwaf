@@ -339,6 +339,15 @@ async fn engine_block_produces_a_contract_audit_event() {
         !line.contains("1=1") && !line.contains("%27"),
         "no values in the audit line"
     );
+    assert!(!line.contains("x-crs-test"));
+    let mut marked = ev.clone();
+    marked.ftw_marker = Some("5a1c7e10-3b2d-4c8e-9f01-a2b3c4d5e6f7".into());
+    let line = crate::audit::audit_line(&marked, std::time::SystemTime::now()).expect("line");
+    assert!(
+        line.contains("\"x-crs-test\":\"5a1c7e10-3b2d-4c8e-9f01-a2b3c4d5e6f7\""),
+        "go-ftw reads the marker by header name: {line}"
+    );
+    assert!(line.contains("\"ftwMarker\":\"5a1c7e10-3b2d-4c8e-9f01-a2b3c4d5e6f7\""));
     let text = shared.metrics.encode();
     assert!(text.contains("fastwaf_requests_total{adapter=\"ext_proc\",gateway=\"envoy-gateway\",policy=\"demo/orders-api\",action=\"block\",reason=\"signature_score\",enforcement=\"enforced\"} 1"), "{text}");
     assert!(text.contains("fastwaf_rule_hits_total{rule=\"fw-100\""));
