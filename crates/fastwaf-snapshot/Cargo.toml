@@ -1,6 +1,6 @@
 [package]
 name = "fastwaf-snapshot"
-description = "FastWAF snapshot manifest and the atomic snapshot store"
+description = "FastWAF snapshot manifest, the atomic snapshot store and the SnapshotSink delivery protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,13 +10,33 @@ publish.workspace = true
 
 [dependencies]
 arc-swap.workspace = true
+bytes.workspace = true
 chrono.workspace = true
 fastwaf-core.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-ir.workspace = true
+flate2.workspace = true
+prost.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+tonic-prost.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fastwaf-openapi = { path = "../fastwaf-openapi" }
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "test-util"] }
+
+[[bench]]
+name = "deliver"
+harness = false
 
 [lints]
 workspace = true
