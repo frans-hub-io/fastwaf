@@ -85,6 +85,13 @@ pub struct Schema {
     /// `x-fastwaf-sensitive` (used by Enterprise DLP).
     #[serde(default, skip_serializing_if = "is_false")]
     pub sensitive: bool,
+    /// `x-fastwaf-skip-signatures` on this schema (a property or parameter): no signature
+    /// scanning of this value and everything below it (§4.5).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_signatures: bool,
+    /// `discriminator.propertyName`, recorded only; validation uses `oneOf`/`anyOf` as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discriminator: Option<String>,
 }
 
 impl Schema {

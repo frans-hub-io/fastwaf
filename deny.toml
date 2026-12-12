@@ -15,6 +15,7 @@ allow = [
     "Unlicense",
     "Zlib",
     "NCSA",
+    "MIT-0",
 ]
 
 [licenses.private]

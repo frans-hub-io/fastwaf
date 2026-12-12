@@ -1,0 +1,133 @@
+openapi: 3.1.0
+info:
+  title: Refs
+  version: '1'
+paths:
+  /nodes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+    post:
+      operationId: postNode
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Node'
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/a~1b'
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Chain0'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/Missing'
+          application/vnd.remote+json:
+            schema:
+              $ref: 'https://example.com/schemas/remote.json#/Thing'
+          application/vnd.encoded+json:
+            schema:
+              $ref: '#/components/schemas/Enc%7Bx%7D'
+          application/vnd.defs+json:
+            schema:
+              $ref: '#/components/schemas/WithDefs/$defs/Inner'
+          application/vnd.anchor+json:
+            schema:
+              $ref: '#node'
+components:
+  schemas:
+    Id:
+      type: string
+      format: uuid
+    Node:
+      type: object
+      required: [name, createdAt]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Node'
+        parent:
+          $ref: '#/components/schemas/Node'
+          description: annotation only, still a plain reference
+        label:
+          $ref: '#/components/schemas/Label'
+          maxLength: 10
+        kind:
+          const: node
+        flags:
+          type: [boolean, 'null']
+        anything: true
+        nothing: false
+        tuple:
+          type: array
+          prefixItems:
+            - type: integer
+            - type: string
+          items: false
+        meta:
+          type: object
+          patternProperties:
+            '^x-[a-z]+$':
+              type: string
+          additionalProperties: false
+        pet:
+          oneOf:
+            - $ref: '#/components/schemas/Cat'
+            - $ref: '#/components/schemas/Dog'
+          discriminator:
+            propertyName: petType
+        notNull:
+          not:
+            type: 'null'
+        cond:
+          if:
+            type: string
+          then:
+            minLength: 1
+      additionalProperties:
+        type: string
+    Label:
+      type: string
+      pattern: '^[A-Za-z ]+$'
+    a/b:
+      type: integer
+      minimum: 1
+      exclusiveMaximum: 10
+      maximum: 20
+    Chain0:
+      $ref: '#/components/schemas/Chain1'
+    Chain1:
+      $ref: '#/components/schemas/Chain2'
+    Chain2:
+      type: string
+      enum: [a, b]
+    Enc{x}:
+      type: number
+      multipleOf: 0.5
+    WithDefs:
+      $defs:
+        Inner:
+          type: string
+          minLength: 2
+    Cat:
+      type: object
+      properties:
+        petType:
+          const: cat
+    Dog:
+      type: object
+      properties:
+        petType:
+          const: dog

@@ -1,0 +1,18 @@
+[package]
+name = "fastwaf-libinjection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND BSD-3-Clause"
+description = "Native Rust port of libinjection: SQL injection and XSS tokenizer detectors for FastWAF"
+repository.workspace = true
+publish.workspace = true
+exclude = ["fuzz/", "tools/"]
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

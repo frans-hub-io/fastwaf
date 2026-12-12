@@ -143,6 +143,15 @@ pub mod codes {
     /// Enterprise field without entitlement.
     pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
 
+    /// Spec document is not valid JSON or YAML (or not UTF-8, or has duplicate keys).
+    pub const SPEC_PARSE: &str = "spec.parse";
+    /// Spec structure is invalid (wrong type for a field, malformed template or media range).
+    pub const SPEC_INVALID: &str = "spec.invalid";
+    /// Local `$ref` that does not resolve inside the document.
+    pub const SPEC_REF_UNRESOLVED: &str = "spec.refUnresolved";
+    /// Spec feature the importer does not support; it is ignored.
+    pub const SPEC_UNSUPPORTED: &str = "spec.unsupported";
+
     /// Effective policy value outside its allowed range (§6.3 re-validation after merge).
     pub const POLICY_INVALID: &str = "policy.invalid";
     /// A `SchemaId` points outside the schema arena.
@@ -161,6 +170,25 @@ pub mod codes {
     pub const SNAPSHOT_UNBOUND_POLICY: &str = "snapshot.unboundPolicy";
     /// A policy references an object (`API_MODEL`, `RULESET`) that is not in the snapshot.
     pub const POLICY_MISSING_OBJECT: &str = "policy.missingObject";
+
+    /// Unknown rule operator (the rule is rejected).
+    pub const RULE_UNKNOWN_OPERATOR: &str = "rule.unknownOperator";
+    /// Rule detector id not registered in this build (the rule is rejected).
+    pub const RULE_UNKNOWN_DETECTOR: &str = "rule.unknownDetector";
+    /// Regex does not parse or uses a construct the engine does not support.
+    pub const RULE_REGEX_INVALID: &str = "rule.regexInvalid";
+    /// A rule field is missing, has the wrong type or an invalid value.
+    pub const RULE_INVALID: &str = "rule.invalid";
+    /// The compiled rule set exceeds its size limit (the whole set is rejected).
+    pub const RULE_SET_TOO_LARGE: &str = "rule.setTooLarge";
+    /// Rule document too large.
+    pub const RULES_TOO_LARGE: &str = "rules.tooLarge";
+    /// Rule document nesting too deep.
+    pub const RULES_DEPTH: &str = "rules.depth";
+    /// Rule document has too many nodes, aliases or rules.
+    pub const RULES_NODES: &str = "rules.nodes";
+    /// Rule document does not parse or has the wrong `apiVersion`/`kind`/shape.
+    pub const RULES_INVALID: &str = "rules.invalid";
 }
 
 #[cfg(test)]

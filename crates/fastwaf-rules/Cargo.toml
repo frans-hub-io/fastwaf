@@ -1,0 +1,30 @@
+[package]
+name = "fastwaf-rules"
+description = "FastWAF native rule format loader, transforms, linear matcher compile and built-in detectors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+exclude = ["fuzz/"]
+
+[dependencies]
+aho-corasick.workspace = true
+fancy-regex.workspace = true
+fastwaf-core.workspace = true
+fastwaf-ir.workspace = true
+fastwaf-libinjection.workspace = true
+ipnet.workspace = true
+memchr.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

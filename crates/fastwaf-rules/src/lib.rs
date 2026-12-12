@@ -1,0 +1,58 @@
+//! FastWAF signature rule engine (contract §4.4, ADR-11, ADR-13, ADR-14, FW-R40–R44, FW-R11).
+//!
+//! - [`load_rule_set_yaml`]: the native rule format (`rules.fastwaf.franshub.io/v1`,
+//!   `kind: RuleSet`) into a [`fastwaf_ir::RuleSet`], with document limits ([`LoadLimits`]) and
+//!   per-rule rejection diagnostics.
+//! - [`transform`]: the 0.1 transforms as pure functions with bounded output.
+//! - [`CompiledRuleSet::compile`]: linear matchers only on the hot path (`regex-automata`
+//!   meta regexes and `RegexSet`s with size limits, Aho-Corasick prefilters and phrase sets),
+//!   `fancy-regex` with a backtrack limit only for `engine: backtrack` rules, compile limits
+//!   ([`CompileLimits`]) and compiled-size accounting.
+//! - [`detectors`]: the built-in `sqli` and `xss` detectors over `fastwaf-libinjection`.
+//! - [`CompiledRuleSet::evaluate`]: the entry point the engine calls at pipeline steps 5 and 7
+//!   with borrowed [`RequestFields`], a [`RuleSelection`], a per-request [`ScanState`] and
+//!   [`ScanBudget`]; it appends [`fastwaf_core::Finding`]s.
+//!
+//! Hot-path guarantees: matching is linear in the scanned bytes except for `engine: backtrack`
+//! rules (bounded by their backtrack limit), memory per request is bounded (transform output
+//! ≤ 2 × field, findings ≤ rules), every scan is charged to the budget, and no input panics.
+//!
+//! Dependency direction (§2.1): `core` ← `ir` ← `rules` ← `engine`. This crate does no I/O.
+
+mod backtrack;
+pub mod compile;
+pub mod detectors;
+pub mod eval;
+pub mod limits;
+pub mod loader;
+pub mod prefilter;
+pub mod target;
+pub mod transform;
+
+pub use compile::{CompileOutput, CompiledRuleSet, RuleInfo};
+pub use detectors::{SqliDetector, XssDetector, builtin_detectors};
+pub use eval::{
+    EvalError, MAX_FIELD_PATH_BYTES, Pair, RequestFields, RuleFilter, RuleSelection, ScanBudget,
+    ScanState,
+};
+pub use limits::{CompileLimits, LoadLimits};
+pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};
+pub use target::{Target, TargetKind};
+pub use transform::{Transform, TransformBuffers, apply_chain, normalize_chain};
+
+/// The hand-written illustrative base rule file `rules/builtin/fastwaf-base.yaml` (one rule per
+/// operator kind; the CRS set comes from the transpiler).
+pub const BASE_RULES_YAML: &str = include_str!("../../../rules/builtin/fastwaf-base.yaml");
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shared_types_are_thread_safe() {
+        fn send_sync<T: Send + Sync>() {}
+        fn send<T: Send>() {}
+        send_sync::<crate::CompiledRuleSet>();
+        send_sync::<crate::RuleSelection>();
+        send::<crate::ScanState>();
+        send::<crate::ScanBudget>();
+    }
+}

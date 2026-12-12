@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info:
+  title: YAML features
+  version: '1'
+  description: |
+    Multi-line
+    description.
+paths:
+  /colors:
+    get:
+      operationId: colors
+      parameters:
+        - &colorParam
+          name: color
+          in: query
+          schema:
+            type: string
+            enum: [yes, no, on, off, 'null', ~]
+        - <<: *colorParam
+          name: shade
+      responses:
+        200:
+          description: ok
+        404:
+          description: missing
+    post:
+      operationId: postColor
+      requestBody:
+        content:
+          application/json:
+            schema: &colorSchema
+              type: object
+              properties:
+                hex:
+                  type: string
+                  pattern: "^#[0-9a-fA-F]{6}$"
+          application/vnd.color+json:
+            schema: *colorSchema
+      responses:
+        201:
+          description: created

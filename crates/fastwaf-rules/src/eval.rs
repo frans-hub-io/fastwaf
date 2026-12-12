@@ -1,0 +1,751 @@
+//! Evaluation API for pipeline steps 5 (head fields) and 7 (body fields) (contract §4.1, §4.4,
+//! FW-R11, FW-R44).
+//!
+//! The engine borrows its parsed request into a [`RequestFields`] (slices only, nothing is
+//! copied), picks a [`RuleSelection`] computed once per policy from the signature settings, and
+//! calls [`CompiledRuleSet::evaluate`] with a per-request [`ScanState`] and [`ScanBudget`]:
+//!
+//! ```
+//! use fastwaf_rules::{
+//!     CompileLimits, CompiledRuleSet, Pair, RequestFields, RuleFilter, ScanBudget, ScanState,
+//!     builtin_detectors, load_rule_set_yaml, LoadLimits, BASE_RULES_YAML,
+//! };
+//! use fastwaf_core::Findings;
+//!
+//! let loaded = load_rule_set_yaml(BASE_RULES_YAML.as_bytes(), &LoadLimits::default()).unwrap();
+//! let compiled = CompiledRuleSet::compile(&loaded.rule_set, &builtin_detectors(),
+//!     &CompileLimits::default()).unwrap().rule_set;
+//! let selection = compiled.select(&RuleFilter::paranoia(1, 1));
+//!
+//! let query = [Pair::new(b"id", b"1' OR '1'='1")];
+//! let fields = RequestFields { query: &query, ..RequestFields::default() };
+//! let mut state = ScanState::new();
+//! let mut budget = ScanBudget::from_cpu_budget_ms(50);
+//! let mut findings = Findings::new();
+//! compiled.evaluate(&selection, &fields, &mut state, &mut budget, &mut findings).unwrap();
+//! assert!(findings.iter().any(|f| f.family.as_deref() == Some("sqli")));
+//! ```
+//!
+//! Evaluation order is deterministic: targets in [`TargetKind::ALL`] order, fields in slice
+//! order, groups by transform chain, rules in rule set order. A rule fires at most once per
+//! [`ScanState`] (its first matching field), so the findings of one request are bounded by the
+//! number of rules. Each (field, transform chain) pair is transformed once per call, and every
+//! transform read, scan and regex call is charged to the budget.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::time::Instant;
+
+use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, Reason};
+use fastwaf_ir::{Family, SignatureIr};
+use regex_automata::{Input, PatternSet};
+
+use crate::backtrack::BacktrackOutcome;
+use crate::compile::{CompiledRuleSet, GroupMatcher, Op};
+use crate::target::TargetKind;
+use crate::transform::{TransformBuffers, apply_chain};
+
+/// Maximum bytes of a field path copied into a finding.
+pub const MAX_FIELD_PATH_BYTES: usize = 256;
+
+/// A borrowed name/value pair (query parameter, header, cookie, body field).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pair<'a> {
+    /// Name: the parameter / header (lowercase) / cookie name, or a JSON pointer for body fields.
+    pub name: &'a [u8],
+    /// Value bytes as decoded by the engine (query decoded once, §4.6).
+    pub value: &'a [u8],
+}
+
+impl<'a> Pair<'a> {
+    /// A pair.
+    pub const fn new(name: &'a [u8], value: &'a [u8]) -> Self {
+        Pair { name, value }
+    }
+}
+
+/// The request's fields by target, borrowed from the engine's parsed request. Fields not
+/// available at the current step stay `None` / empty: step 5 fills the head fields, step 7 the
+/// body fields.
+///
+/// | Target | Field | Inspected bytes | Field path in findings |
+/// |---|---|---|---|
+/// | `method` | `method` | the method | none |
+/// | `path.raw` | `path_raw` | raw path without query | none |
+/// | `path.normalized` | `path_normalized` | normalized path | none |
+/// | `path.segments` | `path_segments` | each segment | segment index |
+/// | `query.names` / `query.values` | `query` | `name` / `value` | `name` |
+/// | `headers.names` / `headers.values[:h]` | `headers` | `name` / `value` | `name` |
+/// | `cookies.names` / `cookies.values` | `cookies` | `name` / `value` | `name` |
+/// | `body.raw` | `body_raw` | whole body | none |
+/// | `body.names` | `body_names` | `value` (the member name) | `name` (its JSON pointer) |
+/// | `body.freeText` | `body_free_text` | `value` | `name` (JSON pointer) |
+/// | `multipart.filenames` | `multipart_filenames` | `value` (file name) | `name` (part name) |
+/// | `multipart.partHeaders` | `multipart_part_headers` | `value` (header line) | `name` (part name) |
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestFields<'a> {
+    /// Request method.
+    pub method: Option<&'a [u8]>,
+    /// Raw path without the query.
+    pub path_raw: Option<&'a [u8]>,
+    /// Normalized path.
+    pub path_normalized: Option<&'a [u8]>,
+    /// Normalized path segments.
+    pub path_segments: &'a [&'a [u8]],
+    /// Query parameters, decoded, duplicates kept.
+    pub query: &'a [Pair<'a>],
+    /// Headers, names lowercase, duplicates kept.
+    pub headers: &'a [Pair<'a>],
+    /// Cookies.
+    pub cookies: &'a [Pair<'a>],
+    /// Raw body (only when no schema matched and the type is text).
+    pub body_raw: Option<&'a [u8]>,
+    /// Body member names: `name` = JSON pointer of the member, `value` = the member name.
+    pub body_names: &'a [Pair<'a>],
+    /// Body free-text strings: `name` = JSON pointer, `value` = the string.
+    pub body_free_text: &'a [Pair<'a>],
+    /// Multipart file names: `name` = part name, `value` = file name.
+    pub multipart_filenames: &'a [Pair<'a>],
+    /// Multipart part headers: `name` = part name, `value` = header line.
+    pub multipart_part_headers: &'a [Pair<'a>],
+}
+
+/// Which rules run and which count (computed once per policy, not per request).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleFilter {
+    /// Rules with paranoia ≤ this run (1–4).
+    pub detection_paranoia: u8,
+    /// Rules with paranoia ≤ this count toward the threshold (others are `counted: false`).
+    pub blocking_paranoia: u8,
+    /// Families switched off.
+    pub disabled_families: BTreeSet<Family>,
+    /// Rule ids switched off.
+    pub disabled_rules: BTreeSet<String>,
+}
+
+impl RuleFilter {
+    /// Only paranoia levels, nothing disabled.
+    pub fn paranoia(detection: u8, blocking: u8) -> Self {
+        RuleFilter {
+            detection_paranoia: detection,
+            blocking_paranoia: blocking,
+            disabled_families: BTreeSet::new(),
+            disabled_rules: BTreeSet::new(),
+        }
+    }
+
+    /// From a policy's signature settings (families mapped to `false` are disabled).
+    pub fn from_signature_ir(sig: &SignatureIr) -> Self {
+        RuleFilter {
+            detection_paranoia: sig.detection_pl,
+            blocking_paranoia: sig.blocking_pl,
+            disabled_families: sig
+                .families
+                .iter()
+                .filter(|(_, on)| !**on)
+                .map(|(f, _)| *f)
+                .collect(),
+            disabled_rules: sig.disabled_rules.clone(),
+        }
+    }
+}
+
+/// A filtered view of one [`CompiledRuleSet`] (contract §4.3: "filtered view by
+/// PL/families/disabled ids").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSelection {
+    owner: u64,
+    active: Vec<u64>,
+    blocking_paranoia: u8,
+    unknown_disabled: Vec<String>,
+}
+
+impl RuleSelection {
+    /// Disabled rule ids that name no rule of the set (for `policy.exclusionUnknownRule`-style
+    /// warnings).
+    pub fn unknown_disabled(&self) -> &[String] {
+        &self.unknown_disabled
+    }
+
+    /// Number of active rules.
+    pub fn active_count(&self) -> usize {
+        self.active.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    fn is_active(&self, r: u32) -> bool {
+        bit(&self.active, r)
+    }
+}
+
+fn bit(words: &[u64], r: u32) -> bool {
+    words
+        .get((r / 64) as usize)
+        .is_some_and(|w| w & (1u64 << (r % 64)) != 0)
+}
+
+fn set_bit(words: &mut [u64], r: u32) {
+    if let Some(w) = words.get_mut((r / 64) as usize) {
+        *w |= 1u64 << (r % 64);
+    }
+}
+
+/// Why an evaluation stopped early. Both map to [`Reason::BudgetExceeded`] and the policy's
+/// failure mode; findings pushed before the stop are kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalError {
+    /// The request budget (bytes scanned, regex calls or deadline) is exhausted.
+    BudgetExceeded,
+    /// An `engine: backtrack` rule hit its backtrack limit on this request.
+    BacktrackLimit {
+        /// The rule id.
+        rule: String,
+    },
+}
+
+impl EvalError {
+    /// The verdict reason.
+    pub fn reason(&self) -> Reason {
+        Reason::BudgetExceeded
+    }
+
+    /// As the core inspection error.
+    pub fn to_inspect_error(&self) -> InspectError {
+        InspectError::BudgetExceeded
+    }
+}
+
+impl std::fmt::Display for EvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EvalError::BudgetExceeded => f.write_str("request budget exceeded"),
+            EvalError::BacktrackLimit { rule } => {
+                write!(f, "rule {rule} exceeded its backtrack limit")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+/// Per-request matching budget: bytes read by transforms and scanned by matchers, regex calls,
+/// and an optional deadline (checked every 16 charges). Share one budget between steps 5 and 7
+/// (and the virtual patch step) so the limit is per request.
+#[derive(Clone, Debug)]
+pub struct ScanBudget {
+    max_bytes: u64,
+    max_regex_calls: u64,
+    bytes: u64,
+    regex_calls: u64,
+    deadline: Option<Instant>,
+    ticks: u32,
+    exhausted: bool,
+}
+
+impl ScanBudget {
+    /// Bytes allowed per millisecond of `timeouts.requestCpuBudget`.
+    pub const BYTES_PER_MS: u64 = 4 * 1024 * 1024;
+    /// Regex calls allowed per millisecond of `timeouts.requestCpuBudget`.
+    pub const REGEX_CALLS_PER_MS: u64 = 20_000;
+
+    /// A budget with explicit limits and no deadline.
+    pub fn new(max_bytes: u64, max_regex_calls: u64) -> Self {
+        ScanBudget {
+            max_bytes,
+            max_regex_calls,
+            bytes: 0,
+            regex_calls: 0,
+            deadline: None,
+            ticks: 0,
+            exhausted: false,
+        }
+    }
+
+    /// No limits (tests and offline tools).
+    pub fn unlimited() -> Self {
+        Self::new(u64::MAX, u64::MAX)
+    }
+
+    /// Limits derived from `timeouts.requestCpuBudget` in milliseconds via
+    /// [`Self::BYTES_PER_MS`] and [`Self::REGEX_CALLS_PER_MS`]. Add
+    /// [`Self::with_deadline`] for a wall-clock bound as well.
+    pub fn from_cpu_budget_ms(ms: u64) -> Self {
+        Self::new(
+            ms.saturating_mul(Self::BYTES_PER_MS),
+            ms.saturating_mul(Self::REGEX_CALLS_PER_MS),
+        )
+    }
+
+    /// Adds a deadline.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Charges work. Returns [`EvalError::BudgetExceeded`] once any limit is passed; after that
+    /// every charge fails.
+    pub fn charge(&mut self, bytes: u64, regex_calls: u64) -> Result<(), EvalError> {
+        if self.exhausted {
+            return Err(EvalError::BudgetExceeded);
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.regex_calls = self.regex_calls.saturating_add(regex_calls);
+        if self.bytes > self.max_bytes || self.regex_calls > self.max_regex_calls {
+            self.exhausted = true;
+            return Err(EvalError::BudgetExceeded);
+        }
+        if let Some(d) = self.deadline {
+            self.ticks = self.ticks.wrapping_add(1);
+            if self.ticks.is_multiple_of(16) && Instant::now() >= d {
+                self.exhausted = true;
+                return Err(EvalError::BudgetExceeded);
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes charged so far.
+    pub fn bytes_scanned(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Regex calls charged so far.
+    pub fn regex_calls(&self) -> u64 {
+        self.regex_calls
+    }
+
+    /// True once a limit was passed.
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted
+    }
+}
+
+/// Per-request scratch state: transform buffers, matcher scratch and the set of rules that
+/// already fired. Use one per request and compiled rule set, across steps 5 and 7; it resets
+/// itself when used with a different rule set. Reusing it for another request needs
+/// [`ScanState::reset`].
+#[derive(Debug, Default)]
+pub struct ScanState {
+    owner: u64,
+    matched: Vec<u64>,
+    bufs: TransformBuffers,
+    scratch: Scratch,
+}
+
+#[derive(Debug, Default)]
+struct Scratch {
+    hits: Vec<u32>,
+    cand: Vec<bool>,
+    patset: Option<PatternSet>,
+}
+
+impl ScanState {
+    /// Fresh state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets which rules fired (keeps buffers), for the next request.
+    pub fn reset(&mut self) {
+        self.owner = 0;
+        self.matched.clear();
+    }
+
+    fn prepare(&mut self, set: &CompiledRuleSet) {
+        if self.owner != set.id {
+            self.owner = set.id;
+            self.matched.clear();
+            self.matched.resize(set.rules.len().div_ceil(64), 0);
+            self.scratch.patset = (set.max_set_len > 0).then(|| PatternSet::new(set.max_set_len));
+            self.scratch.cand.clear();
+            self.scratch.cand.resize(set.max_prefiltered, false);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PathKind<'a> {
+    None,
+    Name(&'a [u8]),
+    Index(usize),
+}
+
+impl CompiledRuleSet {
+    /// The filtered view for `filter`.
+    pub fn select(&self, filter: &RuleFilter) -> RuleSelection {
+        let mut active = vec![0u64; self.rules.len().div_ceil(64)];
+        for (i, r) in self.rules.iter().enumerate() {
+            if r.paranoia <= filter.detection_paranoia
+                && !filter.disabled_families.contains(&r.family)
+                && !filter.disabled_rules.contains(&r.id)
+            {
+                set_bit(&mut active, i as u32);
+            }
+        }
+        let unknown_disabled = filter
+            .disabled_rules
+            .iter()
+            .filter(|id| self.index_of(id).is_none())
+            .cloned()
+            .collect();
+        RuleSelection {
+            owner: self.id,
+            active,
+            blocking_paranoia: filter.blocking_paranoia,
+            unknown_disabled,
+        }
+    }
+
+    /// Evaluates the active rules on `fields` and appends one [`Finding`] per rule that matched
+    /// (kind `signature`, rule id, family, paranoia, severity score, `counted` = paranoia ≤
+    /// blocking paranoia, location, field path, transform chain).
+    ///
+    /// Returns an error when the budget runs out or a backtracking rule hits its limit; the
+    /// caller maps it to `budget_exceeded` and the failure mode. A `selection` made for another
+    /// rule set selects nothing.
+    pub fn evaluate(
+        &self,
+        selection: &RuleSelection,
+        fields: &RequestFields<'_>,
+        state: &mut ScanState,
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
+        if selection.owner != self.id {
+            return Ok(());
+        }
+        state.prepare(self);
+        for kind in TargetKind::ALL {
+            if self.targets[kind.index()].is_empty() {
+                continue;
+            }
+            match kind {
+                TargetKind::Method => {
+                    self.scalar(kind, fields.method, selection, state, budget, out)?
+                }
+                TargetKind::PathRaw => {
+                    self.scalar(kind, fields.path_raw, selection, state, budget, out)?
+                }
+                TargetKind::PathNormalized => {
+                    self.scalar(kind, fields.path_normalized, selection, state, budget, out)?
+                }
+                TargetKind::BodyRaw => {
+                    self.scalar(kind, fields.body_raw, selection, state, budget, out)?
+                }
+                TargetKind::PathSegments => {
+                    for (i, seg) in fields.path_segments.iter().enumerate() {
+                        self.field(
+                            kind,
+                            b"",
+                            seg,
+                            PathKind::Index(i),
+                            selection,
+                            state,
+                            budget,
+                            out,
+                        )?;
+                    }
+                }
+                TargetKind::QueryNames | TargetKind::HeadersNames | TargetKind::CookiesNames => {
+                    for p in pairs_of(kind, fields) {
+                        self.field(
+                            kind,
+                            p.name,
+                            p.name,
+                            PathKind::Name(p.name),
+                            selection,
+                            state,
+                            budget,
+                            out,
+                        )?;
+                    }
+                }
+                _ => {
+                    for p in pairs_of(kind, fields) {
+                        self.field(
+                            kind,
+                            p.name,
+                            p.value,
+                            PathKind::Name(p.name),
+                            selection,
+                            state,
+                            budget,
+                            out,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scalar(
+        &self,
+        kind: TargetKind,
+        value: Option<&[u8]>,
+        sel: &RuleSelection,
+        state: &mut ScanState,
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
+        match value {
+            Some(v) => self.field(kind, b"", v, PathKind::None, sel, state, budget, out),
+            None => Ok(()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn field(
+        &self,
+        kind: TargetKind,
+        name: &[u8],
+        value: &[u8],
+        path: PathKind<'_>,
+        sel: &RuleSelection,
+        state: &mut ScanState,
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
+        let ScanState {
+            matched,
+            bufs,
+            scratch,
+            ..
+        } = state;
+        let mut cur_chain = u32::MAX;
+        let mut val: &[u8] = value;
+        for g in &self.targets[kind.index()] {
+            if let Some(s) = &g.selector
+                && !name.eq_ignore_ascii_case(s.as_bytes())
+            {
+                continue;
+            }
+            let m = &self.matchers[g.matcher as usize];
+            if !m
+                .members
+                .iter()
+                .any(|r| sel.is_active(*r) && !bit(matched, *r))
+            {
+                continue;
+            }
+            if g.chain != cur_chain {
+                let (v, read) = apply_chain(&self.chains[g.chain as usize], value, bufs);
+                budget.charge(read, 0)?;
+                val = v;
+                cur_chain = g.chain;
+            }
+            scratch.hits.clear();
+            self.eval_group(m, kind, val, path, sel, matched, scratch, budget)?;
+            scratch.hits.sort_unstable();
+            scratch.hits.dedup();
+            for &r in &scratch.hits {
+                if bit(matched, r) {
+                    continue;
+                }
+                set_bit(matched, r);
+                let rule = &self.rules[r as usize];
+                out.push(Finding {
+                    kind: FindingKind::Signature,
+                    rule: Some(rule.id.clone()),
+                    family: Some(rule.family.as_str().to_owned()),
+                    paranoia: Some(rule.paranoia),
+                    class: None,
+                    keyword: None,
+                    score: rule.severity.score(),
+                    counted: rule.paranoia <= sel.blocking_paranoia,
+                    location: kind.location(),
+                    field: field_path(path),
+                    transforms: rule.transforms.clone(),
+                    excluded_by: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_group(
+        &self,
+        m: &GroupMatcher,
+        kind: TargetKind,
+        v: &[u8],
+        path: PathKind<'_>,
+        sel: &RuleSelection,
+        matched: &[u64],
+        scratch: &mut Scratch,
+        budget: &mut ScanBudget,
+    ) -> Result<(), EvalError> {
+        let live = |r: u32| sel.is_active(r) && !bit(matched, r);
+        let len = v.len() as u64;
+
+        if let Some(pm) = &m.pm {
+            let mut remaining = pm.rules.iter().filter(|r| live(**r)).count();
+            if remaining > 0 {
+                budget.charge(len, 0)?;
+                for mat in pm.ac.find_overlapping_iter(v) {
+                    for &r in &pm.pattern_rules[mat.pattern().as_usize()] {
+                        if live(r) && !scratch.hits.contains(&r) {
+                            scratch.hits.push(r);
+                            remaining -= 1;
+                        }
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(set) = &m.set
+            && set.rules.iter().any(|r| live(*r))
+            && let Some(patset) = scratch.patset.as_mut()
+        {
+            budget.charge(len, 1)?;
+            patset.clear();
+            set.re.which_overlapping_matches(&Input::new(v), patset);
+            for pid in patset.iter() {
+                let r = set.rules[pid.as_usize()];
+                if live(r) {
+                    scratch.hits.push(r);
+                }
+            }
+        }
+
+        if let Some(pf) = &m.prefilter {
+            let mut remaining = pf.rules.iter().filter(|r| live(**r)).count();
+            if remaining > 0 {
+                budget.charge(len, 0)?;
+                let cand = &mut scratch.cand;
+                cand[..pf.rules.len()].fill(false);
+                for mat in pf.ac.find_overlapping_iter(v) {
+                    for &local in &pf.pattern_locals[mat.pattern().as_usize()] {
+                        let c = &mut cand[local as usize];
+                        if !*c {
+                            *c = true;
+                            if live(pf.rules[local as usize]) {
+                                remaining -= 1;
+                            }
+                        }
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                for (local, &r) in pf.rules.iter().enumerate() {
+                    if !cand[local] || !live(r) {
+                        continue;
+                    }
+                    if let Op::Rx(Some(re)) = &self.rules[r as usize].op {
+                        budget.charge(len, 1)?;
+                        if re.is_match(Input::new(v)) {
+                            scratch.hits.push(r);
+                        }
+                    }
+                }
+            }
+        }
+
+        for &r in &m.direct {
+            if !live(r) {
+                continue;
+            }
+            let rule = &self.rules[r as usize];
+            let hit = match &rule.op {
+                Op::Contains(f) => {
+                    budget.charge(len, 0)?;
+                    f.find(v).is_some()
+                }
+                Op::BeginsWith(p) => {
+                    budget.charge(p.len().min(v.len()) as u64, 0)?;
+                    v.starts_with(p)
+                }
+                Op::EndsWith(p) => {
+                    budget.charge(p.len().min(v.len()) as u64, 0)?;
+                    v.ends_with(p)
+                }
+                Op::Eq(p) => {
+                    budget.charge(p.len().min(v.len()) as u64, 0)?;
+                    v == p.as_slice()
+                }
+                Op::LengthGt(n) => (v.len() as u64) > *n,
+                Op::IpMatch(nets) => {
+                    budget.charge(len.min(64), 0)?;
+                    ip_match(v, nets)
+                }
+                Op::Detect(d) => {
+                    budget.charge(len, 0)?;
+                    let name = match path {
+                        PathKind::Name(n) => String::from_utf8_lossy(n),
+                        PathKind::Index(i) => Cow::Owned(i.to_string()),
+                        PathKind::None => Cow::Borrowed(""),
+                    };
+                    let field = FieldRef {
+                        location: kind.location(),
+                        name: &name,
+                        value: v,
+                    };
+                    let mut tmp = Findings::new();
+                    self.detectors[*d].1.inspect_field(&field, &mut tmp);
+                    !tmp.is_empty()
+                }
+                Op::Backtrack(re) => {
+                    budget.charge(len, 1)?;
+                    match re.is_match(v) {
+                        BacktrackOutcome::Match => true,
+                        BacktrackOutcome::NoMatch => false,
+                        BacktrackOutcome::LimitExceeded => {
+                            return Err(EvalError::BacktrackLimit {
+                                rule: rule.id.clone(),
+                            });
+                        }
+                    }
+                }
+                Op::Rx(_) | Op::Pm => false,
+            };
+            if hit {
+                scratch.hits.push(r);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn pairs_of<'a>(kind: TargetKind, f: &RequestFields<'a>) -> &'a [Pair<'a>] {
+    match kind {
+        TargetKind::QueryNames | TargetKind::QueryValues => f.query,
+        TargetKind::HeadersNames | TargetKind::HeadersValues => f.headers,
+        TargetKind::CookiesNames | TargetKind::CookiesValues => f.cookies,
+        TargetKind::BodyNames => f.body_names,
+        TargetKind::BodyFreeText => f.body_free_text,
+        TargetKind::MultipartFilenames => f.multipart_filenames,
+        TargetKind::MultipartPartHeaders => f.multipart_part_headers,
+        _ => &[],
+    }
+}
+
+fn field_path(path: PathKind<'_>) -> Option<String> {
+    match path {
+        PathKind::None => None,
+        PathKind::Index(i) => Some(i.to_string()),
+        PathKind::Name(n) => {
+            let n = &n[..n.len().min(MAX_FIELD_PATH_BYTES)];
+            Some(String::from_utf8_lossy(n).into_owned())
+        }
+    }
+}
+
+fn ip_match(v: &[u8], nets: &[ipnet::IpNet]) -> bool {
+    let Ok(s) = std::str::from_utf8(v) else {
+        return false;
+    };
+    let s = s.trim_matches(|c: char| c.is_ascii_whitespace());
+    let Ok(ip) = s.parse::<IpAddr>() else {
+        return false;
+    };
+    let mapped = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4),
+        IpAddr::V4(_) => None,
+    };
+    nets.iter()
+        .any(|n| n.contains(&ip) || mapped.is_some_and(|m| n.contains(&m)))
+}

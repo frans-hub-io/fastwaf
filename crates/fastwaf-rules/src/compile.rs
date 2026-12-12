@@ -1,0 +1,795 @@
+//! Matcher compile (contract §4.4, ADR-11, FW-R40, FW-R44).
+//!
+//! Rules are expanded into groups keyed by (target, header selector, transform chain). Inside a
+//! group:
+//!
+//! - linear `rx` rules with a required literal (the rule's `prefilter` list, else literals
+//!   extracted with `regex-syntax`) sit behind one Aho-Corasick prefilter and are run one by one
+//!   only when one of their literals occurs in the transformed value;
+//! - linear `rx` rules without a required literal form one `RegexSet` (a multi-pattern
+//!   `regex-automata` meta regex) that runs on every value;
+//! - `pm` rules share one ASCII case-insensitive Aho-Corasick automaton;
+//! - `contains`, `beginsWith`, `endsWith`, `eq`, `ipMatch`, `lengthGt`, `detect` and
+//!   `engine: backtrack` rules are evaluated directly.
+//!
+//! Groups with the same members share one compiled matcher. Every compiled object's heap size
+//! is added up and checked against [`CompileLimits::max_compiled_bytes`]. A rule that fails to
+//! compile is dropped with a diagnostic and the rest of the set compiles.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use aho_corasick::{AhoCorasick, MatchKind as AcMatchKind};
+use fastwaf_core::diag::codes;
+use fastwaf_core::{CompileError, CompiledDetector, Detector, Diagnostic};
+use fastwaf_ir::{Family, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+use regex_automata::meta;
+use regex_automata::util::syntax;
+use regex_automata::{MatchKind, nfa::thompson::WhichCaptures};
+
+use crate::backtrack::BacktrackRegex;
+use crate::limits::CompileLimits;
+use crate::loader::{check_chain, parse_net, valid_rule_id};
+use crate::prefilter;
+use crate::target::{Target, TargetKind};
+use crate::transform::{Transform, normalize_chain};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A compiled rule set: immutable, `Send + Sync`, shared behind an `Arc` by every request.
+pub struct CompiledRuleSet {
+    pub(crate) id: u64,
+    name: String,
+    version: String,
+    pub(crate) rules: Vec<CompiledRule>,
+    by_id: HashMap<String, u32>,
+    pub(crate) chains: Vec<Vec<Transform>>,
+    pub(crate) targets: Vec<Vec<GroupRef>>,
+    pub(crate) matchers: Vec<GroupMatcher>,
+    pub(crate) detectors: Vec<(String, Box<dyn CompiledDetector>)>,
+    pub(crate) max_set_len: usize,
+    pub(crate) max_prefiltered: usize,
+    memory: usize,
+}
+
+impl std::fmt::Debug for CompiledRuleSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledRuleSet")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("rules", &self.rules.len())
+            .field("groups", &self.matchers.len())
+            .field("memory", &self.memory)
+            .finish()
+    }
+}
+
+/// Result of a successful compile.
+#[derive(Debug)]
+pub struct CompileOutput {
+    /// The compiled set (without the rejected rules).
+    pub rule_set: CompiledRuleSet,
+    /// Diagnostics of rejected rules (errors) and tolerated oddities (warnings).
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Public view of one compiled rule.
+#[derive(Clone, Copy, Debug)]
+pub struct RuleInfo<'a> {
+    /// Rule id.
+    pub id: &'a str,
+    /// Family.
+    pub family: Family,
+    /// Paranoia level.
+    pub paranoia: u8,
+    /// Severity.
+    pub severity: RuleSeverity,
+    /// Tags (exclusions may select by tag).
+    pub tags: &'a [String],
+    /// Normalized transform chain spelling.
+    pub transforms: &'a [String],
+}
+
+pub(crate) struct CompiledRule {
+    pub(crate) id: String,
+    pub(crate) family: Family,
+    pub(crate) paranoia: u8,
+    pub(crate) severity: RuleSeverity,
+    pub(crate) tags: Vec<String>,
+    pub(crate) transforms: Vec<String>,
+    pub(crate) op: Op,
+}
+
+pub(crate) enum Op {
+    Rx(Option<meta::Regex>),
+    Backtrack(BacktrackRegex),
+    Pm,
+    Contains(memchr::memmem::Finder<'static>),
+    BeginsWith(Vec<u8>),
+    EndsWith(Vec<u8>),
+    Eq(Vec<u8>),
+    Detect(usize),
+    IpMatch(Vec<ipnet::IpNet>),
+    LengthGt(u64),
+}
+
+pub(crate) struct GroupRef {
+    pub(crate) selector: Option<String>,
+    pub(crate) chain: u32,
+    pub(crate) matcher: u32,
+}
+
+pub(crate) struct GroupMatcher {
+    pub(crate) members: Vec<u32>,
+    pub(crate) set: Option<SetPart>,
+    pub(crate) prefilter: Option<PrefilterPart>,
+    pub(crate) pm: Option<PmPart>,
+    pub(crate) direct: Vec<u32>,
+}
+
+pub(crate) struct SetPart {
+    pub(crate) re: meta::Regex,
+    pub(crate) rules: Vec<u32>,
+}
+
+pub(crate) struct PrefilterPart {
+    pub(crate) ac: AhoCorasick,
+    pub(crate) pattern_locals: Vec<Vec<u32>>,
+    pub(crate) rules: Vec<u32>,
+}
+
+pub(crate) struct PmPart {
+    pub(crate) ac: AhoCorasick,
+    pub(crate) pattern_rules: Vec<Vec<u32>>,
+    pub(crate) rules: Vec<u32>,
+}
+
+struct Pending {
+    rule: CompiledRule,
+    targets: Vec<Target>,
+    chain: Vec<Transform>,
+    rx_pattern: Option<String>,
+    literals: Option<Vec<Vec<u8>>>,
+    phrases: Vec<String>,
+}
+
+pub(crate) fn syntax_config(limits: &CompileLimits) -> syntax::Config {
+    syntax::Config::new()
+        .utf8(false)
+        .nest_limit(limits.regex_nest_limit)
+}
+
+fn meta_config(limits: &CompileLimits, patterns: usize, many: bool) -> meta::Config {
+    let n = patterns.max(1);
+    meta::Config::new()
+        .match_kind(if many {
+            MatchKind::All
+        } else {
+            MatchKind::LeftmostFirst
+        })
+        .utf8_empty(false)
+        .which_captures(WhichCaptures::None)
+        .nfa_size_limit(Some(limits.regex_size_limit.saturating_mul(n)))
+        .onepass_size_limit(Some(limits.regex_size_limit))
+        .dfa_size_limit(Some(limits.regex_dfa_size_limit))
+        .hybrid_cache_capacity(limits.regex_dfa_size_limit.saturating_mul(n.min(8)))
+}
+
+fn regex_diag(e: &meta::BuildError) -> (&'static str, String) {
+    if e.size_limit().is_some() {
+        (
+            codes::RULE_REGEX_TOO_LARGE,
+            "regex exceeds the compiled size limit; rule rejected".to_owned(),
+        )
+    } else {
+        let msg: String = e
+            .to_string()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        (
+            codes::RULE_REGEX_INVALID,
+            format!("regex does not compile ({msg}); rule rejected"),
+        )
+    }
+}
+
+fn ac_builder() -> aho_corasick::AhoCorasickBuilder {
+    let mut b = AhoCorasick::builder();
+    b.ascii_case_insensitive(true)
+        .match_kind(AcMatchKind::Standard);
+    b
+}
+
+impl CompiledRuleSet {
+    /// Compiles a rule set. `detectors` are the registered detector plugins (the binary's
+    /// `PluginRegistry::detectors`); each referenced detector is compiled once with a `null`
+    /// configuration. Rules that fail are dropped with diagnostics; the result is an error only
+    /// when the whole set is over [`CompileLimits::max_rules`] or
+    /// [`CompileLimits::max_compiled_bytes`], or a shared automaton cannot be built.
+    pub fn compile(
+        set: &RuleSet,
+        detectors: &[Arc<dyn Detector>],
+        limits: &CompileLimits,
+    ) -> Result<CompileOutput, CompileError> {
+        let source = format!("rules:{}", set.name);
+        if set.rules.len() > limits.max_rules {
+            return Err(CompileError::from_diagnostic(
+                Diagnostic::error(
+                    codes::RULES_NODES,
+                    format!("{} rules, limit {}", set.rules.len(), limits.max_rules),
+                )
+                .with_source(source),
+            ));
+        }
+        let mut diags = Vec::new();
+        let mut compiled_detectors: Vec<(String, Box<dyn CompiledDetector>)> = Vec::new();
+        let mut pending: Vec<Pending> = Vec::new();
+        let mut seen: HashMap<String, ()> = HashMap::new();
+        let mut memory = 0usize;
+        let syn = syntax_config(limits);
+
+        for (i, rule) in set.rules.iter().enumerate() {
+            let ptr = format!("/rules/{i}");
+            if seen.contains_key(&rule.id) {
+                diags.push(
+                    Diagnostic::error(codes::RULE_INVALID, "duplicate rule id; rule rejected")
+                        .with_source(source.clone())
+                        .with_pointer(format!("{ptr}/id")),
+                );
+                continue;
+            }
+            match compile_rule(rule, &ptr, detectors, &mut compiled_detectors, limits, &syn) {
+                Ok((p, warns)) => {
+                    seen.insert(rule.id.clone(), ());
+                    memory = memory.saturating_add(op_memory(&p.rule.op));
+                    pending.push(p);
+                    diags.extend(warns.into_iter().map(|(code, p, m)| {
+                        Diagnostic::warning(code, m)
+                            .with_source(source.clone())
+                            .with_pointer(p)
+                    }));
+                }
+                Err(errs) => diags.extend(errs.into_iter().map(|(code, p, m)| {
+                    Diagnostic::error(code, m)
+                        .with_source(source.clone())
+                        .with_pointer(p)
+                })),
+            }
+        }
+
+        let mut chain_ids: HashMap<Vec<Transform>, u32> = HashMap::new();
+        let mut chains: Vec<Vec<Transform>> = Vec::new();
+        let mut keys: BTreeMap<(usize, u32, Option<String>), Vec<u32>> = BTreeMap::new();
+        for (idx, p) in pending.iter().enumerate() {
+            let chain = *chain_ids.entry(p.chain.clone()).or_insert_with(|| {
+                chains.push(p.chain.clone());
+                (chains.len() - 1) as u32
+            });
+            for t in &p.targets {
+                let members = keys
+                    .entry((t.kind.index(), chain, t.selector.clone()))
+                    .or_default();
+                if members.last() != Some(&(idx as u32)) {
+                    members.push(idx as u32);
+                }
+            }
+        }
+
+        let mut matcher_ids: HashMap<Vec<u32>, u32> = HashMap::new();
+        let mut matchers: Vec<GroupMatcher> = Vec::new();
+        let mut targets: Vec<Vec<GroupRef>> =
+            (0..TargetKind::ALL.len()).map(|_| Vec::new()).collect();
+        let mut max_set_len = 0usize;
+        let mut max_prefiltered = 0usize;
+        for ((kind, chain, selector), members) in keys {
+            let matcher = match matcher_ids.get(&members) {
+                Some(m) => *m,
+                None => {
+                    let m = build_matcher(&members, &pending, limits).map_err(|m| {
+                        CompileError::from_diagnostic(
+                            Diagnostic::error(codes::RULE_SET_TOO_LARGE, m)
+                                .with_source(source.clone()),
+                        )
+                    })?;
+                    memory = memory.saturating_add(matcher_memory(&m));
+                    if let Some(s) = &m.set {
+                        max_set_len = max_set_len.max(s.rules.len());
+                    }
+                    if let Some(p) = &m.prefilter {
+                        max_prefiltered = max_prefiltered.max(p.rules.len());
+                    }
+                    matchers.push(m);
+                    let id = (matchers.len() - 1) as u32;
+                    matcher_ids.insert(members, id);
+                    id
+                }
+            };
+            targets[kind].push(GroupRef {
+                selector,
+                chain,
+                matcher,
+            });
+        }
+
+        if memory > limits.max_compiled_bytes {
+            return Err(CompileError {
+                diagnostics: {
+                    diags.push(
+                        Diagnostic::error(
+                            codes::RULE_SET_TOO_LARGE,
+                            format!(
+                                "compiled rule set is {memory} bytes, limit {}",
+                                limits.max_compiled_bytes
+                            ),
+                        )
+                        .with_source(source),
+                    );
+                    diags
+                },
+            });
+        }
+
+        let rules: Vec<CompiledRule> = pending.into_iter().map(|p| p.rule).collect();
+        let by_id = rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), i as u32))
+            .collect();
+        Ok(CompileOutput {
+            rule_set: CompiledRuleSet {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                name: set.name.clone(),
+                version: set.version.clone(),
+                rules,
+                by_id,
+                chains,
+                targets,
+                matchers,
+                detectors: compiled_detectors,
+                max_set_len,
+                max_prefiltered,
+                memory,
+            },
+            diagnostics: diags,
+        })
+    }
+
+    /// Rule set name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Rule set version.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Number of compiled rules.
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// True when no rule compiled.
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// Number of distinct compiled group matchers.
+    pub fn group_count(&self) -> usize {
+        self.matchers.len()
+    }
+
+    /// Accounted heap size of the compiled automata, in bytes. Lazy DFA caches are per thread
+    /// and bounded separately by `regex_dfa_size_limit` per pattern (8 × for a `RegexSet`).
+    pub fn memory_usage(&self) -> usize {
+        self.memory
+    }
+
+    /// Looks up a rule by id.
+    pub fn rule(&self, id: &str) -> Option<RuleInfo<'_>> {
+        self.by_id.get(id).map(|i| self.info(*i as usize))
+    }
+
+    /// Every rule, in rule set order.
+    pub fn rules(&self) -> impl Iterator<Item = RuleInfo<'_>> {
+        (0..self.rules.len()).map(|i| self.info(i))
+    }
+
+    pub(crate) fn index_of(&self, id: &str) -> Option<u32> {
+        self.by_id.get(id).copied()
+    }
+
+    fn info(&self, i: usize) -> RuleInfo<'_> {
+        let r = &self.rules[i];
+        RuleInfo {
+            id: &r.id,
+            family: r.family,
+            paranoia: r.paranoia,
+            severity: r.severity,
+            tags: &r.tags,
+            transforms: &r.transforms,
+        }
+    }
+}
+
+type Err3 = (&'static str, String, String);
+
+fn compile_rule(
+    rule: &RuleIr,
+    ptr: &str,
+    detectors: &[Arc<dyn Detector>],
+    compiled_detectors: &mut Vec<(String, Box<dyn CompiledDetector>)>,
+    limits: &CompileLimits,
+    syn: &syntax::Config,
+) -> Result<(Pending, Vec<Err3>), Vec<Err3>> {
+    let mut errs: Vec<Err3> = Vec::new();
+    let mut warns: Vec<Err3> = Vec::new();
+    let at = |f: &str| format!("{ptr}/{f}");
+    if !valid_rule_id(&rule.id) {
+        errs.push((
+            codes::RULE_INVALID,
+            at("id"),
+            "invalid rule id; rule rejected".into(),
+        ));
+    }
+    if !(1..=4).contains(&rule.paranoia) {
+        errs.push((
+            codes::RULE_INVALID,
+            at("paranoia"),
+            "paranoia must be 1-4; rule rejected".into(),
+        ));
+    }
+    let mut targets = Vec::new();
+    for (j, t) in rule.targets.iter().enumerate() {
+        match Target::parse(t) {
+            Some(t) => {
+                if !targets.contains(&t) {
+                    targets.push(t);
+                }
+            }
+            None => errs.push((
+                codes::RULE_UNKNOWN_TARGET,
+                at(&format!("targets/{j}")),
+                "unknown target; rule rejected".into(),
+            )),
+        }
+    }
+    if rule.targets.is_empty() {
+        errs.push((
+            codes::RULE_INVALID,
+            at("targets"),
+            "no targets; rule rejected".into(),
+        ));
+    }
+    let mut chain = Vec::new();
+    for (j, t) in rule.transforms.iter().enumerate() {
+        match Transform::from_name(t) {
+            Some(t) => chain.push(t),
+            None => errs.push((
+                codes::RULE_UNKNOWN_TRANSFORM,
+                at(&format!("transforms/{j}")),
+                "unknown transform; rule rejected".into(),
+            )),
+        }
+    }
+    if let Err(m) = check_chain(&chain) {
+        errs.push((
+            codes::RULE_INVALID,
+            at("transforms"),
+            format!("{m}; rule rejected"),
+        ));
+    }
+    let chain = normalize_chain(&chain);
+    if chain.len() > limits.max_chain_len {
+        errs.push((
+            codes::RULE_INVALID,
+            at("transforms"),
+            format!(
+                "more than {} transforms; rule rejected",
+                limits.max_chain_len
+            ),
+        ));
+    }
+    if !rule.r#match.prefilter.is_empty() && !matches!(rule.r#match.op, Operator::Rx(_)) {
+        warns.push((
+            codes::RULE_INVALID,
+            at("match/prefilter"),
+            "prefilter ignored: only valid with rx".into(),
+        ));
+    }
+    if rule.engine == RegexEngine::Backtrack && !matches!(rule.r#match.op, Operator::Rx(_)) {
+        warns.push((
+            codes::RULE_INVALID,
+            at("engine"),
+            "engine backtrack ignored: only valid with rx".into(),
+        ));
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+
+    let mut rx_pattern = None;
+    let mut literals = None;
+    let mut phrases = Vec::new();
+    let op_at = |k: &str| format!("{ptr}/match/{k}");
+    let op = match &rule.r#match.op {
+        Operator::Rx(p) => {
+            if p.len() > limits.max_pattern_bytes {
+                return Err(vec![(
+                    codes::RULE_REGEX_TOO_LARGE,
+                    op_at("rx"),
+                    "pattern too long; rule rejected".into(),
+                )]);
+            }
+            if rule.engine == RegexEngine::Backtrack {
+                let listed = limits
+                    .backtrack_allow_list
+                    .as_ref()
+                    .is_none_or(|l| l.contains(&rule.id));
+                if !listed {
+                    return Err(vec![(
+                        codes::RULE_BACKTRACK_NOT_LISTED,
+                        at("engine"),
+                        "engine backtrack not allowed for this rule; rule rejected".into(),
+                    )]);
+                }
+                match BacktrackRegex::compile(p, limits) {
+                    Ok(re) => Op::Backtrack(re),
+                    Err(m) => {
+                        let m: String = m
+                            .chars()
+                            .map(|c| if c.is_control() { ' ' } else { c })
+                            .collect();
+                        return Err(vec![(
+                            codes::RULE_REGEX_INVALID,
+                            op_at("rx"),
+                            format!("regex does not compile ({m}); rule rejected"),
+                        )]);
+                    }
+                }
+            } else {
+                let re = meta::Builder::new()
+                    .configure(meta_config(limits, 1, false))
+                    .syntax(*syn)
+                    .build(p)
+                    .map_err(|e| {
+                        let (code, m) = regex_diag(&e);
+                        vec![(code, op_at("rx"), m)]
+                    })?;
+                if limits.prefilter {
+                    literals = if rule.r#match.prefilter.is_empty() {
+                        prefilter::extract(p, syn)
+                    } else {
+                        Some(prefilter::normalize(
+                            rule.r#match.prefilter.iter().map(|s| s.as_bytes()),
+                        ))
+                    };
+                }
+                if literals.is_some() {
+                    Op::Rx(Some(re))
+                } else {
+                    rx_pattern = Some(p.clone());
+                    Op::Rx(None)
+                }
+            }
+        }
+        Operator::Pm(list) => {
+            if list.is_empty() || list.iter().any(String::is_empty) {
+                return Err(vec![(
+                    codes::RULE_INVALID,
+                    op_at("pm"),
+                    "pm needs non-empty phrases; rule rejected".into(),
+                )]);
+            }
+            phrases = list.clone();
+            Op::Pm
+        }
+        Operator::Contains(s) => {
+            Op::Contains(memchr::memmem::Finder::new(s.as_bytes()).into_owned())
+        }
+        Operator::BeginsWith(s) => Op::BeginsWith(s.as_bytes().to_vec()),
+        Operator::EndsWith(s) => Op::EndsWith(s.as_bytes().to_vec()),
+        Operator::Eq(s) => Op::Eq(s.as_bytes().to_vec()),
+        Operator::Detect(id) => {
+            let idx = match compiled_detectors.iter().position(|(d, _)| d == id) {
+                Some(i) => i,
+                None => {
+                    let Some(det) = detectors.iter().find(|d| d.id() == id) else {
+                        return Err(vec![(
+                            codes::RULE_UNKNOWN_DETECTOR,
+                            op_at("detect"),
+                            "detector not registered; rule rejected".into(),
+                        )]);
+                    };
+                    let compiled = det.compile(&serde_json::Value::Null).map_err(|e| {
+                        e.diagnostics
+                            .into_iter()
+                            .map(|d| (d.code, op_at("detect"), d.message))
+                            .collect::<Vec<_>>()
+                    })?;
+                    compiled_detectors.push((id.clone(), compiled));
+                    compiled_detectors.len() - 1
+                }
+            };
+            Op::Detect(idx)
+        }
+        Operator::IpMatch(list) => {
+            let mut nets = Vec::with_capacity(list.len());
+            for (j, s) in list.iter().enumerate() {
+                match parse_net(s) {
+                    Some(n) => nets.push(n),
+                    None => {
+                        return Err(vec![(
+                            codes::RULE_INVALID,
+                            op_at(&format!("ipMatch/{j}")),
+                            "not an IP address or CIDR; rule rejected".into(),
+                        )]);
+                    }
+                }
+            }
+            if nets.is_empty() {
+                return Err(vec![(
+                    codes::RULE_INVALID,
+                    op_at("ipMatch"),
+                    "ipMatch needs networks; rule rejected".into(),
+                )]);
+            }
+            Op::IpMatch(nets)
+        }
+        Operator::LengthGt(n) => Op::LengthGt(*n),
+    };
+    Ok((
+        Pending {
+            rule: CompiledRule {
+                id: rule.id.clone(),
+                family: rule.family,
+                paranoia: rule.paranoia,
+                severity: rule.severity,
+                tags: rule.tags.clone(),
+                transforms: chain.iter().map(|t| t.name().to_owned()).collect(),
+                op,
+            },
+            targets,
+            chain,
+            rx_pattern,
+            literals,
+            phrases,
+        },
+        warns,
+    ))
+}
+
+fn op_memory(op: &Op) -> usize {
+    match op {
+        Op::Rx(Some(re)) => re.memory_usage(),
+        Op::Rx(None) | Op::Pm | Op::Detect(_) | Op::LengthGt(_) => 0,
+        Op::Backtrack(re) => re.approx_bytes(),
+        Op::Contains(f) => f.needle().len(),
+        Op::BeginsWith(v) | Op::EndsWith(v) | Op::Eq(v) => v.len(),
+        Op::IpMatch(n) => n.len() * std::mem::size_of::<ipnet::IpNet>(),
+    }
+}
+
+fn matcher_memory(m: &GroupMatcher) -> usize {
+    let mut total = m.members.len() * 4 + m.direct.len() * 4;
+    if let Some(s) = &m.set {
+        total = total.saturating_add(s.re.memory_usage() + s.rules.len() * 4);
+    }
+    if let Some(p) = &m.prefilter {
+        total = total.saturating_add(p.ac.memory_usage() + p.rules.len() * 4);
+        total = total.saturating_add(p.pattern_locals.iter().map(|v| v.len() * 4 + 24).sum());
+    }
+    if let Some(p) = &m.pm {
+        total = total.saturating_add(p.ac.memory_usage() + p.rules.len() * 4);
+        total = total.saturating_add(p.pattern_rules.iter().map(|v| v.len() * 4 + 24).sum());
+    }
+    total
+}
+
+fn build_matcher(
+    members: &[u32],
+    pending: &[Pending],
+    limits: &CompileLimits,
+) -> Result<GroupMatcher, String> {
+    let mut set_rules = Vec::new();
+    let mut set_patterns: Vec<&str> = Vec::new();
+    let mut pf_rules = Vec::new();
+    let mut pf_literals: Vec<Vec<u8>> = Vec::new();
+    let mut pf_lit_ids: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut pf_locals: Vec<Vec<u32>> = Vec::new();
+    let mut pm_rules = Vec::new();
+    let mut pm_phrases: Vec<&[u8]> = Vec::new();
+    let mut pm_ids: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut pm_map: Vec<Vec<u32>> = Vec::new();
+    let mut direct = Vec::new();
+
+    for &r in members {
+        let p = &pending[r as usize];
+        match &p.rule.op {
+            Op::Rx(None) => {
+                set_rules.push(r);
+                set_patterns.push(p.rx_pattern.as_deref().unwrap_or(""));
+            }
+            Op::Rx(Some(_)) => {
+                let local = pf_rules.len() as u32;
+                pf_rules.push(r);
+                for lit in p.literals.iter().flatten() {
+                    let id = *pf_lit_ids.entry(lit.clone()).or_insert_with(|| {
+                        pf_literals.push(lit.clone());
+                        pf_locals.push(Vec::new());
+                        pf_literals.len() - 1
+                    });
+                    if pf_locals[id].last() != Some(&local) {
+                        pf_locals[id].push(local);
+                    }
+                }
+            }
+            Op::Pm => {
+                pm_rules.push(r);
+                for ph in &p.phrases {
+                    let key = ph.as_bytes().to_ascii_lowercase();
+                    let id = match pm_ids.get(&key) {
+                        Some(id) => *id,
+                        None => {
+                            pm_phrases.push(ph.as_bytes());
+                            pm_map.push(Vec::new());
+                            pm_ids.insert(key, pm_map.len() - 1);
+                            pm_map.len() - 1
+                        }
+                    };
+                    if pm_map[id].last() != Some(&r) {
+                        pm_map[id].push(r);
+                    }
+                }
+            }
+            _ => direct.push(r),
+        }
+    }
+
+    let set = if set_rules.is_empty() {
+        None
+    } else {
+        let re = meta::Builder::new()
+            .configure(meta_config(limits, set_rules.len(), true))
+            .syntax(syntax_config(limits))
+            .build_many(&set_patterns)
+            .map_err(|e| format!("RegexSet does not compile: {}", regex_diag(&e).1))?;
+        Some(SetPart {
+            re,
+            rules: set_rules,
+        })
+    };
+    let prefilter = if pf_rules.is_empty() {
+        None
+    } else {
+        let ac = ac_builder()
+            .build(&pf_literals)
+            .map_err(|e| format!("prefilter automaton does not build: {e}"))?;
+        Some(PrefilterPart {
+            ac,
+            pattern_locals: pf_locals,
+            rules: pf_rules,
+        })
+    };
+    let pm = if pm_rules.is_empty() {
+        None
+    } else {
+        let ac = ac_builder()
+            .build(&pm_phrases)
+            .map_err(|e| format!("pm automaton does not build: {e}"))?;
+        Some(PmPart {
+            ac,
+            pattern_rules: pm_map,
+            rules: pm_rules,
+        })
+    };
+    Ok(GroupMatcher {
+        members: members.to_vec(),
+        set,
+        prefilter,
+        pm,
+        direct,
+    })
+}

@@ -1,0 +1,59 @@
+{
+  "swagger": "2.0",
+  "info": {"title": "Params", "version": "1"},
+  "basePath": "/api/",
+  "securityDefinitions": {
+    "q": {"type": "apiKey", "in": "query", "name": "api_key"},
+    "oauth": {"type": "oauth2", "flow": "implicit", "authorizationUrl": "https://example.com/auth", "scopes": {}},
+    "broken": {"type": "apiKey", "in": "cookie", "name": "sid"}
+  },
+  "parameters": {
+    "Limit": {"name": "limit", "in": "query", "type": "integer", "maximum": 50, "exclusiveMaximum": true}
+  },
+  "paths": {
+    "/search/{term}/{extra}": {
+      "get": {
+        "operationId": "search",
+        "security": [{"q": [], "oauth": ["read"]}, {"undefined": []}],
+        "parameters": [
+          {"$ref": "#/parameters/Limit"},
+          {"name": "term", "in": "path", "type": "string"},
+          {"name": "stray", "in": "path", "required": true, "type": "string"},
+          {"name": "csv", "in": "query", "type": "array", "items": {"type": "integer"}},
+          {"name": "ssv", "in": "query", "type": "array", "items": {"type": "string"}, "collectionFormat": "ssv"},
+          {"name": "pipes", "in": "query", "type": "array", "items": {"type": "string"}, "collectionFormat": "pipes"},
+          {"name": "tsv", "in": "query", "type": "array", "items": {"type": "string"}, "collectionFormat": "tsv"},
+          {"name": "hdr", "in": "header", "type": "array", "items": {"type": "string"}, "collectionFormat": "multi"},
+          {"name": "Token", "in": "header", "type": "string", "x-fastwaf-sensitive": true},
+          {"name": "flag", "in": "query", "type": "boolean", "allowEmptyValue": true},
+          {"name": "n", "in": "query", "type": "number", "x-nullable": true, "multipleOf": 0}
+        ],
+        "responses": {"200": {"description": "ok"}}
+      }
+    },
+    "/upload": {
+      "post": {
+        "operationId": "search",
+        "parameters": [
+          {"name": "doc", "in": "formData", "type": "file", "required": true},
+          {"name": "title", "in": "formData", "type": "string"}
+        ],
+        "responses": {"200": {"description": "ok"}}
+      },
+      "put": {
+        "consumes": ["application/json", "application/vnd.example+json; version=2", "not a media type"],
+        "parameters": [
+          {"name": "body", "in": "body", "schema": {"type": "object", "additionalProperties": {"type": "integer"}}},
+          {"name": "ignored", "in": "formData", "type": "string"}
+        ],
+        "responses": {"200": {"description": "ok"}}
+      },
+      "patch": {
+        "parameters": [
+          {"name": "a", "in": "formData", "type": "string", "required": false}
+        ],
+        "responses": {"200": {"description": "ok"}}
+      }
+    }
+  }
+}

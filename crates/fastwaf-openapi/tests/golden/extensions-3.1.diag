@@ -1,0 +1,9 @@
+warning spec.extensionInvalid: openapi:extensions-3.1 /x-fastwaf-mode x-fastwaf-mode is not allowed here
+warning spec.unknownExtension: openapi:extensions-3.1 /x-fastwaf-unknown unknown extension x-fastwaf-unknown
+warning spec.unsupported: openapi:extensions-3.1 /components/securitySchemes/mtls mutualTLS has no presence check; requirements on it are dropped
+warning spec.unknownExtension: openapi:extensions-3.1 /paths/~1a/post/x-fastwaf-foo unknown extension x-fastwaf-foo
+warning spec.extensionInvalid: openapi:extensions-3.1 /paths/~1a/post/x-fastwaf-max-body x-fastwaf-max-body must be a byte count or quantity from 1 to 16Mi
+warning spec.extensionInvalid: openapi:extensions-3.1 /paths/~1a/post/x-fastwaf-mode x-fastwaf-mode must be monitor, enforce-known or strict
+warning spec.extensionInvalid: openapi:extensions-3.1 /paths/~1a/post/x-fastwaf-rate-limit x-fastwaf-rate-limit must be a rate limit name of 1-63 characters
+warning spec.extensionInvalid: openapi:extensions-3.1 /paths/~1a/post/x-fastwaf-sensitive x-fastwaf-sensitive must be a boolean
+warning spec.extensionInvalid: openapi:extensions-3.1 /paths/~1a/post/requestBody/content/application~1json/schema/x-fastwaf-mode x-fastwaf-mode is not allowed here

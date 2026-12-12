@@ -1,0 +1,393 @@
+use super::*;
+
+fn run(t: Transform, input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if t.apply(input, &mut out) {
+        assert!(
+            out.len() <= t.max_output_len(input.len()),
+            "{} grew {:?} -> {:?}",
+            t.name(),
+            input,
+            out
+        );
+        out
+    } else {
+        input.to_vec()
+    }
+}
+
+fn table(t: Transform, cases: &[(&[u8], &[u8])]) {
+    for (input, want) in cases {
+        let got = run(t, input);
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "{}({:?}) = {:?}, want {:?}",
+            t.name(),
+            String::from_utf8_lossy(input),
+            String::from_utf8_lossy(&got),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+
+#[test]
+fn names_round_trip() {
+    for t in Transform::ALL {
+        assert_eq!(Transform::from_name(t.name()), Some(t));
+    }
+    assert_eq!(Transform::from_name("urldecode"), None);
+    assert_eq!(Transform::from_name("normalisePath"), None);
+}
+
+#[test]
+fn none_and_chain_reset() {
+    table(Transform::None, &[(b"AbC%41", b"AbC%41")]);
+    use Transform::*;
+    assert_eq!(
+        normalize_chain(&[Lowercase, None, UrlDecode, RemoveNulls]),
+        vec![UrlDecode, RemoveNulls]
+    );
+    assert_eq!(normalize_chain(&[Lowercase, None]), Vec::<Transform>::new());
+    assert_eq!(normalize_chain(&[Lowercase]), vec![Lowercase]);
+    assert_eq!(chain_max_output_len(&[Utf8ToUnicode, UrlDecodeUni], 10), 20);
+}
+
+#[test]
+fn lowercase() {
+    table(
+        Transform::Lowercase,
+        &[
+            (b"", b""),
+            (b"abc", b"abc"),
+            (b"SeLeCT 1", b"select 1"),
+            (b"\xC3\x89T\xC9", b"\xC3\x89t\xC9"),
+            (b"[@Z]", b"[@z]"),
+        ],
+    );
+}
+
+#[test]
+fn url_decode() {
+    table(
+        Transform::UrlDecode,
+        &[
+            (b"", b""),
+            (b"a+b", b"a b"),
+            (b"%41%42c", b"ABc"),
+            (b"%4a%4A", b"JJ"),
+            (b"%", b"%"),
+            (b"%4", b"%4"),
+            (b"a%4", b"a%4"),
+            (b"%zz", b"%zz"),
+            (b"%%41", b"%A"),
+            (b"%00x", b"\x00x"),
+            (b"%u0041", b"%u0041"),
+            (b"%2541", b"%41"),
+            (b"%ff", b"\xff"),
+        ],
+    );
+}
+
+#[test]
+fn url_decode_uni() {
+    table(
+        Transform::UrlDecodeUni,
+        &[
+            (b"%41+", b"A "),
+            (b"%u0041", b"A"),
+            (b"%U0041", b"A"),
+            (b"%uff21", b"A"),
+            (b"%uFF1C", b"<"),
+            (b"%uff5e", b"\x7e"),
+            (b"%uff5f", b"\x5f"),
+            (b"%uff00", b"\x00"),
+            (b"%u2215", b"\x15"),
+            (b"%u00e9", b"\xe9"),
+            (b"%u004", b"%u004"),
+            (b"%u00zz", b"%u00zz"),
+            (b"%u", b"%u"),
+            (b"%", b"%"),
+            (b"%4", b"%4"),
+            (b"x%u12%41", b"x%u12A"),
+            (b"%e9", b"\xe9"),
+            (b"%u1f600", b"\x600"),
+        ],
+    );
+}
+
+#[test]
+fn html_entity_decode() {
+    table(
+        Transform::HtmlEntityDecode,
+        &[
+            (b"", b""),
+            (b"&lt;script&gt;", b"<script>"),
+            (b"&LT;&Gt", b"<>"),
+            (b"&quot;&amp;&nbsp;", b"\"&\xa0"),
+            (b"&#60;&#x3C;&#X3c;", b"<<<"),
+            (b"&#60&#x3c", b"<<"),
+            (b"&#0000060;", b"<"),
+            (b"&#x100;", b"\x00"),
+            (b"&#x141", b"\x41"),
+            (b"&#99999999999999999999;", b"\xff"),
+            (b"&#xFFFFFFFFFFFFFFFFFF;", b"\xff"),
+            (b"&apos;", b"&apos;"),
+            (b"&copy;x", b"&copy;x"),
+            (b"&", b"&"),
+            (b"&#", b"&#"),
+            (b"&#x", b"&#x"),
+            (b"&#xg", b"&#xg"),
+            (b"&#;", b"&#;"),
+            (b"& lt;", b"& lt;"),
+            (b"a&&lt;", b"a&<"),
+            (b"&lt1", b"&lt1"),
+        ],
+    );
+}
+
+#[test]
+fn js_decode() {
+    table(
+        Transform::JsDecode,
+        &[
+            (b"", b""),
+            (b"\\x3cscript\\x3e", b"<script>"),
+            (b"\\u003c", b"<"),
+            (b"\\uff1c", b"<"),
+            (b"\\uFF41", b"a"),
+            (b"\\U003c", b"U003c"),
+            (b"\\X3c", b"X3c"),
+            (b"\\074", b"<"),
+            (b"\\74x", b"<x"),
+            (b"\\0", b"\x00"),
+            (b"\\477", b"'7"),
+            (b"\\377", b"\xff"),
+            (b"\\8", b"8"),
+            (b"\\n\\t\\r\\a\\b\\f\\v", b"\n\t\r\x07\x08\x0c\x0b"),
+            (b"\\'\\\"\\\\", b"'\"\\"),
+            (b"a\\", b"a\\"),
+            (b"\\x3", b"x3"),
+            (b"\\u12", b"u12"),
+        ],
+    );
+}
+
+#[test]
+fn css_decode() {
+    table(
+        Transform::CssDecode,
+        &[
+            (b"", b""),
+            (b"\\3c", b"<"),
+            (b"\\3c script", b"<script"),
+            (b"\\a", b"\x0a"),
+            (b"\\00003c", b"<"),
+            (b"\\0003c", b"<"),
+            (b"\\ff1c", b"<"),
+            (b"\\0ff1c", b"<"),
+            (b"\\00ff1c", b"<"),
+            (b"\\1ff1c", b"\x1c"),
+            (b"\\12345678", b"\x5678"),
+            (b"\\\nx", b"x"),
+            (b"\\g", b"g"),
+            (b"\\\\", b"\\"),
+            (b"a\\", b"a"),
+            (b"ja\\vascript", b"javascript"),
+        ],
+    );
+}
+
+#[test]
+fn utf8_to_unicode() {
+    table(
+        Transform::Utf8ToUnicode,
+        &[
+            (b"", b""),
+            (b"abc", b"abc"),
+            ("é".as_bytes(), b"%e9"),
+            ("ā".as_bytes(), b"%01"),
+            ("€".as_bytes(), b"%u20ac"),
+            ("ｓｅ".as_bytes(), b"%uff53%uff45"),
+            ("😀".as_bytes(), b"%u1f600"),
+            ("\u{10FFFF}".as_bytes(), b"%u10ffff"),
+            (b"\xC3", b"\xC3"),
+            (b"\xC3A", b"\xC3A"),
+            (b"\xC0\xAF", b"\xC0\xAF"),
+            (b"\xE0\x80\xAF", b"\xE0\x80\xAF"),
+            (b"\xED\xA0\x80", b"\xED\xA0\x80"),
+            (b"\xF4\x90\x80\x80", b"\xF4\x90\x80\x80"),
+            (b"\x80\xBF", b"\x80\xBF"),
+            (b"\xF0\xC3\xA9", b"\xF0%e9"),
+        ],
+    );
+    let mut out = Vec::new();
+    let mut back = Vec::new();
+    assert!(Transform::Utf8ToUnicode.apply("ｓｅｌｅｃｔ".as_bytes(), &mut out));
+    assert!(Transform::UrlDecodeUni.apply(&out, &mut back));
+    assert_eq!(back, b"select");
+}
+
+#[test]
+fn remove_nulls() {
+    table(
+        Transform::RemoveNulls,
+        &[(b"", b""), (b"a\x00b\x00\x00", b"ab"), (b"ab", b"ab")],
+    );
+}
+
+#[test]
+fn remove_whitespace() {
+    table(
+        Transform::RemoveWhitespace,
+        &[
+            (b"", b""),
+            (b" s e\tl\ne\rc\x0bt\x0c ", b"select"),
+            (b"a\xa0b", b"ab"),
+            (b"a\x00b", b"a\x00b"),
+        ],
+    );
+}
+
+#[test]
+fn compress_whitespace() {
+    table(
+        Transform::CompressWhitespace,
+        &[
+            (b"", b""),
+            (b"a b", b"a b"),
+            (b"a  \t\n b", b"a b"),
+            (b"\ta", b" a"),
+            (b"a\xa0\xa0b ", b"a b "),
+        ],
+    );
+}
+
+#[test]
+fn replace_comments() {
+    table(
+        Transform::ReplaceComments,
+        &[
+            (b"", b""),
+            (b"un/**/ion", b"un ion"),
+            (b"a/*x*/b/*y*/c", b"a b c"),
+            (b"a/*unterminated", b"a "),
+            (b"a*/b", b"a*/b"),
+            (b"/*/", b" "),
+            (b"/**/", b" "),
+            (b"/", b"/"),
+        ],
+    );
+}
+
+#[test]
+fn normalize_path() {
+    table(
+        Transform::NormalizePath,
+        &[
+            (b"", b""),
+            (b"/", b"/"),
+            (b"/a/b", b"/a/b"),
+            (b"/a//b", b"/a/b"),
+            (b"/a/./b", b"/a/b"),
+            (b"/a/../b", b"/b"),
+            (b"/../../etc/passwd", b"/etc/passwd"),
+            (b"../../etc/passwd", b"../../etc/passwd"),
+            (b"a/../../b", b"../b"),
+            (b"/a/b/", b"/a/b/"),
+            (b"/a/b/..", b"/a"),
+            (b"/a/b/../", b"/a/"),
+            (b".", b""),
+            (b"./", b""),
+            (b"a/..", b""),
+            (b"a\\..\\b", b"a\\..\\b"),
+            (b"//x", b"/x"),
+        ],
+    );
+    table(
+        Transform::NormalizePathWin,
+        &[
+            (b"a\\..\\b", b"b"),
+            (b"c:\\windows\\..\\boot.ini", b"c:/boot.ini"),
+            (b"\\\\server\\share", b"/server/share"),
+            (b"a\\b\\", b"a/b/"),
+        ],
+    );
+}
+
+#[test]
+fn cmd_line() {
+    table(
+        Transform::CmdLine,
+        &[
+            (b"", b""),
+            (b"w\"h^o'a\\mi", b"whoami"),
+            (b"cat  /etc/passwd", b"cat/etc/passwd"),
+            (b"echo ( x )", b"echo( x )"),
+            (b"a,b;c\td\re\nf", b"a b c d e f"),
+            (b"a , ;b", b"a b"),
+            (b"PING -C 1", b"ping -c 1"),
+            (b"a \" /b", b"a/b"),
+        ],
+    );
+}
+
+#[test]
+fn base64_decode() {
+    table(
+        Transform::Base64Decode,
+        &[
+            (b"", b""),
+            (b"c2VsZWN0", b"select"),
+            (b"c2VsZWN0IDE=", b"select 1"),
+            (b"c2Vs\r\nZWN0", b"select"),
+            (b"YQ", b"a"),
+            (b"YWI", b"ab"),
+            (b"Y", b""),
+            (b"YWJj!ZGVm", b"abc"),
+            (b"YWJj ZGVm", b"abc"),
+            (b"YWJj\xc3ZGVm", b"abc"),
+            (b"-_", b""),
+        ],
+    );
+}
+
+#[test]
+fn chain_applies_in_order_and_borrows_when_unchanged() {
+    use Transform::*;
+    let mut bufs = TransformBuffers::new();
+    let input = b"plain";
+    let (out, read) = apply_chain(&[Lowercase, UrlDecode], input, &mut bufs);
+    assert_eq!(out, b"plain");
+    assert_eq!(out.as_ptr(), input.as_ptr());
+    assert_eq!(read, 10);
+    let (out, _) = apply_chain(
+        &[UrlDecodeUni, HtmlEntityDecode, Lowercase, RemoveNulls],
+        b"%3CSCRIPT%00&gt;",
+        &mut bufs,
+    );
+    assert_eq!(out, b"<script>");
+    let (out, _) = apply_chain(&[Lowercase, UrlDecode], b"%2541", &mut bufs);
+    assert_eq!(out, b"%41");
+}
+
+proptest::proptest! {
+    #[test]
+    fn output_bounds_hold(input in proptest::collection::vec(proptest::num::u8::ANY, 0..256)) {
+        for t in Transform::ALL {
+            let mut out = Vec::new();
+            if t.apply(&input, &mut out) {
+                proptest::prop_assert!(out.len() <= t.max_output_len(input.len()), "{}", t.name());
+            }
+        }
+    }
+
+    #[test]
+    fn utf8_to_unicode_is_idempotent(input in proptest::collection::vec(proptest::num::u8::ANY, 0..128)) {
+        let mut once = Vec::new();
+        let first = if Transform::Utf8ToUnicode.apply(&input, &mut once) { once } else { input.clone() };
+        let mut twice = Vec::new();
+        let second = if Transform::Utf8ToUnicode.apply(&first, &mut twice) { twice } else { first.clone() };
+        proptest::prop_assert_eq!(first, second);
+    }
+}

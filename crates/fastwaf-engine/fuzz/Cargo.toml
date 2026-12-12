@@ -1,0 +1,30 @@
+[package]
+name = "fastwaf-engine-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+fastwaf-engine = { path = ".." }
+fastwaf-ir = { path = "../../fastwaf-ir" }
+
+[[bin]]
+name = "path_normalize"
+path = "fuzz_targets/path_normalize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_stream"
+path = "fuzz_targets/json_stream.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

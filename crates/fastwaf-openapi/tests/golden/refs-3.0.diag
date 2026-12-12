@@ -1,0 +1,7 @@
+warning spec.unsupported: openapi:refs-3.0 /components/schemas/Item/properties/code/const const needs OpenAPI 3.1; ignored
+warning spec.invalid: openapi:refs-3.0 /components/schemas/Item/properties/discount/exclusiveMaximum numeric exclusiveMaximum is OpenAPI 3.1 syntax; applied as 3.1
+warning spec.unsupported: openapi:refs-3.0 /components/schemas/Item/properties/extra/patternProperties patternProperties needs OpenAPI 3.1; ignored
+warning spec.invalid: openapi:refs-3.0 /components/schemas/Item/properties/legacy boolean schemas need OpenAPI 3.1; treated as true
+warning spec.invalid: openapi:refs-3.0 /components/schemas/Item/properties/multi/type type arrays need OpenAPI 3.1; applied anyway
+warning spec.unsupported: openapi:refs-3.0 /components/schemas/Item/properties/nickname keywords next to $ref are ignored before OpenAPI 3.1: nullable
+warning spec.invalid: openapi:refs-3.0 /components/schemas/Item/properties/tags/additionalItems boolean schemas need OpenAPI 3.1; treated as true

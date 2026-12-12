@@ -1,0 +1,2 @@
+FAILED
+error spec.refCycle: openapi:ref-cycle /components/schemas/B/$ref $ref cycle without content
