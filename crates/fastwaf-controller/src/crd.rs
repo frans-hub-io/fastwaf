@@ -281,6 +281,16 @@ pub struct PolicySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 256))]
     pub virtual_patches: Option<Vec<VirtualPatchSpec>>,
+    /// CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
+    /// stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
+    /// unique by `pack`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 16))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.pack == b.pack))", "message": "virtualPatchRefs must be unique by pack"}]))]
+    pub virtual_patch_refs: Option<Vec<VirtualPatchRefSpec>>,
+    /// Turns off whole packs or single pack rules (the only way to skip a pack rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_patch_overrides: Option<VirtualPatchOverridesSpec>,
     /// Rule exclusions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 512))]
@@ -890,6 +900,69 @@ fn patch_match_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
+/// `virtualPatchRefs[]`: one CVE rule pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchRefSpec {
+    /// Pack id; must equal the pack document's `metadata.name` (merge key).
+    #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    pub pack: String,
+    /// ConfigMap holding the pack; cross-namespace only with a ReferenceGrant.
+    pub config_map_ref: PackConfigMapRef,
+}
+
+/// `virtualPatchRefs[].configMapRef`.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct PackConfigMapRef {
+    /// ConfigMap name.
+    #[schemars(length(min = 1, max = 253))]
+    pub name: String,
+    /// Key in `data` or `binaryData`; default `<pack>.yaml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub key: Option<String>,
+    /// Namespace; default the policy's namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 63))]
+    pub namespace: Option<String>,
+}
+
+impl VirtualPatchRefSpec {
+    /// The ConfigMap key reference with the default key filled in.
+    pub fn key_ref(&self) -> ConfigMapKeyRef {
+        ConfigMapKeyRef {
+            name: self.config_map_ref.name.clone(),
+            key: self
+                .config_map_ref
+                .key
+                .clone()
+                .unwrap_or_else(|| format!("{}.yaml", self.pack)),
+            namespace: self.config_map_ref.namespace.clone(),
+        }
+    }
+}
+
+/// `virtualPatchOverrides`. Each list is replaced as a whole by a more specific level (GEP-713:
+/// Gateway `overrides` win).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchOverridesSpec {
+    /// Pack ids whose rules do not apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 16))]
+    #[schemars(inner(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")))]
+    pub disabled_packs: Option<Vec<String>>,
+    /// Pack rule ids that do not apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 1000))]
+    #[schemars(inner(regex(pattern = r"^[0-9A-Za-z_.-]{1,32}$")))]
+    pub disabled_rules: Option<Vec<String>>,
+}
+
 /// Rule severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1017,11 +1090,36 @@ pub struct FastWafPolicyStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
     pub openapi: Vec<OpenApiStatus>,
+    /// CVE rule packs that apply, with their versions (the policy's own `virtualPatchRefs`
+    /// minus `virtualPatchOverrides.disabledPacks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub virtual_patch_packs: Vec<VirtualPatchPackStatus>,
     /// Warnings (≤ 10 entries, ≤ 256 bytes each).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 10))]
     #[schemars(inner(length(max = 256)))]
     pub warnings: Vec<String>,
+}
+
+/// One `status.virtualPatchPacks[]` entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchPackStatus {
+    /// Pack id.
+    pub pack: String,
+    /// Pack version.
+    pub version: String,
+    /// Protected product.
+    pub product: String,
+    /// Digest of the pack document.
+    pub digest: String,
+    /// Rules that apply.
+    pub rules: i64,
+    /// Rules turned off by `virtualPatchOverrides.disabledRules`.
+    pub disabled_rules: i64,
+    /// Rules past their `reviewBy` date (they keep applying).
+    pub review_due: i64,
 }
 
 /// One `status.ancestors[]` entry.

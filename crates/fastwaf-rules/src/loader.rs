@@ -93,7 +93,7 @@ pub fn load_rule_set_yaml(
     from_value(&value, limits)
 }
 
-fn parse_yaml(input: &[u8], limits: &LoadLimits) -> Result<Value, String> {
+pub(crate) fn parse_yaml(input: &[u8], limits: &LoadLimits) -> Result<Value, String> {
     let mut budget = serde_saphyr::Budget::default();
     budget.max_reader_input_bytes = Some(limits.max_bytes);
     budget.max_depth = limits.max_depth;
@@ -112,7 +112,7 @@ fn parse_yaml(input: &[u8], limits: &LoadLimits) -> Result<Value, String> {
     serde_saphyr::from_slice_with_options::<Value>(input, options).map_err(|e| format!("YAML: {e}"))
 }
 
-fn check_tree(
+pub(crate) fn check_tree(
     v: &Value,
     depth: usize,
     limits: &LoadLimits,
@@ -265,9 +265,9 @@ pub fn from_value(value: &Value, limits: &LoadLimits) -> Result<LoadedRuleSet, C
     })
 }
 
-type RuleErr = (&'static str, String, String);
+pub(crate) type RuleErr = (&'static str, String, String);
 
-fn parse_rule(item: &Value, ptr: &str) -> Result<RuleIr, Vec<RuleErr>> {
+pub(crate) fn parse_rule(item: &Value, ptr: &str) -> Result<RuleIr, Vec<RuleErr>> {
     let mut errs: Vec<RuleErr> = Vec::new();
     let Some(obj) = item.as_object() else {
         return Err(vec![(
@@ -617,7 +617,7 @@ pub(crate) fn parse_net(s: &str) -> Option<ipnet::IpNet> {
     s.parse::<std::net::IpAddr>().ok().map(ipnet::IpNet::from)
 }
 
-fn string_list(v: Option<&Value>) -> Option<Vec<String>> {
+pub(crate) fn string_list(v: Option<&Value>) -> Option<Vec<String>> {
     let items = v?.as_array()?;
     items
         .iter()
@@ -661,7 +661,7 @@ pub fn valid_rule_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     let b = n.as_bytes();
     (1..=63).contains(&b.len())
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
@@ -669,7 +669,7 @@ fn valid_name(n: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-'))
 }
 
-fn escape_pointer(s: &str) -> String {
+pub(crate) fn escape_pointer(s: &str) -> String {
     let s: String = s.chars().take(64).collect();
     s.replace('~', "~0").replace('/', "~1")
 }

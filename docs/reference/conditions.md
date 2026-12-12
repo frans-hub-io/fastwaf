@@ -20,6 +20,7 @@ kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancesto
 | `fastwaf.franshub.io/Programmed` | False | `Pending`, `ApplyFailed`, `NoDataPlane`, `GatewayUnsupported`, `GlueConflict`, `BufferLimitTooSmall`, `ExtensionRefMissing`, `AmbiguousRoute`, `DataPlaneMissingPlugin`, `EnterpriseStateLost` |
 | `fastwaf.franshub.io/Licensed` (only on policies that use Enterprise fields) | True | `Licensed`, `LicenseExpiring`, `LicenseGracePeriod` |
 | `fastwaf.franshub.io/Licensed` | False | `LicenseRequired`, `LicenseExpired`, `LicenseInvalid`, `LicenseNotYetValid` |
+| `fastwaf.franshub.io/VirtualPatchPacks` (only on policies with `virtualPatchRefs`) | True | `Enabled`, `ReviewDue`, `AllDisabled` |
 
 `Programmed=True` means every data-plane pod that is Ready (or has a stream from the controller) has applied a snapshot that
 contains the current policy. The message says how many pods are at which sequence.
@@ -32,8 +33,8 @@ contains the current policy. The message says how many pods are at which sequenc
 | `Invalid` | the policy failed validation after merging, or the OpenAPI document failed import; the message has the field path or diagnostic code | fix the field; the previous generation, if any, keeps running |
 | `TargetNotFound` | a target does not exist (or is in another namespace) | create the target or fix `targetRefs` |
 | `LicenseRequired` | the policy uses an Enterprise field without entitlement, or changed one while the license is frozen | see [Editions](../editions.md) |
-| `RefNotFound`, `RefNotPermitted` | a ConfigMap or rule set reference is missing, or a cross-namespace reference lacks a `ReferenceGrant` | create the object or the grant |
-| `SourceFetchFailed`, `SpecInvalid` | the OpenAPI source could not be read, or its content could not be imported | check `status.warnings`; limits: [positive model](../concepts/positive-model.md) |
+| `RefNotFound`, `RefNotPermitted` | a ConfigMap, rule set or CVE rule pack reference is missing, or a cross-namespace reference lacks a `ReferenceGrant` | create the object or the grant |
+| `SourceFetchFailed`, `SpecInvalid` | the OpenAPI source could not be read, or its content could not be imported, or a CVE rule pack was rejected (the last good pack keeps applying) | check `status.warnings`; limits: [positive model](../concepts/positive-model.md) |
 | `Pending` | the snapshot is not yet applied everywhere | wait; if it persists, check `fastwaf_controller_dataplanes` |
 | `ApplyFailed` | one or more data-plane pods rejected the snapshot; the message gives the count and the first error code | data-plane logs; the pods keep the last good snapshot |
 | `NoDataPlane` | there is no data-plane pod | check the Deployment and the pod selector |
@@ -43,6 +44,9 @@ contains the current policy. The message says how many pods are at which sequenc
 | `ExtensionRefMissing` | Traefik, manual attachment: a route lacks the middleware filter | add the `ExtensionRef` filter or use `patch` mode |
 | `AmbiguousRoute` | the route is attached to several Gateways whose merged policies differ | make the policies consistent |
 | `DataPlaneMissingPlugin` | the policy needs a plugin that the data-plane image does not have | use the matching image edition |
+| `Enabled` | the CVE rule packs in the message apply | nothing |
+| `ReviewDue` | a CVE rule pack rule is past its `reviewBy` date; it keeps applying | update the pack (chart upgrade or a new ConfigMap) |
+| `AllDisabled` | every referenced CVE rule pack is in `virtualPatchOverrides.disabledPacks` | remove the reference or the override |
 | `EnterpriseStateLost` | Enterprise state needed to keep applying a frozen subset could not be recovered | contact support; protection is not downgraded silently |
 
 ## Rejected and serving generations

@@ -5,6 +5,7 @@ pub mod entitlements;
 pub mod freeze;
 pub mod lower;
 pub mod merge;
+pub mod packs;
 
 /// Current time (chrono without its `clock` feature).
 pub fn now() -> chrono::DateTime<chrono::Utc> {

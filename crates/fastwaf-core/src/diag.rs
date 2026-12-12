@@ -140,6 +140,10 @@ pub mod codes {
     pub const POLICY_EXCLUSION_UNKNOWN_RULE: &str = "policy.exclusionUnknownRule";
     /// Virtual patch expired.
     pub const POLICY_PATCH_EXPIRED: &str = "policy.patchExpired";
+    /// A CVE rule pack rule is past its `reviewBy` date (it keeps applying).
+    pub const POLICY_PACK_REVIEW_DUE: &str = "policy.packReviewDue";
+    /// A `virtualPatchOverrides` entry names no referenced pack or pack rule.
+    pub const POLICY_PACK_OVERRIDE_UNKNOWN: &str = "policy.packOverrideUnknown";
     /// Enterprise field without entitlement.
     pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
 

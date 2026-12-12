@@ -26,7 +26,8 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 | scalars (`mode`, `failureMode`, thresholds, limits) | replace |
 | objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
-| `staticRules`, `virtualPatches`, `rateLimits`, `signatures.ruleSetRefs` | concatenated, keyed by `name` or `id`; a more specific level replaces an item with the same key |
+| `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
+| `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules` | each list replaced as a whole; Gateway `overrides` win |
 | `exclusions` | concatenated; keyed by attachment level and position |
 | `signatures.disabledRules`, `signatures.families` | union, and key by key |
 

@@ -17,6 +17,8 @@
 //! rules (bounded by their backtrack limit), memory per request is bounded (transform output
 //! ≤ 2 × field, findings ≤ rules), every scan is charged to the budget, and no input panics.
 //!
+//! - [`load_virtual_patch_pack_yaml`]: CVE rule packs (`kind: VirtualPatchPack`), loaded into
+//!   the virtual-patch stage (pipeline step 2) by the controller, never into signatures.
 //! - [`crs`]: the embedded OWASP CRS v4.31.0 rule set ([`CRS_V4_31_0`]) written by the
 //!   `fastwaf-crs` transpiler, with its `testoverride.yaml` and `NOTICE`.
 //!
@@ -29,6 +31,7 @@ pub mod detectors;
 pub mod eval;
 pub mod limits;
 pub mod loader;
+pub mod pack;
 pub mod prefilter;
 pub mod target;
 pub mod transform;
@@ -41,6 +44,10 @@ pub use eval::{
 };
 pub use limits::{CompileLimits, LoadLimits};
 pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};
+pub use pack::{
+    LoadedPack, PACK_KIND, PackRule, ReviewDate, VirtualPatchPack, load_virtual_patch_pack_yaml,
+    pack_from_value,
+};
 pub use target::{Target, TargetKind};
 pub use transform::{Transform, TransformBuffers, apply_chain, normalize_chain};
 

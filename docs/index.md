@@ -15,6 +15,8 @@ into the gateway configuration and into compiled policy snapshots.
 - **Signatures.** The OWASP Core Rule Set v4.31.0, translated to a native rule format, plus a
   libinjection-class SQL injection and XSS detector. Paranoia levels 1 to 4 and anomaly scoring.
 - **Virtual patches, static rules, limits and local rate limits** for the cases a specification cannot express.
+- **CVE rule packs**: precise rules for known vulnerabilities in products such as Strapi, which block before
+  routing and are not muted by signature tuning.
 - **Gateway API native.** `FastWafPolicy` is an inherited policy: attach it to a Gateway, a listener, a
   route or a route rule, and let more specific policies refine it.
 - **Safe by default.** The data plane has no Kubernetes API access and no egress. Failure mode is closed.

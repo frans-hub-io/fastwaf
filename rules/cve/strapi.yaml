@@ -1,0 +1,30 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: strapi
+  version: 2026.12.0
+  product: Strapi
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: strapi-0001
+    description: "Query parameter where, orderBy or groupBy traversing into the createdBy, updatedBy or publishedBy admin-user relation (any field, any nesting, any operator)"
+    advisories: [CVE-2026-27886, GHSA-rjg2-95x7-8qmx]
+    affects: "@strapi/strapi >= 4.0.0, < 5.37.0"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.raw]
+    transforms: [urlDecodeUni, lowercase]
+    match:
+      rx: '(?:^|&)(?:where|orderby|groupby)\[(?:[^&]*?\[)?(?:createdby|updatedby|publishedby)\][^=&]*\['
+    tags: [attack-cve, product/strapi]
+  - id: strapi-0002
+    description: "Query parameter filters traversing into a private admin-user field through the createdBy, updatedBy or publishedBy relation"
+    advisories: [CVE-2026-27886, GHSA-rjg2-95x7-8qmx]
+    affects: "@strapi/strapi >= 4.0.0, < 5.37.0"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.raw]
+    transforms: [urlDecodeUni, lowercase]
+    match:
+      rx: '(?:^|&)filters\[(?:[^&]*?\[)?(?:createdby|updatedby|publishedby)\][^&]*?\[(?:email|password|resetpasswordtoken|reset_password_token|registrationtoken|registration_token|confirmationtoken|isactive|is_active|blocked|roles)\]'
+    tags: [attack-cve, product/strapi]

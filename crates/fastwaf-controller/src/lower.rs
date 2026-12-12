@@ -19,6 +19,7 @@ use crate::crd::{
     OversizeActionSpec, PatchStageSpec, PolicySettings, Quantity, SeveritySpec, StaticActionSpec,
     parse_duration_ms,
 };
+use crate::packs::{ResolvedPack, lower_packs};
 
 /// Name of the embedded CRS rule set in `signatures.ruleSet`.
 pub const BUILTIN_RULE_SET: &str = "crs-v4";
@@ -34,8 +35,10 @@ pub struct LowerInput<'a> {
     pub rule_set: Digest,
     /// `API_MODEL` object.
     pub api: Option<Digest>,
-    /// Now (virtual patch expiry).
+    /// Now (virtual patch expiry, pack `reviewBy` dates).
     pub now: DateTime<Utc>,
+    /// Resolved CVE rule packs of `settings.virtualPatchRefs`.
+    pub packs: &'a [ResolvedPack],
 }
 
 /// A lowered policy and its warnings.
@@ -447,6 +450,14 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             },
         });
     }
+    lower_packs(
+        s,
+        input.packs,
+        input.now,
+        &mut ir,
+        &mut cx.errors,
+        &mut warnings,
+    );
     for (i, e) in s.exclusions.iter().flatten().enumerate() {
         let mut tags = e.tags.clone();
         for f in &e.families {
@@ -611,6 +622,7 @@ mod tests {
             now: DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
+            packs: &[],
         }
     }
 
