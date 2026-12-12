@@ -1,0 +1,117 @@
+{{- $m := .Values.metrics -}}
+{{- $ns := .Release.Namespace -}}
+{{- if $m.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: fastwaf
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fastwaf
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - controller
+          - dataplane
+  namespaceSelector:
+    matchNames:
+      - {{ $ns }}
+  endpoints:
+    - port: admin
+      path: /metrics
+      scheme: http
+      interval: {{ $m.serviceMonitor.interval }}
+      scrapeTimeout: {{ $m.serviceMonitor.scrapeTimeout }}
+{{- end }}
+{{- if $m.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fastwaf
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+    {{- with $m.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: fastwaf
+      rules:
+        - alert: FastWafNoLeader
+          expr: max(fastwaf_controller_leader{namespace="{{ $ns }}"}) < 1 or absent(fastwaf_controller_leader{namespace="{{ $ns }}"})
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: No FastWAF controller holds the leader lease
+            description: No controller in {{ $ns }} has been leader for 5 minutes; policy changes are not delivered to the data plane.
+        - alert: FastWafDataPlaneDisconnected
+          expr: min by (pod) (fastwaf_controller_connected{namespace="{{ $ns }}"}) < 1
+          for: {{ $m.prometheusRule.disconnectedFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF data-plane pod has no controller stream
+            description: Data-plane pod {{ "{{ $labels.pod }}" }} keeps serving its last snapshot without a controller connection.
+        - alert: FastWafSnapshotApplyFailed
+          expr: sum by (pod) (increase(fastwaf_snapshot_apply_total{namespace="{{ $ns }}", result="error"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF data plane rejected a snapshot
+            description: Data-plane pod {{ "{{ $labels.pod }}" }} failed to apply a snapshot and keeps the previous one.
+        - alert: FastWafDataPlanesOutOfSync
+          expr: sum(fastwaf_controller_dataplanes{namespace="{{ $ns }}", state=~"out_of_sync|apply_failed|disconnected"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF data-plane pods are not in sync
+            description: The leader reports data-plane pods out of sync, failing to apply or disconnected for 15 minutes.
+        - alert: FastWafInternalPanics
+          expr: sum(increase(fastwaf_internal_errors_total{namespace="{{ $ns }}", kind="panic"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF caught panics while handling requests
+            description: Requests in {{ $ns }} hit a caught panic and followed the failure mode.
+        - alert: FastWafPoliciesInvalid
+          expr: max(fastwaf_policies{namespace="{{ $ns }}", state=~"invalid|conflicted|target_not_found|license_required"}) > 0
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: FastWafPolicy objects are not fully accepted
+            description: Some FastWafPolicy objects are invalid, conflicted, without target or need a license; see their status conditions.
+{{- end }}
+{{- if $m.dashboard.configMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-dashboard
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+    {{- with $m.dashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $m.dashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  fastwaf.json: |-
+    {{- .Files.Get "files/dashboards/fastwaf.json" | nindent 4 }}
+{{- end }}

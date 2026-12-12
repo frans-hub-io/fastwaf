@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+data:
+  controller.yaml: |
+    {{- include "fastwaf.controllerConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+data:
+  dataplane.yaml: |
+    {{- include "fastwaf.dataplaneConfig" . | nindent 4 }}

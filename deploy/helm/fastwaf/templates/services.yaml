@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+  {{- with .Values.dataplane.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 9002
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+    - name: http
+      port: 8081
+      targetPort: http
+      protocol: TCP
+    - name: admin
+      port: 9090
+      targetPort: admin
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fastwaf.selectorLabels" (dict "root" . "component" "controller") | nindent 4 }}
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+      protocol: TCP

@@ -1,0 +1,35 @@
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  config:
+    gateways:
+      envoyGateway: auto
+      kgateway: "off"
+      istio: "off"
+      traefik: "off"
+dataplane:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  autoscaling:
+    enabled: false
+networkPolicy:
+  enabled: false
+crds:
+  install: false
+tls:
+  internal:
+    mode: helm
+  gateway:
+    enabled: false

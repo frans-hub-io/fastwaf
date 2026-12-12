@@ -1,0 +1,17 @@
+apiVersion: v2
+name: fastwaf
+description: FastWAF, a web application firewall for Kubernetes Gateway API (controller and data plane)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.33.0-0"
+home: https://github.com/frans-hub-io/fastwaf
+sources:
+  - https://github.com/frans-hub-io/fastwaf
+keywords:
+  - waf
+  - gateway-api
+  - envoy
+  - security
+annotations:
+  artifacthub.io/license: Apache-2.0

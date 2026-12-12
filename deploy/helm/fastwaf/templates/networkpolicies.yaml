@@ -1,0 +1,113 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- if not $np.gatewaySelectors }}
+        {{- fail "networkPolicy.gatewaySelectors must list the gateway proxy pods or namespaces allowed to call the data plane (for example a namespaceSelector for envoy-gateway-system), or set networkPolicy.enabled=false" }}
+        {{- end }}
+        {{- toYaml $np.gatewaySelectors | nindent 8 }}
+      ports:
+        - port: 9002
+          protocol: TCP
+        - port: 8081
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "controller") | nindent 14 }}
+      ports:
+        - port: 9444
+          protocol: TCP
+    {{- with $np.metricsFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9090
+          protocol: TCP
+    {{- end }}
+  {{- if $np.otelEgress }}
+  egress:
+    - to:
+        {{- toYaml (list $np.dnsSelector) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- toYaml $np.otelEgress | nindent 4 }}
+  {{- else }}
+  egress: []
+  {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "controller") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- with $np.metricsFrom }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9090
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - ports:
+        {{- range $np.kubeApiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $np.kubeApiCIDRs }}
+      to:
+        {{- range $np.kubeApiCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    - to:
+        {{- toYaml (list $np.dnsSelector) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 14 }}
+      ports:
+        - port: 9444
+          protocol: TCP
+    {{- with $np.otelEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with $np.controllerExtraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

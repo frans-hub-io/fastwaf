@@ -1,0 +1,125 @@
+{{- $d := .Values.dataplane -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  {{- if not $d.autoscaling.enabled }}
+  replicas: {{ $d.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 8 }}
+        {{- with $d.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "fastwaf.dataplaneConfig" . | sha256sum }}
+        {{- with $d.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "fastwaf.dataplaneName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $d.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "fastwaf.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: {{ add (include "fastwaf.drainSeconds" . | int) 15 }}
+      containers:
+        - name: dataplane
+          image: {{ include "fastwaf.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - dataplane
+          env:
+            {{- include "fastwaf.downwardEnv" . | nindent 12 }}
+            - name: FASTWAF_CONFIG
+              value: /etc/fastwaf/config/dataplane.yaml
+            {{- with .Values.otel.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $d.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: grpc
+              containerPort: 9002
+              protocol: TCP
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+            - name: snapshot
+              containerPort: 9444
+              protocol: TCP
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 2
+          resources:
+            {{- toYaml $d.resources | nindent 12 }}
+          securityContext:
+            {{- include "fastwaf.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/fastwaf/config
+              readOnly: true
+            - name: tls
+              mountPath: /etc/fastwaf/tls
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "fastwaf.dataplaneName" . }}-config
+        - name: tls
+          secret:
+            secretName: {{ include "fastwaf.dataplaneTlsSecret" . }}
+            defaultMode: 0440
+      topologySpreadConstraints:
+        {{- include "fastwaf.topologySpread" (dict "root" . "component" "dataplane") | nindent 8 }}
+      {{- with $d.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $d.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $d.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
