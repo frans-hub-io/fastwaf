@@ -21,7 +21,9 @@ use std::collections::HashSet;
 
 use fastwaf_core::diag::codes;
 use fastwaf_core::{CompileError, Diagnostic};
-use fastwaf_ir::{Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+use fastwaf_ir::{
+    AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity,
+};
 use serde_json::{Map, Value};
 
 use crate::limits::LoadLimits;
@@ -34,7 +36,7 @@ pub const API_VERSION: &str = "rules.fastwaf.franshub.io/v1";
 pub const KIND: &str = "RuleSet";
 
 /// Operator keys of `match:`.
-pub const OPERATORS: [&str; 9] = [
+pub const OPERATORS: [&str; 10] = [
     "rx",
     "pm",
     "contains",
@@ -44,7 +46,11 @@ pub const OPERATORS: [&str; 9] = [
     "detect",
     "ipMatch",
     "lengthGt",
+    "allOf",
 ];
+
+/// Most elements in one `allOf` list.
+pub const MAX_ALL_OF_ITEMS: usize = 16;
 
 const RULE_KEYS: [&str; 10] = [
     "id",
@@ -590,6 +596,7 @@ fn parse_match(m: &Map<String, Value>) -> Result<MatchIr, (&'static str, String,
             Some(n) => Operator::LengthGt(n),
             None => return wrong("a non-negative integer"),
         },
+        "allOf" => Operator::AllOf(parse_all_of(v)?),
         _ => return wrong("a known operator"),
     };
     let prefilter = match m.get("prefilter") {
@@ -606,6 +613,93 @@ fn parse_match(m: &Map<String, Value>) -> Result<MatchIr, (&'static str, String,
         },
     };
     Ok(MatchIr { op, prefilter })
+}
+
+/// Parses an `allOf` list: 1 to [`MAX_ALL_OF_ITEMS`] elements, each a mapping with exactly one
+/// of `rx`, `pm` or `not` (whose value is a mapping with exactly one of `rx` or `pm`), at least
+/// one element not negated.
+fn parse_all_of(v: &Value) -> Result<Vec<AllOfItem>, (&'static str, String, String)> {
+    let invalid = |at: String, msg: &str| Err((codes::RULE_INVALID, at, msg.to_owned()));
+    let Some(list) = v.as_array() else {
+        return invalid(
+            "allOf".to_owned(),
+            "allOf must be a list of {rx}, {pm} or {not} elements",
+        );
+    };
+    if list.is_empty() || list.len() > MAX_ALL_OF_ITEMS {
+        return invalid(
+            "allOf".to_owned(),
+            &format!("allOf must have 1 to {MAX_ALL_OF_ITEMS} elements"),
+        );
+    }
+    let mut items = Vec::with_capacity(list.len());
+    for (j, item) in list.iter().enumerate() {
+        items.push(parse_all_of_item(item, &format!("allOf/{j}"), true)?);
+    }
+    if items.iter().all(|i| matches!(i, AllOfItem::Not(_))) {
+        return invalid(
+            "allOf".to_owned(),
+            "allOf needs at least one element that is not negated",
+        );
+    }
+    Ok(items)
+}
+
+fn parse_all_of_item(
+    v: &Value,
+    at: &str,
+    allow_not: bool,
+) -> Result<AllOfItem, (&'static str, String, String)> {
+    let keys = if allow_not {
+        "rx, pm or not"
+    } else {
+        "rx or pm"
+    };
+    let shape = || {
+        Err((
+            codes::RULE_INVALID,
+            at.to_owned(),
+            format!("element must be a mapping with exactly one of {keys}"),
+        ))
+    };
+    let Some(m) = v.as_object() else {
+        return shape();
+    };
+    if m.len() != 1 {
+        return shape();
+    }
+    let Some((k, v)) = m.iter().next() else {
+        return shape();
+    };
+    let here = format!("{at}/{}", escape_pointer(k));
+    match k.as_str() {
+        "rx" => match v.as_str() {
+            Some(s) if !s.is_empty() => Ok(AllOfItem::Rx(s.to_owned())),
+            _ => Err((
+                codes::RULE_INVALID,
+                here,
+                "rx must be a non-empty string".to_owned(),
+            )),
+        },
+        "pm" => match string_list(Some(v)) {
+            Some(list) if !list.is_empty() && list.iter().all(|s| !s.is_empty()) => {
+                Ok(AllOfItem::Pm(list))
+            }
+            _ => Err((
+                codes::RULE_INVALID,
+                here,
+                "pm must be a non-empty list of non-empty strings".to_owned(),
+            )),
+        },
+        "not" if allow_not => Ok(AllOfItem::Not(Box::new(parse_all_of_item(
+            v, &here, false,
+        )?))),
+        _ => Err((
+            codes::RULE_UNKNOWN_OPERATOR,
+            here,
+            format!("unknown allOf element; use {keys}"),
+        )),
+    }
 }
 
 /// Parses an `ipMatch` entry: an IP address (a host network) or a CIDR.

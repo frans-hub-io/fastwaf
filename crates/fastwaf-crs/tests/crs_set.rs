@@ -96,11 +96,168 @@ fn backtracking_is_limited_to_listed_rules() {
     };
     let out = CompiledRuleSet::compile(&loaded.rule_set, &builtin_detectors(), &limits).unwrap();
     let listed = fastwaf_rules::crs::crs_v4_31_0_backtrack_allow_list();
-    assert!(!listed.is_empty());
     assert_eq!(
         out.rule_set.len() + listed.len(),
         loaded.rule_set.rules.len()
     );
+    assert!(
+        listed.is_empty(),
+        "4.31.0-fw.4 runs every CRS rule on the linear engines: {listed:?}"
+    );
+}
+
+const CHAIN_RULES: [&str; 10] = [
+    "932200", "932206", "932240", "932400", "933150", "941310", "942200", "942440", "944110",
+    "944120",
+];
+
+#[test]
+fn chained_matched_vars_rules_use_all_of_on_linear_engines() {
+    let loaded = load_crs_v4_31_0().unwrap();
+    for id in CHAIN_RULES {
+        let r = loaded
+            .rule_set
+            .rules
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"));
+        assert_eq!(r.engine, fastwaf_ir::RegexEngine::Linear, "{id}");
+        match (&r.r#match.op, id) {
+            (fastwaf_ir::Operator::Rx(p), "941310") => assert!(!p.contains("(?="), "{p}"),
+            (fastwaf_ir::Operator::AllOf(items), _) => assert!(items.len() >= 2, "{id}"),
+            (op, _) => panic!("{id}: {op:?}"),
+        }
+    }
+}
+
+fn one(set: &CompiledRuleSet, pl: u8, fields: &RequestFields<'_>, id: &str) -> bool {
+    ids(&eval(set, pl, fields)).iter().any(|i| i == id)
+}
+
+fn query_hit(set: &CompiledRuleSet, pl: u8, name: &[u8], value: &[u8], id: &str) -> bool {
+    let q = [Pair::new(name, value)];
+    one(
+        set,
+        pl,
+        &RequestFields {
+            query: &q,
+            ..RequestFields::default()
+        },
+        id,
+    )
+}
+
+#[test]
+fn chained_matched_vars_rules_fire_on_crs_positives_only() {
+    let set = compiled();
+    let cases: &[(&str, u8, &[u8], bool)] = &[
+        ("932200", 2, b"www.google.com;/bin/ca? /et*/passwd", true),
+        ("932200", 2, b"www.google.com;cat /etc/${a}passwd", true),
+        ("932200", 2, b"/bin/ca?/et*/passwd", false),
+        ("932240", 2, b"garb=adduse[r];$garb pizza", true),
+        (
+            "932240",
+            2,
+            b"Schauen Sie sich diese Zahl an: 1'000'000",
+            false,
+        ),
+        ("932400", 3, b"www.google.com;c$1at /etc$2/passwd", true),
+        ("932400", 3, b"Total: $ 12 / 3 each", false),
+        ("933150", 1, b"base64_decode()", true),
+        ("933150", 1, b"bzdecomprEss()", true),
+        ("933150", 1, b"base64_decode", false),
+        (
+            "941310",
+            1,
+            b"\xbcscript\xbealert(\xa2XSS\xa2)\xbc/script\xbe",
+            true,
+        ),
+        ("941310", 1, b"\xbcscript\xbe benign", false),
+        ("942440", 2, b"DROP sampletable;--", true),
+        ("942440", 2, b"' or 1=1;\x00", true),
+        ("942440", 2, b"my-slug--name", false),
+        ("944110", 1, b"java.Runtime", true),
+        ("944110", 1, b"java.ProcessBuilder", true),
+        ("944110", 1, b"Runtime", false),
+        ("944120", 1, b"ProcessBuilder.evil.clonetransformer", true),
+        ("944120", 1, b"clonetransformer", false),
+    ];
+    for (id, pl, value, expected) in cases {
+        assert_eq!(
+            query_hit(&set, *pl, b"var", value, id),
+            *expected,
+            "{id} on {:?}",
+            String::from_utf8_lossy(value)
+        );
+    }
+    let referer = |v: &'static [u8]| {
+        let h = [Pair::new(b"referer", v)];
+        one(
+            &set,
+            2,
+            &RequestFields {
+                headers: &h,
+                ..RequestFields::default()
+            },
+            "932206",
+        )
+    };
+    assert!(referer(b"/bin/ca't' /et*/passwd"));
+    assert!(!referer(b"http://www.example.com/page?param=test test"));
+}
+
+#[test]
+fn chain_941310_is_redundant_on_short_inputs() {
+    let y = |id: &str, rx: &str| {
+        format!(
+            "  - id: \"{id}\"\n    family: xss\n    severity: critical\n    targets: [query.values]\n    match: {{rx: {}}}\n",
+            serde_json::to_string(rx).unwrap()
+        )
+    };
+    let (_, head, chain) = fastwaf_crs::translate::REDUNDANT_CHAINS[0];
+    let flags = fastwaf_crs::translate::RX_FLAGS;
+    let doc = format!(
+        "apiVersion: rules.fastwaf.franshub.io/v1\nkind: RuleSet\nmetadata: {{name: t, version: \"1\"}}\nrules:\n{}{}",
+        y("head", &format!("{flags}{head}")),
+        y("chain", &format!("{flags}{chain}"))
+    );
+    let loaded = load_rule_set_yaml(doc.as_bytes(), &LoadLimits::default()).unwrap();
+    let set = CompiledRuleSet::compile(
+        &loaded.rule_set,
+        &builtin_detectors(),
+        &CompileLimits::default(),
+    )
+    .unwrap()
+    .rule_set;
+    let alphabet: &[u8] = b"<>/ \x0b\xbc\xbea";
+    let mut value: Vec<u8> = Vec::new();
+    let mut chain_hits = 0;
+    for len in 0..=5u32 {
+        for n in 0..alphabet.len().pow(len) {
+            value.clear();
+            let mut k = n;
+            for _ in 0..len {
+                value.push(alphabet[k % alphabet.len()]);
+                k /= alphabet.len();
+            }
+            let got = ids(&eval(
+                &set,
+                1,
+                &RequestFields {
+                    query: &[Pair::new(b"q", &value)],
+                    ..RequestFields::default()
+                },
+            ));
+            if got.iter().any(|i| i == "chain") {
+                chain_hits += 1;
+                assert!(
+                    got.iter().any(|i| i == "head"),
+                    "chain without head on {value:?}"
+                );
+            }
+        }
+    }
+    assert!(chain_hits > 1000, "{chain_hits}");
 }
 
 #[test]
@@ -414,4 +571,58 @@ fn raw_query_931110_best_fit_942100_and_escape_sequences_932210() {
         },
     );
     assert!(ids(&f).contains(&"932210".to_owned()), "{:?}", ids(&f));
+}
+
+#[test]
+fn large_fields_from_the_kind_repro_stay_inspected() {
+    let set = compiled();
+    let html: Vec<u8> = b"<p>Some <b>rich</b> text with a <a href=\"https://example.com/x\">link</a> and more words.</p>\n"
+        .iter()
+        .cycle()
+        .take(60_000)
+        .copied()
+        .collect();
+    let b64: Vec<u8> = (0..60_000usize)
+        .map(|i| {
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                [(i * 7919 + i / 3) % 64]
+        })
+        .collect();
+    let words: Vec<u8> =
+        b"the quick brown fox jumps over the lazy dog, select from where union and or not "
+            .iter()
+            .cycle()
+            .take(60_000)
+            .copied()
+            .collect();
+    for (label, full) in [
+        ("aaaa", vec![b'a'; 60_000]),
+        ("b64", b64),
+        ("html", html),
+        ("words", words),
+    ] {
+        for n in [1000usize, 1500, 6000, 60_000] {
+            for pl in [1u8, 2, 4] {
+                let body = [Pair::new(b"/pad", &full[..n])];
+                let sel = set.select(&RuleFilter::paranoia(pl, pl));
+                let mut state = ScanState::new();
+                let r = set.evaluate(
+                    &sel,
+                    &RequestFields {
+                        body_free_text: &body,
+                        ..RequestFields::default()
+                    },
+                    &mut state,
+                    &mut ScanBudget::unlimited(),
+                    &mut Findings::new(),
+                );
+                assert_eq!(r, Ok(()), "{label} n={n} PL{pl}");
+                assert!(
+                    state.backtrack_limited().is_empty(),
+                    "{label} n={n} PL{pl}: {:?}",
+                    state.backtrack_limited()
+                );
+            }
+        }
+    }
 }

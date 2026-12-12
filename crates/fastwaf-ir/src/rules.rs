@@ -177,6 +177,21 @@ pub enum Operator {
     IpMatch(Vec<String>),
     /// Length greater than.
     LengthGt(u64),
+    /// Every element must hold on the same transformed field value (linear engines only).
+    AllOf(Vec<AllOfItem>),
+}
+
+/// One element of an [`Operator::AllOf`] list, e.g. `{"rx": "..."}`, `{"pm": [..]}` or
+/// `{"not": {"rx": "..."}}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AllOfItem {
+    /// The regex matches somewhere in the value.
+    Rx(String),
+    /// One of the phrases occurs in the value (ASCII case-insensitive).
+    Pm(Vec<String>),
+    /// The inner element does not hold (one level only: the inner element is `rx` or `pm`).
+    Not(Box<AllOfItem>),
 }
 
 #[cfg(test)]
@@ -194,6 +209,21 @@ mod tests {
         let d: MatchIr = serde_json::from_str(r#"{"detect":"sqli"}"#).unwrap();
         assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"detect":"sqli"}"#);
         assert!(serde_json::from_str::<MatchIr>(r#"{"unknownOp":"x"}"#).is_err());
+        let all: MatchIr =
+            serde_json::from_str(r#"{"allOf":[{"rx":"a"},{"pm":["b"]},{"not":{"rx":"c"}}]}"#)
+                .unwrap();
+        assert_eq!(
+            all.op,
+            Operator::AllOf(vec![
+                AllOfItem::Rx("a".into()),
+                AllOfItem::Pm(vec!["b".into()]),
+                AllOfItem::Not(Box::new(AllOfItem::Rx("c".into()))),
+            ])
+        );
+        assert_eq!(
+            serde_json::to_string(&all).unwrap(),
+            r#"{"allOf":[{"rx":"a"},{"pm":["b"]},{"not":{"rx":"c"}}]}"#
+        );
         let rule: RuleIr = serde_json::from_str(
             r#"{"id":"942100","family":"sqli","paranoia":1,"severity":"critical",
                 "targets":["query.values"],"match":{"detect":"sqli"}}"#,

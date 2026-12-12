@@ -1,4 +1,4 @@
-FastWAF CRS rule set 4.31.0-fw.3
+FastWAF CRS rule set 4.31.0-fw.4
 
 The rule files in this directory are translated from the OWASP CRS (Core Rule Set)
 version 4.31.0 (https://github.com/coreruleset/coreruleset, tag v4.31.0, commit af4996c059bb1bdfc269f685b5c816d33027f242)

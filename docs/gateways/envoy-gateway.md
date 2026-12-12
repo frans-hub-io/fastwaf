@@ -58,6 +58,8 @@ Both are skipped, with a warning, when you already have such a policy for the Ga
 - `GRPCRoute` targets are not supported yet (`GatewayUnsupported`); the route name format for gRPC routes is not confirmed.
 - `shadow` streams the request body.
 - The request id on allowed responses depends on the `lateResponseHeaders` command operator; blocks always carry it.
+- Gateway API `ExternalAuth` filters are not supported by Envoy Gateway 1.10; do not use them with FastWAF there, and
+  never with `forwardBody.maxSize` above 65535 (see [ExternalAuth](external-auth.md)).
 
 ## Troubleshooting
 

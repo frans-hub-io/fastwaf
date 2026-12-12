@@ -22,8 +22,14 @@
 //!   `cmdLine`) are split into `<id>` (the transforms before it) and `<id>.full` (the whole
 //!   chain), so both the plain and the decoded form are inspected; other `multiMatch` rules
 //!   inspect only the final result (a recorded difference);
-//! - chains whose later links test `MATCHED_VARS` with `@rx`/`@pm` are expressed as anchored
-//!   look-aheads on the same field and run on `engine: backtrack`;
+//! - chains whose later links test `MATCHED_VARS` with `@rx`/`@pm` (possibly negated) and no
+//!   transforms of their own become one `allOf` operator on the linear engines: the head's
+//!   operator and every link's operator (negated links as `not`) must hold on the same
+//!   transformed field, which is what the chain means (`MATCHED_VARS` of a link holds the
+//!   fields the previous link matched, after the head's transforms); a chain proven redundant
+//!   (the link's pattern implies the head's, see [`REDUNDANT_CHAINS`]) becomes the link's
+//!   pattern alone; only when the `allOf` does not compile on the linear engine is the chain
+//!   expressed as anchored look-aheads on `engine: backtrack`;
 //! - regexes run in byte mode with PCRE's `DOTALL|MULTILINE` (ModSecurity v3, Coraza):
 //!   `(?sm-u)` is prepended; a pattern the linear engine rejects (look-around, backreferences)
 //!   is moved to `engine: backtrack` if `fancy-regex` accepts it;
@@ -35,7 +41,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fastwaf_core::Detector;
-use fastwaf_ir::{Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+use fastwaf_ir::{
+    AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity,
+};
 use fastwaf_rules::{CompileLimits, CompiledRuleSet, builtin_detectors};
 
 use crate::seclang::{self, Directive, DirectiveKind, SecRule, Selector, Variable};
@@ -98,6 +106,8 @@ pub enum NativeOp {
     IpMatch(Vec<String>),
     /// `lengthGt`.
     LengthGt(u64),
+    /// `allOf` (a chain on `MATCHED_VARS`).
+    AllOf(Vec<AllOfItem>),
 }
 
 /// A translated rule in the native format.
@@ -138,6 +148,7 @@ impl NativeRule {
             NativeOp::Detect(s) => Operator::Detect(s.clone()),
             NativeOp::IpMatch(l) => Operator::IpMatch(l.clone()),
             NativeOp::LengthGt(n) => Operator::LengthGt(*n),
+            NativeOp::AllOf(items) => Operator::AllOf(items.clone()),
         };
         RuleIr {
             id: self.id.clone(),
@@ -495,10 +506,14 @@ impl Transpiler {
             }
             Err((code, detail)) => return not(o, code, detail),
         };
+        let mut chain_fallback: Option<NativeOp> = None;
         if let Some(c) = &chain {
-            let main = match &op {
-                NativeOp::Rx(p) => p.strip_prefix(RX_FLAGS).unwrap_or(p).to_owned(),
-                NativeOp::Pm(list) => pm_regex(list),
+            let (main, head_item) = match &op {
+                NativeOp::Rx(p) => (
+                    p.strip_prefix(RX_FLAGS).unwrap_or(p).to_owned(),
+                    AllOfItem::Rx(p.clone()),
+                ),
+                NativeOp::Pm(list) => (pm_regex(list), AllOfItem::Pm(list.clone())),
                 _ => {
                     return not(
                         o,
@@ -510,10 +525,18 @@ impl Transpiler {
                     );
                 }
             };
-            op = NativeOp::Rx(format!(
+            chain_fallback = Some(NativeOp::Rx(format!(
                 "{RX_FLAGS}\\A{}(?s:.)*?(?:{main})",
                 c.lookaheads.concat()
-            ));
+            )));
+            op = match redundant_chain(&o.id, &head_item, &c.items) {
+                Some(single) => NativeOp::Rx(single),
+                None => NativeOp::AllOf(
+                    std::iter::once(head_item)
+                        .chain(c.items.iter().cloned())
+                        .collect(),
+                ),
+            };
             if c.dropped_xml {
                 o.differences.push(Difference {
                     code: "chain-xml".into(),
@@ -601,14 +624,12 @@ impl Transpiler {
             tags,
             backtrack: false,
         };
-        let linear = if chain.is_some() {
-            Err("chain".to_owned())
-        } else {
-            self.check(&native)
-        };
-        match linear {
+        match self.check(&native) {
             Ok(()) => {}
             Err(linear_err) => {
+                if let Some(f) = chain_fallback.take() {
+                    native.op = f;
+                }
                 let NativeOp::Rx(p) = &native.op else {
                     return not(o, "compile-error", linear_err);
                 };
@@ -638,8 +659,9 @@ impl Transpiler {
                 if chain.is_some() {
                     o.reason = Some("chain-matched-vars".into());
                     o.detail = format!(
-                        "chained rule: the {} chained condition(s) on MATCHED_VARS are checked on the same \
-                         transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit",
+                        "chained rule: allOf does not compile on the linear engine ({linear_err}); the {} chained \
+                         condition(s) on MATCHED_VARS are checked on the same transformed field with anchored \
+                         look-aheads on fancy-regex with the backtrack limit",
                         g.links.len()
                     );
                 } else {
@@ -826,8 +848,41 @@ impl Transpiler {
 }
 
 struct ChainParts {
+    items: Vec<AllOfItem>,
     lookaheads: Vec<String>,
     dropped_xml: bool,
+}
+
+/// Chains proven redundant: `(rule id, head regex, chained regex)`, both as written after
+/// [`RX_FLAGS`] in the translation of CRS v4.31.0, where every value the chained regex matches
+/// is also matched by the head regex, so "head and chain" is the chained regex alone. A rule
+/// whose texts differ (a new CRS release) falls back to `allOf`.
+///
+/// - 941310 (US-ASCII malformed encoding XSS). Head `H = \xbc[^>\xbe]*[>\xbe]|<[^\xbe]*\xbe`,
+///   chain `C = \xbc[\s\x0b]*/[\s\x0b]*[^>\xbe]*[>\xbe]|<[\s\x0b]*/[\s\x0b]*[^\xbe]*\xbe`,
+///   byte mode. A match of C's first branch is `\xbc`, then bytes from `[\s\x0b]`, `/`,
+///   `[\s\x0b]` and `[^>\xbe]`, then one of `[>\xbe]`; ASCII whitespace, `\x0b` and `/` are
+///   neither `>` nor `\xbe`, so the middle part is in `[^>\xbe]*` and the same bytes match H's
+///   first branch. Likewise a match of C's second branch is `<`, then bytes that are not `\xbe`,
+///   then `\xbe`, which matches H's second branch. So every match of C is a match of H.
+pub const REDUNDANT_CHAINS: &[(&str, &str, &str)] = &[(
+    "941310",
+    "\\xbc[^>\\xbe]*[>\\xbe]|<[^\\xbe]*\\xbe",
+    "\\xbc[\\s\\x0b]*/[\\s\\x0b]*[^>\\xbe]*[>\\xbe]|<[\\s\\x0b]*/[\\s\\x0b]*[^\\xbe]*\\xbe",
+)];
+
+/// The chained regex alone (with flags) when the chain of rule `id` is listed in
+/// [`REDUNDANT_CHAINS`] with exactly these texts.
+fn redundant_chain(id: &str, head: &AllOfItem, links: &[AllOfItem]) -> Option<String> {
+    let (AllOfItem::Rx(h), [AllOfItem::Rx(c)]) = (head, links) else {
+        return None;
+    };
+    let h = h.strip_prefix(RX_FLAGS)?;
+    let c = c.strip_prefix(RX_FLAGS)?;
+    REDUNDANT_CHAINS
+        .iter()
+        .any(|(rid, rh, rc)| *rid == id && *rh == h && *rc == c)
+        .then(|| format!("{RX_FLAGS}{c}"))
 }
 
 fn describe_links(links: &[&SecRule]) -> String {
@@ -854,9 +909,11 @@ fn pm_regex(list: &[String]) -> String {
 
 /// Translates chain links that test `MATCHED_VARS` / `MATCHED_VAR` (the fields the first link
 /// matched, after its transforms) with `@rx` / `@pm` (possibly negated) and no transforms of
-/// their own into anchored look-aheads over the same field.
+/// their own into `allOf` elements over the same field, and into anchored look-aheads for the
+/// backtracking fallback.
 fn chain_lookaheads(links: &[&SecRule]) -> Result<ChainParts, String> {
     let mut out = ChainParts {
+        items: Vec::new(),
         lookaheads: Vec::new(),
         dropped_xml: false,
     };
@@ -893,17 +950,31 @@ fn chain_lookaheads(links: &[&SecRule]) -> Result<ChainParts, String> {
         if l.operator.argument.contains("%{") {
             return Err("a chained condition expands transaction variables".into());
         }
-        let body = match l.operator.name.to_ascii_lowercase().as_str() {
-            "rx" => rewrite_pcre(&l.operator.argument),
-            "pm" => pm_regex(
-                &l.operator
+        let (body, item) = match l.operator.name.to_ascii_lowercase().as_str() {
+            "rx" => {
+                let body = rewrite_pcre(&l.operator.argument);
+                let item = AllOfItem::Rx(format!("{RX_FLAGS}{body}"));
+                (body, item)
+            }
+            "pm" => {
+                let list: Vec<String> = l
+                    .operator
                     .argument
                     .split_whitespace()
                     .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            ),
+                    .collect();
+                if list.is_empty() {
+                    return Err("a chained condition uses @pm without phrases".into());
+                }
+                (pm_regex(&list), AllOfItem::Pm(list))
+            }
             other => return Err(format!("a chained condition uses @{other}")),
         };
+        out.items.push(if l.operator.negated {
+            AllOfItem::Not(Box::new(item))
+        } else {
+            item
+        });
         let look = if l.operator.negated { "?!" } else { "?=" };
         out.lookaheads.push(format!("({look}(?s:.)*?(?:{body}))"));
     }

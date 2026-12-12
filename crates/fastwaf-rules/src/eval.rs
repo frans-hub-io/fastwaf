@@ -42,7 +42,7 @@ use fastwaf_ir::{Family, SignatureIr};
 use regex_automata::{Input, PatternSet};
 
 use crate::backtrack::BacktrackOutcome;
-use crate::compile::{CompiledRuleSet, GroupMatcher, Op};
+use crate::compile::{AllOfMatcher, CompiledRuleSet, GroupMatcher, Op, PartMatcher};
 use crate::target::TargetKind;
 use crate::transform::{TransformBuffers, apply_chain};
 
@@ -214,17 +214,16 @@ fn set_bit(words: &mut [u64], r: u32) {
     }
 }
 
-/// Why an evaluation stopped early. Both map to [`Reason::BudgetExceeded`] and the policy's
+/// Why an evaluation stopped early. It maps to [`Reason::BudgetExceeded`] and the policy's
 /// failure mode; findings pushed before the stop are kept.
+///
+/// An `engine: backtrack` rule that hits its backtrack limit is not an error: the rule counts
+/// as not matching that field and its id is recorded in
+/// [`ScanState::backtrack_limited`] (for a metric and an audit note).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EvalError {
     /// The request budget (bytes scanned, regex calls or deadline) is exhausted.
     BudgetExceeded,
-    /// An `engine: backtrack` rule hit its backtrack limit on this request.
-    BacktrackLimit {
-        /// The rule id.
-        rule: String,
-    },
 }
 
 impl EvalError {
@@ -243,9 +242,6 @@ impl std::fmt::Display for EvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EvalError::BudgetExceeded => f.write_str("request budget exceeded"),
-            EvalError::BacktrackLimit { rule } => {
-                write!(f, "rule {rule} exceeded its backtrack limit")
-            }
         }
     }
 }
@@ -361,6 +357,7 @@ struct Scratch {
     hits: Vec<u32>,
     cand: Vec<bool>,
     patset: Option<PatternSet>,
+    limited: Vec<String>,
 }
 
 impl ScanState {
@@ -369,10 +366,19 @@ impl ScanState {
         Self::default()
     }
 
-    /// Forgets which rules fired (keeps buffers), for the next request.
+    /// Forgets which rules fired and which hit their backtrack limit (keeps buffers), for the
+    /// next request.
     pub fn reset(&mut self) {
         self.owner = 0;
         self.matched.clear();
+        self.scratch.limited.clear();
+    }
+
+    /// Ids of the `engine: backtrack` rules that hit their backtrack limit on at least one field
+    /// since the state was created or reset, in first-hit order, each once. Such a rule counted
+    /// as not matching that field; the request was not failed for it.
+    pub fn backtrack_limited(&self) -> &[String] {
+        &self.scratch.limited
     }
 
     fn prepare(&mut self, set: &CompiledRuleSet) {
@@ -383,6 +389,7 @@ impl ScanState {
             self.scratch.patset = (set.max_set_len > 0).then(|| PatternSet::new(set.max_set_len));
             self.scratch.cand.clear();
             self.scratch.cand.resize(set.max_prefiltered, false);
+            self.scratch.limited.clear();
         }
     }
 }
@@ -425,9 +432,10 @@ impl CompiledRuleSet {
     /// (kind `signature`, rule id, family, paranoia, severity score, `counted` = paranoia ≤
     /// blocking paranoia, location, field path, transform chain).
     ///
-    /// Returns an error when the budget runs out or a backtracking rule hits its limit; the
-    /// caller maps it to `budget_exceeded` and the failure mode. A `selection` made for another
-    /// rule set selects nothing.
+    /// Returns an error when the budget runs out; the caller maps it to `budget_exceeded` and the
+    /// failure mode. A backtracking rule that hits its backtrack limit counts as not matching
+    /// that field and is recorded in [`ScanState::backtrack_limited`]. A `selection` made for
+    /// another rule set selects nothing.
     pub fn evaluate(
         &self,
         selection: &RuleSelection,
@@ -699,11 +707,17 @@ impl CompiledRuleSet {
                     if !cand[local] || !live(r) {
                         continue;
                     }
-                    if let Op::Rx(Some(re)) = &self.rules[r as usize].op {
-                        budget.charge(len, 1)?;
-                        if re.is_match(Input::new(v)) {
-                            scratch.hits.push(r);
+                    let rule = &self.rules[r as usize];
+                    let hit = match &rule.op {
+                        Op::Rx(Some(re)) => {
+                            budget.charge(len, 1)?;
+                            re.is_match(Input::new(v))
                         }
+                        Op::AllOf(m) => m.is_match(v, budget)?,
+                        _ => false,
+                    };
+                    if hit {
+                        scratch.hits.push(r);
                     }
                 }
             }
@@ -758,12 +772,14 @@ impl CompiledRuleSet {
                         BacktrackOutcome::Match => true,
                         BacktrackOutcome::NoMatch => false,
                         BacktrackOutcome::LimitExceeded => {
-                            return Err(EvalError::BacktrackLimit {
-                                rule: rule.id.clone(),
-                            });
+                            if !scratch.limited.contains(&rule.id) {
+                                scratch.limited.push(rule.id.clone());
+                            }
+                            false
                         }
                     }
                 }
+                Op::AllOf(m) => m.is_match(v, budget)?,
                 Op::Rx(_) | Op::Pm => false,
             };
             if hit {
@@ -771,6 +787,31 @@ impl CompiledRuleSet {
             }
         }
         Ok(())
+    }
+}
+
+impl AllOfMatcher {
+    /// True when every element holds on `v`. Elements run in rule order and stop at the first
+    /// that fails; each `rx` element is charged as one regex call over `v`, each `pm` element as
+    /// a scan of `v`.
+    pub(crate) fn is_match(&self, v: &[u8], budget: &mut ScanBudget) -> Result<bool, EvalError> {
+        let len = v.len() as u64;
+        for part in &self.parts {
+            let found = match &part.matcher {
+                PartMatcher::Rx(re) => {
+                    budget.charge(len, 1)?;
+                    re.is_match(Input::new(v))
+                }
+                PartMatcher::Pm(ac) => {
+                    budget.charge(len, 0)?;
+                    ac.is_match(v)
+                }
+            };
+            if found == part.negated {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

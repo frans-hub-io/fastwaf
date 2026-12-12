@@ -534,7 +534,7 @@ fn compiled_size_limit_rejects_the_set() {
     )
     .unwrap();
     assert!(full.diagnostics.is_empty(), "{:?}", full.diagnostics);
-    assert_eq!(full.rule_set.len(), 14);
+    assert_eq!(full.rule_set.len(), 15);
     let used = full.rule_set.memory_usage();
     assert!(used > 0);
     let tight = CompileLimits {

@@ -47,7 +47,7 @@ pub use policy::{
     PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
     ViolationScoresIr, VirtualPatchIr,
 };
-pub use rules::{Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
+pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{
     Additional, ArrayC, Format, JsonLiteral, NumberC, NumericBound, ObjectC, PatternId, Schema,
     SchemaId, SchemaNode, StringC, TypeSet, is_lexical_number,

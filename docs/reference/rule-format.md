@@ -35,9 +35,9 @@ depth limits; an unknown transform, target or operator rejects the rule with a d
 | `severity` | `critical` (5 points), `error` (4), `warning` (3), `notice` (2) |
 | `targets` | what to inspect (below) |
 | `transforms` | applied in order before matching |
-| `match` | exactly one operator (below), with optional `prefilter` literals |
+| `match` | exactly one operator (below), with optional `prefilter` literals (`rx` only) |
 | `tags` | free tags; exclusions can select by tag |
-| `engine` | `linear` (default); `backtrack` is allowed only for rules the shipped `testoverride.yaml` lists |
+| `engine` | `linear` (default); `backtrack` (`rx` only) is allowed only for rules the shipped `testoverride.yaml` lists; the shipped CRS rule set lists none |
 
 ## Targets
 
@@ -65,14 +65,49 @@ considers free text; form and multipart fields appear as `/<name>`.
 | `detect` | a built-in detector: `sqli`, `xss` |
 | `ipMatch` | list of addresses or CIDRs |
 | `lengthGt` | value longer than a number of bytes |
+| `allOf` | every element must hold on the same transformed value (below) |
 
 A `prefilter` list of literals lets the engine skip a regular expression when none of the literals is present.
+
+### `allOf`
+
+```yaml
+match:
+  allOf:
+    - pm: [invokertransformer, instantiatetransformer]
+    - rx: "(?i)\\b(?:runtime|processbuilder)\\b"
+    - not:
+        rx: "^[A-Za-z0-9_-]+$"
+```
+
+`allOf` is a list of 1 to 16 elements. Each element is `{rx: <regex>}` (the regex matches somewhere in the value),
+`{pm: [<phrases>]}` (one of the phrases occurs, ASCII case-insensitive) or `{not: {rx: ...}}` / `{not: {pm: [...]}}`
+(the inner element does not hold; `not` cannot be nested). The rule matches a field when **every** element holds on
+the **same** value after the rule's transforms; elements matching different fields do not make a match. At least
+one element must not be negated.
+
+- Elements run on the linear engines only (each `rx` a linear-time regex, each `pm` an Aho-Corasick automaton);
+  `engine: backtrack` and `prefilter` are rejected with `allOf`.
+- The literals the first non-negated element requires (a regex's required literals, or a phrase list's phrases)
+  are the rule's prefilter: when none occurs in the value, the rule is skipped. Without such literals the rule runs
+  on every value of its targets.
+- Elements run in order and stop at the first that fails. Each `rx` element counts as one regular-expression call
+  and each element as a scan of the value against the request budget; each regex has the per-pattern limits below,
+  and every element counts toward the compiled rule-set size.
+- The CRS transpiler writes chained CRS rules whose later links test `MATCHED_VARS` as `allOf` (the head's operator
+  first, negated links as `not`), so they need no look-ahead and no backtracking.
 
 ## Limits
 
 Per pattern: compiled size at most 1 MiB (DFA 2 MiB); whole rule set at most 64 MiB compiled; regular expressions
 are matched with a linear-time engine, so they cannot cause catastrophic backtracking. Every byte scanned and every
-regular-expression call counts against the request budget (`timeouts.requestCpuBudget`).
+regular-expression call counts against the request budget (`timeouts.requestCpuBudget`); when it runs out, the
+request gets `budget_exceeded` and the policy's failure mode.
+
+A rule on `engine: backtrack` is bounded by a backtrack limit (10 000 steps per search). A search that hits it counts
+as "no match" for that rule on that field: the request is not failed, the rule may still match another field,
+`fastwaf_rule_backtrack_limit_total{rule}` is incremented and the audit line carries a `rule.backtrackLimit` note
+(see [Metrics](metrics.md) and [Audit log](audit-log.md)).
 
 ## Virtual patches in a policy
 

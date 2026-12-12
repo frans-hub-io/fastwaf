@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use fastwaf_ir::AllOfItem;
+
 use crate::translate::{FileResult, NativeOp, RuleOutcome, Status};
 
 /// Metadata written into every document.
@@ -125,6 +127,12 @@ pub fn rule_file(f: &FileResult, info: &SetInfo) -> Option<String> {
             NativeOp::LengthGt(n) => {
                 let _ = writeln!(y, "      lengthGt: {n}");
             }
+            NativeOp::AllOf(items) => {
+                y.push_str("      allOf:\n");
+                for item in items {
+                    all_of_item(&mut y, item);
+                }
+            }
         }
         if !r.tags.is_empty() {
             let _ = writeln!(y, "    tags: {}", flow(&r.tags));
@@ -134,6 +142,29 @@ pub fn rule_file(f: &FileResult, info: &SetInfo) -> Option<String> {
         }
     }
     Some(y)
+}
+
+/// One `allOf` element as a block sequence entry under `      allOf:`.
+fn all_of_item(y: &mut String, item: &AllOfItem) {
+    let (prefix, indent, inner) = match item {
+        AllOfItem::Not(inner) => {
+            y.push_str("        - not:\n");
+            ("            ", "            ", inner.as_ref())
+        }
+        other => ("        - ", "          ", other),
+    };
+    match inner {
+        AllOfItem::Rx(p) => {
+            let _ = writeln!(y, "{prefix}rx: {}", q(p));
+        }
+        AllOfItem::Pm(list) => {
+            let _ = writeln!(y, "{prefix}pm:");
+            for p in list {
+                let _ = writeln!(y, "{indent}  - {}", q(p));
+            }
+        }
+        AllOfItem::Not(_) => {}
+    }
 }
 
 /// Counts by reason code over outcomes that are not plainly translated.

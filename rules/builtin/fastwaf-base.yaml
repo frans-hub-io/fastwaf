@@ -127,3 +127,17 @@ rules:
     transforms: [urlDecodeUni, lowercase]
     match: {contains: "__proto__"}
     tags: [attack-generic, paranoia-level/1]
+  - id: "fw-240"
+    description: "Java deserialization gadget class next to a runtime call in one value"
+    family: java
+    paranoia: 1
+    severity: critical
+    targets: [query.values, body.freeText, cookies.values]
+    transforms: [urlDecodeUni]
+    match:
+      allOf:
+        - pm: [invokertransformer, instantiatetransformer]
+        - rx: "(?i)\\b(?:runtime|processbuilder)\\b"
+        - not:
+            rx: "^[A-Za-z0-9_-]+$"
+    tags: [attack-rce, paranoia-level/1]

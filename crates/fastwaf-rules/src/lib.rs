@@ -40,7 +40,9 @@ pub use eval::{
     ScanState, split_base,
 };
 pub use limits::{CompileLimits, LoadLimits};
-pub use loader::{API_VERSION, KIND, LoadedRuleSet, OPERATORS, from_value, load_rule_set_yaml};
+pub use loader::{
+    API_VERSION, KIND, LoadedRuleSet, MAX_ALL_OF_ITEMS, OPERATORS, from_value, load_rule_set_yaml,
+};
 pub use target::{Target, TargetKind};
 pub use transform::{Transform, TransformBuffers, apply_chain, normalize_chain};
 

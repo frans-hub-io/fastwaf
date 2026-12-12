@@ -35,7 +35,7 @@ use crate::limits::{CompileLimits, LoadLimits};
 use crate::loader::{LoadedRuleSet, load_rule_set_yaml};
 
 /// Version of the embedded CRS rule set (`<crs version>-fw.<revision>`).
-pub const CRS_V4_31_0_VERSION: &str = "4.31.0-fw.3";
+pub const CRS_V4_31_0_VERSION: &str = "4.31.0-fw.4";
 
 /// The native rule files of CRS v4.31.0: `(file name, YAML document)`.
 pub const CRS_V4_31_0: &[(&str, &str)] = &[

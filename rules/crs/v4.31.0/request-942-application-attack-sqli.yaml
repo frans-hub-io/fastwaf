@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: RuleSet
 metadata:
   name: "crs-942-application-attack-sqli"
-  version: "4.31.0-fw.3"
+  version: "4.31.0-fw.4"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242, rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf; translated by fastwaf-crs, see NOTICE"
 rules:
   - id: "942100"
@@ -243,9 +243,11 @@ rules:
     targets: ["cookies.values", "cookies.names", "headers.values:user-agent", "headers.values:referer", "query.names", "body.names", "query.values", "body.freeText", "!cookies.values:FCCDCF", "!cookies.values:/^pbjs-\\w+$/"]
     transforms: ["urlDecodeUni"]
     match:
-      rx: "(?sm-u)\\A(?!(?s:.)*?(?:^[,\\-0-9=A-Z_a-z]+$))(?s:.)*?(?:(?i),(?:[^\\)]*?(?:(?:0x[0-9a-f]+|\\([0-9a-f]+\\))(?:$|[\"'`](?:$|[^\"'`]+[\"'`])|(?:\\r?\\n)?\\z)|[\"'`][^\"'`]+[\"'`])|[^\\s\\x0b\\)]+[\"'`](?:$|(?:\\r?\\n)?\\z))|[^0-9A-Z_a-z]select.+[^0-9A-Z_a-z]*?from|(?:alter|(?:(?:cre|trunc|upd)at|renam)e|d(?:e(?:lete|sc)|rop)|(?:inser|selec)t|load)[\\s\\x0b]*?\\([\\s\\x0b]*?space[\\s\\x0b]*?\\()"
+      allOf:
+        - rx: "(?sm-u)(?i),(?:[^\\)]*?(?:(?:0x[0-9a-f]+|\\([0-9a-f]+\\))(?:$|[\"'`](?:$|[^\"'`]+[\"'`])|(?:\\r?\\n)?\\z)|[\"'`][^\"'`]+[\"'`])|[^\\s\\x0b\\)]+[\"'`](?:$|(?:\\r?\\n)?\\z))|[^0-9A-Z_a-z]select.+[^0-9A-Z_a-z]*?from|(?:alter|(?:(?:cre|trunc|upd)at|renam)e|d(?:e(?:lete|sc)|rop)|(?:inser|selec)t|load)[\\s\\x0b]*?\\([\\s\\x0b]*?space[\\s\\x0b]*?\\("
+        - not:
+            rx: "(?sm-u)^[,\\-0-9=A-Z_a-z]+$"
     tags: ["application-multi", "language-multi", "platform-multi", "attack-sqli", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-SQLI", "capec/1000/152/248/66"]
-    engine: backtrack
   - id: "942210"
     description: "Detects chained SQL injection attempts 1/2"
     family: sqli
@@ -414,9 +416,11 @@ rules:
     targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText", "!cookies.values:/^_pk_ref/"]
     transforms: ["urlDecodeUni"]
     match:
-      rx: "(?sm-u)\\A(?!(?s:.)*?(?:^(?:ey[\\-0-9A-Z_a-z]+\\.ey[\\-0-9A-Z_a-z]+\\.)?[\\-0-9A-Z_a-z]+$))(?s:.)*?(?:/\\*!?|\\*/|[';]--|--(?:[\\s\\x0b]|[^\\-]*?-)|[^&\\-]#.*?[\\s\\x0b]|;?\\x00)"
+      allOf:
+        - rx: "(?sm-u)/\\*!?|\\*/|[';]--|--(?:[\\s\\x0b]|[^\\-]*?-)|[^&\\-]#.*?[\\s\\x0b]|;?\\x00"
+        - not:
+            rx: "(?sm-u)^(?:ey[\\-0-9A-Z_a-z]+\\.ey[\\-0-9A-Z_a-z]+\\.)?[\\-0-9A-Z_a-z]+$"
     tags: ["application-multi", "language-multi", "platform-multi", "attack-sqli", "paranoia-level/2", "OWASP_CRS", "OWASP_CRS/ATTACK-SQLI", "capec/1000/152/248/66"]
-    engine: backtrack
   - id: "942450"
     description: "SQL Bin or Hex Encoding Identified"
     family: sqli

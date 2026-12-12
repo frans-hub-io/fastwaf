@@ -49,6 +49,9 @@ pub mod metrics {
     pub const ANOMALY_SCORE_BUCKETS: [f64; 9] = [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 50.0];
     /// counter: rule, family, counted.
     pub const RULE_HITS_TOTAL: &str = "fastwaf_rule_hits_total";
+    /// counter: rule. An `engine: backtrack` rule hit its backtrack limit on a request; the rule
+    /// counted as not matching and the request was not failed.
+    pub const RULE_BACKTRACK_LIMIT_TOTAL: &str = "fastwaf_rule_backtrack_limit_total";
     /// counter: policy.
     pub const EXCLUSION_HITS_TOTAL: &str = "fastwaf_exclusion_hits_total";
     /// counter: policy, class.

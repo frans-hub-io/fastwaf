@@ -1,7 +1,8 @@
 //! The only place `fancy-regex` is used (ADR-11): rules with `engine: backtrack`, compiled with
 //! a backtrack limit and the same delegate size limits as linear patterns. Every call is
 //! charged to the request budget by the evaluator; hitting the backtrack limit (or the VM's
-//! stack bound) is reported to the caller instead of being treated as "no match".
+//! stack bound) is reported to the evaluator, which counts the rule as not matching that field
+//! and records the rule id for a metric and an audit note.
 
 use fancy_regex::{BytesMode, RegexBuilder};
 

@@ -55,6 +55,6 @@ unexpected passes, and unexpected failures by cause.
 
 ## Reference result
 
-Detection at paranoia level 4 against CRS v4.31.0 with rule set 4.31.0-fw.3: 5322 tests run; 4847 passed;
+Detection at paranoia level 4 against CRS v4.31.0 with rule set 4.31.0-fw.4: 5322 tests run; 4847 passed;
 81 unexpected failures; the rest are expected failures from untranslated rules. About 45 of the unexpected
 failures are caused by Envoy itself (malformed headers dropped, HTTP/1.0, stripped `Connection`).

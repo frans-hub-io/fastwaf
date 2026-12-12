@@ -2,22 +2,21 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: TestOverride
 metadata:
   name: "crs"
-  version: "4.31.0-fw.3"
+  version: "4.31.0-fw.4"
   source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242"
 summary:
   rules: 629
-  translated: 157
-  differs: 66
-  backtrack: 10
+  translated: 164
+  differs: 69
+  backtrack: 0
   notTranslated: 396
   reasons:
     "paranoia-gate": 184
     "out-of-scope-0.1": 93
     "control": 57
     "chain-tx-state": 35
-    "ctl-dependency": 32
-    "target-approximation": 22
-    "chain-matched-vars": 10
+    "ctl-dependency": 33
+    "target-approximation": 23
     "negated-operator": 7
     "no-anomaly-score": 6
     "chain": 5
@@ -28,6 +27,7 @@ summary:
     "ctl": 2
     "tx-state": 2
     "body-field-names": 1
+    "chain-xml": 1
     "skip-region": 1
 variableMappings:
   - variable: "ARGS"
@@ -1186,14 +1186,6 @@ rules:
     status: notTranslated
     reason: "paranoia-gate"
     detail: "control flow: skips the rest of the file below paranoia level 2; replaced by the native paranoia field"
-  - id: "932200"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1047
-    paranoia: 2
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "932205"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 1089
@@ -1201,14 +1193,6 @@ rules:
     status: notTranslated
     reason: "chain-tx-state"
     detail: "chained rule (all 4 conditions must hold): TX:0 @rx; TX:1 @rx; TX:1 @rx; a chained condition reads TX:0"
-  - id: "932206"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1132
-    paranoia: 2
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "932207"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 1176
@@ -1216,14 +1200,6 @@ rules:
     status: notTranslated
     reason: "chain-tx-state"
     detail: "chained rule (all 5 conditions must hold): TX:0 @rx; MATCHED_VAR @rx; MATCHED_VAR @rx; MATCHED_VAR !@beginsWith; a chained condition reads TX:0"
-  - id: "932240"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1253
-    paranoia: 2
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "932015"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 1615
@@ -1236,14 +1212,6 @@ rules:
     status: notTranslated
     reason: "paranoia-gate"
     detail: "control flow: skips the rest of the file below paranoia level 3; replaced by the native paranoia field"
-  - id: "932400"
-    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
-    line: 1729
-    paranoia: 3
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 2 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "932017"
     file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
     line: 2048
@@ -1268,14 +1236,6 @@ rules:
     status: notTranslated
     reason: "paranoia-gate"
     detail: "control flow: skips the rest of the file below paranoia level 1; replaced by the native paranoia field"
-  - id: "933150"
-    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
-    line: 332
-    paranoia: 1
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "933220"
     file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
     line: 616
@@ -1653,10 +1613,9 @@ rules:
     file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
     line: 689
     paranoia: 1
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
+    status: differs
+    reason: "ctl-dependency"
+    detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
     differences:
       - code: "ctl-dependency"
         detail: "CRS rule 941010 removes REQUEST_FILENAME from this rule at runtime (ctl:ruleRemoveTargetByTag=xss-perf-disable); FastWAF always inspects it"
@@ -1874,22 +1833,6 @@ rules:
     status: notTranslated
     reason: "chain-tx-state"
     detail: "chained rule (all 2 conditions must hold): TX:1 !@streq; a chained condition reads TX:1"
-  - id: "942200"
-    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
-    line: 845
-    paranoia: 2
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
-  - id: "942440"
-    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
-    line: 1377
-    paranoia: 2
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
   - id: "942521"
     file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
     line: 1525
@@ -2019,10 +1962,9 @@ rules:
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 66
     paranoia: 1
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
+    status: differs
+    reason: "chain-xml"
+    detail: "the chained condition also reads XML:/* in CRS; FastWAF checks it on the matched field only"
     differences:
       - code: "chain-xml"
         detail: "the chained condition also reads XML:/* in CRS; FastWAF checks it on the matched field only"
@@ -2032,10 +1974,9 @@ rules:
     file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
     line: 95
     paranoia: 1
-    status: backtrack
-    reason: "chain-matched-vars"
-    detail: "chained rule: the 1 chained condition(s) on MATCHED_VARS are checked on the same transformed field with anchored look-aheads; runs on fancy-regex with the backtrack limit"
-    engine: backtrack
+    status: differs
+    reason: "target-approximation"
+    detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
     differences:
       - code: "target-approximation"
         detail: "REQUEST_BODY maps to body.raw, which the engine feeds only for text bodies without a structured parser (JSON, urlencoded, multipart and well-formed XML bodies are inspected as fields)"
