@@ -34,6 +34,7 @@ spec:
           failure_mode_allow: false
           grpc_service:
             envoy_grpc:
+              authority: fastwaf-dataplane.fastwaf-system.svc.cluster.local
               cluster_name: outbound|9002||fastwaf-dataplane.fastwaf-system.svc.cluster.local
             initial_metadata:
             - key: x-fastwaf-binding

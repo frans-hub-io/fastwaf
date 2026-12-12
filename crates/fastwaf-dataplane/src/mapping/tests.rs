@@ -75,6 +75,12 @@ fn eg_route_names() {
         grpc,
         Some((RouteKind::GrpcRoute, "shop".into(), "api.v1".into(), 12))
     );
+    let no_match =
+        parse_route_name("grpcroute/shop/grpc/rule/0/match/-1/grpc_example_com").unwrap();
+    assert_eq!(
+        no_match,
+        Some((RouteKind::GrpcRoute, "shop".into(), "grpc".into(), 0))
+    );
     assert_eq!(
         parse_route_name(
             "listener~10030~www_example_com-route-0-httproute-backend-demo-0-0-matcher-0"
@@ -94,6 +100,8 @@ fn eg_route_names() {
         "httproute/demo/backend/rule/-1/match/0/h",
         "httproute/demo/backend/rule/9999999999/match/0/h",
         "httproute/demo/backend/rule/0/match/x/h",
+        "httproute/demo/backend/rule/0/match/-2/h",
+        "httproute/demo/backend/rule/0/match/-01/h",
         "httproute/demo/backend/rule/0/match/0/",
         "httproute/demo/backend/rule/0/match/0/a b",
         "httproute//backend/rule/0/match/0/h",

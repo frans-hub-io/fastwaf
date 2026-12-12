@@ -1,0 +1,21 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+  namespace: shop
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - www.example.com
+  rules:
+    - name: main
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: fastwaf-web
+      backendRefs:
+        - name: echo
+          port: 8080

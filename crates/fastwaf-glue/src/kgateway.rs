@@ -10,10 +10,11 @@
 //! outlier detection on the data-plane Service (kgateway's active HTTP health check has no port
 //! override, so `/readyz` on the admin port cannot be probed).
 //!
-//! §12 fallbacks: K2 (cross-namespace `backendRef`: `GatewayUnsupported` unless
+//! §12: K2 (cross-namespace `backendRef`: `GatewayUnsupported` unless
 //! [`KgatewayGlue::cross_namespace_backend`] is enabled, which adds a ReferenceGrant entry), K3
-//! (rule `sectionName`: the TrafficPolicy covers the whole route, strictest union), no shadow
-//! field (inline monitor with a warning).
+//! (confirmed on kind with kgateway 2.5.2: `TrafficPolicy.targetRefs[].sectionName` selects one
+//! HTTPRoute rule, so rule targets keep their `sectionName`), no shadow field (inline monitor with
+//! a warning).
 
 use fastwaf_core::{BindingKey, Diagnostic, GatewayKind};
 use fastwaf_ir::BodyMode;
@@ -136,20 +137,7 @@ impl GlueGenerator for KgatewayGlue {
         let mut warnings = Vec::new();
         let mut target_refs = Vec::new();
         for t in &input.target.targets {
-            let rule_section = t.kind != TargetKind::Gateway && t.section_name.is_some();
-            if rule_section {
-                warnings.push(
-                    Diagnostic::warning(
-                        codes::SECTION_NAME_WIDENED,
-                        format!(
-                            "{}: kgateway rule sectionName is unconfirmed (§12 K3); the TrafficPolicy covers the whole route",
-                            t.display()
-                        ),
-                    )
-                    .with_pointer("/spec/targetRefs"),
-                );
-            }
-            let v = target_ref_json(t, !rule_section);
+            let v = target_ref_json(t, true);
             if !target_refs.contains(&v) {
                 target_refs.push(v);
             }

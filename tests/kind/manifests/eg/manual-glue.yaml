@@ -1,0 +1,39 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: manual-other
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: other
+  extProc:
+    - backendRefs:
+        - name: fastwaf-dataplane
+          namespace: fastwaf-system
+          port: 9002
+      failOpen: false
+      messageTimeout: 200ms
+      processingMode:
+        allowModeOverride: true
+        request:
+          body: BufferedPartial
+          attributes:
+            - xds.route_name
+            - source.address
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: manual-other
+  namespace: fastwaf-system
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyExtensionPolicy
+      namespace: shop
+  to:
+    - group: ""
+      kind: Service
+      name: fastwaf-dataplane

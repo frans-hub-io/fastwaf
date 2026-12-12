@@ -126,7 +126,7 @@ fn kgateway() {
 
     let out = generate(&g, &route_level_input(settings_2mi()));
     assert_eq!(out.binding_keys, vec![glue("shop", "fastwaf-orders-api")]);
-    assert!(has_warning(&out, codes::SECTION_NAME_WIDENED));
+    assert!(!has_warning(&out, codes::SECTION_NAME_WIDENED));
     check_golden("kgateway/route-level.yaml", &objects_with_grants(&dp, &out));
 
     let out = generate(&g, &gateway_level_input(settings_2mi()));
