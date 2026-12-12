@@ -1,0 +1,182 @@
+//! Diagnostics and the stable diagnostic code catalog (contract §3.4).
+
+use std::fmt;
+
+use serde::Serialize;
+
+/// Diagnostic severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Rejects the input.
+    Error,
+    /// Reported; the input is accepted.
+    Warning,
+}
+
+/// A problem found while importing, compiling or checking. Never contains request data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    /// Severity.
+    pub severity: Severity,
+    /// Stable code from [`codes`], e.g. `spec.remoteRef`.
+    pub code: &'static str,
+    /// `openapi:orders/0`, `rules:crs`, `policy`.
+    pub source: Option<String>,
+    /// JSON pointer inside the source.
+    pub pointer: Option<String>,
+    /// At most [`Diagnostic::MAX_MESSAGE_BYTES`] bytes.
+    pub message: String,
+}
+
+impl Diagnostic {
+    /// Message length limit; longer messages are truncated at a character boundary.
+    pub const MAX_MESSAGE_BYTES: usize = 256;
+
+    /// A diagnostic with the given severity.
+    pub fn new(severity: Severity, code: &'static str, message: impl Into<String>) -> Self {
+        Diagnostic {
+            severity,
+            code,
+            source: None,
+            pointer: None,
+            message: truncate(message.into(), Self::MAX_MESSAGE_BYTES),
+        }
+    }
+
+    /// An error.
+    pub fn error(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+
+    /// A warning.
+    pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+
+    /// Sets the source.
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    /// Sets the JSON pointer.
+    pub fn with_pointer(mut self, pointer: impl Into<String>) -> Self {
+        self.pointer = Some(pointer.into());
+        self
+    }
+
+    /// True for errors.
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:", self.code)?;
+        if let Some(source) = &self.source {
+            write!(f, " {source}")?;
+        }
+        if let Some(pointer) = &self.pointer {
+            write!(f, " {pointer}")?;
+        }
+        write!(f, " {}", self.message)
+    }
+}
+
+fn truncate(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut cut = max;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+    }
+    s
+}
+
+/// Stable diagnostic codes. The first group is the contract's initial list; the `ir.*`,
+/// `manifest.*`, `snapshot.*`, `dataplane.*` and `policy.invalid` codes are added by the IR and snapshot self-checks.
+pub mod codes {
+    /// Spec document too large.
+    pub const SPEC_TOO_LARGE: &str = "spec.tooLarge";
+    /// Spec nesting too deep.
+    pub const SPEC_DEPTH: &str = "spec.depth";
+    /// Spec has too many nodes.
+    pub const SPEC_NODES: &str = "spec.nodes";
+    /// YAML alias budget exceeded.
+    pub const SPEC_ALIAS_BUDGET: &str = "spec.aliasBudget";
+    /// Too many operations.
+    pub const SPEC_OPERATIONS: &str = "spec.operations";
+    /// Remote `$ref` (Enterprise only).
+    pub const SPEC_REMOTE_REF: &str = "spec.remoteRef";
+    /// `$ref` cycle or chain too long.
+    pub const SPEC_REF_CYCLE: &str = "spec.refCycle";
+    /// Unsupported spec version.
+    pub const SPEC_UNSUPPORTED_VERSION: &str = "spec.unsupportedVersion";
+    /// Pattern rejected (look-around, back-reference, too long).
+    pub const SPEC_PATTERN_REJECTED: &str = "spec.patternRejected";
+    /// Unknown `format`.
+    pub const SPEC_UNKNOWN_FORMAT: &str = "spec.unknownFormat";
+    /// Unknown `x-fastwaf-*` extension.
+    pub const SPEC_UNKNOWN_EXTENSION: &str = "spec.unknownExtension";
+    /// Invalid `x-fastwaf-*` extension value.
+    pub const SPEC_EXTENSION_INVALID: &str = "spec.extensionInvalid";
+    /// Route conflict in the trie.
+    pub const ROUTE_CONFLICT: &str = "route.conflict";
+    /// Server variable problem.
+    pub const ROUTE_SERVER_VARIABLE: &str = "route.serverVariable";
+    /// Regex over the size limit.
+    pub const RULE_REGEX_TOO_LARGE: &str = "rule.regexTooLarge";
+    /// Backtracking rule not listed in `testoverride`.
+    pub const RULE_BACKTRACK_NOT_LISTED: &str = "rule.backtrackNotListed";
+    /// Unknown transform.
+    pub const RULE_UNKNOWN_TRANSFORM: &str = "rule.unknownTransform";
+    /// Unknown target.
+    pub const RULE_UNKNOWN_TARGET: &str = "rule.unknownTarget";
+    /// Exclusion names an unknown rule.
+    pub const POLICY_EXCLUSION_UNKNOWN_RULE: &str = "policy.exclusionUnknownRule";
+    /// Virtual patch expired.
+    pub const POLICY_PATCH_EXPIRED: &str = "policy.patchExpired";
+    /// Enterprise field without entitlement.
+    pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
+
+    /// Effective policy value outside its allowed range (§6.3 re-validation after merge).
+    pub const POLICY_INVALID: &str = "policy.invalid";
+    /// A `SchemaId` points outside the schema arena.
+    pub const IR_SCHEMA_INDEX: &str = "ir.schemaIndex";
+    /// A `PatternId` points outside the pattern table.
+    pub const IR_PATTERN_INDEX: &str = "ir.patternIndex";
+    /// A structurally invalid IR value (e.g. a malformed lexical number).
+    pub const IR_INVALID: &str = "ir.invalid";
+    /// Manifest digest does not match its content.
+    pub const MANIFEST_DIGEST: &str = "manifest.digest";
+    /// Manifest over its limits or with an unsupported format.
+    pub const MANIFEST_INVALID: &str = "manifest.invalid";
+    /// An `EXTENSION` object names a plugin this data plane does not have.
+    pub const DATAPLANE_MISSING_PLUGIN: &str = "dataplane.missingPlugin";
+    /// A binding points to a policy that is not compiled in the snapshot.
+    pub const SNAPSHOT_UNBOUND_POLICY: &str = "snapshot.unboundPolicy";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_messages_on_char_boundary() {
+        let d = Diagnostic::error(codes::SPEC_DEPTH, "\u{e9}".repeat(200));
+        assert!(d.message.len() <= Diagnostic::MAX_MESSAGE_BYTES);
+        assert_eq!(d.message.len(), 256);
+        let w = Diagnostic::warning(codes::ROUTE_CONFLICT, "x")
+            .with_source("openapi:orders/0")
+            .with_pointer("/paths/~1a");
+        assert_eq!(
+            w.to_string(),
+            "route.conflict: openapi:orders/0 /paths/~1a x"
+        );
+        assert!(!w.is_error());
+    }
+}

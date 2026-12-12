@@ -1,0 +1,559 @@
+//! One effective (merged) policy: `PolicyIr` (object kind `POLICY`, contract §4.2).
+//!
+//! Field values mirror the `FastWafPolicy` settings after merge (§6.3, §6.4) with quantities in
+//! bytes and durations in milliseconds. Enum values use the CRD spellings.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
+use fastwaf_core::{BlockContentType, Digest, Mode, PolicyKey, RateLimitIr};
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+
+use crate::rules::{Family, RuleIr};
+
+/// One effective policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyIr {
+    /// contributing FastWafPolicies, most specific first
+    pub origins: Vec<PolicyOrigin>,
+    /// Monitor | EnforceKnown | Strict
+    pub mode: Mode,
+    /// Shadow (only with `monitor`).
+    pub shadow: bool,
+    /// FailClosed | FailOpen
+    pub failure_mode: FailureMode,
+    /// status 400–499, optional custom content type and body template
+    pub block_response: BlockResponseIr,
+    /// Header, argument, JSON and multipart limits.
+    pub limits: LimitsIr,
+    /// max_body_bytes, mode (BufferedPartial|Streamed), oversize_action, decompression
+    pub body: BodyIr,
+    /// Normalization settings.
+    pub normalization: NormalizationIr,
+    /// Static rules.
+    pub static_rules: Vec<StaticRuleIr>,
+    /// native rules + stage + expires
+    pub virtual_patches: Vec<VirtualPatchIr>,
+    /// Signature settings.
+    pub signatures: SignatureIr,
+    /// ApiModel object
+    pub api: Option<Digest>,
+    /// Violation scores per class.
+    pub violation_scores: ViolationScoresIr,
+    /// Exclusions.
+    pub exclusions: Vec<ExclusionIr>,
+    /// Rate limits.
+    pub rate_limits: Vec<RateLimitIr>,
+    /// message budget (ms), request CPU budget (ms)
+    pub timeouts: TimeoutsIr,
+    /// allow sample permille, include matched snippet (bool, default false)
+    pub audit: AuditIr,
+    /// Enterprise plugin objects: { plugin: String, digest: Digest }
+    pub extensions: Vec<ExtensionRef>,
+}
+
+impl PolicyIr {
+    /// A policy with the built-in defaults of §6.2/§6.3 and no rules, using `rule_set`.
+    pub fn with_defaults(rule_set: Digest) -> Self {
+        PolicyIr {
+            origins: Vec::new(),
+            mode: Mode::EnforceKnown,
+            shadow: false,
+            failure_mode: FailureMode::FailClosed,
+            block_response: BlockResponseIr::default(),
+            limits: LimitsIr::default(),
+            body: BodyIr::default(),
+            normalization: NormalizationIr::default(),
+            static_rules: Vec::new(),
+            virtual_patches: Vec::new(),
+            signatures: SignatureIr::with_rule_set(rule_set),
+            api: None,
+            violation_scores: ViolationScoresIr::default(),
+            exclusions: Vec::new(),
+            rate_limits: Vec::new(),
+            timeouts: TimeoutsIr::default(),
+            audit: AuditIr::default(),
+            extensions: Vec::new(),
+        }
+    }
+}
+
+/// A contributing `FastWafPolicy`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyOrigin {
+    /// Policy.
+    pub key: PolicyKey,
+    /// `metadata.uid`.
+    pub uid: String,
+    /// `metadata.generation`.
+    pub generation: i64,
+    /// Attachment level.
+    pub level: Level,
+}
+
+/// Attachment level (GEP-713 hierarchy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    /// Gateway.
+    Gateway,
+    /// Gateway listener.
+    Listener,
+    /// Route.
+    Route,
+    /// Route rule.
+    RouteRule,
+}
+
+/// Failure mode (FW-R14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailureMode {
+    /// Block (503) on internal failure.
+    FailClosed,
+    /// Allow on internal failure.
+    FailOpen,
+}
+
+/// `blockResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockResponseIr {
+    /// Status 400–499.
+    pub status: u16,
+    /// Custom content type; `None` = problem+json or HTML by `Accept`.
+    pub content_type: Option<BlockContentType>,
+    /// Body template (≤ 8 KiB) with `{requestId}` and `{status}`; only with `content_type`.
+    pub body: Option<String>,
+}
+
+impl Default for BlockResponseIr {
+    fn default() -> Self {
+        BlockResponseIr {
+            status: 403,
+            content_type: None,
+            body: None,
+        }
+    }
+}
+
+/// `limits`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitsIr {
+    /// Header count.
+    pub max_headers: u32,
+    /// One header (name + value) in bytes.
+    pub max_header_bytes: u64,
+    /// All headers in bytes.
+    pub max_total_header_bytes: u64,
+    /// Query + form arguments.
+    pub max_args: u32,
+    /// JSON limits.
+    pub json: JsonLimitsIr,
+    /// Multipart limits.
+    pub multipart: MultipartLimitsIr,
+}
+
+impl Default for LimitsIr {
+    fn default() -> Self {
+        LimitsIr {
+            max_headers: 100,
+            max_header_bytes: 8 * 1024,
+            max_total_header_bytes: 64 * 1024,
+            max_args: 1000,
+            json: JsonLimitsIr::default(),
+            multipart: MultipartLimitsIr::default(),
+        }
+    }
+}
+
+/// `limits.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonLimitsIr {
+    /// Nesting depth (≤ 256).
+    pub max_depth: u32,
+    /// Keys per object.
+    pub max_keys_per_object: u32,
+    /// Array length.
+    pub max_array_length: u32,
+    /// One string in bytes.
+    pub max_string_bytes: u64,
+}
+
+impl Default for JsonLimitsIr {
+    fn default() -> Self {
+        JsonLimitsIr {
+            max_depth: 32,
+            max_keys_per_object: 1000,
+            max_array_length: 10_000,
+            max_string_bytes: 1024 * 1024,
+        }
+    }
+}
+
+/// `limits.multipart`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartLimitsIr {
+    /// Parts.
+    pub max_parts: u32,
+    /// Headers of one part in bytes.
+    pub max_part_header_bytes: u64,
+    /// Filename in bytes.
+    pub max_filename_bytes: u64,
+}
+
+impl Default for MultipartLimitsIr {
+    fn default() -> Self {
+        MultipartLimitsIr {
+            max_parts: 100,
+            max_part_header_bytes: 4 * 1024,
+            max_filename_bytes: 255,
+        }
+    }
+}
+
+/// `bodyLimits`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyIr {
+    /// 1 KiB – 16 MiB.
+    pub max_body_bytes: u64,
+    /// Body mode.
+    pub mode: BodyMode,
+    /// What happens to a body over the limit.
+    pub oversize_action: OversizeAction,
+    /// Decompression.
+    pub decompression: DecompressionIr,
+}
+
+impl Default for BodyIr {
+    fn default() -> Self {
+        BodyIr {
+            max_body_bytes: 1024 * 1024,
+            mode: BodyMode::BufferedPartial,
+            oversize_action: OversizeAction::Block,
+            decompression: DecompressionIr::default(),
+        }
+    }
+}
+
+/// Body mode (ADR-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyMode {
+    /// ext_proc BUFFERED_PARTIAL (default).
+    BufferedPartial,
+    /// ext_proc STREAMED.
+    Streamed,
+}
+
+/// `oversizeAction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OversizeAction {
+    /// 413.
+    Block,
+    /// Allowed uninspected and logged.
+    AllowUninspected,
+}
+
+/// `bodyLimits.decompression`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecompressionIr {
+    /// Mode.
+    pub mode: DecompressionMode,
+    /// Largest decompressed size.
+    pub max_bytes: u64,
+    /// Largest decompressed / compressed ratio.
+    pub max_ratio: u32,
+}
+
+impl Default for DecompressionIr {
+    fn default() -> Self {
+        DecompressionIr {
+            mode: DecompressionMode::Decompress,
+            max_bytes: 8 * 1024 * 1024,
+            max_ratio: 100,
+        }
+    }
+}
+
+/// Decompression mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DecompressionMode {
+    /// Decompress and inspect.
+    Decompress,
+    /// Block compressed bodies.
+    Block,
+    /// Pass compressed bodies uninspected.
+    PassThrough,
+}
+
+/// `normalization`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizationIr {
+    /// Strict normalization (§4.6).
+    pub strict: bool,
+}
+
+/// One static rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticRuleIr {
+    /// Name (unique in the policy).
+    pub name: String,
+    /// Deny or allow.
+    pub action: StaticAction,
+    /// Required comment.
+    pub comment: String,
+    /// Match (all present conditions must hold).
+    pub r#match: StaticMatchIr,
+}
+
+/// Static rule action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StaticAction {
+    /// Block (`static_deny`).
+    Deny,
+    /// Skip route validation and signatures, never protocol checks or limits (ADR-21).
+    Allow,
+}
+
+/// Static rule match.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticMatchIr {
+    /// Source CIDRs.
+    #[serde(rename = "sourceCIDRs")]
+    pub source_cidrs: Vec<IpNet>,
+    /// Methods (uppercase).
+    pub methods: Vec<String>,
+    /// Path matches.
+    pub paths: Vec<PathMatchIr>,
+    /// Header matches.
+    pub headers: Vec<HeaderMatchIr>,
+}
+
+/// Path match (Gateway API `HTTPPathMatch` types).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathMatchIr {
+    /// Match type.
+    pub r#type: PathMatchType,
+    /// Value (a linear regex ≤ 1 KiB for `RegularExpression`).
+    pub value: String,
+}
+
+/// Path match type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PathMatchType {
+    /// Exact.
+    Exact,
+    /// Segment prefix.
+    PathPrefix,
+    /// Linear regex.
+    RegularExpression,
+}
+
+/// Header match (Gateway API `HTTPHeaderMatch` shape).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderMatchIr {
+    /// Match type.
+    pub r#type: HeaderMatchType,
+    /// Header name (lowercase).
+    pub name: String,
+    /// Value or linear regex.
+    pub value: String,
+}
+
+/// Header match type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HeaderMatchType {
+    /// Exact.
+    Exact,
+    /// Linear regex.
+    RegularExpression,
+}
+
+/// One virtual patch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchIr {
+    /// Patch id.
+    pub id: String,
+    /// Required comment.
+    pub comment: String,
+    /// Owner.
+    pub owner: Option<String>,
+    /// Expiry; expired patches drop out with a warning.
+    pub expires: Option<DateTime<Utc>>,
+    /// Stage.
+    pub stage: PatchStage,
+    /// The rule (id, family and paranoia filled by the controller).
+    pub rule: RuleIr,
+}
+
+/// Virtual patch stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PatchStage {
+    /// Log only.
+    Count,
+    /// Block.
+    Block,
+}
+
+/// `signatures`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureIr {
+    /// `RULESET` object.
+    pub rule_set: Digest,
+    /// Rules with paranoia ≤ this run (1–4).
+    pub detection_pl: u8,
+    /// Rules with paranoia ≤ this count toward the threshold (1–4, ≤ detection).
+    pub blocking_pl: u8,
+    /// Inbound threshold (1–1000).
+    pub threshold: u32,
+    /// Block after the head phase when the score already reaches the threshold.
+    pub early_blocking: bool,
+    /// Family switches (absent = on).
+    pub families: BTreeMap<Family, bool>,
+    /// Disabled rule ids.
+    pub disabled_rules: BTreeSet<String>,
+    /// Type-aware scanning (FW-R43).
+    pub type_aware: bool,
+}
+
+impl SignatureIr {
+    /// Built-in defaults with the given rule set.
+    pub fn with_rule_set(rule_set: Digest) -> Self {
+        SignatureIr {
+            rule_set,
+            detection_pl: 1,
+            blocking_pl: 1,
+            threshold: 5,
+            early_blocking: false,
+            families: BTreeMap::new(),
+            disabled_rules: BTreeSet::new(),
+            type_aware: true,
+        }
+    }
+}
+
+/// `openapi.violationScores`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViolationScoresIr {
+    /// `undefinedEndpoint`.
+    pub undefined_endpoint: u32,
+    /// `undefinedParameter`.
+    pub undefined_parameter: u32,
+    /// `typeMismatch`.
+    pub type_mismatch: u32,
+    /// `requiredMissing`.
+    pub required_missing: u32,
+    /// `bodySchema`.
+    pub body_schema: u32,
+    /// `contentType`.
+    pub content_type: u32,
+    /// `authMissing`.
+    pub auth_missing: u32,
+}
+
+impl ViolationScoresIr {
+    /// Every score with its field name.
+    pub fn entries(&self) -> [(&'static str, u32); 7] {
+        [
+            ("undefinedEndpoint", self.undefined_endpoint),
+            ("undefinedParameter", self.undefined_parameter),
+            ("typeMismatch", self.type_mismatch),
+            ("requiredMissing", self.required_missing),
+            ("bodySchema", self.body_schema),
+            ("contentType", self.content_type),
+            ("authMissing", self.auth_missing),
+        ]
+    }
+}
+
+impl Default for ViolationScoresIr {
+    fn default() -> Self {
+        ViolationScoresIr {
+            undefined_endpoint: 5,
+            undefined_parameter: 5,
+            type_mismatch: 5,
+            required_missing: 5,
+            body_schema: 5,
+            content_type: 5,
+            auth_missing: 5,
+        }
+    }
+}
+
+/// One exclusion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExclusionIr {
+    /// Required comment (logged with the exclusion).
+    pub comment: String,
+    /// Rule ids.
+    pub rule_ids: Vec<String>,
+    /// Rule tags.
+    pub tags: Vec<String>,
+    /// Operation ids.
+    pub operations: Vec<String>,
+    /// Paths.
+    pub paths: Vec<String>,
+    /// Fields (JSON pointers / parameter names).
+    pub fields: Vec<String>,
+}
+
+/// `timeouts`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeoutsIr {
+    /// ext_proc message timeout written into glue (50–5000 ms); internal budget = 75 %.
+    pub message_timeout_ms: u64,
+    /// Per-request CPU budget in ms.
+    pub request_cpu_budget_ms: u64,
+}
+
+impl Default for TimeoutsIr {
+    fn default() -> Self {
+        TimeoutsIr {
+            message_timeout_ms: 200,
+            request_cpu_budget_ms: 50,
+        }
+    }
+}
+
+/// `audit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditIr {
+    /// Sampled allows per mille (0–1000).
+    pub allow_sample_permille: u16,
+    /// Log ≤ 32 bytes of the matched text through redaction.
+    pub include_matched_snippet: bool,
+}
+
+/// An Enterprise plugin object referenced by a policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRef {
+    /// Plugin id.
+    pub plugin: String,
+    /// `EXTENSION` object.
+    pub digest: Digest,
+}

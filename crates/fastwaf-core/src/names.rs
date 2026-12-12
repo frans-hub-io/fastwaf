@@ -1,0 +1,150 @@
+//! Metric names, audit event names and fixed protocol names (contract §9).
+//!
+//! Metric labels are bounded: never request ids, paths, hosts or client IPs.
+
+/// Audit event schema version.
+pub const AUDIT_SCHEMA: u32 = 1;
+/// `tracing` target of audit lines.
+pub const AUDIT_TARGET: &str = "audit";
+/// Request id header (ADR-34).
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+/// Header carrying Tag action values upstream.
+pub const TAGS_HEADER: &str = "x-fastwaf-tags";
+/// Inbound request headers with this prefix are always removed.
+pub const RESERVED_HEADER_PREFIX: &str = "x-fastwaf-";
+/// ext_proc `dynamic_metadata` namespace.
+pub const METADATA_NAMESPACE: &str = "fastwaf.franshub.io";
+/// ext_proc `ImmediateResponse.details` prefix (`fastwaf_<reason>`).
+pub const IMMEDIATE_RESPONSE_DETAILS_PREFIX: &str = "fastwaf_";
+/// Test-mode marker header (FW-R83).
+pub const FTW_MARKER_HEADER: &str = "x-crs-test";
+
+/// Audit and controller event names (`event` field).
+pub mod audit {
+    /// A request decision.
+    pub const DECISION: &str = "fastwaf.decision";
+    /// A policy was accepted.
+    pub const POLICY_ACCEPTED: &str = "fastwaf.policy.accepted";
+    /// A policy was rejected.
+    pub const POLICY_REJECTED: &str = "fastwaf.policy.rejected";
+    /// A snapshot was published.
+    pub const SNAPSHOT_PUBLISHED: &str = "fastwaf.snapshot.published";
+    /// A data plane applied a snapshot.
+    pub const DATAPLANE_APPLIED: &str = "fastwaf.dataplane.applied";
+    /// License state changed.
+    pub const LICENSE_STATE: &str = "fastwaf.license.state";
+}
+
+/// Metric names (§9.1).
+pub mod metrics {
+    /// counter: adapter, gateway, policy, action, reason, enforcement.
+    pub const REQUESTS_TOTAL: &str = "fastwaf_requests_total";
+    /// histogram (WAF time per request): adapter, gateway.
+    pub const REQUEST_DURATION_SECONDS: &str = "fastwaf_request_duration_seconds";
+    /// histogram: adapter, phase.
+    pub const PHASE_DURATION_SECONDS: &str = "fastwaf_phase_duration_seconds";
+    /// histogram (buckets 0,1,2,3,5,8,13,21,50): policy.
+    pub const ANOMALY_SCORE: &str = "fastwaf_anomaly_score";
+    /// Buckets of [`ANOMALY_SCORE`].
+    pub const ANOMALY_SCORE_BUCKETS: [f64; 9] = [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 50.0];
+    /// counter: rule, family, counted.
+    pub const RULE_HITS_TOTAL: &str = "fastwaf_rule_hits_total";
+    /// counter: policy.
+    pub const EXCLUSION_HITS_TOTAL: &str = "fastwaf_exclusion_hits_total";
+    /// counter: policy, class.
+    pub const OPENAPI_VIOLATIONS_TOTAL: &str = "fastwaf_openapi_violations_total";
+    /// counter: adapter.
+    pub const BODY_BYTES_INSPECTED_TOTAL: &str = "fastwaf_body_bytes_inspected_total";
+    /// counter: parser, reason.
+    pub const PARSE_ERRORS_TOTAL: &str = "fastwaf_parse_errors_total";
+    /// counter: limit.
+    pub const LIMIT_EXCEEDED_TOTAL: &str = "fastwaf_limit_exceeded_total";
+    /// counter: policy, failure_mode, reason.
+    pub const FAILURE_MODE_APPLIED_TOTAL: &str = "fastwaf_failure_mode_applied_total";
+    /// counter: kind (`panic`, `budget`, `no_snapshot`).
+    pub const INTERNAL_ERRORS_TOTAL: &str = "fastwaf_internal_errors_total";
+    /// counter: gateway, reason.
+    pub const UNMAPPED_REQUESTS_TOTAL: &str = "fastwaf_unmapped_requests_total";
+    /// counter: policy, limit.
+    pub const RATE_LIMITED_TOTAL: &str = "fastwaf_rate_limited_total";
+    /// gauge: adapter.
+    pub const STREAMS_ACTIVE: &str = "fastwaf_streams_active";
+    /// counter: adapter, result.
+    pub const STREAMS_TOTAL: &str = "fastwaf_streams_total";
+    /// counter: shed requests when the data plane's own budget is exceeded (ADR-32).
+    pub const SHED_TOTAL: &str = "fastwaf_shed_total";
+    /// gauge = 1: epoch, sequence.
+    pub const SNAPSHOT_INFO: &str = "fastwaf_snapshot_info";
+    /// gauge.
+    pub const SNAPSHOT_AGE_SECONDS: &str = "fastwaf_snapshot_age_seconds";
+    /// counter: result.
+    pub const SNAPSHOT_APPLY_TOTAL: &str = "fastwaf_snapshot_apply_total";
+    /// histogram: result.
+    pub const SNAPSHOT_APPLY_DURATION_SECONDS: &str = "fastwaf_snapshot_apply_duration_seconds";
+    /// gauge: kind.
+    pub const SNAPSHOT_BYTES: &str = "fastwaf_snapshot_bytes";
+    /// gauge 1/0.
+    pub const CONTROLLER_CONNECTED: &str = "fastwaf_controller_connected";
+    /// counter: exporter.
+    pub const AUDIT_DROPPED_TOTAL: &str = "fastwaf_audit_dropped_total";
+    /// counter: kind, result.
+    pub const CONTROLLER_RECONCILE_TOTAL: &str = "fastwaf_controller_reconcile_total";
+    /// histogram: kind, result.
+    pub const CONTROLLER_RECONCILE_DURATION_SECONDS: &str =
+        "fastwaf_controller_reconcile_duration_seconds";
+    /// gauge: state.
+    pub const POLICIES: &str = "fastwaf_policies";
+    /// histogram: object kind.
+    pub const CONTROLLER_COMPILE_DURATION_SECONDS: &str =
+        "fastwaf_controller_compile_duration_seconds";
+    /// gauge: state.
+    pub const CONTROLLER_DATAPLANES: &str = "fastwaf_controller_dataplanes";
+    /// counter.
+    pub const CONTROLLER_PUSH_BYTES_TOTAL: &str = "fastwaf_controller_push_bytes_total";
+    /// gauge: gateway, kind.
+    pub const CONTROLLER_GLUE_OBJECTS: &str = "fastwaf_controller_glue_objects";
+    /// counter: kind, result.
+    pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
+    /// gauge 1/0.
+    pub const CONTROLLER_LEADER: &str = "fastwaf_controller_leader";
+    /// gauge (Enterprise).
+    pub const LICENSE_EXPIRY_TIMESTAMP_SECONDS: &str = "fastwaf_license_expiry_timestamp_seconds";
+    /// gauge 1 for the current state: state.
+    pub const LICENSE_STATE: &str = "fastwaf_license_state";
+    /// gauge = 1: version, edition, role.
+    pub const BUILD_INFO: &str = "fastwaf_build_info";
+}
+
+/// Bounded label values (§9.1).
+pub mod labels {
+    /// `phase` value for request headers.
+    pub const PHASE_REQUEST_HEADERS: &str = "request_headers";
+    /// `phase` value for the request body.
+    pub const PHASE_REQUEST_BODY: &str = "request_body";
+    /// `phase` value for response headers.
+    pub const PHASE_RESPONSE_HEADERS: &str = "response_headers";
+    /// `phase` value for the response body.
+    pub const PHASE_RESPONSE_BODY: &str = "response_body";
+    /// `policy` value for unmapped requests.
+    pub const POLICY_UNMAPPED: &str = "unmapped";
+    /// `kind` value of `fastwaf_internal_errors_total` for caught panics.
+    pub const INTERNAL_PANIC: &str = "panic";
+    /// `kind` value of `fastwaf_internal_errors_total` for budget exhaustion.
+    pub const INTERNAL_BUDGET: &str = "budget";
+    /// `kind` value of `fastwaf_internal_errors_total` before the first snapshot.
+    pub const INTERNAL_NO_SNAPSHOT: &str = "no_snapshot";
+    /// `result` value for success.
+    pub const RESULT_OK: &str = "ok";
+    /// `result` value for failure (`fastwaf_snapshot_apply_total{result="error"}`).
+    pub const RESULT_ERROR: &str = "error";
+    /// `parser` values of `fastwaf_parse_errors_total`.
+    pub const PARSERS: [&str; 7] = [
+        "json",
+        "form",
+        "multipart",
+        "path",
+        "query",
+        "cookie",
+        "route_metadata",
+    ];
+}

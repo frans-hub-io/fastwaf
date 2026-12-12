@@ -1,0 +1,53 @@
+//! FastWAF data-plane core API.
+//!
+//! This crate owns the types every other FastWAF crate speaks: ids ([`RequestId`], [`Digest`],
+//! [`PolicyKey`]), the request model ([`RequestHead`], [`BodyChunk`], [`HeaderList`]), the phase API
+//! ([`Phases`], [`Step`], [`TxView`]), decisions ([`Verdict`], [`Action`], [`Reason`],
+//! [`BlockResponse`]), findings, diagnostics, error types, the data-plane plugin traits
+//! ([`plugin`]) and the metric and audit names ([`names`]).
+//!
+//! It performs no I/O and has no async runtime dependency: asynchronous plugin work is expressed
+//! with [`BoxFut`] only.
+//!
+//! Dependency direction (contract §2.1): `core` ← `ir` ← `openapi`, `rules` ← `engine` ←
+//! `snapshot` ← `dataplane`. This crate must never depend on any other FastWAF crate, on an
+//! async runtime, on Kubernetes or gateway crates, or on any Enterprise code. The few IR types the
+//! plugin traits need (`RateLimitIr`, `Mode`, `BlockContentType`, `MediaRange`) are defined here
+//! ([`shared`]) and re-exported by `fastwaf-ir`.
+
+pub mod audit;
+pub mod binding;
+pub mod decision;
+pub mod diag;
+pub mod error;
+pub mod finding;
+pub mod ids;
+pub mod names;
+pub mod phase;
+pub mod plugin;
+pub mod request;
+pub mod shared;
+
+pub use audit::{
+    AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditOrigin, AuditPolicy,
+    AuditRequest, SnapshotRef,
+};
+pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
+pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};
+pub use diag::{Diagnostic, Severity};
+pub use error::{CompileError, ConfigError, ImportError, InspectError, SnapshotError};
+pub use finding::{FieldRef, Finding, FindingKind, Findings, Location, ViolationClass};
+pub use ids::{
+    Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,
+};
+pub use phase::{
+    AdapterKind, EngineHandle, GatewayKind, Pending, PendingOutcome, Phases, Step, StreamEnd,
+    TxMeta, TxSummary, TxView,
+};
+pub use plugin::{
+    BoxFut, CompiledDetector, CompiledLimiter, CompiledResponseProcessor, DecisionExporter,
+    Detector, Feature, LimitCheck, LimitKey, LimitOutcome, LimiterBackend, PluginId,
+    PluginRegistry, ResponseAction, ResponseNeeds, ResponseProcessor,
+};
+pub use request::{BodyChunk, RequestHead, ResponseHead};
+pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};
