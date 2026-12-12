@@ -205,6 +205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastwaf-libinjection"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "fastwaf-snapshot"
 version = "0.1.0"
 dependencies = [
