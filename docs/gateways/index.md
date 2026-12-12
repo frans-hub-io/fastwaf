@@ -1,0 +1,67 @@
+# Gateways
+
+FastWAF supports four gateways and, for others, Gateway API `ExternalAuth`. The controller detects the gateway
+kind from the `GatewayClass` controller name and writes the gateway-specific objects ("glue") that make the gateway
+call the data plane.
+
+| Gateway | Tested version | Call | Route-level policies | Notes |
+|---|---|---|---|---|
+| [Envoy Gateway](envoy-gateway.md) | 1.10 | ext_proc | HTTPRoute; GRPCRoute not yet | recommended; most complete |
+| [kgateway](kgateway.md) | 2.5 | ext_proc | HTTPRoute (rule sections widened to the whole route) | cross-namespace data plane uses a ReferenceGrant; no shadow mode |
+| [Istio](istio.md) | 1.32 | ext_proc (via `EnvoyFilter`) | not yet: Gateway and listener targets only | one controller-owned `EnvoyFilter` per Gateway |
+| [Traefik](traefik.md) | 3.7 | forward-auth (HTTP) | HTTPRoute, attached with an `ExtensionRef` filter | request-only, about three times more costly per request than ext_proc |
+| [ExternalAuth](external-auth.md) | Gateway API 1.7 | forward-auth (HTTP) | user-written filter | request-only; preview |
+
+## What the controller always writes
+
+- Names `fastwaf-<policy>` (truncated to 63 characters with a hash suffix when needed) and labels
+  `app.kubernetes.io/managed-by: fastwaf`, `fastwaf.franshub.io/policy`, `fastwaf.franshub.io/policy-uid`.
+  Objects in the policy's namespace carry an owner reference to the policy; others are cleaned up by label.
+- An explicit **fail mode** (`failOpen: false` unless the effective policy says otherwise) and an explicit message timeout
+  (`timeouts.messageTimeout`, default 200 ms).
+- An explicit **body mode**, and where the gateway has a per-connection buffer, a buffer size of the largest
+  `maxBodyBytes` plus 1 MiB headroom. Without this, Envoy Gateway's 32 KiB default answers 413 before FastWAF sees a request body.
+- Response processing **off** unless an effective policy needs it (a response callout costs a lot of throughput).
+- Processing-mode override, so that WebSocket upgrades work, see [Protocols](../concepts/protocols.md).
+- A `ReferenceGrant` named `fastwaf-glue` (and `-2`, `-3`, ... after 16 entries) in the FastWAF namespace, listing
+  every namespace that holds glue that references the data-plane Service.
+
+The controller never edits objects it does not own. The one exception is Traefik `patch` mode, where it adds a
+filter to your HTTPRoute rules.
+
+## Objects owned by you
+
+If you already have a policy object that the glue would otherwise create at Gateway level (an Envoy Gateway
+`ClientTrafficPolicy`, a kgateway `ListenerPolicy`, or a `BackendTrafficPolicy` on the Gateway), the controller does not write
+its own. It warns (`glue.userPolicyPresent`) and reports `BufferLimitTooSmall` if your buffer limit is lower than the
+largest body limit. Set the buffer yourself to at least `maxBodyBytes` + 1 MiB.
+
+## Turning a gateway off
+
+```yaml
+controller:
+  config:
+    gateways:
+      istio: "off"      # auto (default), on, off
+```
+
+`auto` enables a gateway when its CRDs exist. `"off"` also removes its RBAC from the chart.
+
+## Print the glue
+
+The generated objects are ordinary Kubernetes objects; list them with the label selector:
+
+```sh
+kubectl get envoyextensionpolicies,clienttrafficpolicies,backendtrafficpolicies -A -l app.kubernetes.io/managed-by=fastwaf
+```
+
+## Mapping requests to policies
+
+| Gateway | Information the data plane uses |
+|---|---|
+| Envoy Gateway | the route name (`httproute/<ns>/<name>/rule/<i>/...`) |
+| kgateway | route metadata, which names the generated `TrafficPolicy` |
+| Istio | a binding name set by the `EnvoyFilter` in the gRPC call |
+| Traefik, ExternalAuth | the path of the forward-auth call (`/v1/check/<namespace>/<name>`) |
+
+Client headers are never consulted.

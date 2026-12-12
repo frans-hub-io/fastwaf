@@ -1,0 +1,57 @@
+# Conditions and reasons
+
+The controller reports the state of a policy per ancestor (the Gateway the policy applies through) in
+`status.ancestors[].conditions`, following Gateway API policy conventions (at most 16 ancestors; more are
+reported with a warning).
+
+```sh
+kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancestors[*].conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+## Condition types
+
+| Type | Status | Reasons |
+|---|---|---|
+| `Accepted` | True | `Accepted` |
+| `Accepted` | False | `Conflicted`, `Invalid`, `TargetNotFound`, `LicenseRequired` |
+| `fastwaf.franshub.io/ResolvedRefs` | True | `ResolvedRefs` |
+| `fastwaf.franshub.io/ResolvedRefs` | False | `RefNotFound`, `RefNotPermitted`, `SourceFetchFailed`, `SpecInvalid` |
+| `fastwaf.franshub.io/Programmed` | True | `Programmed` |
+| `fastwaf.franshub.io/Programmed` | False | `Pending`, `ApplyFailed`, `NoDataPlane`, `GatewayUnsupported`, `GlueConflict`, `BufferLimitTooSmall`, `ExtensionRefMissing`, `AmbiguousRoute`, `DataPlaneMissingPlugin`, `EnterpriseStateLost` |
+| `fastwaf.franshub.io/Licensed` (only on policies that use Enterprise fields) | True | `Licensed`, `LicenseExpiring`, `LicenseGracePeriod` |
+| `fastwaf.franshub.io/Licensed` | False | `LicenseRequired`, `LicenseExpired`, `LicenseInvalid`, `LicenseNotYetValid` |
+
+`Programmed=True` means every data-plane pod that is Ready (or has a stream from the controller) has applied a snapshot that
+contains the current policy. The message says how many pods are at which sequence.
+
+## Reasons explained
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `Conflicted` | another, older policy targets the same object at the same level | merge the policies or change targets; see [Policy merging](../concepts/merging.md) |
+| `Invalid` | the policy failed validation after merging, or the OpenAPI document failed import; the message has the field path or diagnostic code | fix the field; the previous generation, if any, keeps running |
+| `TargetNotFound` | a target does not exist (or is in another namespace) | create the target or fix `targetRefs` |
+| `LicenseRequired` | the policy uses an Enterprise field without entitlement, or changed one while the license is frozen | see [Editions](../editions.md) |
+| `RefNotFound`, `RefNotPermitted` | a ConfigMap or rule set reference is missing, or a cross-namespace reference lacks a `ReferenceGrant` | create the object or the grant |
+| `SourceFetchFailed`, `SpecInvalid` | the OpenAPI source could not be read, or its content could not be imported | check `status.warnings`; limits: [positive model](../concepts/positive-model.md) |
+| `Pending` | the snapshot is not yet applied everywhere | wait; if it persists, check `fastwaf_controller_dataplanes` |
+| `ApplyFailed` | one or more data-plane pods rejected the snapshot; the message gives the count and the first error code | data-plane logs; the pods keep the last good snapshot |
+| `NoDataPlane` | there is no data-plane pod | check the Deployment and the pod selector |
+| `GatewayUnsupported` | the gateway cannot express the target (for example an Istio route target, or an Envoy Gateway `GRPCRoute`) | use a supported target, see [Gateways](../gateways/index.md) |
+| `GlueConflict` | a generated object clashes with one that is not owned by FastWAF | rename or remove the foreign object |
+| `BufferLimitTooSmall` | your own listener or connection buffer policy is smaller than the body limit | raise it to `maxBodyBytes` + 1 MiB |
+| `ExtensionRefMissing` | Traefik, manual attachment: a route lacks the middleware filter | add the `ExtensionRef` filter or use `patch` mode |
+| `AmbiguousRoute` | the route is attached to several Gateways whose merged policies differ | make the policies consistent |
+| `DataPlaneMissingPlugin` | the policy needs a plugin that the data-plane image does not have | use the matching image edition |
+| `EnterpriseStateLost` | Enterprise state needed to keep applying a frozen subset could not be recovered | contact support; protection is not downgraded silently |
+
+## Rejected and serving generations
+
+When generation M of a policy is rejected and generation N keeps running, `Accepted` reports `observedGeneration: M`
+(False), and `Programmed` reports `observedGeneration: N` with the message `serving generation N`.
+
+## Conditions on targets
+
+With `controller.config.targetConditions: true` (default) the controller sets
+`fastwaf.franshub.io/FastWafPolicyAffected=True` (reason `Affected`) on the Gateway's `status.conditions`. Route
+objects are not annotated this way.

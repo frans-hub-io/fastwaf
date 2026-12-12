@@ -1,0 +1,64 @@
+# Metrics
+
+Both components serve Prometheus metrics on port 9090 at `/metrics`, together with `/healthz` and `/readyz`.
+Labels are bounded: policy name, action, reason, rule id from the loaded rule sets and similar. Request ids, paths,
+hosts and client addresses are never labels.
+
+Label values: `policy` is `<namespace>/<name>` of the most specific contributing policy, or `unmapped`;
+`reason` is one of the [reasons](../concepts/pipeline.md#reasons); `adapter` is `ext_proc`, `ext_authz` or
+`forward_auth`; `gateway` is `envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth` or `unknown`;
+`phase` is `request_headers`, `request_body`, `response_headers` or `response_body`.
+
+## Data plane
+
+| Metric | Type | Labels |
+|---|---|---|
+| `fastwaf_requests_total` | counter | adapter, gateway, policy, action, reason, enforcement |
+| `fastwaf_request_duration_seconds` | histogram (WAF time per request) | adapter, gateway |
+| `fastwaf_phase_duration_seconds` | histogram | adapter, phase |
+| `fastwaf_anomaly_score` | histogram (buckets 0, 1, 2, 3, 5, 8, 13, 21, 50) | policy |
+| `fastwaf_rule_hits_total` | counter | rule, family, counted |
+| `fastwaf_exclusion_hits_total` | counter | policy |
+| `fastwaf_openapi_violations_total` | counter | policy, class |
+| `fastwaf_body_bytes_inspected_total` | counter | adapter |
+| `fastwaf_parse_errors_total` | counter | parser (`json`, `form`, `multipart`, `path`, `query`, `cookie`, `route_metadata`), reason |
+| `fastwaf_limit_exceeded_total` | counter | limit |
+| `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode, reason |
+| `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget`, `no_snapshot`) |
+| `fastwaf_unmapped_requests_total` | counter | gateway, reason |
+| `fastwaf_rate_limited_total` | counter | policy, limit |
+| `fastwaf_shed_total` | counter | load shed because the data plane's own budget was exceeded |
+| `fastwaf_streams_active` | gauge | adapter |
+| `fastwaf_streams_total` | counter | adapter, result |
+| `fastwaf_snapshot_info` | gauge = 1 | epoch, sequence |
+| `fastwaf_snapshot_age_seconds` | gauge | |
+| `fastwaf_snapshot_apply_total` | counter | result (`ok`, `error`) |
+| `fastwaf_snapshot_apply_duration_seconds` | histogram | result |
+| `fastwaf_snapshot_bytes` | gauge | kind |
+| `fastwaf_controller_connected` | gauge 1 or 0 | whether the data-plane pod has a live controller stream |
+| `fastwaf_audit_dropped_total` | counter | exporter |
+
+## Controller
+
+| Metric | Type | Labels |
+|---|---|---|
+| `fastwaf_controller_leader` | gauge 1 or 0 | |
+| `fastwaf_controller_reconcile_total` | counter | kind, result |
+| `fastwaf_controller_reconcile_duration_seconds` | histogram | kind, result |
+| `fastwaf_controller_compile_duration_seconds` | histogram | object kind |
+| `fastwaf_policies` | gauge | state (`accepted`, `conflicted`, `invalid`, `target_not_found`, `license_required`, `programmed`) |
+| `fastwaf_controller_dataplanes` | gauge | state (`in_sync`, `out_of_sync`, `apply_failed`, `disconnected`) |
+| `fastwaf_controller_push_bytes_total` | counter | |
+| `fastwaf_controller_glue_objects` | gauge | gateway, kind |
+| `fastwaf_controller_source_fetch_total` | counter | kind, result |
+
+## Both and Enterprise
+
+| Metric | Type | Labels |
+|---|---|---|
+| `fastwaf_build_info` | gauge = 1 | version, edition, role |
+| `fastwaf_license_state` | gauge 1 for the current state (Enterprise) | state |
+| `fastwaf_license_expiry_timestamp_seconds` | gauge (Enterprise) | |
+
+The exact label sets above are the contract; the chart dashboard and alerts use them. See
+[Observability](../operations/observability.md).

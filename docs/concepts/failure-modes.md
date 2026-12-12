@@ -1,0 +1,49 @@
+# Fail open and fail closed
+
+What happens when FastWAF cannot decide: the data plane is down or slow, a request exhausts its budget, or
+the gateway cannot reach the data plane at all.
+
+## Policy failure mode
+
+`failureMode` is `failClosed` (default) or `failOpen`.
+
+| Situation | `failClosed` | `failOpen` |
+|---|---|---|
+| Request exceeds its CPU budget (`budget_exceeded`) | 503 | allowed |
+| Internal error or panic while inspecting (`internal_error`) | 503 | allowed |
+| No snapshot loaded yet (`no_snapshot`) | 503 | allowed |
+| Gateway cannot reach the data plane, or the message times out | gateway answers with an error (the generated glue sets the gateway's own fail mode) | request passes without inspection |
+
+Panics are caught per request; one bad request cannot take the data plane down. Each applied failure mode is
+counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`.
+
+!!! warning "Choose deliberately"
+    `failOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for
+    routes where availability matters more than protection, and alert on `fastwaf_failure_mode_applied_total`.
+
+## The gateway side is always written explicitly
+
+Gateways have their own defaults, and they differ. Measured behaviour: Envoy Gateway fails closed by default,
+while kgateway generates `failure_mode_allow: true` when the field is omitted. The generated glue always writes
+the fail mode explicitly (`failOpen: false` unless the effective policy says otherwise), and the controller warns
+about any kgateway `GatewayExtension` that points at the FastWAF data plane without `failOpen`.
+
+Traefik forward-auth cannot express fail-open: when the data plane is unreachable Traefik answers 500. Only
+failures inside the data plane can fail open there. The controller reports this as a warning.
+
+## Health checks
+
+The glue configures active health checks on the data plane's `/readyz` (port 9090) and passive outlier detection
+where the gateway supports them (Envoy Gateway: both; kgateway and Istio: passive only; Traefik: relies on
+Service endpoints and readiness). A pod being drained or without a snapshot is not Ready and gets no traffic.
+
+## Unmapped requests
+
+A request that maps to no policy (for example a new route before the controller has reconciled) runs the
+baseline policy. Set `unmapped.action` in the controller configuration to `failClosed` (503) or `allow` if you
+prefer a different behaviour.
+
+## Controller outage
+
+The controller is not on the request path. If it is down, the data plane keeps serving its last snapshot; new
+policy changes wait until a controller is leader again.

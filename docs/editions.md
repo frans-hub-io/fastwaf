@@ -1,0 +1,100 @@
+# Editions
+
+FastWAF has two editions built from the same core.
+
+**Community** is Apache-2.0 and protects traffic completely. **Enterprise** adds management, scale, data-protection and
+compliance features, activated by an offline license file. There are no quantity limits in Community: no limit on
+requests, routes, policies, specifications or replicas.
+
+The principle: *protecting traffic is free; managing, scaling, protecting data and proving compliance are paid.*
+
+## Feature comparison
+
+| Area | Community | Enterprise |
+|---|---|---|
+| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth | same |
+| `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
+| Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
+| Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
+| Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
+| Specification sources: ConfigMap, inline, file | yes | yes |
+| Local rate limiting (per client address, route) | yes | yes |
+| Prometheus metrics, JSON audit log, OpenTelemetry, Grafana dashboard, go-ftw markers | yes | yes |
+| Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
+| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | | yes |
+| Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
+| GraphQL with a schema, gRPC with descriptors | | yes (later release) |
+| Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
+| Signed virtual-patch feed with SLA, IP reputation, rule set updates | | yes (later release) |
+| Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
+| Management console with single sign-on and roles, multi-cluster overview, change approval, SIEM export, compliance evidence | | yes (later release) |
+| Long-term support branches, support with a service level | | yes |
+
+"Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise
+image implements only the items without that note. Check the release notes for what your version contains.
+
+## Images
+
+| Edition | Image |
+|---|---|
+| Community | `docker.io/franshub/fastwaf` |
+| Enterprise | `docker.io/franshub/fastwaf-enterprise` |
+
+The Community image contains no Enterprise code. The Enterprise image without a license behaves exactly like Community,
+so you can deploy it in advance. Both use the same chart and the same tag:
+
+```yaml
+edition: enterprise
+license:
+  existingSecret: fastwaf-license
+```
+
+## The offline license
+
+A license is a signed JSON file. Verification is entirely local.
+
+```sh
+kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
+helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values \
+  --set edition=enterprise --set license.existingSecret=fastwaf-license
+```
+
+- **A Secret, nothing else.** The controller reads the Secret through the API (a Role allows `get` on that one
+  name). It is not mounted into a pod and the data plane never sees it.
+- **No phone-home.** Nothing contacts a license server, in any state. There is no telemetry.
+- **What it states:** licensee, validity period, granted features, and optionally the clusters it is valid for.
+  A license can be bound to a cluster, identified by the UID of the `kube-system` namespace.
+- **Only the controller evaluates it**, never the request path: a license can never change how a request is
+  handled.
+- **Usage report (optional):** an Enterprise command can print which policies use which features, for audit,
+  without any network call.
+
+### Life of a license
+
+| State | Effect |
+|---|---|
+| No Secret, or not yet valid | Community behaviour; policies that use Enterprise fields report `LicenseRequired` |
+| Valid | features granted |
+| Expiring (last 30 days) | granted; condition `Licensed=True`, reason `LicenseExpiring`; a daily event |
+| Grace period (`grace_days` in the license) | granted; reason `LicenseGracePeriod` |
+| Expired | **Enterprise settings freeze** (below) |
+
+### What happens on expiry
+
+Traffic protection never stops. When a license expires (after the grace period):
+
+- policies keep running exactly as they were; protection is not weakened;
+- Enterprise settings that were already accepted keep applying;
+- **new or changed Enterprise settings are rejected** with `Accepted=False`, reason `LicenseRequired`, and the
+  previous Enterprise settings stay in effect;
+- Community settings always apply, also in a frozen state; you can still change policies, add virtual patches or
+  exclusions, and update the Community parts of a policy;
+- you may remove Enterprise fields while frozen;
+- a renewed license is picked up on the next reconcile and the pending changes are accepted.
+
+A broken, deleted or invalid license Secret after a valid license was seen is treated like an expiry: it freezes, it does
+not drop protection. A clock moved backwards is detected using a recorded high-water mark of observed time.
+
+## Getting a license
+
+Contact info@franshub.io.

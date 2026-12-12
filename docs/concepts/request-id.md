@@ -1,0 +1,71 @@
+# Request id
+
+FastWAF follows the model that large edge networks use for their ray ids: **one id per request, visible to the
+client, and present in every log**. A block is a 4xx that tells the client its request id and nothing else.
+
+## One id everywhere
+
+| Hop | What happens |
+|---|---|
+| Gateway | generates `x-request-id` and ignores client-supplied values at the edge (the generated glue configures this where the gateway needs it) |
+| FastWAF | adopts the gateway's id if it is 1 to 64 characters of `[A-Za-z0-9-_]`; otherwise generates one (26 characters, base32, 128 random bits). It sets `x-request-id` towards the backend when it generated the id |
+| Client | every response carries `x-request-id`: blocks carry it from FastWAF; allowed responses carry it through a late response header written by the glue (Envoy Gateway). On Traefik only blocks and the backend's own echo carry it |
+| Gateway-generated errors | for gateway-local 500, 502, 503 and 504 the glue replaces the body with a generic problem document that has the request id; the status is kept (Envoy Gateway) |
+| Audit log and dashboards | `requestId` is the search key; `gatewayRequestId` records the id the gateway had |
+
+Backend responses, including 5xx, pass through unchanged. FastWAF does not turn errors into 200 responses.
+
+## What a client sees
+
+API clients (`Accept` without `text/html`):
+
+```
+HTTP/1.1 403 Forbidden
+content-type: application/problem+json
+cache-control: no-store
+x-request-id: 4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18
+
+{"type":"about:blank","title":"Forbidden","status":403,"requestId":"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18"}
+```
+
+Browsers (`Accept: text/html`) get a minimal page: "Access denied. This request was blocked by the site's
+security policy." with the request id. Neither names the rule, the field or the product.
+
+Titles per status: 400 Bad Request, 403 Forbidden, 413 Payload Too Large, 429 Too Many Requests (with
+`Retry-After`), 431 Request Header Fields Too Large, 503 Service Unavailable.
+
+Why 4xx and no rule details? Rule text in a response helps an attacker tune an evasion; a 200 "block page" hides
+failures from API clients, caches, retries and monitoring.
+
+## Custom block response
+
+```yaml
+spec:
+  defaults:
+    blockResponse:
+      status: 403                  # 400 to 499 only
+      contentType: json            # json, html or text
+      body: '{"error":"blocked","id":"{requestId}"}'
+```
+
+The body may be up to 8 KiB and may use two placeholders, `{requestId}` and `{status}`; any other `{...}` is
+rejected. A body requires a content type.
+
+## Headers FastWAF adds and removes
+
+- Inbound request headers starting with `x-fastwaf-` are always removed, so a client cannot inject them.
+- `x-fastwaf-tags` carries tag values to the backend where the gateway supports it. On Traefik, tags are not
+  forwarded in 0.1.
+- ext_proc responses carry `details: fastwaf_<reason>` (visible in gateway access logs) and dynamic metadata
+  under `fastwaf.franshub.io` (`requestId`, `action`, `reason`, `score`).
+- FastWAF never modifies `:path`, `:authority` or `host`.
+
+## Finding a request
+
+```sh
+# one data-plane pod
+kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18"'
+```
+
+In a log system, filter on the JSON field `fields.requestId`. The bundled Grafana dashboard shows metrics only;
+searching by request id needs the audit log in a log store.
