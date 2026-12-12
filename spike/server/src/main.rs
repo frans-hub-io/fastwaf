@@ -17,6 +17,8 @@ use envoy_types::pb::envoy::service::ext_proc::v3::{
     BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, ImmediateResponse,
     ProcessingRequest, ProcessingResponse, TrailersResponse,
 };
+use envoy_types::pb::envoy::extensions::filters::http::ext_proc::v3::ProcessingMode;
+use envoy_types::pb::envoy::extensions::filters::http::ext_proc::v3::processing_mode::{BodySendMode, HeaderSendMode};
 use regex::bytes::Regex;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -28,6 +30,8 @@ struct Engine {
     attack: Regex,
     logged: AtomicU64,
     decisions: AtomicU64,
+    log_limit: u64,
+    ws_override: bool,
 }
 
 impl Engine {
@@ -36,6 +40,8 @@ impl Engine {
             attack: Regex::new(r"(?i)(union\s+select|<script|\bor\s+1\s*=\s*1)").unwrap(),
             logged: AtomicU64::new(0),
             decisions: AtomicU64::new(0),
+            log_limit: std::env::var("SPIKE_LOG_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(20),
+            ws_override: std::env::var("SPIKE_WS_OVERRIDE").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -48,7 +54,7 @@ impl Engine {
     }
 
     fn log_once(&self, line: String) {
-        if self.logged.fetch_add(1, Ordering::Relaxed) < 20 {
+        if self.logged.fetch_add(1, Ordering::Relaxed) < self.log_limit {
             println!("{line}");
         }
     }
@@ -117,6 +123,7 @@ impl ExternalProcessor for Proc {
         let engine = self.0.clone();
         tokio::spawn(async move {
             let mut body = Vec::new();
+            let mut upgrade = false;
             while let Ok(Some(msg)) = inbound.message().await {
                 let Some(req) = msg.request.as_ref() else { continue };
                 let mut blocked = false;
@@ -128,6 +135,9 @@ impl ExternalProcessor for Proc {
                             for v in &map.headers {
                                 if v.key == ":path" {
                                     path = header_value(v);
+                                }
+                                if v.key == "upgrade" && header_value(v).eq_ignore_ascii_case("websocket") {
+                                    upgrade = true;
                                 }
                                 names.push(v.key.clone());
                             }
@@ -151,7 +161,15 @@ impl ExternalProcessor for Proc {
                     _ => {}
                 }
                 engine.decisions.fetch_add(1, Ordering::Relaxed);
-                let out = if blocked { block() } else { cont(req) };
+                let mut out = if blocked { block() } else { cont(req) };
+                if !blocked && engine.ws_override && upgrade && matches!(req, Req::RequestHeaders(_)) {
+                    out.mode_override = Some(ProcessingMode {
+                        request_body_mode: BodySendMode::None as i32,
+                        response_header_mode: HeaderSendMode::Skip as i32,
+                        ..Default::default()
+                    });
+                    engine.log_once("ext_proc mode_override request_body_mode=NONE for websocket upgrade".into());
+                }
                 if tx.send(Ok(out)).await.is_err() || blocked {
                     break;
                 }

@@ -1,0 +1,22 @@
+http:
+  routers:
+    base:
+      entryPoints: ["base"]
+      rule: "PathPrefix(`/`)"
+      service: backend
+    waf:
+      entryPoints: ["waf"]
+      rule: "PathPrefix(`/`)"
+      service: backend
+      middlewares: ["fastwaf"]
+  middlewares:
+    fastwaf:
+      forwardAuth:
+        address: "http://127.0.0.1:8081/v1/check/demo/backend"
+        forwardBody: true
+        maxBodySize: 1048576
+  services:
+    backend:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:8090"

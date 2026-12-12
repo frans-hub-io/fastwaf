@@ -1,0 +1,228 @@
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9911 }
+static_resources:
+  listeners:
+    - name: ws-base
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10100 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_base
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-base
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: ws-none
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10101 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_none
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-none
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: { cluster_name: fastwaf }
+                      failure_mode_allow: false
+                      message_timeout: 0.2s
+                      allow_mode_override: false
+                      processing_mode:
+                        request_header_mode: SEND
+                        request_body_mode: NONE
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: ws-buffered
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10102 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_buffered
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-buffered
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: { cluster_name: fastwaf }
+                      failure_mode_allow: false
+                      message_timeout: 0.2s
+                      allow_mode_override: false
+                      processing_mode:
+                        request_header_mode: SEND
+                        request_body_mode: BUFFERED
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: ws-partial
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10103 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_partial
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-partial
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: { cluster_name: fastwaf }
+                      failure_mode_allow: false
+                      message_timeout: 0.2s
+                      allow_mode_override: false
+                      processing_mode:
+                        request_header_mode: SEND
+                        request_body_mode: BUFFERED_PARTIAL
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: ws-streamed
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10104 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_streamed
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-streamed
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: { cluster_name: fastwaf }
+                      failure_mode_allow: false
+                      message_timeout: 0.2s
+                      allow_mode_override: false
+                      processing_mode:
+                        request_header_mode: SEND
+                        request_body_mode: STREAMED
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: ws-partial-override
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10105 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ws_partial_override
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  name: ws-partial-override
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: backend, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: { cluster_name: fastwaf }
+                      failure_mode_allow: false
+                      message_timeout: 0.2s
+                      allow_mode_override: true
+                      processing_mode:
+                        request_header_mode: SEND
+                        request_body_mode: BUFFERED_PARTIAL
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: backend
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 8090 }
+    - name: fastwaf
+      type: STATIC
+      connect_timeout: 1s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: fastwaf
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 9002 }
