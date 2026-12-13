@@ -2,7 +2,8 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately by e-mail to **info@franshub.io**.
+Please report suspected vulnerabilities privately through GitHub's private vulnerability reporting:
+<https://github.com/frans-hub-io/fastwaf/security/advisories/new>.
 Do not open a public issue or pull request for a security problem.
 
 Include the affected version, a description of the impact and, if you can, steps to reproduce.
