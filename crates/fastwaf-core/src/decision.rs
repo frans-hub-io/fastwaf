@@ -88,6 +88,9 @@ pub enum Reason {
     Unmapped,
     /// Request CPU budget exhausted (failure mode).
     BudgetExceeded,
+    /// The data plane's evaluation queue was full or the wait for an evaluation slot timed
+    /// out (failure mode).
+    Overloaded,
     /// Panic or internal error caught per request (failure mode, FW-R92).
     InternalError,
     /// No snapshot loaded yet (failure mode).
@@ -98,7 +101,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 17] = [
+    pub const ALL: [Reason; 18] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -113,6 +116,7 @@ impl Reason {
         Reason::RateLimited,
         Reason::Unmapped,
         Reason::BudgetExceeded,
+        Reason::Overloaded,
         Reason::InternalError,
         Reason::NoSnapshot,
         Reason::Allowed,
@@ -135,6 +139,7 @@ impl Reason {
             Reason::RateLimited => "rate_limited",
             Reason::Unmapped => "unmapped",
             Reason::BudgetExceeded => "budget_exceeded",
+            Reason::Overloaded => "overloaded",
             Reason::InternalError => "internal_error",
             Reason::NoSnapshot => "no_snapshot",
             Reason::Allowed => "allowed",
@@ -161,6 +166,7 @@ impl Reason {
             Reason::RateLimited => 429,
             Reason::Unmapped
             | Reason::BudgetExceeded
+            | Reason::Overloaded
             | Reason::InternalError
             | Reason::NoSnapshot => 503,
             Reason::Allowed => return None,
@@ -172,7 +178,11 @@ impl Reason {
     pub fn is_failure_mode(self) -> bool {
         matches!(
             self,
-            Reason::Unmapped | Reason::BudgetExceeded | Reason::InternalError | Reason::NoSnapshot
+            Reason::Unmapped
+                | Reason::BudgetExceeded
+                | Reason::Overloaded
+                | Reason::InternalError
+                | Reason::NoSnapshot
         )
     }
 }
@@ -263,7 +273,7 @@ impl BlockResponse {
     }
 
     /// The built-in 503 for a failure-mode reason (`unmapped`, `budget_exceeded`,
-    /// `internal_error`, `no_snapshot`) when failing closed.
+    /// `overloaded`, `internal_error`, `no_snapshot`) when failing closed.
     pub fn fail_closed(
         reason: Reason,
         request_id: &RequestId,
@@ -456,8 +466,8 @@ impl Verdict {
         Self::block_unchecked(reason, response, score, threshold)
     }
 
-    /// A failure-mode block (`unmapped`, `budget_exceeded`, `internal_error`, `no_snapshot`)
-    /// failing closed; the response may be 503.
+    /// A failure-mode block (`unmapped`, `budget_exceeded`, `overloaded`, `internal_error`,
+    /// `no_snapshot`) failing closed; the response may be 503.
     pub fn fail_closed(reason: Reason, response: BlockResponse) -> Result<Self, VerdictError> {
         if !reason.is_failure_mode() {
             return Err(VerdictError::Status(response.status));

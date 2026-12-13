@@ -40,9 +40,15 @@
 //!
 //! One [`ScanBudget`] per request, from `timeouts.requestCpuBudget`: rule scans, regex calls,
 //! decompression input and output, and every byte the body parsers and validator consume are
-//! charged to it, and the engine's own active time is bounded by a deadline set on every
-//! phase call from the time still left. Exhaustion gives `budget_exceeded` and the policy's
-//! failure mode (unless a hard reason or the threshold already decided the request).
+//! charged to it. Time is charged per phase call, each a synchronous segment on one thread:
+//! the CPU time that thread consumed ([`fastwaf_rules::clock::thread_cpu_time`]; calls shorter
+//! than [`ScanBudget::CPU_CLOCK_AFTER`] count their wall time), summed
+//! over the request's phase calls, is bounded by the CPU budget, so evaluations that share a
+//! CPU quota do not pay for each other's work. The wall time of the phase calls, summed, is
+//! bounded by a much larger ceiling ([`Transaction::set_wall_ceiling`], default
+//! [`DEFAULT_WALL_CEILING`]) as a safety net. Exhaustion gives `budget_exceeded` (audit detail
+//! `budget.exceeded`, or `budget.wallClock` for the ceiling) and the policy's failure mode
+//! (unless a hard reason or the threshold already decided the request).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -57,9 +63,10 @@ use fastwaf_core::{
 use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
 };
+use fastwaf_rules::clock::thread_cpu_time;
 use fastwaf_rules::{
-    CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair, RequestFields,
-    RuleSelection, ScanBudget, ScanState,
+    BudgetLimit, CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair,
+    RequestFields, RuleSelection, ScanBudget, ScanState,
 };
 
 use crate::api::{
@@ -171,6 +178,10 @@ fn normalization_score(issue: PathIssues) -> u32 {
 
 /// Score of a lenient decoding finding outside strict parsing (severity warning).
 const PARSE_ISSUE_SCORE: u32 = 3;
+
+/// Default wall-clock ceiling of one request's evaluation (the sum of its phase calls), the
+/// safety net behind the CPU budget; never below the CPU budget.
+pub const DEFAULT_WALL_CEILING: Duration = Duration::from_secs(1);
 
 /// Media types whose raw body is scanned (`body.raw`) when no structured parser applies.
 fn is_text_media(m: &MediaType) -> bool {
@@ -489,6 +500,8 @@ pub struct Transaction {
     budget: ScanBudget,
     cpu_budget: Duration,
     cpu_spent: Duration,
+    wall_ceiling: Duration,
+    wall_spent: Duration,
     call_started: Option<Instant>,
     sig_state: ScanState,
     patch_state: ScanState,
@@ -536,6 +549,8 @@ impl Transaction {
             budget: ScanBudget::unlimited(),
             cpu_budget: Duration::MAX,
             cpu_spent: Duration::ZERO,
+            wall_ceiling: Duration::MAX,
+            wall_spent: Duration::ZERO,
             call_started: None,
             sig_state: ScanState::new(),
             patch_state: ScanState::new(),
@@ -560,8 +575,24 @@ impl Transaction {
         tx.enforcement = enforcement;
         tx.budget = ScanBudget::from_cpu_budget_ms(ms);
         tx.cpu_budget = Duration::from_millis(ms);
+        tx.wall_ceiling = DEFAULT_WALL_CEILING.max(tx.cpu_budget);
         tx.policy = Some(policy);
         tx
+    }
+
+    /// Sets the wall-clock ceiling of the request's evaluation: the safety net for an
+    /// evaluation that makes no CPU progress, never shorter than the CPU budget (default
+    /// [`DEFAULT_WALL_CEILING`]). The CPU budget itself (`timeouts.requestCpuBudget`) counts
+    /// only the CPU time the evaluating thread consumed.
+    pub fn set_wall_ceiling(&mut self, ceiling: Duration) {
+        if self.policy.is_some() {
+            self.wall_ceiling = ceiling.max(self.cpu_budget);
+        }
+    }
+
+    /// CPU time charged to the request budget so far (thread CPU time of every phase call).
+    pub fn cpu_spent(&self) -> Duration {
+        self.cpu_spent
     }
 
     /// A transaction for a policy selection (unmapped actions answer at the headers).
@@ -703,26 +734,40 @@ impl Transaction {
             return false;
         }
         if self.budget.charge(bytes as u64, 0).is_err() {
-            self.set_failure(Reason::BudgetExceeded, "budget.exceeded");
+            self.set_failure(Reason::BudgetExceeded, self.budget_detail());
             return false;
         }
         true
     }
 
+    /// Starts a phase call: a synchronous segment on the calling thread, charged by that
+    /// thread's CPU time (see [`ScanBudget::with_segment`]) and bounded in wall time by what is
+    /// left of the ceiling.
     fn enter(&mut self) {
         let now = Instant::now();
         self.call_started = Some(now);
-        let left = self.cpu_budget.saturating_sub(self.cpu_spent);
-        let deadline = now
-            .checked_add(left)
-            .unwrap_or(now + Duration::from_secs(3600));
+        let cpu_left = self.cpu_budget.saturating_sub(self.cpu_spent);
+        let wall_left = self.wall_ceiling.saturating_sub(self.wall_spent);
         let b = std::mem::replace(&mut self.budget, ScanBudget::unlimited());
-        self.budget = b.with_deadline(deadline);
+        self.budget = b.with_segment(now, thread_cpu_time(), cpu_left, wall_left);
     }
 
     fn leave(&mut self) {
         if let Some(t) = self.call_started.take() {
-            self.cpu_spent = self.cpu_spent.saturating_add(t.elapsed());
+            let wall = t.elapsed();
+            let used = self.budget.segment_cpu().unwrap_or(wall).min(wall);
+            self.cpu_spent = self.cpu_spent.saturating_add(used);
+            self.wall_spent = self.wall_spent.saturating_add(wall);
+        }
+    }
+
+    /// The audit detail of a budget stop: `budget.wallClock` when the wall-clock ceiling
+    /// stopped it, else `budget.exceeded` (CPU time, bytes or regex calls).
+    fn budget_detail(&self) -> &'static str {
+        if self.budget.exhausted_by() == Some(BudgetLimit::WallClock) {
+            "budget.wallClock"
+        } else {
+            "budget.exceeded"
         }
     }
 
@@ -962,7 +1007,7 @@ impl Transaction {
 
     fn eval_error(&mut self, e: &EvalError) {
         match e {
-            EvalError::BudgetExceeded => self.set_failure(e.reason(), "budget.exceeded"),
+            EvalError::BudgetExceeded => self.set_failure(e.reason(), self.budget_detail()),
         }
     }
 
@@ -1162,7 +1207,7 @@ impl Transaction {
                 continue;
             }
             if self.budget.charge(body.len() as u64, 0).is_err() {
-                self.set_failure(Reason::BudgetExceeded, "budget.exceeded");
+                self.set_failure(Reason::BudgetExceeded, self.budget_detail());
                 break;
             }
             let tx = TxView {
@@ -1177,6 +1222,10 @@ impl Transaction {
             let mut out = Findings::new();
             let r = d.inspect_body(&body, &tx, &mut out);
             self.findings.extend(out.into_vec());
+            if r.is_ok() && self.budget.check_time().is_err() {
+                self.set_failure(Reason::BudgetExceeded, self.budget_detail());
+                break;
+            }
             if let Err(e) = r {
                 match e.reason() {
                     Reason::BudgetExceeded | Reason::InternalError => {

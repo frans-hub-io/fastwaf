@@ -83,11 +83,18 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `signature_score` | scored | 403 |
 | `rate_limited` | hard | 429 with `Retry-After` |
 | `unmapped` | baseline policy decides; set only for the `failClosed` unmapped action | 503 |
-| `budget_exceeded`, `internal_error`, `no_snapshot` | failure mode | 503 (closed) or allow (open) |
+| `budget_exceeded`, `overloaded`, `internal_error`, `no_snapshot` | failure mode | 503 (closed) or allow (open) |
 | `allowed` | | |
 
 ## Budgets
 
-Every request has a CPU budget (`timeouts.requestCpuBudget`, default 50 ms) charged for scanned bytes and
-regular-expression calls. Exhausting it gives `budget_exceeded` and the [failure mode](failure-modes.md).
+Every request has a CPU budget (`timeouts.requestCpuBudget`, default 50 ms). It counts the CPU time of the request's
+own evaluation, measured with the evaluating thread's CPU clock, plus scanned bytes and regular-expression calls in
+proportion. Time a request spends waiting for the CPU while other requests run is not charged. A much larger
+wall-clock ceiling (data-plane setting `evaluation.wallCeilingMillis`, default 1 s) stops an evaluation that makes no
+progress. Exhausting either gives `budget_exceeded` and the [failure mode](failure-modes.md).
+
+The data plane evaluates at most one request per available CPU at a time (`evaluation.maxConcurrent`); the others
+wait in a bounded queue. A request that finds the queue full, or waits longer than `evaluation.queueTimeoutMillis`,
+gets `overloaded` and the failure mode.
 Regular expressions on the hot path are linear-time, so a crafted input cannot make matching take exponential time.

@@ -55,10 +55,21 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `snapshot.maxObjectBytes` | 67108864 | |
 | `snapshot.noSnapshotAction` | `failClosed` | `failClosed` or `allow` before the first snapshot |
 | `snapshot.dir`, `snapshot.pollMillis` | | for `source: dir` |
+| `evaluation.maxConcurrent` | `0` (auto) | requests evaluated at once; `0` uses the CPUs available to the pod (the cgroup v2 `cpu.max` quota rounded up, else the host's available parallelism), at most 4096 |
+| `evaluation.maxQueued` | 256 | evaluations waiting for a slot (FIFO); beyond it a request gets `overloaded` at once; `0` disables the queue |
+| `evaluation.queueTimeoutMillis` | 100 | longest wait for a slot (1 to 60000); the per-message deadline also bounds it; a request that waits longer gets `overloaded` |
+| `evaluation.wallCeilingMillis` | 1000 | wall-clock safety net for one request's evaluation (1 to 600000), never below the policy's `timeouts.requestCpuBudget`; queue wait is not counted |
 | `audit.stdout` | `true` | audit log to stdout |
 | `testMode.enabled`, `testMode.ftwMarkers` | `false` | for the [CRS harness](../operations/crs-ftw.md); never in production |
 | `shutdown.drainSeconds` | 15 | readiness goes false, existing streams continue |
 | `logFormat` | `json` | `json` or `text` |
+
+How the request budget works: `timeouts.requestCpuBudget` in the policy counts the CPU time the request's own
+evaluation used (per-thread CPU clock of each evaluation step), not wall time, so concurrent requests on a shared CPU
+quota do not use up each other's budget. Evaluations beyond `evaluation.maxConcurrent` wait in the queue instead of
+sharing the CPU, which keeps per-request latency close to the request's own CPU time. `evaluation.wallCeilingMillis`
+stops an evaluation that makes no progress, and the per-message deadline (75 % of `timeouts.messageTimeout`) still
+bounds every gateway message. See [failure modes](../concepts/failure-modes.md).
 
 Environment: `FASTWAF_CONFIG`, `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_NAMESPACE`, `POD_UID` (downward API, required on
 Kubernetes), `RUST_LOG`.

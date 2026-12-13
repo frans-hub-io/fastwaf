@@ -65,7 +65,13 @@ cargo test --release -p fastwaf-engine --test latency -- --ignored --nocapture
 adds a per-section breakdown (transform chains, automaton scans, single rules, detectors).
 
 Scale data-plane replicas horizontally; they share nothing. The per-request CPU budget (`timeouts.requestCpuBudget`, default
-50 ms) bounds the worst case for any single request.
+50 ms) bounds the worst case for any single request. It counts CPU time, so it does not depend on load.
+
+Each pod evaluates at most one request per CPU of its limit at a time (`dataplane.config.evaluation.maxConcurrent`,
+detected from the cgroup CPU quota) and queues the rest for up to `queueTimeoutMillis` (100 ms). Queueing keeps the
+latency of each request close to its own CPU time; a growing `fastwaf_eval_queue_wait_seconds` or any
+`fastwaf_eval_rejected_total` means the pods need more CPU or replicas. Give the data plane whole CPUs as limits
+(for example `1` or `2`); a fractional limit is rounded up to the next slot.
 
 ## Limits you can tune
 
@@ -79,6 +85,7 @@ Scale data-plane replicas horizontally; they share nothing. The per-request CPU 
 | `limits.multipart.*` | 100 parts, 4Ki part headers, 255-byte filenames | |
 | `timeouts.messageTimeout` | 200ms (50ms to 5s) | written into the gateway glue |
 | Streams per data-plane pod | 10000 (`grpc.maxStreams`) | more are refused with `RESOURCE_EXHAUSTED` and the gateway applies its fail mode |
+| Concurrent evaluations per pod | CPUs of the pod (`evaluation.maxConcurrent`) | the rest wait in a queue of 256 (`maxQueued`) for up to 100 ms (`queueTimeoutMillis`), then get `overloaded` |
 | OpenAPI sources per policy | 16 | |
 | Exclusions, static rules, virtual patches per policy | 512, 256, 256 | |
 | CVE rule packs per policy, rules per pack, pack rules per policy | 16, 256, 1024 | |

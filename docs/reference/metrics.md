@@ -28,7 +28,12 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget`, `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
 | `fastwaf_rate_limited_total` | counter | policy, limit |
-| `fastwaf_shed_total` | counter | load shed because the data plane's own budget was exceeded |
+| `fastwaf_shed_total` | counter | adapter; requests shed because no evaluation slot was free in time (reason `overloaded`) |
+| `fastwaf_eval_slots` | gauge | concurrent evaluations allowed (`evaluation.maxConcurrent` or the detected CPUs) |
+| `fastwaf_eval_in_flight` | gauge | evaluations running |
+| `fastwaf_eval_queued` | gauge | evaluations waiting for a slot |
+| `fastwaf_eval_queue_wait_seconds` | histogram | time an evaluation waited for a slot (only evaluations that had to wait) |
+| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`) |
 | `fastwaf_streams_active` | gauge | adapter |
 | `fastwaf_streams_total` | counter | adapter, result |
 | `fastwaf_snapshot_info` | gauge = 1 | epoch, sequence |

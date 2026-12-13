@@ -76,6 +76,17 @@ pub mod metrics {
     pub const STREAMS_TOTAL: &str = "fastwaf_streams_total";
     /// counter: shed requests when the data plane's own budget is exceeded (ADR-32).
     pub const SHED_TOTAL: &str = "fastwaf_shed_total";
+    /// gauge: evaluation slots (concurrent evaluations allowed, `evaluation.maxConcurrent`).
+    pub const EVAL_SLOTS: &str = "fastwaf_eval_slots";
+    /// gauge: evaluations running.
+    pub const EVAL_IN_FLIGHT: &str = "fastwaf_eval_in_flight";
+    /// gauge: evaluations waiting for a slot.
+    pub const EVAL_QUEUED: &str = "fastwaf_eval_queued";
+    /// histogram: time an evaluation waited for a slot (only evaluations that waited).
+    pub const EVAL_QUEUE_WAIT_SECONDS: &str = "fastwaf_eval_queue_wait_seconds";
+    /// counter: cause (`queue_full`, `queue_timeout`); evaluations refused a slot (the request
+    /// gets `overloaded` under the failure mode).
+    pub const EVAL_REJECTED_TOTAL: &str = "fastwaf_eval_rejected_total";
     /// gauge = 1: epoch, sequence.
     pub const SNAPSHOT_INFO: &str = "fastwaf_snapshot_info";
     /// gauge.
@@ -136,6 +147,10 @@ pub mod labels {
     pub const INTERNAL_PANIC: &str = "panic";
     /// `kind` value of `fastwaf_internal_errors_total` for budget exhaustion.
     pub const INTERNAL_BUDGET: &str = "budget";
+    /// `cause` value of `fastwaf_eval_rejected_total`: the queue was full.
+    pub const EVAL_QUEUE_FULL: &str = "queue_full";
+    /// `cause` value of `fastwaf_eval_rejected_total`: the wait for a slot timed out.
+    pub const EVAL_QUEUE_TIMEOUT: &str = "queue_timeout";
     /// `kind` value of `fastwaf_internal_errors_total` before the first snapshot.
     pub const INTERNAL_NO_SNAPSHOT: &str = "no_snapshot";
     /// `result` value for success.

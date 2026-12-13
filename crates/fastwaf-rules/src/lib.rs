@@ -22,9 +22,11 @@
 //! - [`crs`]: the embedded OWASP CRS v4.31.0 rule set ([`CRS_V4_31_0`]) written by the
 //!   `fastwaf-crs` transpiler, with its `testoverride.yaml` and `NOTICE`.
 //!
-//! Dependency direction (§2.1): `core` ← `ir` ← `rules` ← `engine`. This crate does no I/O.
+//! Dependency direction (§2.1): `core` ← `ir` ← `rules` ← `engine`. This crate does no I/O
+//! (it reads clocks: wall time and the thread CPU clock in [`clock`]).
 
 mod backtrack;
+pub mod clock;
 pub mod compile;
 pub mod crs;
 pub mod detectors;
@@ -42,8 +44,8 @@ pub mod transform;
 pub use compile::{CompileOutput, CompiledRuleSet, RuleInfo};
 pub use detectors::{SqliDetector, XssDetector, builtin_detectors};
 pub use eval::{
-    EvalError, MAX_FIELD_PATH_BYTES, Pair, RequestFields, RuleFilter, RuleSelection, ScanBudget,
-    ScanState, split_base,
+    BudgetLimit, EvalError, MAX_FIELD_PATH_BYTES, Pair, RequestFields, RuleFilter, RuleSelection,
+    ScanBudget, ScanState, split_base,
 };
 pub use limits::{CompileLimits, LoadLimits};
 pub use loader::{

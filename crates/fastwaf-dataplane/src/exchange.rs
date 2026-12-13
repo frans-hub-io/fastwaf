@@ -1,6 +1,15 @@
 //! One request's lifecycle shared by every adapter: policy selection from the snapshot taken
 //! once per request, phase calls with panics caught (FW-R92), per-message deadlines, the
 //! failure modes, and on finish the metrics and the audit event (§9.1, §9.2).
+//!
+//! Every engine call is a synchronous evaluation segment on one thread and runs only while it
+//! holds a slot of the process's [`crate::limiter::EvalLimiter`], so at most one segment per
+//! available CPU runs at a time and the rest wait in a bounded queue. A full queue or an
+//! expired wait gives `overloaded` under the failure mode and counts in `fastwaf_shed_total`.
+//! The engine charges each segment the CPU time of its own thread against
+//! `timeouts.requestCpuBudget` and bounds the wall time by `evaluation.wallCeilingMillis`;
+//! the per-message deadline remains the outer wall-clock bound for large bodies, which run on
+//! the blocking pool.
 
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,6 +30,7 @@ use fastwaf_snapshot::EngineSnapshot;
 use tokio::task::JoinHandle;
 
 use crate::config::NoSnapshotAction;
+use crate::limiter::Slot as EvalSlot;
 use crate::mapping::Resolved;
 use crate::metrics::{
     AdapterGatewayLabels, AdapterLabels, AdapterPhaseLabels, FailureLabels, KindLabels,
@@ -269,7 +279,11 @@ impl Exchange {
                     PolicySelection::Policy(p) => Some(Arc::clone(p)),
                     _ => None,
                 };
-                let tx: Box<dyn Inspect> = Box::new(Transaction::from_selection(selection, meta));
+                let mut tx = Transaction::from_selection(selection, meta);
+                tx.set_wall_ceiling(Duration::from_millis(
+                    shared.cfg.evaluation.wall_ceiling_millis,
+                ));
+                let tx: Box<dyn Inspect> = Box::new(tx);
                 (policy, Slot::Idle(tx))
             }
             _ => (None, Slot::Gone),
@@ -477,18 +491,66 @@ impl Exchange {
         }
     }
 
-    /// Request headers.
-    pub fn headers(&mut self, head: &RequestHead<'_>) -> Step {
-        self.run_sync(labels::PHASE_REQUEST_HEADERS, |tx| {
-            tx.on_request_headers(head)
-        })
+    /// Waits for an evaluation slot until the queue timeout or `deadline`; without one the
+    /// request is decided `overloaded` under the failure mode and `None` is returned.
+    async fn admit(&mut self, deadline: Instant) -> Option<EvalSlot> {
+        match self
+            .shared
+            .limiter
+            .acquire(deadline, &self.shared.metrics)
+            .await
+        {
+            Ok(slot) => Some(slot),
+            Err(_) => {
+                self.shared
+                    .metrics
+                    .shed
+                    .get_or_create(&AdapterLabels {
+                        adapter: self.adapter.as_str(),
+                    })
+                    .inc();
+                let v = self.failure_verdict(Reason::Overloaded);
+                self.verdict = Some(v);
+                None
+            }
+        }
     }
 
-    /// Request trailers.
-    pub fn trailers(&mut self, trailers: &HeaderList) -> Step {
-        self.run_sync(labels::PHASE_REQUEST_BODY, |tx| {
+    fn decided_step(&self) -> Step {
+        self.verdict.clone().map_or(Step::Continue, Step::Done)
+    }
+
+    /// [`Self::run_sync`] while holding an evaluation slot.
+    async fn run_gated<F>(&mut self, phase: &'static str, deadline: Instant, f: F) -> Step
+    where
+        F: FnOnce(&mut dyn Inspect) -> Step,
+    {
+        if let Some(v) = &self.verdict {
+            return Step::Done(v.clone());
+        }
+        if !matches!(self.slot, Slot::Idle(_)) {
+            return Step::Continue;
+        }
+        let Some(_slot) = self.admit(deadline).await else {
+            return self.decided_step();
+        };
+        self.run_sync(phase, f)
+    }
+
+    /// Request headers; `deadline` bounds the wait for an evaluation slot.
+    pub async fn headers(&mut self, head: &RequestHead<'_>, deadline: Instant) -> Step {
+        self.run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
+            tx.on_request_headers(head)
+        })
+        .await
+    }
+
+    /// Request trailers; `deadline` bounds the wait for an evaluation slot.
+    pub async fn trailers(&mut self, trailers: &HeaderList, deadline: Instant) -> Step {
+        self.run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
             tx.on_request_trailers(trailers)
         })
+        .await
     }
 
     /// Resolves `Step::Pending` by awaiting the work (bounded by its own deadline and the
@@ -506,14 +568,19 @@ impl Exchange {
             let outcome = tokio::time::timeout_at(until, p.work)
                 .await
                 .unwrap_or(PendingOutcome::DeadlineExceeded);
-            step = self.run_sync(labels::PHASE_REQUEST_HEADERS, |tx| tx.resume(outcome));
+            step = self
+                .run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
+                    tx.resume(outcome)
+                })
+                .await;
         }
         step
     }
 
-    /// A request body chunk. Large chunks run on the blocking pool; when the message deadline
-    /// passes first the request gets `budget_exceeded` under the failure mode and the
-    /// transaction finishes in the background.
+    /// A request body chunk, evaluated while holding an evaluation slot (waiting for one at
+    /// most until the queue timeout or `deadline`). Large chunks run on the blocking pool;
+    /// when the message deadline passes first the request gets `budget_exceeded` under the
+    /// failure mode and the transaction finishes in the background, still holding its slot.
     pub async fn body(
         &mut self,
         data: Vec<u8>,
@@ -523,23 +590,32 @@ impl Exchange {
     ) -> Step {
         self.body_bytes = self.body_bytes.saturating_add(data.len() as u64);
         if data.len() < BLOCKING_THRESHOLD {
-            let step = self.run_sync(labels::PHASE_REQUEST_BODY, |tx| {
-                tx.on_request_body(BodyChunk {
-                    data: &data,
-                    end_of_stream,
-                    last_delivery,
+            let step = self
+                .run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
+                    tx.on_request_body(BodyChunk {
+                        data: &data,
+                        end_of_stream,
+                        last_delivery,
+                    })
                 })
-            });
+                .await;
             return self.settle(step, deadline).await;
         }
         if let Some(v) = &self.verdict {
             return Step::Done(v.clone());
         }
+        if !matches!(self.slot, Slot::Idle(_)) {
+            return Step::Continue;
+        }
+        let Some(eval_slot) = self.admit(deadline).await else {
+            return self.decided_step();
+        };
         let Slot::Idle(mut tx) = std::mem::replace(&mut self.slot, Slot::Gone) else {
             return Step::Continue;
         };
         let started = Instant::now();
         let handle = tokio::task::spawn_blocking(move || {
+            let _eval_slot = eval_slot;
             let r = catch_unwind(AssertUnwindSafe(|| {
                 tx.on_request_body(BodyChunk {
                     data: &data,

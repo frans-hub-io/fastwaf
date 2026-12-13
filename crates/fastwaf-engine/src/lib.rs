@@ -42,7 +42,9 @@ pub mod xml;
 pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};
 pub use json::{Event, JsonError, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer, SinkStop};
 pub use normalize::{NormalizedPath, PathIssues};
-pub use pipeline::{Engine, HeadField, PolicySelection, PolicySource, Transaction};
+pub use pipeline::{
+    DEFAULT_WALL_CEILING, Engine, HeadField, PolicySelection, PolicySource, Transaction,
+};
 pub use policy::{
     CompileLimits, CompiledPolicy, CompiledRuleSet, CompiledRules, ExclusionIndex, ObjectStore,
     PatchInfo, PhaseNeeds, StaticMatcher, compile_policy, rule_detectors,

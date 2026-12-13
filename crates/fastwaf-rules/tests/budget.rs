@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use common::{compile_yaml, rule};
 use fastwaf_core::{Findings, InspectError, Reason};
-use fastwaf_rules::{EvalError, Pair, RequestFields, RuleFilter, ScanBudget, ScanState};
+use fastwaf_rules::{
+    BudgetLimit, EvalError, Pair, RequestFields, RuleFilter, ScanBudget, ScanState,
+};
 
 fn rules() -> fastwaf_rules::CompiledRuleSet {
     compile_yaml(&format!(
@@ -149,4 +151,99 @@ fn cpu_budget_mapping() {
     let mut b = ScanBudget::from_cpu_budget_ms(1);
     assert!(b.charge(0, ScanBudget::REGEX_CALLS_PER_MS).is_ok());
     assert!(b.charge(0, 1).is_err());
+}
+
+fn spin(d: Duration) {
+    let start = Instant::now();
+    let mut x = 0u64;
+    while start.elapsed() < d {
+        x = std::hint::black_box(x.wrapping_add(1));
+    }
+}
+
+/// A segment of `cpu_left` CPU time and `wall_left` wall time that starts now on this thread.
+fn segment(cpu_left: Duration, wall_left: Duration) -> ScanBudget {
+    ScanBudget::unlimited().with_segment(
+        Instant::now(),
+        fastwaf_rules::clock::thread_cpu_time(),
+        cpu_left,
+        wall_left,
+    )
+}
+
+#[test]
+fn segment_charges_cpu_time_not_time_spent_descheduled() {
+    if fastwaf_rules::clock::thread_cpu_time().is_none() {
+        return;
+    }
+    let mut b = segment(Duration::from_millis(20), Duration::from_secs(10));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(80) {
+        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..16 {
+            assert!(
+                b.charge(1, 0).is_ok(),
+                "a thread waiting for the CPU uses no budget"
+            );
+        }
+    }
+    assert!(b.check_time().is_ok());
+    assert_eq!(b.exhausted_by(), None);
+    let used = b.segment_cpu().expect("segment");
+    assert!(
+        used < Duration::from_millis(20),
+        "charged the CPU time, not the time asleep: {used:?}"
+    );
+}
+
+#[test]
+fn short_segments_are_charged_their_wall_time() {
+    let b = segment(Duration::from_millis(20), Duration::from_secs(10));
+    let used = b.segment_cpu().expect("segment");
+    assert!(used < ScanBudget::CPU_CLOCK_AFTER, "{used:?}");
+    std::thread::sleep(Duration::from_millis(5));
+    let used = b.segment_cpu().expect("segment");
+    if fastwaf_rules::clock::thread_cpu_time().is_some() {
+        assert!(
+            used < Duration::from_millis(3),
+            "asleep is not CPU: {used:?}"
+        );
+    }
+    assert_eq!(ScanBudget::unlimited().segment_cpu(), None);
+}
+
+#[test]
+fn segment_stops_cpu_expensive_work() {
+    let mut b = segment(Duration::from_millis(20), Duration::from_secs(10));
+    let start = Instant::now();
+    let mut stopped = false;
+    while start.elapsed() < Duration::from_secs(5) {
+        spin(Duration::from_millis(1));
+        if b.charge(1, 0).is_err() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped, "CPU-bound work hits the CPU limit");
+    assert_eq!(b.exhausted_by(), Some(BudgetLimit::CpuTime));
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(b.charge(0, 0).is_err(), "stays exhausted");
+}
+
+#[test]
+fn segment_wall_ceiling_is_the_safety_net() {
+    let mut b = segment(Duration::from_secs(10), Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(b.check_time(), Err(EvalError::BudgetExceeded));
+    assert_eq!(b.exhausted_by(), Some(BudgetLimit::WallClock));
+}
+
+#[test]
+fn byte_and_regex_limits_name_their_cause() {
+    let mut b = ScanBudget::new(10, 10);
+    assert!(b.charge(11, 0).is_err());
+    assert_eq!(b.exhausted_by(), Some(BudgetLimit::Bytes));
+    let mut b = ScanBudget::new(10, 10);
+    assert!(b.charge(0, 11).is_err());
+    assert_eq!(b.exhausted_by(), Some(BudgetLimit::RegexCalls));
 }

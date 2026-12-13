@@ -1038,6 +1038,7 @@ dependencies = [
  "proptest",
  "regex-automata",
  "regex-syntax",
+ "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",

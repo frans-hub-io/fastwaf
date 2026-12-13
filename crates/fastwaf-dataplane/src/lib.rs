@@ -25,6 +25,7 @@ pub mod exchange;
 pub mod ext_authz;
 pub mod ext_proc;
 pub mod forward_auth;
+pub mod limiter;
 pub mod mapping;
 pub mod metrics;
 pub mod sink;
@@ -46,6 +47,7 @@ pub use sink::{PodIdentity, SinkSnapshotSource};
 pub use source::{DirSource, SnapshotApplier, SnapshotBuilder, SnapshotSource, load_snapshot_dir};
 
 use crate::audit::AuditSink;
+use crate::limiter::EvalLimiter;
 use crate::metrics::Metrics;
 use crate::state::{Readiness, Shared};
 
@@ -123,6 +125,7 @@ impl DataPlane {
         let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
         let shared = Arc::new(Shared {
             streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
+            limiter: EvalLimiter::from_config(&cfg.evaluation),
             cfg,
             store,
             metrics,
@@ -130,6 +133,15 @@ impl DataPlane {
             adapters,
             readiness: Readiness::default(),
         });
+        shared
+            .metrics
+            .eval_slots
+            .set(i64::try_from(shared.limiter.slots()).unwrap_or(i64::MAX));
+        tracing::info!(
+            slots = shared.limiter.slots(),
+            max_queued = shared.cfg.evaluation.max_queued,
+            "evaluation slots"
+        );
         Ok(DataPlane {
             shared,
             applier,

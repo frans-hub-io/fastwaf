@@ -9,13 +9,20 @@ the gateway cannot reach the data plane at all.
 
 | Situation | `failClosed` | `failOpen` |
 |---|---|---|
-| Request exceeds its CPU budget (`budget_exceeded`) | 503 | allowed |
+| Request exceeds its CPU budget or the wall-clock ceiling (`budget_exceeded`) | 503 | allowed |
+| No evaluation slot in time: queue full or wait timed out (`overloaded`) | 503 | allowed |
 | Internal error or panic while inspecting (`internal_error`) | 503 | allowed |
 | No snapshot loaded yet (`no_snapshot`) | 503 | allowed |
 | Gateway cannot reach the data plane, or the message times out | gateway answers with an error (the generated glue sets the gateway's own fail mode) | request passes without inspection |
 
 Panics are caught per request; one bad request cannot take the data plane down. Each applied failure mode is
-counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`.
+counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`; shed requests (`overloaded`) also
+in `fastwaf_shed_total` and `fastwaf_eval_rejected_total`.
+
+The CPU budget (`timeouts.requestCpuBudget`) charges each request only the CPU time its own evaluation used, so
+concurrency alone does not cause `budget_exceeded`. Under overload, requests queue for an evaluation slot instead;
+`overloaded` means the data plane needs more CPU or more replicas. Watch `fastwaf_eval_queued` and
+`fastwaf_eval_queue_wait_seconds`.
 
 !!! warning "Choose deliberately"
     `failOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for

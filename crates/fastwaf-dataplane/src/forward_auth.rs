@@ -415,7 +415,7 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
     if body_timed_out && ex.verdict().is_none() {
         return timed_out(&shared, ex);
     }
-    let mut step = ex.headers(&head);
+    let mut step = ex.headers(&head, deadline).await;
     step = ex.settle(step, deadline).await;
     if matches!(step, Step::NeedBody) {
         step = ex.body(data, !overflow, true, deadline).await;

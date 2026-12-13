@@ -44,6 +44,14 @@ First public release, planned as 0.1.0.
 
 ### Changed
 
+- The request budget (`timeouts.requestCpuBudget`) counts the CPU time of the request's own evaluation (per-thread
+  CPU clock) instead of wall time, so concurrent requests sharing a CPU quota no longer fail each other with
+  `budget_exceeded`. A separate wall-clock ceiling (`evaluation.wallCeilingMillis`, default 1 s) remains as a safety
+  net. The data plane runs at most one evaluation per available CPU (cgroup v2 quota aware,
+  `evaluation.maxConcurrent`) and queues the rest (`maxQueued`, `queueTimeoutMillis`); a full queue or a timed-out
+  wait gives the new failure-mode reason `overloaded`. New metrics `fastwaf_eval_slots`, `fastwaf_eval_in_flight`,
+  `fastwaf_eval_queued`, `fastwaf_eval_queue_wait_seconds` and `fastwaf_eval_rejected_total`; `fastwaf_shed_total`
+  counts shed requests.
 - CVE rule packs apply to every policy and to the baseline policy by default; a Gateway policy can enforce a pack so
   routes cannot turn it off (`virtualPatchOverrides.enforcedPacks`).
 - Rule set 4.31.0-fw.4: chained CRS rules run on the linear-time engines (new `allOf` operator), and hitting the

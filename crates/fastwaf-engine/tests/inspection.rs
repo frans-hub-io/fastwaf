@@ -1783,3 +1783,158 @@ fn multipart_filenames_keep_backslashes() {
     assert_eq!(o.tx.multipart_filenames()[0].1, "..\\1.7z");
     assert!(o.rules().contains(&"r2-file".to_owned()), "{:?}", o.rules());
 }
+
+/// A body detector that waits (no CPU) or spins (CPU) for a while, as a request evaluation
+/// that is descheduled under contention or genuinely expensive.
+#[derive(Clone, Copy)]
+enum Stall {
+    Sleep(std::time::Duration),
+    Spin(std::time::Duration),
+}
+
+struct StallDetector(Stall);
+
+struct CompiledStall {
+    stall: Stall,
+    media: Vec<MediaRange>,
+}
+
+impl Detector for StallDetector {
+    fn id(&self) -> &'static str {
+        "stall"
+    }
+
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+
+    fn compile(
+        &self,
+        _config: &serde_json::Value,
+    ) -> Result<Box<dyn CompiledDetector>, CompileError> {
+        Ok(Box::new(CompiledStall {
+            stall: self.0,
+            media: vec![MediaRange::parse("application/x-stall").unwrap()],
+        }))
+    }
+}
+
+impl CompiledDetector for CompiledStall {
+    fn media_types(&self) -> &[MediaRange] {
+        &self.media
+    }
+
+    fn inspect_field(&self, _field: &FieldRef<'_>, _out: &mut Findings) {}
+
+    fn inspect_body(
+        &self,
+        _body: &[u8],
+        _ctx: &TxView<'_>,
+        _out: &mut Findings,
+    ) -> Result<(), InspectError> {
+        match self.stall {
+            Stall::Sleep(d) => std::thread::sleep(d),
+            Stall::Spin(d) => {
+                let start = Instant::now();
+                let mut x = 0u64;
+                while start.elapsed() < d {
+                    x = std::hint::black_box(x.wrapping_add(1));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn stall_policy(stall: Stall, budget_ms: u64) -> Arc<CompiledPolicy> {
+    let mut s = setup();
+    s.registry.detectors.push(Arc::new(StallDetector(stall)));
+    let digest = Digest::sha256(b"stall-config");
+    s.store.insert_extension(
+        digest,
+        ExtensionIr {
+            plugin: "stall".into(),
+            version: 1,
+            config: serde_json::Value::Null,
+        },
+    );
+    s.compile(|ir| {
+        ir.extensions = vec![ExtensionRef {
+            plugin: "stall".into(),
+            digest,
+        }];
+        ir.timeouts.request_cpu_budget_ms = budget_ms;
+    })
+}
+
+fn drive_stall(
+    p: &Arc<CompiledPolicy>,
+    wall_ceiling: Option<std::time::Duration>,
+) -> (Verdict, Transaction) {
+    let mut headers = HeaderList::new();
+    headers.push("content-type", "application/x-stall");
+    let head = RequestHead {
+        method: b"POST",
+        path_and_query: b"/other",
+        authority: b"api.example.com",
+        scheme: b"https",
+        headers: &headers,
+        client_ip: None,
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: false,
+    };
+    let mut tx = Transaction::new(p.clone(), meta());
+    if let Some(c) = wall_ceiling {
+        tx.set_wall_ceiling(c);
+    }
+    assert!(matches!(tx.on_request_headers(&head), Step::NeedBody));
+    let Step::Done(v) = tx.on_request_body(BodyChunk {
+        data: b"payload",
+        end_of_stream: true,
+        last_delivery: true,
+    }) else {
+        panic!("expected a verdict");
+    };
+    (v, tx)
+}
+
+#[test]
+fn cpu_budget_counts_cpu_time_not_wall_time() {
+    if fastwaf_rules::clock::thread_cpu_time().is_none() {
+        return;
+    }
+    let ms = std::time::Duration::from_millis;
+    let waits = stall_policy(Stall::Sleep(ms(120)), 30);
+    let (v, tx) = drive_stall(&waits, None);
+    assert!(
+        v.action != Action::Block && v.reason != Reason::BudgetExceeded,
+        "120 ms off the CPU under a 30 ms CPU budget: {v:?} {:?}",
+        tx.detail()
+    );
+    assert!(tx.cpu_spent() < ms(30), "{:?}", tx.cpu_spent());
+
+    let burns = stall_policy(Stall::Spin(ms(120)), 30);
+    let (v, tx) = drive_stall(&burns, None);
+    assert_eq!(
+        (v.action, v.reason, v.status),
+        (Action::Block, Reason::BudgetExceeded, 503)
+    );
+    assert_eq!(tx.detail(), Some("budget.exceeded"));
+    assert!(tx.cpu_spent() >= ms(100), "{:?}", tx.cpu_spent());
+
+    let (v, tx) = drive_stall(&waits, Some(ms(60)));
+    assert_eq!(
+        (v.action, v.reason),
+        (Action::Block, Reason::BudgetExceeded),
+        "the wall-clock ceiling stops an evaluation that makes no CPU progress"
+    );
+    assert_eq!(tx.detail(), Some("budget.wallClock"));
+    let roomy = stall_policy(Stall::Sleep(ms(120)), 200);
+    let (v, _) = drive_stall(&roomy, Some(ms(10)));
+    assert_ne!(
+        v.reason,
+        Reason::BudgetExceeded,
+        "the ceiling is never below the CPU budget (10 ms is raised to 200 ms)"
+    );
+}

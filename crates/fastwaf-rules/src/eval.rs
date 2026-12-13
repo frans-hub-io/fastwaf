@@ -41,7 +41,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, Reason};
 use fastwaf_ir::{Family, SignatureIr};
@@ -250,7 +250,7 @@ fn set_bit(words: &mut [u64], r: u32) {
 /// [`ScanState::backtrack_limited`] (for a metric and an audit note).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EvalError {
-    /// The request budget (bytes scanned, regex calls or deadline) is exhausted.
+    /// The request budget (bytes scanned, regex calls, CPU time or wall time) is exhausted.
     BudgetExceeded,
 }
 
@@ -276,9 +276,53 @@ impl std::fmt::Display for EvalError {
 
 impl std::error::Error for EvalError {}
 
+/// Which limit of a [`ScanBudget`] stopped an evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetLimit {
+    /// Bytes read by transforms and scanned by matchers.
+    Bytes,
+    /// Regex calls.
+    RegexCalls,
+    /// CPU time of the evaluating thread ([`ScanBudget::with_segment`]).
+    CpuTime,
+    /// Wall-clock deadline or ceiling ([`ScanBudget::with_deadline`],
+    /// [`ScanBudget::with_segment`]).
+    WallClock,
+}
+
+/// One synchronous evaluation segment on one thread: the CPU time and the wall time it may
+/// still use, measured from its start, and the thread CPU clock at its start.
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    wall_start: Instant,
+    cpu_start: Option<Duration>,
+    cpu_left: Duration,
+    wall_left: Duration,
+}
+
+impl Segment {
+    /// CPU time used after `wall` of wall time: the thread CPU time since the start, or the
+    /// wall time without a thread CPU clock.
+    fn cpu_used(&self, wall: Duration) -> Duration {
+        match (self.cpu_start, crate::clock::thread_cpu_time()) {
+            (Some(a), Some(b)) => b.saturating_sub(a).min(wall),
+            _ => wall,
+        }
+    }
+}
+
 /// Per-request matching budget: bytes read by transforms and scanned by matchers, regex calls,
-/// and an optional deadline (checked every 16 charges). Share one budget between steps 5 and 7
+/// and optionally time, checked every 16 charges. Share one budget between steps 5 and 7
 /// (and the virtual patch step) so the limit is per request.
+///
+/// Time is bounded either by a plain wall-clock deadline ([`Self::with_deadline`]) or per
+/// synchronous segment ([`Self::with_segment`]): the CPU time the evaluating thread consumes
+/// ([`crate::clock::thread_cpu_time`]) and, as a much larger safety net, the wall time. Other
+/// threads' work on a shared CPU does not count against the CPU limit. A thread cannot use
+/// more CPU than wall time, so the thread CPU clock (one reading costs a system call) is read
+/// during a segment only once its wall time has passed the CPU time left, and at its end
+/// ([`Self::segment_cpu`]) only when it ran longer than [`Self::CPU_CLOCK_AFTER`]; a shorter
+/// segment is charged its wall time.
 #[derive(Clone, Debug)]
 pub struct ScanBudget {
     max_bytes: u64,
@@ -286,8 +330,9 @@ pub struct ScanBudget {
     bytes: u64,
     regex_calls: u64,
     deadline: Option<Instant>,
+    segment: Option<Segment>,
     ticks: u32,
-    exhausted: bool,
+    exhausted: Option<BudgetLimit>,
 }
 
 impl ScanBudget {
@@ -295,8 +340,10 @@ impl ScanBudget {
     pub const BYTES_PER_MS: u64 = 4 * 1024 * 1024;
     /// Regex calls allowed per millisecond of `timeouts.requestCpuBudget`.
     pub const REGEX_CALLS_PER_MS: u64 = 20_000;
+    /// Segment wall time from which [`Self::segment_cpu`] reads the thread CPU clock.
+    pub const CPU_CLOCK_AFTER: Duration = Duration::from_millis(1);
 
-    /// A budget with explicit limits and no deadline.
+    /// A budget with explicit limits and no time bound.
     pub fn new(max_bytes: u64, max_regex_calls: u64) -> Self {
         ScanBudget {
             max_bytes,
@@ -304,8 +351,9 @@ impl ScanBudget {
             bytes: 0,
             regex_calls: 0,
             deadline: None,
+            segment: None,
             ticks: 0,
-            exhausted: false,
+            exhausted: None,
         }
     }
 
@@ -315,8 +363,8 @@ impl ScanBudget {
     }
 
     /// Limits derived from `timeouts.requestCpuBudget` in milliseconds via
-    /// [`Self::BYTES_PER_MS`] and [`Self::REGEX_CALLS_PER_MS`]. Add
-    /// [`Self::with_deadline`] for a wall-clock bound as well.
+    /// [`Self::BYTES_PER_MS`] and [`Self::REGEX_CALLS_PER_MS`]. Add [`Self::with_segment`]
+    /// for the time bound as well.
     pub fn from_cpu_budget_ms(ms: u64) -> Self {
         Self::new(
             ms.saturating_mul(Self::BYTES_PER_MS),
@@ -324,30 +372,98 @@ impl ScanBudget {
         )
     }
 
-    /// Adds a deadline.
+    /// Adds a wall-clock deadline.
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self
     }
 
+    /// Starts a synchronous evaluation segment on the calling thread, replacing the previous
+    /// one: from `wall_start` on this thread may use `cpu_left` of CPU time and `wall_left` of
+    /// wall time. `cpu_start` is [`crate::clock::thread_cpu_time`] read at `wall_start` on this
+    /// thread (`None` counts wall time as CPU time). The segment must not move to another
+    /// thread.
+    pub fn with_segment(
+        mut self,
+        wall_start: Instant,
+        cpu_start: Option<Duration>,
+        cpu_left: Duration,
+        wall_left: Duration,
+    ) -> Self {
+        self.segment = Some(Segment {
+            wall_start,
+            cpu_start,
+            cpu_left,
+            wall_left,
+        });
+        self
+    }
+
+    /// CPU time the current segment used so far, read on the segment's thread: its wall time
+    /// while that is under [`Self::CPU_CLOCK_AFTER`], else the thread CPU time since its start.
+    /// `None` without a segment.
+    pub fn segment_cpu(&self) -> Option<Duration> {
+        let s = self.segment.as_ref()?;
+        let wall = s.wall_start.elapsed();
+        if wall < Self::CPU_CLOCK_AFTER {
+            return Some(wall);
+        }
+        Some(s.cpu_used(wall))
+    }
+
+    fn time_exhausted(&self) -> Option<BudgetLimit> {
+        let now = Instant::now();
+        if self.deadline.is_some_and(|d| now >= d) {
+            return Some(BudgetLimit::WallClock);
+        }
+        let s = self.segment.as_ref()?;
+        let wall = now.saturating_duration_since(s.wall_start);
+        if wall >= s.wall_left {
+            return Some(BudgetLimit::WallClock);
+        }
+        if wall < s.cpu_left {
+            return None;
+        }
+        (s.cpu_used(wall) >= s.cpu_left).then_some(BudgetLimit::CpuTime)
+    }
+
     /// Charges work. Returns [`EvalError::BudgetExceeded`] once any limit is passed; after that
     /// every charge fails.
     pub fn charge(&mut self, bytes: u64, regex_calls: u64) -> Result<(), EvalError> {
-        if self.exhausted {
+        if self.exhausted.is_some() {
             return Err(EvalError::BudgetExceeded);
         }
         self.bytes = self.bytes.saturating_add(bytes);
         self.regex_calls = self.regex_calls.saturating_add(regex_calls);
-        if self.bytes > self.max_bytes || self.regex_calls > self.max_regex_calls {
-            self.exhausted = true;
+        if self.bytes > self.max_bytes {
+            self.exhausted = Some(BudgetLimit::Bytes);
             return Err(EvalError::BudgetExceeded);
         }
-        if let Some(d) = self.deadline {
+        if self.regex_calls > self.max_regex_calls {
+            self.exhausted = Some(BudgetLimit::RegexCalls);
+            return Err(EvalError::BudgetExceeded);
+        }
+        if self.deadline.is_some() || self.segment.is_some() {
             self.ticks = self.ticks.wrapping_add(1);
-            if self.ticks.is_multiple_of(16) && Instant::now() >= d {
-                self.exhausted = true;
+            if self.ticks.is_multiple_of(16)
+                && let Some(limit) = self.time_exhausted()
+            {
+                self.exhausted = Some(limit);
                 return Err(EvalError::BudgetExceeded);
             }
+        }
+        Ok(())
+    }
+
+    /// Checks the time limits now, regardless of the charge count; for work that charges
+    /// nothing while it runs (plugin detectors). Fails like [`Self::charge`].
+    pub fn check_time(&mut self) -> Result<(), EvalError> {
+        if self.exhausted.is_some() {
+            return Err(EvalError::BudgetExceeded);
+        }
+        if let Some(limit) = self.time_exhausted() {
+            self.exhausted = Some(limit);
+            return Err(EvalError::BudgetExceeded);
         }
         Ok(())
     }
@@ -364,6 +480,11 @@ impl ScanBudget {
 
     /// True once a limit was passed.
     pub fn is_exhausted(&self) -> bool {
+        self.exhausted.is_some()
+    }
+
+    /// The limit that was passed first, if any.
+    pub fn exhausted_by(&self) -> Option<BudgetLimit> {
         self.exhausted
     }
 }

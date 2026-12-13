@@ -95,6 +95,10 @@ impl Inspect for FakeTx {
     }
 }
 
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
 fn head<'a>(headers: &'a HeaderList, path: &'a [u8], eos: bool) -> RequestHead<'a> {
     RequestHead {
         method: b"GET",
@@ -140,7 +144,7 @@ fn fake(
 async fn panic_fails_closed_and_is_counted() {
     let (mut ex, finished, capture) = fake(Behaviour::PanicHeaders, FailureMode::FailClosed);
     let h = HeaderList::new();
-    let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+    let Step::Done(v) = ex.headers(&head(&h, b"/", true), far()).await else {
         panic!("expected a verdict");
     };
     assert_eq!(v.action, Action::Block);
@@ -167,7 +171,7 @@ async fn panic_fails_closed_and_is_counted() {
 async fn panic_fails_open_when_the_policy_says_so() {
     let (mut ex, _, _) = fake(Behaviour::PanicHeaders, FailureMode::FailOpen);
     let h = HeaderList::new();
-    let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+    let Step::Done(v) = ex.headers(&head(&h, b"/", true), far()).await else {
         panic!("expected a verdict");
     };
     assert_eq!(v.action, Action::Log);
@@ -181,7 +185,10 @@ async fn message_deadline_applies_the_failure_mode_and_finishes_in_background() 
         FailureMode::FailClosed,
     );
     let h = HeaderList::new();
-    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    assert!(matches!(
+        ex.headers(&head(&h, b"/", false), far()).await,
+        Step::NeedBody
+    ));
     let started = Instant::now();
     let step = ex
         .body(
@@ -235,7 +242,10 @@ async fn backtrack_limit_hits_are_counted_and_noted_without_failing() {
         Facts::default(),
     );
     let h = HeaderList::new();
-    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    assert!(matches!(
+        ex.headers(&head(&h, b"/", false), far()).await,
+        Step::NeedBody
+    ));
     let step = ex
         .body(
             b"x".to_vec(),
@@ -267,7 +277,10 @@ async fn backtrack_limit_hits_are_counted_and_noted_without_failing() {
 async fn large_body_within_deadline_continues() {
     let (mut ex, finished, _) = fake(Behaviour::NeedBody, FailureMode::FailClosed);
     let h = HeaderList::new();
-    assert!(matches!(ex.headers(&head(&h, b"/", false)), Step::NeedBody));
+    assert!(matches!(
+        ex.headers(&head(&h, b"/", false), far()).await,
+        Step::NeedBody
+    ));
     let step = ex
         .body(
             vec![b'a'; 128 * 1024],
@@ -299,7 +312,7 @@ async fn no_snapshot_action() {
             Facts::default(),
         );
         let h = HeaderList::new();
-        let Step::Done(v) = ex.headers(&head(&h, b"/", true)) else {
+        let Step::Done(v) = ex.headers(&head(&h, b"/", true), far()).await else {
             panic!("expected a verdict");
         };
         assert_eq!(v.action, want);
@@ -364,7 +377,7 @@ async fn engine_block_produces_a_contract_audit_event() {
         rid.clone(),
         facts,
     );
-    let Step::Done(v) = ex.headers(&h) else {
+    let Step::Done(v) = ex.headers(&h, far()).await else {
         panic!("expected a verdict");
     };
     assert_eq!(v.action, Action::Block);
@@ -435,7 +448,7 @@ async fn allows_are_not_audited_unless_sampled() {
         RequestId::generate(),
         Facts::from_head(&hd, false),
     );
-    let Step::Done(v) = ex.headers(&hd) else {
+    let Step::Done(v) = ex.headers(&hd, far()).await else {
         panic!("verdict");
     };
     assert_eq!(v.action, Action::Allow);
@@ -459,4 +472,215 @@ fn allow_sampling_bounds() {
         .filter(|_| sampled(&RequestId::generate(), 500))
         .count();
     assert!((700..1300).contains(&hits), "{hits}");
+}
+
+fn evaluation_cfg(
+    max_concurrent: usize,
+    max_queued: usize,
+    queue_timeout_millis: u64,
+) -> DataPlaneConfig {
+    let mut cfg = DataPlaneConfig::default();
+    cfg.evaluation.max_concurrent = max_concurrent;
+    cfg.evaluation.max_queued = max_queued;
+    cfg.evaluation.queue_timeout_millis = queue_timeout_millis;
+    cfg
+}
+
+fn fake_on(
+    shared: &Arc<Shared>,
+    policy: Option<Arc<CompiledPolicy>>,
+    behaviour: Behaviour,
+) -> Exchange {
+    Exchange::with_phases(
+        Arc::clone(shared),
+        AdapterKind::ExtProc,
+        GatewayKind::EnvoyGateway,
+        RequestId::generate(),
+        shared.snapshot(),
+        policy,
+        Box::new(FakeTx {
+            behaviour,
+            finished: Arc::new(AtomicUsize::new(0)),
+            findings: Findings::new(),
+            limited: Vec::new(),
+        }),
+        Facts::default(),
+    )
+}
+
+async fn until_metric(shared: &Shared, line: &str) {
+    let start = Instant::now();
+    while !shared.metrics.encode().contains(line) {
+        assert!(start.elapsed() < Duration::from_secs(5), "never saw {line}");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn contended_evaluations_queue_for_a_slot_instead_of_failing() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let policy = snap.policy(&p.policy).cloned();
+    let mut cfg = evaluation_cfg(1, 16, 5_000);
+    cfg.test_mode.enabled = true;
+    let (shared, capture) = shared(cfg, Some(snap));
+    assert!(shared.metrics.encode().contains("fastwaf_eval_slots 1"));
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let mut ex = fake_on(
+            &shared,
+            policy.clone(),
+            Behaviour::SlowBody(Duration::from_millis(25)),
+        );
+        tasks.push(tokio::spawn(async move {
+            let h = HeaderList::new();
+            assert!(matches!(
+                ex.headers(&head(&h, b"/", false), far()).await,
+                Step::NeedBody
+            ));
+            let step = ex.body(vec![b'a'; 128 * 1024], true, true, far()).await;
+            ex.finish(StreamEnd::Completed);
+            step
+        }));
+    }
+    for t in tasks {
+        let step = t.await.expect("join");
+        assert!(matches!(step, Step::Done(ref v) if v.action == Action::Allow));
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(140),
+        "one slot runs the six 25 ms evaluations one after another"
+    );
+    let events = capture.wait(6).await;
+    assert_eq!(events.len(), 6);
+    assert!(events.iter().all(|e| e.decision.reason == Reason::Allowed));
+    let text = shared.metrics.encode();
+    assert!(text.contains("fastwaf_eval_in_flight 0"), "{text}");
+    assert!(text.contains("fastwaf_eval_queued 0"), "{text}");
+    assert!(!text.contains("fastwaf_eval_rejected_total{"), "{text}");
+    assert!(
+        !text.contains("fastwaf_eval_queue_wait_seconds_count 0"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_queue_and_queue_timeout_give_overloaded() {
+    for failure in [FailureMode::FailClosed, FailureMode::FailOpen] {
+        let (snap, p) = snapshot_with(UnmappedAction::Baseline, failure);
+        let policy = snap.policy(&p.policy).cloned();
+        let (shared, capture) = shared(evaluation_cfg(1, 1, 50), Some(snap));
+        let h = HeaderList::new();
+        let mut exs: Vec<Exchange> = Vec::new();
+        for b in [
+            Behaviour::SlowBody(Duration::from_millis(300)),
+            Behaviour::NeedBody,
+            Behaviour::NeedBody,
+        ] {
+            let mut ex = fake_on(&shared, policy.clone(), b);
+            assert!(matches!(
+                ex.headers(&head(&h, b"/", false), far()).await,
+                Step::NeedBody
+            ));
+            exs.push(ex);
+        }
+        let mut c = exs.pop().expect("c");
+        let mut b = exs.pop().expect("b");
+        let mut a = exs.pop().expect("a");
+        let holder = tokio::spawn(async move {
+            let step = a.body(vec![b'a'; 128 * 1024], true, true, far()).await;
+            a.finish(StreamEnd::Completed);
+            step
+        });
+        until_metric(&shared, "fastwaf_eval_in_flight 1").await;
+        let waiter = tokio::spawn(async move {
+            let started = Instant::now();
+            let step = b.body(b"x".to_vec(), true, true, far()).await;
+            b.finish(StreamEnd::Completed);
+            (step, started.elapsed())
+        });
+        until_metric(&shared, "fastwaf_eval_queued 1").await;
+        let started = Instant::now();
+        let full = c.body(b"x".to_vec(), true, true, far()).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(40),
+            "refused at once"
+        );
+        c.finish(StreamEnd::Completed);
+        let (timed_out, waited) = waiter.await.expect("join");
+        assert!(waited >= Duration::from_millis(45), "{waited:?}");
+        assert!(waited < Duration::from_millis(250), "{waited:?}");
+        for step in [full, timed_out] {
+            let Step::Done(v) = step else {
+                panic!("expected a verdict");
+            };
+            assert_eq!(v.reason, Reason::Overloaded);
+            match failure {
+                FailureMode::FailClosed => {
+                    assert_eq!((v.action, v.status), (Action::Block, 503));
+                }
+                FailureMode::FailOpen => assert_eq!(v.action, Action::Log),
+            }
+        }
+        let held = holder.await.expect("join");
+        assert!(matches!(held, Step::Done(ref v) if v.action == Action::Allow));
+        let events = capture.wait(2).await;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.decision.reason == Reason::Overloaded)
+                .count(),
+            2
+        );
+        let text = shared.metrics.encode();
+        for line in [
+            "fastwaf_eval_rejected_total{cause=\"queue_full\"} 1",
+            "fastwaf_eval_rejected_total{cause=\"queue_timeout\"} 1",
+            "fastwaf_shed_total{adapter=\"ext_proc\"} 2",
+            "fastwaf_eval_queue_wait_seconds_count 1",
+            "fastwaf_eval_in_flight 0",
+            "fastwaf_eval_queued 0",
+            "reason=\"overloaded\"",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_slot_never_outlives_the_message_deadline() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let policy = snap.policy(&p.policy).cloned();
+    let (shared, _capture) = shared(evaluation_cfg(1, 8, 5_000), Some(snap));
+    let h = HeaderList::new();
+    let mut a = fake_on(
+        &shared,
+        policy.clone(),
+        Behaviour::SlowBody(Duration::from_millis(300)),
+    );
+    let mut b = fake_on(&shared, policy, Behaviour::NeedBody);
+    for ex in [&mut a, &mut b] {
+        assert!(matches!(
+            ex.headers(&head(&h, b"/", false), far()).await,
+            Step::NeedBody
+        ));
+    }
+    let holder = tokio::spawn(async move {
+        a.body(vec![b'a'; 128 * 1024], true, true, far()).await;
+        a.finish(StreamEnd::Completed);
+    });
+    until_metric(&shared, "fastwaf_eval_in_flight 1").await;
+    let started = Instant::now();
+    let step = b
+        .body(
+            b"x".to_vec(),
+            true,
+            true,
+            Instant::now() + Duration::from_millis(30),
+        )
+        .await;
+    assert!(started.elapsed() < Duration::from_millis(200));
+    assert!(matches!(step, Step::Done(ref v) if v.reason == Reason::Overloaded));
+    b.finish(StreamEnd::Completed);
+    holder.await.expect("join");
 }

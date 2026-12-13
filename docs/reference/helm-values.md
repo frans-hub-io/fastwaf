@@ -37,7 +37,8 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
 | `dataplane.replicas` | `2` | ignored when autoscaling is on; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
-| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
+| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `evaluation.{maxConcurrent,maxQueued,queueTimeoutMillis,wallCeilingMillis}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
+| `dataplane.config.evaluation` | `{}` (`maxConcurrent: 0`, `maxQueued: 256`, `queueTimeoutMillis: 100`, `wallCeilingMillis: 1000`) | concurrent evaluations per pod (`0`: the pod's CPU limit, read from cgroup v2 `cpu.max`), the FIFO queue for the rest, and the wall-clock safety net behind the CPU budget; see the [data-plane configuration](cli.md#data-plane-configuration) |
 | `dataplane.autoscaling` | disabled, 2 to 10, CPU 70 % | HorizontalPodAutoscaler; `targetMemoryUtilizationPercentage: 0` disables the memory metric |
 | `dataplane.service.annotations` | `{}` | |
 | `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |

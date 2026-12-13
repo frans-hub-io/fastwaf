@@ -222,6 +222,7 @@ pub(crate) fn shared(
         .collect();
     let shared = Arc::new(Shared {
         streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
+        limiter: crate::limiter::EvalLimiter::from_config(&cfg.evaluation),
         cfg,
         store,
         metrics,
@@ -229,6 +230,10 @@ pub(crate) fn shared(
         adapters,
         readiness: Readiness::default(),
     });
+    shared
+        .metrics
+        .eval_slots
+        .set(i64::try_from(shared.limiter.slots()).unwrap_or(i64::MAX));
     (shared, capture)
 }
 

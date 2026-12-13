@@ -49,6 +49,7 @@ labels!(SnapshotInfoLabels {
     sequence: String
 });
 labels!(ResultLabels { result: &'static str });
+labels!(CauseLabels { cause: &'static str });
 labels!(ExporterLabels { exporter: String });
 labels!(BuildLabels { version: &'static str, edition: String, role: &'static str });
 
@@ -58,6 +59,12 @@ fn duration_buckets() -> Histogram {
     Histogram::new([
         0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
         1.0,
+    ])
+}
+
+fn queue_buckets() -> Histogram {
+    Histogram::new([
+        0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0,
     ])
 }
 
@@ -106,6 +113,16 @@ pub struct Metrics {
     pub streams_total: Family<StreamResultLabels, Counter>,
     /// `fastwaf_shed_total`.
     pub shed: Family<AdapterLabels, Counter>,
+    /// `fastwaf_eval_slots`.
+    pub eval_slots: Gauge,
+    /// `fastwaf_eval_in_flight`.
+    pub eval_in_flight: Gauge,
+    /// `fastwaf_eval_queued`.
+    pub eval_queued: Gauge,
+    /// `fastwaf_eval_queue_wait_seconds`.
+    pub eval_queue_wait: Histogram,
+    /// `fastwaf_eval_rejected_total`.
+    pub eval_rejected: Family<CauseLabels, Counter>,
     /// `fastwaf_snapshot_info`.
     pub snapshot_info: Family<SnapshotInfoLabels, Gauge>,
     /// `fastwaf_snapshot_age_seconds`.
@@ -146,6 +163,11 @@ impl Metrics {
         let streams_active = Family::default();
         let streams_total = Family::default();
         let shed = Family::default();
+        let eval_slots = Gauge::default();
+        let eval_in_flight = Gauge::default();
+        let eval_queued = Gauge::default();
+        let eval_queue_wait = queue_buckets();
+        let eval_rejected = Family::default();
         let snapshot_info = Family::default();
         let snapshot_age = Gauge::<f64, AtomicU64>::default();
         let snapshot_apply = Family::default();
@@ -241,6 +263,31 @@ impl Metrics {
             shed.clone(),
         );
         registry.register(
+            base(m::EVAL_SLOTS),
+            "Concurrent evaluations allowed",
+            eval_slots.clone(),
+        );
+        registry.register(
+            base(m::EVAL_IN_FLIGHT),
+            "Evaluations running",
+            eval_in_flight.clone(),
+        );
+        registry.register(
+            base(m::EVAL_QUEUED),
+            "Evaluations waiting for a slot",
+            eval_queued.clone(),
+        );
+        registry.register(
+            base(m::EVAL_QUEUE_WAIT_SECONDS),
+            "Time evaluations waited for a slot",
+            eval_queue_wait.clone(),
+        );
+        registry.register(
+            base(m::EVAL_REJECTED_TOTAL),
+            "Evaluations refused a slot (queue full or wait timed out)",
+            eval_rejected.clone(),
+        );
+        registry.register(
             base(m::SNAPSHOT_INFO),
             "Current snapshot position",
             snapshot_info.clone(),
@@ -302,6 +349,11 @@ impl Metrics {
             streams_active,
             streams_total,
             shed,
+            eval_slots,
+            eval_in_flight,
+            eval_queued,
+            eval_queue_wait,
+            eval_rejected,
             snapshot_info,
             snapshot_age,
             snapshot_apply,

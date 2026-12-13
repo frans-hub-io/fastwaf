@@ -222,6 +222,16 @@
             "noSnapshotAction": {"type": "string", "enum": ["failClosed", "allow"]}
           }
         },
+        "evaluation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxConcurrent": {"type": "integer", "minimum": 0, "maximum": 4096},
+            "maxQueued": {"type": "integer", "minimum": 0, "maximum": 1000000},
+            "queueTimeoutMillis": {"type": "integer", "minimum": 1, "maximum": 60000},
+            "wallCeilingMillis": {"type": "integer", "minimum": 1, "maximum": 600000}
+          }
+        },
         "audit": {
           "type": "object",
           "additionalProperties": false,

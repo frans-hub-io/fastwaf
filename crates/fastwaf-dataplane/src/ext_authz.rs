@@ -228,7 +228,7 @@ impl Authorization for ExtAuthzService {
         );
         let at = Instant::now();
         let deadline = ex.message_deadline(at).max(at + Duration::from_millis(1));
-        let mut step = ex.headers(&head);
+        let mut step = ex.headers(&head, deadline).await;
         step = ex.settle(step, deadline).await;
         if matches!(step, Step::NeedBody) {
             step = ex.body(body, !partial, true, deadline).await;

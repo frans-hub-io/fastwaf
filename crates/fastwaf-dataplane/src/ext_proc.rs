@@ -403,7 +403,7 @@ async fn handle(
             Outcome::Error(Status::invalid_argument("request headers must come first"))
         }
         Req::RequestBody(b) => on_body(st, b, at).await,
-        Req::RequestTrailers(t) => on_trailers(st, &t),
+        Req::RequestTrailers(t) => on_trailers(st, &t, at).await,
         Req::ResponseHeaders(_) => reply(
             Resp::ResponseHeaders(HeadersResponse {
                 response: common(None),
@@ -506,7 +506,7 @@ async fn on_headers(
     let skip_body = websocket || !ex.needs_body();
     head.end_of_stream = h.end_of_stream || skip_body;
     let deadline = ex.message_deadline(at);
-    let step = ex.headers(&head);
+    let step = ex.headers(&head, deadline).await;
     let step = ex.settle(step, deadline).await;
 
     let mut set_headers = Vec::new();
@@ -594,7 +594,7 @@ async fn on_body(st: &mut StreamState, b: HttpBody, at: Instant) -> Outcome {
     }
 }
 
-fn on_trailers(st: &mut StreamState, t: &HttpTrailers) -> Outcome {
+async fn on_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instant) -> Outcome {
     let Some(ex) = st.ex.as_mut() else {
         return Outcome::Error(Status::invalid_argument("request headers must come first"));
     };
@@ -612,7 +612,8 @@ fn on_trailers(st: &mut StreamState, t: &HttpTrailers) -> Outcome {
             list.push(hv.key.clone().into_bytes(), header_bytes(hv).to_vec());
         }
     }
-    match ex.trailers(&list) {
+    let deadline = ex.message_deadline(at);
+    match ex.trailers(&list, deadline).await {
         Step::Done(v) if v.action == Action::Block => match immediate_response(ex.request_id(), &v)
         {
             Some(r) => Outcome::ReplyAndClose(Box::new(r)),

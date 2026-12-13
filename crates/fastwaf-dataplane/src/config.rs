@@ -23,6 +23,8 @@ pub struct DataPlaneConfig {
     pub adapters: AdaptersConfig,
     /// Snapshot handling.
     pub snapshot: SnapshotConfig,
+    /// Concurrent evaluations, their queue and the wall-clock ceiling.
+    pub evaluation: EvaluationConfig,
     /// Audit output.
     pub audit: AuditConfig,
     /// Test mode (FW-R83).
@@ -42,6 +44,7 @@ impl Default for DataPlaneConfig {
             http: HttpConfig::default(),
             adapters: AdaptersConfig::default(),
             snapshot: SnapshotConfig::default(),
+            evaluation: EvaluationConfig::default(),
             audit: AuditConfig::default(),
             test_mode: TestModeConfig::default(),
             shutdown: ShutdownConfig::default(),
@@ -255,6 +258,40 @@ impl SnapshotConfig {
     }
 }
 
+/// `evaluation`: how many requests the engine evaluates at once, how the others wait, and the
+/// wall-clock safety net behind the per-request CPU budget.
+///
+/// The policy's `timeouts.requestCpuBudget` counts the CPU time a request's own evaluation
+/// consumed (thread CPU time of each synchronous evaluation segment). Evaluations beyond
+/// `maxConcurrent` wait in a FIFO queue instead of time-slicing the pod's CPU quota; a full
+/// queue or a wait longer than `queueTimeoutMillis` (or the message deadline, whichever comes
+/// first) gives the request `overloaded` under the policy's failure mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct EvaluationConfig {
+    /// Evaluations running at once; 0 = the CPUs available to the pod (the cgroup v2
+    /// `cpu.max` quota rounded up, else the available parallelism).
+    pub max_concurrent: usize,
+    /// Evaluations waiting for a slot; 0 = no queue. Beyond it requests get `overloaded`.
+    pub max_queued: usize,
+    /// Longest wait for a slot in milliseconds.
+    pub queue_timeout_millis: u64,
+    /// Wall-clock ceiling of one request's evaluation in milliseconds (the sum of its
+    /// evaluation segments, queue wait excluded), never below the policy's CPU budget.
+    pub wall_ceiling_millis: u64,
+}
+
+impl Default for EvaluationConfig {
+    fn default() -> Self {
+        EvaluationConfig {
+            max_concurrent: 0,
+            max_queued: 256,
+            queue_timeout_millis: 100,
+            wall_ceiling_millis: 1000,
+        }
+    }
+}
+
 /// `audit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -368,6 +405,21 @@ impl DataPlaneConfig {
         if self.http.request_timeout_seconds == 0 {
             return Err(err("http.requestTimeoutSeconds", "must be positive"));
         }
+        if self.evaluation.max_concurrent > 4096 {
+            return Err(err("evaluation.maxConcurrent", "must be 0 (auto) to 4096"));
+        }
+        if self.evaluation.max_queued > 1_000_000 {
+            return Err(err("evaluation.maxQueued", "must be 0 to 1000000"));
+        }
+        if self.evaluation.queue_timeout_millis == 0
+            || self.evaluation.queue_timeout_millis > 60_000
+        {
+            return Err(err("evaluation.queueTimeoutMillis", "must be 1 to 60000"));
+        }
+        if self.evaluation.wall_ceiling_millis == 0 || self.evaluation.wall_ceiling_millis > 600_000
+        {
+            return Err(err("evaluation.wallCeilingMillis", "must be 1 to 600000"));
+        }
         match (self.snapshot.source(), &self.snapshot.dir) {
             (SourceKind::Dir, None) => {
                 return Err(err("snapshot.dir", "required with source: dir"));
@@ -421,6 +473,7 @@ grpc: {maxMessageBytes: 17825792, maxConcurrentStreamsPerConnection: 1024, maxSt
 http: {maxBodyBytes: 16777216, maxHeaderBytes: 65536, requestTimeoutSeconds: 10}
 adapters: {order: [envoy-gateway, kgateway, istio]}
 snapshot: {objectCacheBytes: 536870912, maxObjectBytes: 67108864, noSnapshotAction: failClosed}
+evaluation: {maxConcurrent: 0, maxQueued: 256, queueTimeoutMillis: 100, wallCeilingMillis: 1000}
 audit: {stdout: true}
 testMode: {enabled: false, ftwMarkers: false}
 shutdown: {drainSeconds: 15}
@@ -462,6 +515,11 @@ logFormat: json
             b"snapshot: {source: sink, dir: /tmp/snap}",
             b"snapshot: {source: push}",
             b"tls: {snapshot: {controllerSan: ''}}",
+            b"evaluation: {queueTimeoutMillis: 0}",
+            b"evaluation: {wallCeilingMillis: 0}",
+            b"evaluation: {maxConcurrent: 5000}",
+            b"evaluation: {maxQueued: -1}",
+            b"evaluation: {slots: 2}",
         ] {
             assert!(
                 DataPlaneConfig::from_yaml(bad).is_err(),

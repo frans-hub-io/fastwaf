@@ -8,6 +8,7 @@ use tokio::sync::Semaphore;
 
 use crate::audit::AuditSink;
 use crate::config::DataPlaneConfig;
+use crate::limiter::EvalLimiter;
 use crate::mapping::GatewayAdapter;
 use crate::metrics::Metrics;
 
@@ -53,6 +54,8 @@ pub struct Shared {
     pub adapters: Vec<Arc<dyn GatewayAdapter>>,
     /// Concurrent gRPC streams per pod.
     pub streams: Arc<Semaphore>,
+    /// Concurrent evaluations and their queue (`evaluation`).
+    pub limiter: EvalLimiter,
     /// Readiness.
     pub readiness: Readiness,
 }
