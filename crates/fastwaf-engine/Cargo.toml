@@ -25,6 +25,9 @@ memchr.workspace = true
 quick-xml.workspace = true
 serde_json.workspace = true
 
+[features]
+profile = ["fastwaf-rules/profile"]
+
 [dev-dependencies]
 jsonschema.workspace = true
 proptest.workspace = true

@@ -80,7 +80,7 @@ const CHAR_TICK: u8 = b'`';
 
 /// Byte set for `strchr(set, ch)`-style membership tests. The C terminator
 /// makes NUL a member of every set, so the table always contains 0.
-struct CSet([bool; 256]);
+pub(crate) struct CSet(pub(crate) [bool; 256]);
 
 impl CSet {
     const fn new(members: &[u8]) -> CSet {
@@ -99,7 +99,8 @@ impl CSet {
     }
 }
 
-const WORD_DELIMS: CSet = CSet::new(b" []{}<>:\\?=@!#~+-*/&|^%(),';\t\n\x0b\x0c\r\"\xa0");
+pub(crate) const WORD_DELIMS: CSet =
+    CSet::new(b" []{}<>:\\?=@!#~+-*/&|^%(),';\t\n\x0b\x0c\r\"\xa0");
 const VAR_DELIMS: CSet = CSet::new(b" <>:\\?=@!#~+-*/&|^%(),';\t\n\x0b\x0c\r'`\"");
 const WHITE: CSet = CSet::new(b" \t\n\x0b\x0c\r\xa0");
 const HEX_DIGITS: CSet = CSet::new(b"0123456789ABCDEFabcdef");

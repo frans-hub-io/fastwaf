@@ -122,21 +122,28 @@ impl<'a> FreeTextField<'a> {
 
     /// The JSON pointer (escaped per RFC 6901); for a member name, the member's pointer.
     pub fn pointer(&self) -> String {
-        let (mut node, _, _) = self.entry();
-        let mut segs: Vec<&str> = Vec::new();
+        let mut out = String::new();
+        self.push_pointer(&mut out);
+        out
+    }
+
+    /// Appends [`FreeTextField::pointer`] to `out` without allocating anything else (the
+    /// evaluator builds the pointers of all fields into one buffer).
+    pub fn push_pointer(&self, out: &mut String) {
+        let (leaf, _, _) = self.entry();
+        let mut segs: SmallVec<[(u32, u32); 16]> = SmallVec::new();
+        let mut node = leaf;
         while node != NONE {
             let Some(&(parent, s, e)) = self.set.nodes.get(node as usize) else {
                 break;
             };
-            segs.push(self.set.segs.get(s as usize..e as usize).unwrap_or(""));
+            segs.push((s, e));
             node = parent;
         }
-        let mut out = String::new();
-        for s in segs.iter().rev() {
+        for &(s, e) in segs.iter().rev() {
             out.push('/');
-            out.push_str(s);
+            out.push_str(self.set.segs.get(s as usize..e as usize).unwrap_or(""));
         }
-        out
     }
 }
 

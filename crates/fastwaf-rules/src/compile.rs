@@ -7,7 +7,10 @@
 //!   alternative of the pattern provably contains one of its literals, else literals extracted
 //!   with `regex-syntax`, see [`crate::prefilter`]) sit behind one Aho-Corasick prefilter and
 //!   are run one by one
-//!   only when one of their literals occurs in the transformed value;
+//!   only when one of their literals occurs in the transformed value (single-byte literals are
+//!   looked up in the value's byte set instead; for values up to
+//!   `MergedPrefilter::MAX_VALUE_LEN` bytes that a group's chain leaves unchanged, the
+//!   literals of all groups of the target kind are found in one merged scan);
 //! - linear `rx` rules without a required literal form one `RegexSet` (a multi-pattern
 //!   `regex-automata` meta regex) that runs on every value;
 //! - `pm` rules share one ASCII case-insensitive Aho-Corasick automaton;
@@ -58,7 +61,73 @@ pub struct CompiledRuleSet {
     pub(crate) selectors: Vec<NameSel>,
     pub(crate) max_set_len: usize,
     pub(crate) max_prefiltered: usize,
+    /// Per target kind: the multi-byte prefilter literals of all its groups in one automaton.
+    pub(crate) merged: Vec<Option<MergedPrefilter>>,
     memory: usize,
+}
+
+/// The multi-byte prefilter literals of every group of one target kind in one Aho-Corasick
+/// automaton (same settings as the per-group automata), so that a short field value that most
+/// chains leave unchanged is scanned once instead of once per group. A candidate is a *slot*:
+/// `offsets[i] + local` for the group at position `i` of the kind's group list and a local
+/// rule index of its prefilter; `offsets` has one more entry than there are groups. Pattern
+/// `p` occurs in a value exactly when it occurs for every group that has it, so a group's
+/// candidates from the merged scan equal those of its own automaton.
+pub(crate) struct MergedPrefilter {
+    pub(crate) ac: AhoCorasick,
+    pub(crate) pattern_slots: Vec<Vec<u32>>,
+    pub(crate) offsets: Vec<u32>,
+}
+
+impl MergedPrefilter {
+    /// Values up to this many bytes use the merged scan; longer values use the per-group
+    /// automata, whose scans stop as soon as every live rule of the group is a candidate.
+    pub(crate) const MAX_VALUE_LEN: usize = 1024;
+
+    fn build(refs: &[GroupRef], matchers: &[GroupMatcher]) -> Result<Option<Self>, String> {
+        let mut literals: Vec<&[u8]> = Vec::new();
+        let mut ids: HashMap<&[u8], usize> = HashMap::new();
+        let mut pattern_slots: Vec<Vec<u32>> = Vec::new();
+        let mut offsets = vec![0u32];
+        let mut total = 0u32;
+        let mut automata = 0usize;
+        for g in refs {
+            if let Some(pf) = &matchers[g.matcher as usize].prefilter {
+                automata += usize::from(pf.ac.is_some());
+                for (lit, locals) in pf.literals.iter().zip(&pf.pattern_locals) {
+                    let id = *ids.entry(lit.as_slice()).or_insert_with(|| {
+                        literals.push(lit);
+                        pattern_slots.push(Vec::new());
+                        literals.len() - 1
+                    });
+                    pattern_slots[id].extend(locals.iter().map(|l| total + l));
+                }
+                total += pf.rules.len() as u32;
+            }
+            offsets.push(total);
+        }
+        if automata < 2 {
+            return Ok(None);
+        }
+        let ac = ac_builder()
+            .build(&literals)
+            .map_err(|e| format!("merged prefilter automaton does not build: {e}"))?;
+        Ok(Some(MergedPrefilter {
+            ac,
+            pattern_slots,
+            offsets,
+        }))
+    }
+
+    fn memory(&self) -> usize {
+        self.ac.memory_usage()
+            + self.offsets.len() * 4
+            + self
+                .pattern_slots
+                .iter()
+                .map(|v| v.len() * 4 + 24)
+                .sum::<usize>()
+    }
 }
 
 impl std::fmt::Debug for CompiledRuleSet {
@@ -244,9 +313,18 @@ pub(crate) struct SetPart {
     pub(crate) rules: Vec<u32>,
 }
 
+/// The prefilter of a group: a rule (`locals` index `rules`) is a candidate when one of its
+/// literals occurs in the value, ASCII case-insensitively. Literals of two bytes or more share
+/// one Aho-Corasick automaton (`ac`; pattern `i` belongs to the rules `pattern_locals[i]`).
+/// Single-byte literals are looked up in the set of bytes of the value instead (`bytes`),
+/// which gives the same candidates without one automaton match per occurrence of a common
+/// byte; rules with an empty literal are always candidates (`always`).
 pub(crate) struct PrefilterPart {
-    pub(crate) ac: AhoCorasick,
+    pub(crate) ac: Option<AhoCorasick>,
+    pub(crate) literals: Vec<Vec<u8>>,
     pub(crate) pattern_locals: Vec<Vec<u32>>,
+    pub(crate) bytes: Vec<(u8, Vec<u32>)>,
+    pub(crate) always: Vec<u32>,
     pub(crate) rules: Vec<u32>,
 }
 
@@ -431,6 +509,17 @@ impl CompiledRuleSet {
             });
         }
 
+        let mut merged = Vec::with_capacity(targets.len());
+        for refs in &targets {
+            let m = MergedPrefilter::build(refs, &matchers).map_err(|m| {
+                CompileError::from_diagnostic(
+                    Diagnostic::error(codes::RULE_SET_TOO_LARGE, m).with_source(source.clone()),
+                )
+            })?;
+            memory = memory.saturating_add(m.as_ref().map_or(0, MergedPrefilter::memory));
+            merged.push(m);
+        }
+
         memory = memory.saturating_add(selectors.list.iter().map(NameSel::memory).sum());
         if memory > limits.max_compiled_bytes {
             return Err(CompileError {
@@ -470,6 +559,7 @@ impl CompiledRuleSet {
                 selectors: selectors.list,
                 max_set_len,
                 max_prefiltered,
+                merged,
                 memory,
             },
             diagnostics: diags,
@@ -928,8 +1018,11 @@ fn matcher_memory(m: &GroupMatcher) -> usize {
         total = total.saturating_add(s.re.memory_usage() + s.rules.len() * 4);
     }
     if let Some(p) = &m.prefilter {
-        total = total.saturating_add(p.ac.memory_usage() + p.rules.len() * 4);
+        let ac = p.ac.as_ref().map_or(0, AhoCorasick::memory_usage);
+        total = total.saturating_add(ac + p.rules.len() * 4 + p.always.len() * 4);
         total = total.saturating_add(p.pattern_locals.iter().map(|v| v.len() * 4 + 24).sum());
+        total = total.saturating_add(p.bytes.iter().map(|(_, v)| v.len() * 4 + 32).sum());
+        total = total.saturating_add(p.literals.iter().map(|l| l.len() + 24).sum());
     }
     if let Some(p) = &m.pm {
         total = total.saturating_add(p.ac.memory_usage() + p.rules.len() * 4);
@@ -1014,12 +1107,37 @@ fn build_matcher(
     let prefilter = if pf_rules.is_empty() {
         None
     } else {
-        let ac = ac_builder()
-            .build(&pf_literals)
-            .map_err(|e| format!("prefilter automaton does not build: {e}"))?;
+        let mut multi: Vec<Vec<u8>> = Vec::new();
+        let mut pattern_locals: Vec<Vec<u32>> = Vec::new();
+        let mut bytes: Vec<(u8, Vec<u32>)> = Vec::new();
+        let mut always: Vec<u32> = Vec::new();
+        for (lit, locals) in pf_literals.into_iter().zip(pf_locals) {
+            match lit.as_slice() {
+                [] => always.extend(locals),
+                [b] => bytes.push((*b, locals)),
+                _ => {
+                    multi.push(lit);
+                    pattern_locals.push(locals);
+                }
+            }
+        }
+        always.sort_unstable();
+        always.dedup();
+        let ac = if multi.is_empty() {
+            None
+        } else {
+            Some(
+                ac_builder()
+                    .build(&multi)
+                    .map_err(|e| format!("prefilter automaton does not build: {e}"))?,
+            )
+        };
         Some(PrefilterPart {
             ac,
-            pattern_locals: pf_locals,
+            literals: multi,
+            pattern_locals,
+            bytes,
+            always,
             rules: pf_rules,
         })
     };

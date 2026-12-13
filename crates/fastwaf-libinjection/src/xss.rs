@@ -262,8 +262,13 @@ pub fn is_xss(input: &[u8], flags: Html5Flags) -> Result<bool, Html5Error> {
 }
 
 /// XSS check over all five starting contexts (`libinjection_xss`). A
-/// tokenizer error (unreachable in practice) counts as a detection.
+/// tokenizer error (unreachable in practice) counts as a detection. Inputs
+/// that [`crate::precheck::xss_may_match`] proves benign (no `<` and no `=`,
+/// or under three bytes) skip the tokenizer; the result is the same.
 pub fn detect_xss(input: &[u8]) -> bool {
+    if !crate::precheck::xss_may_match(input) {
+        return false;
+    }
     [
         Html5Flags::DataState,
         Html5Flags::ValueNoQuote,

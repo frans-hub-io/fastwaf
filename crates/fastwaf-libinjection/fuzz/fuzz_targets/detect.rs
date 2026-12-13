@@ -1,7 +1,9 @@
 //! cargo-fuzz target: `cargo fuzz run detect` from `crates/fastwaf-libinjection`.
 //!
 //! Feeds arbitrary bytes to every public entry point and checks the same
-//! invariants as `tests/properties.rs`; any panic is a bug (FW-R92).
+//! invariants as `tests/properties.rs`, and that the pre-checks run by
+//! `detect_sqli` / `detect_xss` change no result (`tests/precheck.rs`); any
+//! panic is a bug (FW-R92).
 
 #![no_main]
 
@@ -17,6 +19,22 @@ fuzz_target!(|data: &[u8]| {
     }
     let verdict = detect_xss(data);
     assert_eq!(verdict, detect_xss(data));
+
+    let mut unfiltered = SqliState::new(data, Flags::NONE);
+    let unfiltered = unfiltered
+        .is_sqli()
+        .then(|| unfiltered.fingerprint_bytes().to_vec());
+    assert_eq!(detect_sqli(data).map(|m| m.as_bytes().to_vec()), unfiltered);
+    let unfiltered_xss = [
+        Html5Flags::DataState,
+        Html5Flags::ValueNoQuote,
+        Html5Flags::ValueSingleQuote,
+        Html5Flags::ValueDoubleQuote,
+        Html5Flags::ValueBackQuote,
+    ]
+    .into_iter()
+    .any(|f| xss::is_xss(data, f) != Ok(false));
+    assert_eq!(verdict, unfiltered_xss);
 
     for flags in [
         Flags::NONE,

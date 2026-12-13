@@ -29,8 +29,9 @@
 //! Evaluation order is deterministic: targets in [`TargetKind::ALL`] order, fields in slice
 //! order, groups by transform chain, rules in rule set order. A rule fires at most once per
 //! [`ScanState`] (its first matching field), so the findings of one request are bounded by the
-//! number of rules. Each (field, transform chain) pair is transformed once per call, and every
-//! transform read, scan and regex call is charged to the budget.
+//! number of rules. Each (field, transform chain) pair is transformed once per call (a leading
+//! transform already seen to leave the field unchanged is not run again, but still charged),
+//! and every transform read, scan and regex call is charged to the budget.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -42,9 +43,12 @@ use fastwaf_ir::{Family, SignatureIr};
 use regex_automata::{Input, PatternSet};
 
 use crate::backtrack::BacktrackOutcome;
-use crate::compile::{AllOfMatcher, CompiledRuleSet, GroupMatcher, Op, PartMatcher};
+use crate::compile::{
+    AllOfMatcher, CompiledRuleSet, GroupMatcher, MergedPrefilter, Op, PartMatcher,
+};
 use crate::target::TargetKind;
-use crate::transform::{TransformBuffers, apply_chain};
+use crate::timed;
+use crate::transform::{TransformBuffers, Unchanged, apply_chain_memo};
 
 /// Maximum bytes of a field path copied into a finding.
 pub const MAX_FIELD_PATH_BYTES: usize = 256;
@@ -350,12 +354,51 @@ pub struct ScanState {
     matched: Vec<u64>,
     bufs: TransformBuffers,
     scratch: Scratch,
+    merged: MergedScan,
+}
+
+/// Candidates of one merged prefilter scan of a field value: sorted, distinct slots.
+#[derive(Debug, Default)]
+struct MergedScan {
+    seen: Vec<bool>,
+    hits: Vec<u32>,
+}
+
+impl MergedScan {
+    fn scan(&mut self, mp: &MergedPrefilter, v: &[u8]) {
+        let total = mp.offsets.last().copied().unwrap_or(0) as usize;
+        if self.seen.len() < total {
+            self.seen.resize(total, false);
+        }
+        self.hits.clear();
+        for mat in mp.ac.find_overlapping_iter(v) {
+            for &slot in &mp.pattern_slots[mat.pattern().as_usize()] {
+                let seen = &mut self.seen[slot as usize];
+                if !*seen {
+                    *seen = true;
+                    self.hits.push(slot);
+                }
+            }
+        }
+        for &h in &self.hits {
+            self.seen[h as usize] = false;
+        }
+        self.hits.sort_unstable();
+    }
+
+    /// The candidates of the group whose slots are `lo..hi`.
+    fn range(&self, lo: u32, hi: u32) -> &[u32] {
+        let a = self.hits.partition_point(|&h| h < lo);
+        let b = self.hits.partition_point(|&h| h < hi);
+        &self.hits[a..b]
+    }
 }
 
 #[derive(Debug, Default)]
 struct Scratch {
     hits: Vec<u32>,
     cand: Vec<bool>,
+    locals: Vec<u32>,
     patset: Option<PatternSet>,
     limited: Vec<String>,
 }
@@ -390,6 +433,55 @@ impl ScanState {
             self.scratch.cand.clear();
             self.scratch.cand.resize(set.max_prefiltered, false);
             self.scratch.limited.clear();
+        }
+    }
+}
+
+/// The set of bytes of one value, for single-byte prefilter literals.
+struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    fn of(v: &[u8]) -> Self {
+        let mut set = [0u64; 4];
+        for &b in v {
+            set[usize::from(b >> 6)] |= 1 << (b & 63);
+        }
+        ByteSet(set)
+    }
+
+    fn has(&self, b: u8) -> bool {
+        (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 != 0
+    }
+
+    /// True if the one-byte literal `b` occurs the way the ASCII case-insensitive prefilter
+    /// automaton would find it: `b` itself or, for an ASCII letter, its other case.
+    fn has_ascii_ci(&self, b: u8) -> bool {
+        self.has(b) || (b.is_ascii_alphabetic() && self.has(b ^ 0x20))
+    }
+}
+
+/// Single-byte literal lookups in the value a group scans. Short values use their byte set,
+/// computed on first use and shared by every group that scans the same value (the raw field
+/// value, or the current chain output); longer values are searched per literal, which stops at
+/// the first occurrence instead of reading the whole value once per chain output.
+struct ValueBytes<'s> {
+    set: &'s mut Option<ByteSet>,
+}
+
+impl ValueBytes<'_> {
+    /// Values up to this many bytes are looked up in their byte set.
+    const MAX_SET_LEN: usize = 256;
+
+    /// True if the one-byte literal `b` occurs in `v` (see [`ByteSet::has_ascii_ci`]).
+    fn has_ascii_ci(&mut self, v: &[u8], b: u8) -> bool {
+        if v.len() <= Self::MAX_SET_LEN {
+            self.set
+                .get_or_insert_with(|| ByteSet::of(v))
+                .has_ascii_ci(b)
+        } else if b.is_ascii_alphabetic() {
+            memchr::memchr2(b.to_ascii_lowercase(), b.to_ascii_uppercase(), v).is_some()
+        } else {
+            memchr::memchr(b, v).is_some()
         }
     }
 }
@@ -552,11 +644,20 @@ impl CompiledRuleSet {
             matched,
             bufs,
             scratch,
+            merged,
             ..
         } = state;
+        let merged_prefilter = self.merged[kind.index()]
+            .as_ref()
+            .filter(|_| value.len() <= MergedPrefilter::MAX_VALUE_LEN);
+        let mut merged_ready = false;
         let mut cur_chain = u32::MAX;
         let mut val: &[u8] = value;
-        for g in &self.targets[kind.index()] {
+        let mut unchanged = Unchanged::new();
+        let mut val_is_raw = true;
+        let mut raw_bytes: Option<ByteSet> = None;
+        let mut out_bytes: Option<ByteSet> = None;
+        for (gpos, g) in self.targets[kind.index()].iter().enumerate() {
             let m = &self.matchers[g.matcher as usize];
             if !m
                 .members
@@ -571,13 +672,54 @@ impl CompiledRuleSet {
                 continue;
             }
             if g.chain != cur_chain {
-                let (v, read) = apply_chain(&self.chains[g.chain as usize], value, bufs);
+                let (v, read) = timed!(
+                    "chain",
+                    g.chain as usize,
+                    format!("transform chain {}", g.chain),
+                    apply_chain_memo(&self.chains[g.chain as usize], value, bufs, &mut unchanged)
+                );
                 budget.charge(read, 0)?;
+                val_is_raw = std::ptr::eq(v, value);
                 val = v;
+                out_bytes = None;
                 cur_chain = g.chain;
             }
             scratch.hits.clear();
-            self.eval_group(m, kind, val, path, sel, matched, scratch, budget)?;
+            let bytes = ValueBytes {
+                set: if val_is_raw {
+                    &mut raw_bytes
+                } else {
+                    &mut out_bytes
+                },
+            };
+            let merged_hits = match (merged_prefilter, &m.prefilter) {
+                (Some(mp), Some(pf)) if val_is_raw && pf.ac.is_some() => {
+                    if !merged_ready {
+                        merged.scan(mp, value);
+                        merged_ready = true;
+                    }
+                    let (lo, hi) = (mp.offsets[gpos], mp.offsets[gpos + 1]);
+                    Some((merged.range(lo, hi), lo))
+                }
+                _ => None,
+            };
+            timed!(
+                "group",
+                0,
+                "group (all)".to_owned(),
+                self.eval_group(
+                    m,
+                    kind,
+                    val,
+                    bytes,
+                    merged_hits,
+                    path,
+                    sel,
+                    matched,
+                    scratch,
+                    budget
+                )
+            )?;
             scratch.hits.sort_unstable();
             scratch.hits.dedup();
             for &r in &scratch.hits {
@@ -641,6 +783,8 @@ impl CompiledRuleSet {
         m: &GroupMatcher,
         kind: TargetKind,
         v: &[u8],
+        mut bytes: ValueBytes<'_>,
+        merged_hits: Option<(&[u32], u32)>,
         path: PathKind<'_>,
         sel: &RuleSelection,
         matched: &[u64],
@@ -654,6 +798,8 @@ impl CompiledRuleSet {
             let mut remaining = pm.rules.iter().filter(|r| live(**r)).count();
             if remaining > 0 {
                 budget.charge(len, 0)?;
+                #[cfg(feature = "profile")]
+                let start = Instant::now();
                 for mat in pm.ac.find_overlapping_iter(v) {
                     for &r in &pm.pattern_rules[mat.pattern().as_usize()] {
                         if live(r) && !scratch.hits.contains(&r) {
@@ -665,6 +811,8 @@ impl CompiledRuleSet {
                         break;
                     }
                 }
+                #[cfg(feature = "profile")]
+                crate::profile::record("ac pm", 0, || "ac pm".to_owned(), start.elapsed());
             }
         }
 
@@ -674,7 +822,12 @@ impl CompiledRuleSet {
         {
             budget.charge(len, 1)?;
             patset.clear();
-            set.re.which_overlapping_matches(&Input::new(v), patset);
+            timed!(
+                "set",
+                0,
+                "regex set".to_owned(),
+                set.re.which_overlapping_matches(&Input::new(v), patset)
+            );
             for pid in patset.iter() {
                 let r = set.rules[pid.as_usize()];
                 if live(r) {
@@ -683,42 +836,79 @@ impl CompiledRuleSet {
             }
         }
 
-        if let Some(pf) = &m.prefilter {
-            let mut remaining = pf.rules.iter().filter(|r| live(**r)).count();
-            if remaining > 0 {
-                budget.charge(len, 0)?;
-                let cand = &mut scratch.cand;
-                cand[..pf.rules.len()].fill(false);
-                for mat in pf.ac.find_overlapping_iter(v) {
-                    for &local in &pf.pattern_locals[mat.pattern().as_usize()] {
-                        let c = &mut cand[local as usize];
-                        if !*c {
-                            *c = true;
-                            if live(pf.rules[local as usize]) {
-                                remaining -= 1;
-                            }
-                        }
+        if let Some(pf) = &m.prefilter
+            && let mut remaining = pf.rules.iter().filter(|r| live(**r)).count()
+            && remaining > 0
+        {
+            budget.charge(len, 0)?;
+            #[cfg(feature = "profile")]
+            let start = Instant::now();
+            let Scratch { cand, locals, .. } = &mut *scratch;
+            locals.clear();
+            let mut mark = |local: u32, remaining: &mut usize| {
+                let c = &mut cand[local as usize];
+                if !*c {
+                    *c = true;
+                    locals.push(local);
+                    if live(pf.rules[local as usize]) {
+                        *remaining -= 1;
                     }
+                }
+            };
+            pf.always.iter().for_each(|&l| mark(l, &mut remaining));
+            for (b, ls) in &pf.bytes {
+                if remaining == 0 {
+                    break;
+                }
+                if bytes.has_ascii_ci(v, *b) {
+                    ls.iter().for_each(|&l| mark(l, &mut remaining));
+                }
+            }
+            if let Some((hits, offset)) = merged_hits {
+                for &slot in hits {
+                    mark(slot - offset, &mut remaining);
+                }
+            } else if let Some(ac) = &pf.ac
+                && remaining > 0
+            {
+                for mat in ac.find_overlapping_iter(v) {
+                    pf.pattern_locals[mat.pattern().as_usize()]
+                        .iter()
+                        .for_each(|&l| mark(l, &mut remaining));
                     if remaining == 0 {
                         break;
                     }
                 }
-                for (local, &r) in pf.rules.iter().enumerate() {
-                    if !cand[local] || !live(r) {
-                        continue;
-                    }
-                    let rule = &self.rules[r as usize];
-                    let hit = match &rule.op {
+            }
+            for &local in locals.iter() {
+                cand[local as usize] = false;
+            }
+            locals.sort_unstable();
+            #[cfg(feature = "profile")]
+            crate::profile::record(
+                "ac prefilter",
+                0,
+                || "ac prefilter".to_owned(),
+                start.elapsed(),
+            );
+            for i in 0..scratch.locals.len() {
+                let r = pf.rules[scratch.locals[i] as usize];
+                if !live(r) {
+                    continue;
+                }
+                let rule = &self.rules[r as usize];
+                let hit = timed!("rule", r as usize, format!("prefiltered {}", rule.id), {
+                    match &rule.op {
                         Op::Rx(Some(re)) => {
                             budget.charge(len, 1)?;
                             re.is_match(Input::new(v))
                         }
                         Op::AllOf(m) => m.is_match(v, budget)?,
                         _ => false,
-                    };
-                    if hit {
-                        scratch.hits.push(r);
                     }
+                });
+                if hit {
+                    scratch.hits.push(r);
                 }
             }
         }
@@ -728,6 +918,8 @@ impl CompiledRuleSet {
                 continue;
             }
             let rule = &self.rules[r as usize];
+            #[cfg(feature = "profile")]
+            let start = Instant::now();
             let hit = match &rule.op {
                 Op::Contains(f) => {
                     budget.charge(len, 0)?;
@@ -782,6 +974,16 @@ impl CompiledRuleSet {
                 Op::AllOf(m) => m.is_match(v, budget)?,
                 Op::Rx(_) | Op::Pm => false,
             };
+            #[cfg(feature = "profile")]
+            crate::profile::record(
+                "rule",
+                r as usize,
+                || match &rule.op {
+                    Op::Detect(d) => format!("detect {}", self.detectors[*d].0),
+                    _ => format!("direct {}", rule.id),
+                },
+                start.elapsed(),
+            );
             if hit {
                 scratch.hits.push(r);
             }
@@ -874,5 +1076,117 @@ mod signature_switch_tests {
         sig.enabled = false;
         let off = RuleFilter::from_signature_ir(&sig);
         assert_eq!(off.disabled_families.len(), Family::ALL.len());
+    }
+}
+
+#[cfg(test)]
+mod merged_prefilter_tests {
+    use super::*;
+
+    fn run(set: &CompiledRuleSet, fields: &RequestFields<'_>) -> Vec<(String, Option<String>)> {
+        let sel = set.select(&RuleFilter::paranoia(4, 4));
+        let mut out = Findings::new();
+        set.evaluate(
+            &sel,
+            fields,
+            &mut ScanState::new(),
+            &mut ScanBudget::unlimited(),
+            &mut out,
+        )
+        .expect("evaluate");
+        out.iter()
+            .map(|f| (f.rule.clone().unwrap_or_default(), f.field.clone()))
+            .collect()
+    }
+
+    /// The merged prefilter scan and the per-group automata give the same findings for the
+    /// embedded CRS rule set at paranoia 4 on the libinjection sample corpus (attacks and
+    /// false positives), each line used as a query value, a header value and a body field.
+    #[test]
+    fn merged_scan_equals_per_group_scans_on_crs() {
+        let rs = crate::crs::load_crs_v4_31_0().expect("crs").rule_set;
+        let limits = crate::crs::crs_v4_31_0_compile_limits();
+        let merged = CompiledRuleSet::compile(&rs, &crate::builtin_detectors(), &limits)
+            .expect("compile")
+            .rule_set;
+        let mut plain = CompiledRuleSet::compile(&rs, &crate::builtin_detectors(), &limits)
+            .expect("compile")
+            .rule_set;
+        assert!(merged.merged.iter().filter(|m| m.is_some()).count() >= 3);
+        plain.merged.iter_mut().for_each(|m| *m = None);
+
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fastwaf-libinjection/tests/data/samples"
+        );
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("samples")
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+            .collect();
+        files.sort();
+        let step = if cfg!(debug_assertions) { 7 } else { 1 };
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for f in files {
+            let raw = std::fs::read(&f).expect("read");
+            lines.extend(
+                raw.split(|&b| b == b'\n')
+                    .filter(|l| !l.is_empty())
+                    .step_by(step)
+                    .map(<[u8]>::to_vec),
+            );
+        }
+        assert!(lines.len() > 5000 / step);
+        let (mut compared, mut with_findings) = (0, 0);
+        for chunk in lines.chunks(4) {
+            let pairs: Vec<Pair<'_>> = chunk
+                .iter()
+                .enumerate()
+                .map(|(i, l)| Pair::new([&b"a"[..], b"user-agent", b"referer", b"b"][i], l))
+                .collect();
+            let fields = RequestFields {
+                query: &pairs,
+                headers: &pairs,
+                cookies: &pairs,
+                body_free_text: &pairs,
+                body_names: &pairs,
+                ..RequestFields::default()
+            };
+            let want = run(&plain, &fields);
+            assert_eq!(run(&merged, &fields), want, "{chunk:?}");
+            compared += 1;
+            with_findings += usize::from(!want.is_empty());
+        }
+        assert!(
+            with_findings * 2 > compared,
+            "{with_findings} of {compared}"
+        );
+    }
+
+    #[test]
+    fn byte_lookups_match_one_byte_automaton() {
+        let long_tail: Vec<u8> = b"-".repeat(300).into_iter().chain(*b"Qz\xe9").collect();
+        let values: [&[u8]; 7] = [
+            b"",
+            b"abc",
+            b"ABC xyz",
+            b"\x00\xff\xa0",
+            b"Zz9-",
+            b"\xc3\xa9",
+            &long_tail,
+        ];
+        for v in values {
+            let mut cache = None;
+            for b in 0..=255u8 {
+                let ac = aho_corasick::AhoCorasick::builder()
+                    .ascii_case_insensitive(true)
+                    .build([[b]])
+                    .unwrap();
+                let want = ac.is_match(v);
+                assert_eq!(ByteSet::of(v).has_ascii_ci(b), want, "{v:?} {b:#04x}");
+                let mut bytes = ValueBytes { set: &mut cache };
+                assert_eq!(bytes.has_ascii_ci(v, b), want, "{v:?} {b:#04x}");
+            }
+        }
     }
 }

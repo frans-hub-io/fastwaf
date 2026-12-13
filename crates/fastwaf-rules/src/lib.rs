@@ -33,6 +33,8 @@ pub mod limits;
 pub mod loader;
 pub mod pack;
 pub mod prefilter;
+#[cfg(feature = "profile")]
+pub mod profile;
 pub mod target;
 pub mod transform;
 
@@ -61,6 +63,18 @@ pub use crs::{
 /// The hand-written illustrative base rule file `rules/builtin/fastwaf-base.yaml` (one rule per
 /// operator kind; the CRS set comes from the transpiler).
 pub const BASE_RULES_YAML: &str = include_str!("../../../rules/builtin/fastwaf-base.yaml");
+
+/// Times an expression when the `profile` feature is on; otherwise the bare expression.
+#[cfg(not(feature = "profile"))]
+macro_rules! timed {
+    ($kind:expr, $index:expr, $label:expr, $body:expr) => {
+        $body
+    };
+}
+#[cfg(feature = "profile")]
+pub(crate) use profile::timed;
+#[cfg(not(feature = "profile"))]
+pub(crate) use timed;
 
 #[cfg(test)]
 mod tests {

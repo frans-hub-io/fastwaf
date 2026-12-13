@@ -489,3 +489,42 @@ proptest::proptest! {
         proptest::prop_assert_eq!(first, second);
     }
 }
+
+mod memo {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn transform() -> impl Strategy<Value = Transform> {
+        prop::sample::select(Transform::ALL.to_vec())
+    }
+
+    fn input_byte() -> impl Strategy<Value = u8> {
+        prop_oneof![
+            4 => prop::sample::select(b"aZ09 %+&#;\\/*-.<>'\"xu\t\n\x00\xa0".to_vec()),
+            1 => any::<u8>(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+
+        /// Chains applied one after another to the same value with one shared memo give the
+        /// output and byte count of independent `apply_chain` calls.
+        #[test]
+        fn memoised_chains_equal_plain_chains(
+            input in prop::collection::vec(input_byte(), 0..40),
+            chains in prop::collection::vec(prop::collection::vec(transform(), 0..6), 1..12),
+        ) {
+            let mut memo = Unchanged::new();
+            let mut plain_bufs = TransformBuffers::new();
+            let mut memo_bufs = TransformBuffers::new();
+            for chain in &chains {
+                let (want, want_read) = apply_chain(chain, &input, &mut plain_bufs);
+                let want = want.to_vec();
+                let (got, got_read) = apply_chain_memo(chain, &input, &mut memo_bufs, &mut memo);
+                prop_assert_eq!(got, want.as_slice(), "chain {:?}", chain);
+                prop_assert_eq!(got_read, want_read, "chain {:?}", chain);
+            }
+        }
+    }
+}

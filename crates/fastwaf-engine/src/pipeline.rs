@@ -76,7 +76,8 @@ use crate::normalize::{
 };
 use crate::policy::CompiledPolicy;
 use crate::schema::{
-    CompiledSchemas, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation, emit_pval,
+    CompiledSchemas, FreeTextField, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation,
+    emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
@@ -264,10 +265,11 @@ enum FlatBody {
 }
 
 impl FlatBody {
-    /// The pointer a rule sees for a body field pointer.
-    fn pointer(&self, p: String) -> String {
+    /// Length of the part of body field pointer `p` a rule sees: all of it, or its first
+    /// segment for a flattened member.
+    fn visible_len(&self, p: &str) -> usize {
         let Some(end) = p.get(1..).and_then(|r| r.find('/')).map(|i| i + 1) else {
-            return p;
+            return p.len();
         };
         let top = &p[..end];
         let flat = match self {
@@ -275,7 +277,21 @@ impl FlatBody {
             FlatBody::All => true,
             FlatBody::Members(m) => m.iter().any(|x| x == top),
         };
-        if flat { top.to_owned() } else { p }
+        if flat { end } else { p.len() }
+    }
+
+    /// Appends the pointer a rule sees for `field` to `buf`; returns its byte range in `buf`
+    /// and the field's value.
+    fn push_pointer<'v>(
+        &self,
+        field: FreeTextField<'v>,
+        buf: &mut String,
+    ) -> (usize, usize, &'v str) {
+        let start = buf.len();
+        field.push_pointer(buf);
+        let keep = self.visible_len(&buf[start..]);
+        buf.truncate(start + keep);
+        (start, buf.len(), field.value())
     }
 }
 
@@ -1006,22 +1022,24 @@ impl Transaction {
             }
             return;
         }
-        let free: Vec<(String, &str)> = self
+        let mut pointers = String::new();
+        let free: Vec<(usize, usize, &str)> = self
             .body_free
             .iter()
-            .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
+            .map(|f| self.flat_body.push_pointer(f, &mut pointers))
             .collect();
-        let names: Vec<(String, &str)> = if self.xml_body {
+        let names: Vec<(usize, usize, &str)> = if self.xml_body {
             Vec::new()
         } else {
             self.body_free
                 .names()
-                .map(|f| (self.flat_body.pointer(f.pointer()), f.value()))
+                .map(|f| self.flat_body.push_pointer(f, &mut pointers))
                 .collect()
         };
+        let pointer = |s: usize, e: usize| pointers.get(s..e).unwrap_or("").as_bytes();
         let free_pairs: Vec<Pair<'_>> = free
             .iter()
-            .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
+            .map(|&(s, e, v)| Pair::new(pointer(s, e), v.as_bytes()))
             .chain(
                 self.body_text
                     .iter()
@@ -1030,7 +1048,7 @@ impl Transaction {
             .collect();
         let name_pairs: Vec<Pair<'_>> = names
             .iter()
-            .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
+            .map(|&(s, e, v)| Pair::new(pointer(s, e), v.as_bytes()))
             .collect();
         let file_pairs: Vec<Pair<'_>> = self
             .multipart_filenames
@@ -1068,6 +1086,7 @@ impl Transaction {
         drop(header_pairs);
         drop(free);
         drop(names);
+        drop(pointers);
         let (pf, pr) = patch_result;
         if self.take_patch_findings(&policy, pf) {
             return;

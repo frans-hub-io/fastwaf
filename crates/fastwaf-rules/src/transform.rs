@@ -323,15 +323,73 @@ pub fn apply_chain<'a>(
     input: &'a [u8],
     bufs: &'a mut TransformBuffers,
 ) -> (&'a [u8], u64) {
-    #[derive(Clone, Copy)]
-    enum Loc {
-        Input,
-        A,
-        B,
+    run_chain(chain, input, bufs, Loc::Input, 0)
+}
+
+/// Which transforms leave one value unchanged, learnt while applying chains to it with
+/// [`apply_chain_memo`]. Valid for one input value only; make a new one per value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unchanged([u8; Transform::ALL.len()]);
+
+const UNKNOWN: u8 = 0;
+const SAME: u8 = 1;
+const CHANGES: u8 = 2;
+
+impl Unchanged {
+    /// Nothing known yet.
+    pub(crate) const fn new() -> Self {
+        Unchanged([UNKNOWN; Transform::ALL.len()])
     }
-    let TransformBuffers { a, b } = bufs;
-    let mut loc = Loc::Input;
+}
+
+/// [`apply_chain`] for many chains over the same `input`: the leading transforms of a chain
+/// that `memo` already knows to leave `input` unchanged are skipped (their input is `input`
+/// itself, so they would return it again), and the first one not known is applied to `input`
+/// and recorded. Output and bytes read are exactly those of [`apply_chain`]; the skipped
+/// transforms are still counted as reading `input`.
+pub(crate) fn apply_chain_memo<'a>(
+    chain: &[Transform],
+    input: &'a [u8],
+    bufs: &'a mut TransformBuffers,
+    memo: &mut Unchanged,
+) -> (&'a [u8], u64) {
     let mut read: u64 = 0;
+    for (i, t) in chain.iter().enumerate() {
+        let slot = &mut memo.0[*t as usize];
+        match *slot {
+            SAME => read = read.saturating_add(input.len() as u64),
+            CHANGES => return run_chain(&chain[i..], input, bufs, Loc::Input, read),
+            _ => {
+                read = read.saturating_add(input.len() as u64);
+                if t.apply(input, &mut bufs.a) {
+                    debug_assert!(bufs.a.len() <= t.max_output_len(input.len()));
+                    *slot = CHANGES;
+                    return run_chain(&chain[i + 1..], input, bufs, Loc::A, read);
+                }
+                *slot = SAME;
+            }
+        }
+    }
+    (input, read)
+}
+
+#[derive(Clone, Copy)]
+enum Loc {
+    Input,
+    A,
+    B,
+}
+
+/// Applies `chain` starting from the value at `loc` (`input` or buffer `a`), with `read`
+/// bytes already counted.
+fn run_chain<'a>(
+    chain: &[Transform],
+    input: &'a [u8],
+    bufs: &'a mut TransformBuffers,
+    mut loc: Loc,
+    mut read: u64,
+) -> (&'a [u8], u64) {
+    let TransformBuffers { a, b } = bufs;
     for t in chain {
         let (src, dst, next): (&[u8], &mut Vec<u8>, Loc) = match loc {
             Loc::Input => (input, &mut *a, Loc::A),

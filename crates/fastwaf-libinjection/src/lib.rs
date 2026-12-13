@@ -29,6 +29,7 @@
 #![warn(missing_docs)]
 
 pub mod html5;
+pub mod precheck;
 pub mod sqli;
 pub mod xss;
 
@@ -73,8 +74,13 @@ impl SqliMatch {
 ///
 /// Returns the matching fingerprint, or `None` for benign input. The input
 /// is analysed as-is and, if it contains quotes, as if it started inside a
-/// quoted string, in ANSI and MySQL comment modes.
+/// quoted string, in ANSI and MySQL comment modes. Inputs that
+/// [`precheck::sqli_may_match`] proves benign (single words, numbers, inputs
+/// under two bytes) skip the tokenizer; the result is the same.
 pub fn detect_sqli(input: &[u8]) -> Option<SqliMatch> {
+    if !precheck::sqli_may_match(input) {
+        return None;
+    }
     let mut state = sqli::SqliState::new(input, sqli::Flags::NONE);
     if !state.is_sqli() {
         return None;

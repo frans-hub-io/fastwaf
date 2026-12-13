@@ -29,6 +29,39 @@ fields. Measure with your own traffic. Relative figures from a development-machi
 - Traefik forward-auth costs roughly three times as much per request.
 - Body signatures dominate the cost on large bodies; higher paranoia levels add rules to run.
 
+### Inspection cost by request shape
+
+The table gives the engine's CPU time per request (parsing, validation, rules and verdict; gateway and gRPC not
+included) relative to a headers-only GET inspected with the embedded CRS at paranoia 1. The inputs are synthetic:
+JSON documents with many short strings and a few long free-text fields, an urlencoded form of about 60 KB with one
+long field, and a multipart body with eight text parts. Use it for relative sizing only.
+
+| Request | Signatures off | Base rules PL1 | CRS PL1 | CRS PL2 | CRS PL4 |
+|---|---|---|---|---|---|
+| GET, headers only | 0.05 | 0.2 | 1 | 1.2 | 1.4 |
+| JSON 4 KiB | 0.6 | 3 | 16 | 19 | 21 |
+| JSON 64 KiB | 12 | 58 | 230 | 285 | 300 |
+| JSON 1 MiB | 190 | 720 | 3300 | 4200 | 4500 |
+| Form, 60 KB | 7 | 39 | 175 | 230 | 245 |
+| Multipart, 8 text parts (17 KB) | 0.7 | 9 | 45 | 63 | 64 |
+
+- Cost grows about linearly with the number and size of inspected fields. Rules dominate: with the CRS, parsing and
+  validation are under a tenth of the total.
+- Each step from paranoia 1 to 2 adds about a quarter; paranoia 4 costs about 1.3 to 1.4 times paranoia 1.
+- A large JSON body with the CRS can use most of the default 50 ms CPU budget on a slow core. If you accept such
+  bodies, raise `timeouts.requestCpuBudget`, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose
+  bodies are validated by an OpenAPI schema.
+
+To measure on your own hardware, run the ignored latency harness, which prints p50, p99 and throughput per input
+class and rule set:
+
+```sh
+cargo test --release -p fastwaf-engine --test latency -- --ignored --nocapture
+```
+
+`FASTWAF_LATENCY_FILTER` selects rows (for example `crs-pl2` or `json-64k`). Building with `--features profile`
+adds a per-section breakdown (transform chains, automaton scans, single rules, detectors).
+
 Scale data-plane replicas horizontally; they share nothing. The per-request CPU budget (`timeouts.requestCpuBudget`, default
 50 ms) bounds the worst case for any single request.
 
