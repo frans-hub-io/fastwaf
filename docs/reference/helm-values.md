@@ -158,7 +158,7 @@ Turn packs off for the installation:
 
 To use a newer pack than the chart ships, without upgrading FastWAF, set `cvePacks.source: external`: the chart
 then renders no ConfigMap and the controller reads the one you create under `cvePacks.configMapName`, filled from a
-[rule pack release](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/releases.md#rule-pack-releases):
+[rule pack release](../operations/releases.md#rule-pack-releases):
 
 ```sh
 tar -xzf fastwaf-rules-1.2.0.tar.gz
@@ -222,7 +222,7 @@ behaves exactly as Community.
 The console is part of FastWAF Enterprise: `fastwaf console serve` in the Enterprise image, rendered only with
 `edition: enterprise` and `console.enabled: true` (off by default). It never sits in the request path; with the
 console down, protection and the audit log are unchanged. See the
-[console operations page](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/console.md) for what it does.
+[console operations page](../operations/console.md) for what it does.
 
 What the chart renders:
 
