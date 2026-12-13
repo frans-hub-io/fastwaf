@@ -35,11 +35,11 @@ struct Shot {
     stop: AtomicBool,
 }
 
-/// The running admission-delay probe; [`AdmissionProbe::stop`] ends it.
+/// The running admission-delay probe; [`AdmissionProbe::stop`] or dropping it ends it (the
+/// probe thread exits within one interval).
 pub struct AdmissionProbe {
     shot: Arc<Shot>,
     task: tokio::task::JoinHandle<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AdmissionProbe {
@@ -53,21 +53,18 @@ impl AdmissionProbe {
         let shot = Arc::new(Shot::default());
         let task = tokio::spawn(sample(shared, Arc::clone(&shot)));
         let ticker = Arc::clone(&shot);
-        let thread = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("fastwaf-probe".into())
             .spawn(move || tick(&ticker, interval))
-            .map_err(|e| tracing::warn!(error = %e, "admission-delay probe not started"))
-            .ok();
-        AdmissionProbe { shot, task, thread }
+        {
+            tracing::warn!(error = %e, "admission-delay probe not started");
+        }
+        AdmissionProbe { shot, task }
     }
 
-    /// Stops the probe and waits for its thread.
-    pub fn stop(mut self) {
-        self.shot.stop.store(true, Ordering::Release);
-        self.task.abort();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+    /// Stops the probe.
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
