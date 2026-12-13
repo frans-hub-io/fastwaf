@@ -33,8 +33,9 @@ pub struct CheckConfigArgs {
     /// /etc/fastwaf/dataplane.yaml).
     #[arg(long, env = "FASTWAF_CONFIG")]
     pub config: Option<PathBuf>,
-    /// Skip the checks of files the configuration names (TLS material): for validating a
-    /// rendered configuration away from the pod.
+    /// Skip what exists only inside the pod: the files and directories the configuration names
+    /// (TLS material, the controller's spec root) and the downward-API variables POD_NAME,
+    /// POD_NAMESPACE and POD_UID. For validating a rendered configuration away from the pod.
     #[arg(long)]
     pub no_files: bool,
     /// Print the effective configuration as JSON.
@@ -60,9 +61,9 @@ fn tls(files: TlsFiles, what: &str, out: &mut CheckOutcome) {
 }
 
 /// The controller's start-up checks: file and environment (`FASTWAF_WATCH_NAMESPACES`,
-/// `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_NAMESPACE`, `POD_UID`), consistency, the pod
-/// identity, and the snapshot client TLS files.
-pub fn check_controller(config: Option<&std::path::Path>, files: bool) -> CheckOutcome {
+/// `FASTWAF_LOG_FORMAT`), consistency, and with `in_pod` the pod identity (`POD_NAME`,
+/// `POD_NAMESPACE`), the snapshot client TLS files and the spec root.
+pub fn check_controller(config: Option<&std::path::Path>, in_pod: bool) -> CheckOutcome {
     let mut out = CheckOutcome::default();
     let cfg = match ControllerConfig::load(config) {
         Ok(c) => c,
@@ -71,31 +72,31 @@ pub fn check_controller(config: Option<&std::path::Path>, files: bool) -> CheckO
             return out;
         }
     };
-    if let Err(e) = cfg.check_identity() {
-        out.errors.push(format!("{}: {}", e.path, e.message));
-    }
-    if files {
+    if in_pod {
+        if let Err(e) = cfg.check_identity() {
+            out.errors.push(format!("{}: {}", e.path, e.message));
+        }
         let t = &cfg.tls.snapshot;
         tls(
             TlsFiles::new(&t.cert_file, &t.key_file, &t.ca_file),
             "tls.snapshot",
             &mut out,
         );
-    }
-    if !cfg.sources.file_root.is_dir() {
-        out.warnings.push(format!(
-            "sources.fileRoot {} is not a directory: file sources will fail",
-            cfg.sources.file_root.display()
-        ));
+        if !cfg.sources.file_root.is_dir() {
+            out.warnings.push(format!(
+                "sources.fileRoot {} is not a directory: file sources will fail",
+                cfg.sources.file_root.display()
+            ));
+        }
     }
     out.effective = serde_json::to_value(&cfg).ok();
     out
 }
 
 /// The data plane's start-up checks: file, environment (`FASTWAF_CONFIG`,
-/// `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_UID`), validation, the snapshot source and its TLS
-/// files.
-pub fn check_dataplane(args: &DataplaneArgs, files: bool) -> CheckOutcome {
+/// `FASTWAF_LOG_FORMAT`), validation, the snapshot source and, with `in_pod`, the pod identity
+/// (`POD_NAME`, `POD_UID`) and the TLS files of `source: sink`.
+pub fn check_dataplane(args: &DataplaneArgs, in_pod: bool) -> CheckOutcome {
     let mut out = CheckOutcome::default();
     let cfg = match load_dataplane_config(args) {
         Ok(c) => c,
@@ -113,21 +114,20 @@ pub fn check_dataplane(args: &DataplaneArgs, files: bool) -> CheckOutcome {
             d.display()
         )),
         (SourceKind::Dir, Some(_)) => {}
-        (SourceKind::Sink, _) => {
+        (SourceKind::Sink, _) if in_pod => {
             if PodIdentity::from_env().is_none() {
                 out.errors.push(
                     "POD_NAME and POD_UID must be set for snapshot.source: sink".to_owned(),
                 );
             }
-            if files {
-                let t = &cfg.tls.snapshot;
-                tls(
-                    TlsFiles::new(&t.cert_file, &t.key_file, &t.ca_file),
-                    "tls.snapshot",
-                    &mut out,
-                );
-            }
+            let t = &cfg.tls.snapshot;
+            tls(
+                TlsFiles::new(&t.cert_file, &t.key_file, &t.ca_file),
+                "tls.snapshot",
+                &mut out,
+            );
         }
+        (SourceKind::Sink, _) => {}
     }
     out.effective = serde_json::to_value(&cfg).ok();
     out

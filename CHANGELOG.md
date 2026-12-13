@@ -104,6 +104,8 @@ First public release, planned as 0.1.0.
   `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`) instead of `budget_exceeded`, unless the
   policy's CPU budget is longer than the deadline. The deadline also covers the wait for an evaluation slot and for
   CPU under the pod's limit, which is overload, not an expensive request.
+- `fastwaf check-config --no-files` also skips the pod's downward-API variables (`POD_NAME`, `POD_NAMESPACE`,
+  `POD_UID`) and the controller's spec root, so it checks a rendered configuration away from the pod as documented.
 
 ### Rule updates
 

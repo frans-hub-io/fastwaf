@@ -275,7 +275,9 @@ role reads, and runs the checks the role runs at start-up, without binding a por
 - data plane: unknown keys and value ranges, `FASTWAF_LOG_FORMAT`, the snapshot source (`snapshot.dir` with
   `source: dir`; `POD_NAME`, `POD_UID` and the `tls.snapshot` files with `source: sink`).
 
-`--no-files` skips the TLS files, for checking a rendered configuration away from the pod. `--print` prints the
+`--no-files` skips what exists only inside the pod: the files and directories the configuration names (TLS files,
+the controller's spec root) and the downward-API variables `POD_NAME`, `POD_NAMESPACE` and `POD_UID`. Use it to check
+a rendered configuration away from the pod, for example the ConfigMaps from `helm template`. `--print` prints the
 effective configuration as JSON. Exit code 0 when the role would start, 2 when it would refuse to; warnings (a
 missing spec root or snapshot directory) do not change the exit code.
 

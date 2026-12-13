@@ -350,6 +350,21 @@ fn check_config_runs_the_start_up_checks() {
         ],
         &dir,
     );
+    assert!(
+        out.status.success(),
+        "--no-files checks a rendered configuration away from the pod: {}",
+        text(&out.stderr)
+    );
+    let out = fastwaf(
+        &[
+            "check-config",
+            "--role",
+            "dataplane",
+            "--config",
+            "dataplane.yaml",
+        ],
+        &dir,
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("POD_NAME and POD_UID"));
 
@@ -394,7 +409,36 @@ fn check_config_runs_the_start_up_checks() {
         ],
         &dir,
     );
-    assert_eq!(out.status.code(), Some(2), "the pod identity is required");
+    assert!(
+        out.status.success(),
+        "--no-files needs no pod environment: {}",
+        text(&out.stderr)
+    );
+    assert!(
+        !text(&out.stderr).contains("fileRoot"),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = fastwaf(
+        &[
+            "check-config",
+            "--role",
+            "controller",
+            "--config",
+            "controller.yaml",
+        ],
+        &dir,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "in the pod the identity is required"
+    );
+    assert!(
+        text(&out.stderr).contains("POD_NAME"),
+        "{}",
+        text(&out.stderr)
+    );
     std::fs::write(
         dir.join("controller.yaml"),
         "leaderElection: {leaseSeconds: 5, renewSeconds: 10}\n",
