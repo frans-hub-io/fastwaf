@@ -544,6 +544,9 @@ fn dashboard_shows_overload_and_the_evaluation_queue() {
         "fastwaf_eval_in_flight",
         "fastwaf_eval_slots",
         "fastwaf_eval_queue_wait_seconds_bucket",
+        "fastwaf_busy_seconds_total",
+        "fastwaf_cpus",
+        "fastwaf_admission_delay_seconds_bucket",
     ] {
         assert!(
             exprs

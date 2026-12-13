@@ -24,6 +24,7 @@ crd_sources=(
   "monitoring-servicemonitors.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml|373fabaf6f5b68c5a155fa94486d4e8a2863c4aa6478b066a62d0767cd86ab1f"
   "monitoring-prometheusrules.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml|76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb"
   "gateway-api-standard.yaml|https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml|4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1"
+  "keda-crds.yaml|https://github.com/kedacore/keda/releases/download/v2.21.1/keda-2.21.1-crds.yaml|a4da97cdcb2ed132de343221aea13e505f0e5151e063840b0eca775cd4e17cfb"
 )
 eg_crds_url="https://github.com/envoyproxy/gateway/releases/download/v1.10.0/envoy-gateway-crds.yaml"
 eg_crds_sum="c3cdee42c9224968d2d3174da16cdb3260711b15355be651fe7b25031e4006b5"
@@ -194,6 +195,45 @@ gw_check "$gw_out/existing.yaml" on --mode existingSecret --existing org-fastwaf
 "$python" "$root/scripts/chart-gateway-tls-check.py" --same-kind NetworkPolicy "$gw_out/off.yaml" "$gw_out/helm.yaml" "$gw_out/existing.yaml" \
   || fail "gateway TLS changed the NetworkPolicy"
 echo "gateway TLS ok: off, helm, auto, auto with the Backend API, certManager, own CA, existingSecret, NetworkPolicy unchanged"
+echo "== data-plane autoscaling"
+as_out="$work/autoscaling"
+mkdir -p "$as_out"
+as_render() { "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/dataplane-autoscaling.yaml "$@"; }
+as_render > "$as_out/default.yaml"
+grep -q '^kind: HorizontalPodAutoscaler$' "$as_out/default.yaml" || fail "autoscaling is not on by default"
+grep -q '^  minReplicas: 2$' "$as_out/default.yaml" || fail "the default HPA does not keep two replicas"
+grep -q 'name: cpu$' "$as_out/default.yaml" || fail "the default HPA does not scale on CPU"
+grep -q 'stabilizationWindowSeconds: 300' "$as_out/default.yaml" || fail "the default HPA scales down without a stabilization window"
+if "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/dataplane-deployment.yaml | grep -q '^  replicas:'; then
+  fail "the data-plane Deployment sets replicas while an autoscaler owns them"
+fi
+as_render -f "$chart/ci/keda-values.yaml" > "$as_out/keda.yaml"
+grep -q '^kind: ScaledObject$' "$as_out/keda.yaml" || fail "mode keda did not render a ScaledObject"
+if grep -q '^kind: HorizontalPodAutoscaler$' "$as_out/keda.yaml"; then fail "mode keda also rendered an HPA"; fi
+grep -q 'sum(rate(fastwaf_busy_seconds_total{namespace=\\"fastwaf-system\\",pod=~\\"fastwaf-dataplane-.+\\"}\[30s\])) / avg(fastwaf_cpus' "$as_out/keda.yaml" \
+  || fail "mode keda does not scale on the saturation ratio of the data-plane pods"
+grep -q '\* clamp(histogram_quantile(0.95, sum by (le) (rate(fastwaf_admission_delay_seconds_bucket{[^}]*}\[30s\]))) / 0.01, 1, 2)' "$as_out/keda.yaml" \
+  || fail "mode keda does not boost the saturation by the admission delay above its target"
+[ "$(grep -c 'type: prometheus$' "$as_out/keda.yaml")" -eq 2 ] || fail "mode keda renders other than the saturation and the enabled WAF-time triggers"
+grep -q 'fastwaf_request_duration_seconds_bucket' "$as_out/keda.yaml" || fail "the WAF-time trigger is not rendered when enabled"
+grep -q 'behavior: currentReplicasIfHigher' "$as_out/keda.yaml" || fail "mode keda has no fallback"
+if grep -A1 'horizontalPodAutoscalerConfig:' "$as_out/keda.yaml" | grep -q 'name:'; then
+  fail "the KEDA HPA takes the chart HPA's name: switching from keda to cpu would let KEDA delete the new HPA"
+fi
+grep -q 'type: cpu$' "$as_out/keda.yaml" || fail "cpuBackstop did not add a CPU trigger"
+as_render -f "$chart/ci/keda-values.yaml" --set dataplane.autoscaling.cpuBackstop=false \
+  --set dataplane.autoscaling.admissionDelay.enabled=false > "$as_out/keda-saturation-only.yaml"
+if grep -q -e 'type: cpu$' -e 'admission_delay' "$as_out/keda-saturation-only.yaml"; then
+  fail "disabled KEDA triggers are still rendered"
+fi
+as_render -f "$chart/ci/prometheus-adapter-values.yaml" > "$as_out/adapter.yaml"
+grep -q 'name: fastwaf_saturation$' "$as_out/adapter.yaml" || fail "mode prometheusAdapter does not use the saturation metric"
+grep -q 'averageValue: 700m$' "$as_out/adapter.yaml" || fail "mode prometheusAdapter does not target saturation 0.7"
+[ "$(grep -c '^    - type: Pods$' "$as_out/adapter.yaml")" -eq 1 ] || fail "mode prometheusAdapter renders other than one Pods metric"
+if grep -q 'name: cpu$' "$as_out/adapter.yaml"; then fail "mode prometheusAdapter scales on CPU without cpuBackstop"; fi
+"$helm" "${render[@]}" -f "$chart/ci/minimal-values.yaml" --show-only templates/dataplane-deployment.yaml | grep -q '^  replicas: 1$' \
+  || fail "autoscaling.enabled=false does not restore dataplane.replicas"
+echo "autoscaling ok: cpu by default, keda, prometheusAdapter, disabled"
 
 echo "== values that must be rejected"
 reject() {
@@ -242,6 +282,14 @@ reject "CVE pack default neither on nor off" -f "$chart/ci/default-values.yaml" 
 reject "glue namespaces without watch namespaces" --set 'controller.config.glueNamespaces={infra}'
 reject "tenant body ceiling above 16Mi" --set controller.config.maxTenantBodyBytes=33554432
 reject "shared file directory with a slash" --set 'controller.config.sources.fileSourcesSharedDirs={a/b}'
+reject "unknown autoscaling mode" --set dataplane.autoscaling.mode=latency
+reject "autoscaling mode keda without a Prometheus address" --set dataplane.autoscaling.mode=keda
+reject "autoscaling minReplicas above maxReplicas" --set dataplane.autoscaling.minReplicas=5 --set dataplane.autoscaling.maxReplicas=3
+reject "autoscaling mode cpu without a resource target" --set dataplane.autoscaling.targetCPUUtilizationPercentage=0
+reject "a KEDA-only trigger outside mode keda" --set dataplane.autoscaling.mode=prometheusAdapter --set dataplane.autoscaling.wafTime.enabled=true
+reject "saturation target 0" --set dataplane.autoscaling.saturation.target=0
+reject "admission-delay quantile 1" --set dataplane.autoscaling.admissionDelay.quantile=1
+reject "autoscaling window in hours" --set dataplane.autoscaling.window=1h
 
 echo "== security defaults"
 "$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml "$gw_out"/*.yaml
@@ -297,7 +345,7 @@ for kind in $k8s_local_kinds; do
   curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
     "$schema_repo/$schema_commit/v$k8s_version-local/$kind.json"
 done
-if [ ! -d "$crd_schemas/cert-manager.io" ] || [ ! -d "$crd_schemas/gateway.networking.k8s.io" ]; then
+if [ ! -d "$crd_schemas/cert-manager.io" ] || [ ! -d "$crd_schemas/gateway.networking.k8s.io" ] || [ ! -d "$crd_schemas/keda.sh" ]; then
   src="$work/crd-sources"
   mkdir -p "$src" "$crd_schemas"
   for entry in "${crd_sources[@]}"; do

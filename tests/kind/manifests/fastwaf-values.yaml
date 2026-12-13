@@ -6,6 +6,8 @@ controller:
   replicas: 2
 dataplane:
   replicas: 2
+  autoscaling:
+    enabled: false
   resources:
     requests:
       cpu: 250m

@@ -138,18 +138,42 @@
       ]
     },
     {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Saturation per data-plane pod (autoscaling signal)",
+      "description": "Share of the pod's CPUs the data plane keeps busy (runtime workers and large-body evaluations). The latency autoscaling modes target 0.7 by default; above 1 threads wait for CPU.",
+      "gridPos": {"x": 0, "y": 40, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum by (pod) (rate(fastwaf_busy_seconds_total{namespace=\"$namespace\"}[$__rate_interval])) / sum by (pod) (fastwaf_cpus{namespace=\"$namespace\"})", "legendFormat": "{{pod}}"}
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Admission delay p95 per data-plane pod (autoscaling signal)",
+      "description": "How long a request arriving now waits before its evaluation starts (runtime worker, then evaluation slot), sampled every 100 ms. Shows overload on one-CPU pods, where the evaluation queue stays empty.",
+      "gridPos": {"x": 12, "y": 40, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (pod, le) (rate(fastwaf_admission_delay_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "{{pod}}"}
+      ]
+    },
+    {
       "id": 9,
       "type": "row",
       "title": "Find request",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 40, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 48, "w": 24, "h": 1},
       "panels": [
         {
           "id": 10,
           "type": "logs",
           "title": "Audit events of request $requestid",
           "description": "Enter a request id (the x-request-id of the response or the id on the block page) in Request ID. Needs a Loki data source that holds the data-plane logs; adapt Log stream labels to your collector.",
-          "gridPos": {"x": 0, "y": 41, "w": 24, "h": 12},
+          "gridPos": {"x": 0, "y": 49, "w": 24, "h": 12},
           "datasource": {"type": "loki", "uid": "${loki}"},
           "options": {"showTime": true, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none"},
           "targets": [

@@ -1,0 +1,141 @@
+{{- include "fastwaf.autoscaling.validate" . -}}
+{{- $as := .Values.dataplane.autoscaling -}}
+{{- if $as.enabled }}
+{{- if eq $as.mode "keda" }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+  {{- with $as.keda.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "fastwaf.dataplaneName" . }}
+  minReplicaCount: {{ $as.minReplicas }}
+  maxReplicaCount: {{ $as.maxReplicas }}
+  pollingInterval: {{ $as.keda.pollingInterval }}
+  {{- with $as.keda.fallback }}
+  {{- if .failureThreshold }}
+  fallback:
+    failureThreshold: {{ .failureThreshold }}
+    replicas: {{ $as.minReplicas }}
+    behavior: {{ .behavior }}
+  {{- end }}
+  {{- end }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        {{- toYaml $as.behavior | nindent 8 }}
+  triggers:
+    - type: prometheus
+      name: saturation
+      metricType: AverageValue
+      metadata:
+        serverAddress: {{ $as.keda.serverAddress | quote }}
+        query: {{ include "fastwaf.autoscaling.saturationQuery" . | quote }}
+        threshold: {{ $as.saturation.target | toString | quote }}
+        {{- with $as.keda.authModes }}
+        authModes: {{ . | quote }}
+        {{- end }}
+      {{- with $as.keda.authenticationRef }}
+      authenticationRef:
+        name: {{ . }}
+      {{- end }}
+    {{- if $as.wafTime.enabled }}
+    - type: prometheus
+      name: waf-time
+      metricType: Value
+      metadata:
+        serverAddress: {{ $as.keda.serverAddress | quote }}
+        query: {{ include "fastwaf.autoscaling.wafTimeQuery" . | quote }}
+        threshold: {{ $as.wafTime.targetSeconds | toString | quote }}
+        {{- with $as.keda.authModes }}
+        authModes: {{ . | quote }}
+        {{- end }}
+      {{- with $as.keda.authenticationRef }}
+      authenticationRef:
+        name: {{ . }}
+      {{- end }}
+    {{- end }}
+    {{- if $as.requestsPerPod.enabled }}
+    - type: prometheus
+      name: requests-per-pod
+      metricType: AverageValue
+      metadata:
+        serverAddress: {{ $as.keda.serverAddress | quote }}
+        query: {{ include "fastwaf.autoscaling.requestsQuery" . | quote }}
+        threshold: {{ $as.requestsPerPod.target | toString | quote }}
+        {{- with $as.keda.authModes }}
+        authModes: {{ . | quote }}
+        {{- end }}
+      {{- with $as.keda.authenticationRef }}
+      authenticationRef:
+        name: {{ . }}
+      {{- end }}
+    {{- end }}
+    {{- if $as.cpuBackstop }}
+    - type: cpu
+      name: cpu
+      metricType: Utilization
+      metadata:
+        value: {{ $as.targetCPUUtilizationPercentage | toString | quote }}
+    {{- end }}
+    {{- if $as.targetMemoryUtilizationPercentage }}
+    - type: memory
+      name: memory
+      metricType: Utilization
+      metadata:
+        value: {{ $as.targetMemoryUtilizationPercentage | toString | quote }}
+    {{- end }}
+{{- else }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "fastwaf.dataplaneName" . }}
+  minReplicas: {{ $as.minReplicas }}
+  maxReplicas: {{ $as.maxReplicas }}
+  metrics:
+    {{- if eq $as.mode "prometheusAdapter" }}
+    - type: Pods
+      pods:
+        metric:
+          name: {{ $as.prometheusAdapter.saturationMetric }}
+        target:
+          type: AverageValue
+          averageValue: {{ include "fastwaf.autoscaling.milli" $as.saturation.target }}
+    {{- end }}
+    {{- if or (eq $as.mode "cpu") $as.cpuBackstop }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $as.targetCPUUtilizationPercentage }}
+    {{- end }}
+    {{- with $as.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ . }}
+    {{- end }}
+  behavior:
+    {{- toYaml $as.behavior | nindent 4 }}
+{{- end }}
+{{- end }}

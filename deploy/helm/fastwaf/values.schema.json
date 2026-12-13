@@ -20,6 +20,28 @@
       }
     },
     "stringMap": {"type": "object", "additionalProperties": {"type": "string"}},
+    "hpaScalingRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stabilizationWindowSeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+        "selectPolicy": {"type": "string", "enum": ["Max", "Min", "Disabled"]},
+        "tolerance": {"$ref": "#/definitions/quantity"},
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "value", "periodSeconds"],
+            "properties": {
+              "type": {"type": "string", "enum": ["Pods", "Percent"]},
+              "value": {"type": "integer", "minimum": 1},
+              "periodSeconds": {"type": "integer", "minimum": 1, "maximum": 1800}
+            }
+          }
+        }
+      }
+    },
     "labelSelector": {
       "type": "object",
       "additionalProperties": false,
@@ -371,13 +393,90 @@
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled"],
+          "required": ["enabled", "mode", "minReplicas", "maxReplicas", "saturation", "admissionDelay", "wafTime", "requestsPerPod", "window", "behavior", "keda", "prometheusAdapter"],
           "properties": {
             "enabled": {"type": "boolean"},
+            "mode": {"type": "string", "enum": ["cpu", "keda", "prometheusAdapter"]},
             "minReplicas": {"type": "integer", "minimum": 1},
             "maxReplicas": {"type": "integer", "minimum": 1},
-            "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 0, "maximum": 100},
-            "targetMemoryUtilizationPercentage": {"type": "integer", "minimum": 0, "maximum": 100}
+            "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "targetMemoryUtilizationPercentage": {"type": "integer", "minimum": 0, "maximum": 100},
+            "cpuBackstop": {"type": "boolean"},
+            "saturation": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["target"],
+              "properties": {"target": {"type": "number", "exclusiveMinimum": 0, "maximum": 2}}
+            },
+            "admissionDelay": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "quantile", "targetSeconds", "maxBoost"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "quantile": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                "targetSeconds": {"type": "number", "minimum": 0.001, "maximum": 1},
+                "maxBoost": {"type": "number", "exclusiveMinimum": 1, "maximum": 10}
+              }
+            },
+            "wafTime": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "quantile", "targetSeconds"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "quantile": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                "targetSeconds": {"type": "number", "minimum": 0.0001, "maximum": 1}
+              }
+            },
+            "requestsPerPod": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "target"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "target": {"type": "number", "exclusiveMinimum": 0}
+              }
+            },
+            "window": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"},
+            "selector": {"type": "string"},
+            "behavior": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "scaleUp": {"$ref": "#/definitions/hpaScalingRules"},
+                "scaleDown": {"$ref": "#/definitions/hpaScalingRules"}
+              }
+            },
+            "keda": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["serverAddress", "pollingInterval", "fallback"],
+              "properties": {
+                "serverAddress": {"type": "string", "pattern": "^(https?://.+)?$"},
+                "authModes": {"type": "string"},
+                "authenticationRef": {"type": "string"},
+                "pollingInterval": {"type": "integer", "minimum": 1},
+                "fallback": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["failureThreshold", "behavior"],
+                  "properties": {
+                    "failureThreshold": {"type": "integer", "minimum": 0},
+                    "behavior": {"type": "string", "enum": ["static", "currentReplicas", "currentReplicasIfHigher", "currentReplicasIfLower"]}
+                  }
+                },
+                "annotations": {"$ref": "#/definitions/stringMap"}
+              }
+            },
+            "prometheusAdapter": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["saturationMetric"],
+              "properties": {
+                "saturationMetric": {"type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"}
+              }
+            }
           }
         },
         "service": {

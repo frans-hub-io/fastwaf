@@ -188,11 +188,15 @@ def check(path):
         ports = {p["name"]: p["containerPort"] for p in spec["containers"][0].get("ports", [])}
         if ports.get("snapshot") != 9444:
             errors.append("fastwaf-dataplane: container port 'snapshot' is not 9444")
-        hpa = any(h["spec"]["scaleTargetRef"]["name"] == "fastwaf-dataplane"
-                  for h in kinds.get("HorizontalPodAutoscaler", []))
+        scalers = [h["spec"]["minReplicas"] for h in kinds.get("HorizontalPodAutoscaler", [])
+                   if h["spec"]["scaleTargetRef"]["name"] == "fastwaf-dataplane"]
+        scalers += [o["spec"]["minReplicaCount"] for o in kinds.get("ScaledObject", [])
+                    if o["spec"]["scaleTargetRef"]["name"] == "fastwaf-dataplane"]
         replicas = dp["spec"].get("replicas", 0)
-        if hpa:
-            replicas = min(h["spec"]["minReplicas"] for h in kinds["HorizontalPodAutoscaler"])
+        if scalers:
+            replicas = min(scalers)
+        elif "replicas" not in dp["spec"]:
+            errors.append("fastwaf-dataplane: no replicas and no autoscaler")
         pdbs = [p for p in kinds.get("PodDisruptionBudget", []) if p["metadata"]["name"] == "fastwaf-dataplane"]
         if replicas >= 2 and not pdbs:
             errors.append("fastwaf-dataplane: no PodDisruptionBudget with 2+ replicas")

@@ -1,0 +1,12 @@
+edition: community
+dataplane:
+  autoscaling:
+    enabled: true
+    mode: prometheusAdapter
+    minReplicas: 2
+    maxReplicas: 6
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system

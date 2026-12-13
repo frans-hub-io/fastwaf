@@ -2,10 +2,10 @@
 //! request ids, paths, hosts or client IPs.
 
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use fastwaf_core::names::metrics as m;
+use fastwaf_core::names::{labels as l, metrics as m};
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
@@ -50,6 +50,7 @@ labels!(SnapshotInfoLabels {
 });
 labels!(ResultLabels { result: &'static str });
 labels!(CauseLabels { cause: &'static str });
+labels!(PoolLabels { pool: &'static str });
 labels!(ExporterLabels { exporter: String });
 labels!(PeerRpcLabels { method: &'static str, identity: &'static str, result: &'static str });
 labels!(BuildLabels { version: &'static str, edition: String, role: &'static str });
@@ -68,6 +69,16 @@ fn queue_buckets() -> Histogram {
         0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0,
     ])
 }
+
+fn delay_buckets() -> Histogram {
+    Histogram::new([
+        0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.015, 0.025,
+        0.05, 0.1, 0.25, 0.5, 1.0,
+    ])
+}
+
+/// A counter in seconds.
+pub type SecondsCounter = Counter<f64, AtomicU64>;
 
 fn score_buckets() -> Histogram {
     Histogram::new(m::ANOMALY_SCORE_BUCKETS)
@@ -124,6 +135,17 @@ pub struct Metrics {
     pub eval_queue_wait: Histogram,
     /// `fastwaf_eval_rejected_total`.
     pub eval_rejected: Family<CauseLabels, Counter>,
+    /// `fastwaf_admission_delay_seconds`.
+    pub admission_delay: Histogram,
+    /// `fastwaf_busy_seconds_total{pool="blocking"}`.
+    pub busy_blocking: SecondsCounter,
+    busy_runtime: SecondsCounter,
+    runtime_busy_nanos: AtomicU64,
+    /// `fastwaf_cpus`.
+    pub cpus: Gauge<f64, AtomicU64>,
+    runtime_workers: Gauge,
+    process_cpu: SecondsCounter,
+    process_cpu_ticks: AtomicU64,
     /// `fastwaf_snapshot_info`.
     pub snapshot_info: Family<SnapshotInfoLabels, Gauge>,
     /// `fastwaf_snapshot_age_seconds`.
@@ -173,6 +195,21 @@ impl Metrics {
         let eval_queued = Gauge::default();
         let eval_queue_wait = queue_buckets();
         let eval_rejected = Family::default();
+        let admission_delay = delay_buckets();
+        let busy: Family<PoolLabels, SecondsCounter> = Family::default();
+        let busy_runtime = busy
+            .get_or_create(&PoolLabels {
+                pool: l::POOL_RUNTIME,
+            })
+            .clone();
+        let busy_blocking = busy
+            .get_or_create(&PoolLabels {
+                pool: l::POOL_BLOCKING,
+            })
+            .clone();
+        let cpus = Gauge::<f64, AtomicU64>::default();
+        let runtime_workers = Gauge::default();
+        let process_cpu = SecondsCounter::default();
         let snapshot_info = Family::default();
         let snapshot_age = Gauge::<f64, AtomicU64>::default();
         let snapshot_apply = Family::default();
@@ -294,6 +331,31 @@ impl Metrics {
             eval_rejected.clone(),
         );
         registry.register(
+            base(m::ADMISSION_DELAY_SECONDS),
+            "Time a request arriving now would wait before its evaluation starts (runtime scheduling plus the evaluation-slot queue), sampled by a probe",
+            admission_delay.clone(),
+        );
+        registry.register(
+            base(m::BUSY_SECONDS_TOTAL),
+            "Wall time runtime workers spent running tasks and evaluations spent on the blocking pool; divided by fastwaf_cpus it is the saturation ratio",
+            busy,
+        );
+        registry.register(
+            base(m::CPUS),
+            "CPUs available to the data plane (cgroup quota as a fraction, else the CPUs it may run on)",
+            cpus.clone(),
+        );
+        registry.register(
+            base(m::RUNTIME_WORKERS),
+            "Runtime worker threads",
+            runtime_workers.clone(),
+        );
+        registry.register(
+            base(m::PROCESS_CPU_SECONDS_TOTAL),
+            "User and system CPU time of the process",
+            process_cpu.clone(),
+        );
+        registry.register(
             base(m::SNAPSHOT_INFO),
             "Current snapshot position",
             snapshot_info.clone(),
@@ -366,6 +428,14 @@ impl Metrics {
             eval_queued,
             eval_queue_wait,
             eval_rejected,
+            admission_delay,
+            busy_blocking,
+            busy_runtime,
+            runtime_busy_nanos: AtomicU64::new(0),
+            cpus,
+            runtime_workers,
+            process_cpu,
+            process_cpu_ticks: AtomicU64::new(0),
             snapshot_info,
             snapshot_age,
             snapshot_apply,
@@ -396,8 +466,41 @@ impl Metrics {
             .inc();
     }
 
+    /// Brings the runtime and process counters up to date: the busy time of every runtime
+    /// worker of the current Tokio runtime (`fastwaf_busy_seconds_total{pool="runtime"}`), the
+    /// worker count, and the process CPU time from `/proc/self/stat`.
+    pub fn refresh_runtime(&self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let rt = handle.metrics();
+            let workers = rt.num_workers();
+            self.runtime_workers
+                .set(i64::try_from(workers).unwrap_or(i64::MAX));
+            let busy: u128 = (0..workers)
+                .map(|w| rt.worker_total_busy_duration(w).as_nanos())
+                .sum();
+            add_delta(
+                &self.runtime_busy_nanos,
+                u64::try_from(busy).unwrap_or(u64::MAX),
+                &self.busy_runtime,
+                1e-9,
+            );
+        }
+        if let Some(ticks) = std::fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|s| proc_stat_cpu_ticks(&s))
+        {
+            add_delta(
+                &self.process_cpu_ticks,
+                ticks,
+                &self.process_cpu,
+                1.0 / USER_HZ,
+            );
+        }
+    }
+
     /// OpenMetrics text of every family.
     pub fn encode(&self) -> String {
+        self.refresh_runtime();
         if let Ok(guard) = self.applied_at.lock()
             && let Some(at) = *guard
         {
@@ -460,6 +563,27 @@ impl Metrics {
             .get_or_create(&labels)
             .observe(elapsed.as_secs_f64());
     }
+}
+
+/// Clock ticks per second of `/proc/<pid>/stat` (`USER_HZ`, 100 on every Linux ABI the
+/// images are built for).
+const USER_HZ: f64 = 100.0;
+
+/// Adds the growth of a monotonic source total since the last call to `counter`.
+fn add_delta(seen: &AtomicU64, total: u64, counter: &SecondsCounter, unit: f64) {
+    let prev = seen.fetch_max(total, Ordering::AcqRel);
+    if total > prev {
+        counter.inc_by((total - prev) as f64 * unit);
+    }
+}
+
+/// `utime + stime` in clock ticks from the text of `/proc/<pid>/stat`.
+pub fn proc_stat_cpu_ticks(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let mut fields = rest.split_whitespace().skip(11);
+    let utime: u64 = fields.next()?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    utime.checked_add(stime)
 }
 
 fn kind_label(kind: ObjectKind) -> &'static str {
@@ -599,6 +723,76 @@ impl Metrics {
                     gateway: gateway.as_str(),
                 })
                 .inc();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proc_stat_parsing() {
+        let stat = "4242 (fast waf) S 1 4242 4242 0 -1 4194560 1200 0 0 0 731 269 0 0 20 0 9 0";
+        assert_eq!(proc_stat_cpu_ticks(stat), Some(1000));
+        assert_eq!(proc_stat_cpu_ticks("4242 (x) S 1 2"), None);
+        assert_eq!(proc_stat_cpu_ticks("no parenthesis"), None);
+    }
+
+    #[test]
+    fn deltas_only_grow() {
+        let seen = AtomicU64::new(0);
+        let c = SecondsCounter::default();
+        add_delta(&seen, 2_000_000_000, &c, 1e-9);
+        add_delta(&seen, 1_000_000_000, &c, 1e-9);
+        add_delta(&seen, 3_000_000_000, &c, 1e-9);
+        assert!((c.get() - 3.0).abs() < 1e-9, "{}", c.get());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saturation_families_are_exported() {
+        let metrics = Metrics::new("community");
+        metrics.cpus.set(1.5);
+        metrics.busy_blocking.inc_by(0.25);
+        tokio::spawn(async {
+            let spin = Instant::now();
+            while spin.elapsed() < Duration::from_millis(20) {
+                std::hint::spin_loop();
+            }
+        })
+        .await
+        .expect("spin");
+        metrics.admission_delay.observe(0.0004);
+        let runtime_busy = |text: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("fastwaf_busy_seconds_total{pool=\"runtime\"} "))
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        let mut text = metrics.encode();
+        for _ in 0..200 {
+            if runtime_busy(&text) >= 0.015 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            text = metrics.encode();
+        }
+        assert!(
+            runtime_busy(&text) >= 0.015,
+            "the spinning task counts: {text}"
+        );
+        assert!(text.contains("fastwaf_runtime_workers 2"), "{text}");
+        assert!(text.contains("fastwaf_cpus 1.5"), "{text}");
+        assert!(
+            text.contains("fastwaf_busy_seconds_total{pool=\"blocking\"} 0.25"),
+            "{text}"
+        );
+        assert!(
+            text.contains("fastwaf_admission_delay_seconds_bucket{le=\"0.0005\"} 1"),
+            "{text}"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(text.contains("process_cpu_seconds_total "), "{text}");
         }
     }
 }

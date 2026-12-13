@@ -22,8 +22,9 @@ networkPolicy:
 `metrics.dashboard.configMap: true` ships a ConfigMap labelled `grafana_dashboard: "1"` for the Grafana sidecar.
 Panels: requests by action, WAF time per request (p50, p99), blocks by reason, unmapped requests and internal errors,
 snapshot age per data-plane pod, data planes by sync state, policies by state, the top rule hits, overload (shed
-requests and rejected evaluations by cause) and the evaluation queue (waiting, running, slots, p99 wait), and a
-collapsed **Find request** row (below). Shed requests are answered within the queue timeout and are counted in the
+requests and rejected evaluations by cause), the evaluation queue (waiting, running, slots, p99 wait), the
+saturation and the admission delay p95 per data-plane pod (the autoscaling signals, see
+[Sizing](sizing.md#autoscaling)), and a collapsed **Find request** row (below). Shed requests are answered within the queue timeout and are counted in the
 WAF time histogram, so under overload its p50 drops while the shed rate rises: read the two panels together. The JSON is `deploy/helm/fastwaf/files/dashboards/fastwaf.json`.
 
 ## Alerts
