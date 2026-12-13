@@ -25,12 +25,13 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `imagePullSecrets` | `[]` | |
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
 | `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
-| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
+| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`, `remote`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
 | `controller.config.glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces that get glue write rights (policy namespaces and the namespaces of their Gateways); rejected without `watchNamespaces` |
 | `controller.config.istio.rootNamespace` | `istio-system` | Istio mesh root namespace; `envoyfilters` rights there only when `glueNamespaces` lists it |
 | `controller.config.installationId` | `""` (= release namespace) | value of the `fastwaf.franshub.io/installation` label on glue; leftover glue is deleted only with this id |
 | `controller.config.maxTenantBodyBytes` | `4194304` (4 MiB) | ceiling for how far a route-level policy raises the shared Gateway buffer (Envoy Gateway ClientTrafficPolicy, kgateway ListenerPolicy) when the Gateway's own policy sets no `overrides.bodyLimits.maxBodyBytes`; a route-level policy asking for more gets `Programmed=False`, reason `BufferLimitTooSmall`, and keeps its own body limit in the data plane |
 | `controller.config.sources.fileSourcesSharedDirs` | `[]` | directories under `fileRoot` that policies of every namespace may read (see `controller.specVolumes`) |
+| `controller.config.sources.remote` | see [remote sources](../concepts/remote-sources.md#controller-configuration) | Enterprise `url`, `git` and `oci` sources: `allowHttp`, `allowedCIDRs`, `credentialSecrets`, timeouts, refresh bounds, `maxGitPackBytes`. With `edition: enterprise`, `credentialSecrets` renders the Role `fastwaf-controller-sources` with `get` on exactly these Secrets in the release namespace |
 | `controller.specVolumes` | `[]` | `{name, path, source}`: `source` is one Kubernetes volume source, mounted read-only at `<sources.fileRoot>/<path or name>` for `file` spec sources. A policy in namespace `shop` reads only paths that start with `shop/` (so mount the namespace's specs with `path: shop`) and the directories in `sources.fileSourcesSharedDirs` |
 | `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
 | `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
@@ -39,7 +40,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
 | `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `logFormat` |
 | `dataplane.autoscaling.enabled` | `true` | the autoscaler owns the replica count; `false` uses `dataplane.replicas` |
-| `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/sizing.md#autoscaling) |
+| `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](../operations/sizing.md#autoscaling) |
 | `dataplane.autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
 | `dataplane.autoscaling.targetCPUUtilizationPercentage` | `70` | mode `cpu`; in the other modes only with `cpuBackstop: true`. Relative to the CPU request, so up to 1000 is accepted |
 | `dataplane.autoscaling.targetMemoryUtilizationPercentage` | `0` | `0` disables the memory metric (every mode) |
@@ -336,7 +337,7 @@ controller references the Service and warns that TLS must come from a `BackendTL
 (CIDRs, at most 64), `trustedHops` (0 to 16), `header` (`xForwardedFor`, `forwarded`, `xRealIp`,
 `custom` with `customHeader`), `proxyProtocol` and per-gateway overrides under `gateways`
 (`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`). By default no client-supplied header is
-trusted. See [client IP](../../../docs/concepts/client-ip.md).
+trusted. See [client IP](../concepts/client-ip.md).
 
 ## NetworkPolicy
 
@@ -369,7 +370,7 @@ Controller:
   example Cilium's `kube-apiserver` entity) may need a CNI-specific policy instead;
 - egress to DNS (`networkPolicy.dnsSelector`, default kube-dns in `kube-system`; set it when the
   cluster DNS pods carry other labels or run in another namespace), to data-plane pods on 9444,
-  `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
+  `otelEgress` and `controllerExtraEgress` (for Enterprise URL, Git or OCI sources).
 
 With the console (Enterprise):
 
