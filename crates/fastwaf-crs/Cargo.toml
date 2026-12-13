@@ -19,6 +19,7 @@ fastwaf-engine.workspace = true
 fastwaf-ir.workspace = true
 fastwaf-rules.workspace = true
 regex-syntax.workspace = true
+serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 

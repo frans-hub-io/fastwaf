@@ -1,0 +1,1139 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: CatalogRules
+rules:
+  - id: "913100"
+    summary: >-
+      Matches the User-Agent header against the names of attack and scanning tools: sqlmap, Nikto, Nuclei, Nmap
+      scripts, Acunetix, Nessus, OpenVAS, WPScan, dirbuster, gobuster, feroxbuster, commix, w3af, ZGrab and dozens
+      of others, plus the literal placeholder agents UserAgent and user-agent that some tools leave unchanged.
+    falsePositives:
+      - Your own scheduled vulnerability scans and penetration tests.
+      - Internal health or QA scripts that reuse a scanner library and keep its default User-Agent.
+  - id: "920230"
+    summary: >-
+      Fires when a query value or body field still contains a percent-encoded byte (%XX) after FastWAF has decoded
+      it once, that is, the client encoded the value twice. Double encoding is a classic way to slip ../ or quotes
+      past a filter that decodes only once.
+    falsePositives:
+      - >-
+        Parameters that carry a whole URL with its own encoded query string (return or redirect URLs such as
+        next=https%3A%2F%2Fexample.com%2Fa%3Fq%3Dx%2520y), analytics and tracking parameters.
+      - Fields that store encoded text on purpose (encoded file names, search strings copied from URLs).
+    tuning:
+      - >-
+        Exclude the rule for the one URL-carrying parameter (return, redirect, callback) of the operation; the rule
+        is paranoia level 2, so it only scores when the policy detects at PL2 or higher.
+    snippets:
+      - label: Exclude the rule for a return-URL query parameter
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "next carries an encoded return URL"
+                  ruleIds: ["920230"]
+                  paths: ["/login"]
+                  fields: ["/query/next"]
+  - id: "920330"
+    summary: >-
+      Fires when the User-Agent header is present but empty. Browsers and common HTTP libraries always send a
+      non-empty User-Agent; an empty one usually comes from hand-written scripts and some scanners.
+    falsePositives:
+      - Load-balancer health checks, uptime probes and IoT or embedded clients that send an empty User-Agent.
+    tuning:
+      - >-
+        Exclude the rule for the health-check path only. The rule has severity notice (2 points), so on its own it
+        never reaches the default threshold of 5.
+    snippets:
+      - label: Exclude the rule for the health-check path
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "the load balancer health check sends an empty User-Agent"
+                  ruleIds: ["920330"]
+                  paths: ["/healthz"]
+                  fields: ["/headers/user-agent"]
+  - id: "920350"
+    summary: >-
+      Fires when the Host header is a bare IPv4 or IPv6 address (optionally with a port) instead of a host name.
+      Browsers always send the site's name; scanners and bots sweeping address ranges send the IP.
+    falsePositives:
+      - >-
+        Kubernetes and load-balancer health checks, monitoring and service-to-service calls that address the
+        gateway by its IP.
+    tuning:
+      - >-
+        Exclude the rule for the health-check path, or give clients that call by IP their own listener and policy.
+    snippets:
+      - label: Exclude the rule for the health-check path
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "health checks call the gateway by IP address"
+                  ruleIds: ["920350"]
+                  paths: ["/healthz"]
+                  fields: ["/headers/host"]
+  - id: "921200"
+    summary: >-
+      Looks for LDAP filter injection: a value that closes a filter with ) and then opens a new one with ( and an
+      attribute comparison or a logical operator (&, |, !), the shape used to widen an LDAP search such as
+      *)(uid=*))(|(uid=*.
+    danger: >-
+      LDAP injection changes the directory query behind a login or a user lookup: it can bypass authentication or
+      list users, groups and attributes from the directory.
+    falsePositives:
+      - Free text with parentheses followed by comparisons, for example lists such as "a) (b=c)" in notes.
+    owasp: ["A03:2021 Injection"]
+  - id: "922130"
+    summary: >-
+      Inspects the headers of each multipart part (Content-Disposition and friends) and fires when a byte outside the
+      printable ASCII range, including a space, is followed by a header-like name and a colon, which is how a
+      second, hidden part header is smuggled into a part.
+    falsePositives:
+      - >-
+        Part names or file names that contain a colon after a space, for example Next.js forms with bound Server
+        Action arguments, whose multipart fields are named $ACTION_<n>:<i> (form-data; name="$ACTION_1:0").
+    tuning:
+      - Exclude the rule for the Server Action or upload operation whose field names contain colons.
+  - id: "930100"
+    summary: >-
+      Looks for path traversal in the raw request target, query values, body fields, header values (except Referer)
+      and multipart file names: two or three dots between slashes or backslashes, written plainly or in one of many
+      encodings (%2e, %252e, %c0%ae, %u002e, 0x2e and others).
+    falsePositives:
+      - >-
+        Values with a parent segment between slashes: relative links inside a longer path (assets/../img/logo.png)
+        in rich-text fields, and APIs that take relative paths by design.
+    tuning:
+      - Exclude the rule for the field that carries relative links, and resolve paths against a fixed root on the server.
+  - id: "930120"
+    summary: >-
+      Matches names of operating-system and application files that a web request should never ask for: etc/passwd,
+      win.ini, /proc/ entries, shell history and profile files, SSH keys, cloud credential directories and about a
+      thousand more, in query and body values and names and in cookies, after URL decoding and Windows path
+      normalization.
+    falsePositives:
+      - >-
+        Support, documentation or developer text that mentions such files (".bashrc", ".aws/credentials",
+        "etc/hosts").
+      - Configuration UIs that store file paths as values.
+  - id: "930130"
+    summary: >-
+      Matches requests whose path contains a restricted file or directory: .env, .git/, .htaccess, .htpasswd,
+      backup and editor swap files, tool and IDE directories and about six hundred more. Such files hold credentials,
+      keys and source code and must never be served.
+    falsePositives:
+      - >-
+        Git smart HTTP and Git LFS: clone, fetch and push go to the repository path ending in .git
+        (.git/info/refs, .git/git-upload-pack, .git/git-receive-pack, .git/info/lfs).
+      - Paths of developer tools and code browsers that show dot-files.
+    tuning:
+      - >-
+        Give the Git HTTP route its own policy that disables the rule, instead of excluding it for the whole host;
+        exclusion paths match exactly or by prefix, so they cannot express "any path ending in .git/".
+    snippets:
+      - label: Disable the rule in the policy that targets only the Git HTTP route
+        yaml: |
+          spec:
+            targetRefs:
+              - group: gateway.networking.k8s.io
+                kind: HTTPRoute
+                name: gitlab-git-http
+            defaults:
+              signatures:
+                disabledRules: ["930130"]
+  - id: "931100"
+    summary: >-
+      Fires when a query value or body field starts with a URL (http, https, ftp, ftps, file or ssh) whose host is an
+      IPv4 or IPv6 address, the usual form of a remote file inclusion or server-side request forgery probe.
+    falsePositives:
+      - Webhook, callback or integration URL fields that point to an internal service or a test server by IP.
+    tuning:
+      - >-
+        Exclude the rule for the URL field of the integration settings operation, and validate the URL on the server
+        against an allowlist of hosts.
+  - id: "932125"
+    summary: >-
+      Looks for a Windows PowerShell alias (ls, cd, cp, mv, rm, iwr, gci and many others) followed by an argument,
+      right after a command separator (; | || & && ` { or a newline), optionally behind a path or drive prefix.
+    falsePositives:
+      - >-
+        Job logs, CI output and shell snippets that chain commands ($ echo ... && ls -la), and prose that puts a
+        short command-like word after a semicolon or ampersand.
+  - id: "932130"
+    summary: >-
+      Looks for Unix shell expressions after command-line normalization: command substitution $(...), parameter
+      expansion ${...}, arithmetic $[...], process substitution <(...) and >(...), and glob character classes in a
+      path such as /bin/c[a]t.
+    falsePositives:
+      - >-
+        Build artefact paths that keep framework route segments in brackets (Next.js chunk names with [slug], [id]),
+        template placeholders such as ${name}, and jQuery-like $(selector) in code samples.
+    tuning:
+      - Exclude the rule for the static asset path prefix that serves such chunk files.
+    snippets:
+      - label: Exclude the rule for the static chunk path prefix
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "Next.js chunk file names keep route segments such as [slug]"
+                  ruleIds: ["932130"]
+                  paths: ["/_next/static/*"]
+                  fields: ["/path"]
+  - id: "932140"
+    summary: >-
+      Looks for Windows cmd.exe control flow after command-line normalization: FOR ... IN (...) DO loops and IF
+      statements with EXIST, ERRORLEVEL, DEFINED or a comparison (==, EQU, NEQ, LSS, LEQ, GTR, GEQ).
+    falsePositives:
+      - >-
+        Code samples with if (...) conditions that compare with ==, for example JavaScript in Markdown rich-text
+        fields.
+  - id: "932160"
+    summary: >-
+      Matches a list of about 760 Unix shell paths and variables after command-line normalization: bin/sh,
+      bin/bash, bin/curl and hundreds of other bin/ paths, and environment variables such as $HOME, ${PATH} and
+      $IFS that injected commands use to avoid spaces or find binaries.
+    falsePositives:
+      - >-
+        Shell scripts, CI configuration and documentation that reference $HOME, $PATH or /usr/bin/... (snippets,
+        wiki pages, job definitions).
+  - id: "932200"
+    summary: >-
+      Detects shell evasion techniques: a quote, backslash, backtick, * or ? inside or next to a path, or a shell
+      variable expansion, in a value that also contains a slash and whitespace (for example
+      /bin/c'a't /etc/passwd).
+    falsePositives:
+      - >-
+        Prose and code with paths and quotes in the same value ("it's under /home/user"), file listings and shell
+        snippets in documentation.
+    tuning:
+      - >-
+        Exclude the rule for free-text fields that mention paths; the rule is paranoia level 2.
+  - id: "932230"
+    summary: >-
+      Looks for a two- or three-letter Unix command (ls, sh, ssh, sed, env, pwd, wc and similar) followed by an
+      argument or separator, right after a shell starting sequence such as ; | || & && $( ` <( or { and optional
+      command prefixes, with the quoting and backslash evasions shells accept.
+    falsePositives:
+      - >-
+        Job logs and shell snippets that chain commands (make && ls -la), and prose where a short word follows a
+        semicolon or a pipe character.
+  - id: "932235"
+    summary: >-
+      Looks for a Unix command of four or more letters from a large list (echo, grep, curl, wget, chmod, bash,
+      uname, sudo, whoami and hundreds more) followed by an argument or separator, right after a shell starting
+      sequence or a VARIABLE= assignment, without evasion. CRS removes words that cause frequent false positives at
+      this paranoia level.
+    falsePositives:
+      - >-
+        Snippets and CI configuration whose content is shell commands (echo, grep, make), job log chunks, and Markdown
+        code blocks with commands.
+      - >-
+        Values with a name=command shape followed by a line break, such as the pkt-line command=fetch at the start
+        of Git protocol v2 fetch requests.
+      - Code blocks saved by block editors (a core/code block with a PHP echo statement).
+  - id: "932236"
+    summary: >-
+      The paranoia level 2 sibling of 932230, 932235, 932250 and 932260: it matches Unix commands of any length, with
+      or without a starting sequence, and excludes fewer words, so ordinary words that are also command names can
+      match at the start of a value or after punctuation.
+    falsePositives:
+      - >-
+        Free text that begins with, or puts after a separator, an English word that is also a Unix command name;
+        technical text with command names.
+    tuning:
+      - >-
+        Exclude the rule for free-text fields; if it fires across many fields, keep paranoia level 2 in the log only
+        until the fields are mapped.
+  - id: "932250"
+    summary: >-
+      Looks for a two- or three-letter Unix command at the very start of a value (no separator needed), followed by
+      an argument or a command separator, for parameters that a backend passes to a shell directly.
+    falsePositives:
+      - Job logs and snippets that begin with a short command (ls -la, sed -i ...).
+  - id: "932260"
+    summary: >-
+      The complement of 932250 for commands of four letters and more: a Unix command name at the very start of a
+      value, followed by an argument or a separator.
+    falsePositives:
+      - >-
+        Snippet or script fields whose content is a shell script starting with a command such as grep, wget, chmod
+        or sudo (CRS leaves very common words such as echo and make out of this rule).
+  - id: "934100"
+    summary: >-
+      Looks for Node.js code injection after URL and JavaScript decoding and whitespace removal: eval( and new
+      Function(, require(...), child_process, process.* and fs-style calls, this.constructor, module.exports=,
+      function(){, console.log( and serialized function markers (_$$ND_FUNC$$_). A split rule 934100.full inspects
+      the base64-decoded value as well.
+    falsePositives:
+      - >-
+        Markdown and rich-text fields with JavaScript samples (console.log(...), function() {...}), developer forum
+        posts and code review comments.
+  - id: "941100"
+    summary: >-
+      Runs the libinjection HTML5 tokenizer over the decoded value as page text and inside each kind of attribute
+      quote, and fires when it parses a dangerous tag, an event-handler attribute (on*), a javascript: or similar URL
+      in an attribute, a style attribute or a dangerous comment.
+    falsePositives:
+      - >-
+        Raw HTML saved by editors (a WordPress core/html block with an iframe embed, saved through the REST API by
+        users allowed to post unfiltered HTML), HTML email templates.
+  - id: "941120"
+    summary: >-
+      Looks for an event-handler attribute: "on" plus three or more letters followed by = (onerror=, onload=,
+      onmouseover=), preceded by whitespace, a quote, a slash, a digit or similar, after HTML, JavaScript and CSS
+      decoding.
+    falsePositives:
+      - >-
+        Key=value text in free-text fields where a key starts with "on" ("status online=yes", "notify onchange=1"),
+        and HTML in rich-text fields.
+  - id: "941160"
+    summary: >-
+      Matches HTML tags that execute or load content (script, style, svg, iframe, frame, object, embed, applet,
+      form, meta, link, base, img, video, audio and others) even with junk characters between the letters, after
+      HTML, JavaScript and CSS decoding.
+    falsePositives:
+      - >-
+        Markdown with inline HTML (details, summary, img) in notes, issues and releases; block editor markup with an
+        iframe embed; HTML email templates.
+  - id: "941180"
+    summary: >-
+      Matches a short deny list of DOM and HTML keywords from node-validator: document.cookie, document.domain,
+      document.write, document.querySelector, window.location, .innerHTML, .parentNode, -moz-binding, <!-- and
+      <![CDATA[.
+    falsePositives:
+      - >-
+        WordPress block editor content: serialized blocks are delimited by HTML comments (<!-- wp:paragraph -->).
+      - Code samples and documentation that use the DOM API.
+  - id: "941390"
+    summary: >-
+      Looks for a call to a JavaScript function that XSS payloads use: eval, setTimeout, setInterval, new Function,
+      alert, atob, btoa, prompt, import, confirm, console.log, console.dir or fetch, followed by ( or {.
+    falsePositives:
+      - >-
+        Markdown code blocks and rich-text code samples (console.log(...), fetch(url), import { x } from), developer
+        documentation.
+  - id: "942100"
+    summary: >-
+      Runs the libinjection SQL tokenizer over the value and matches the resulting fingerprint, a short sequence of
+      token types (s&sos for 1' OR '1'='1), against a list of fingerprints of real injections. It needs no keyword
+      list and catches obfuscated variants.
+    falsePositives:
+      - >-
+        Short values that tokenize like SQL: names with apostrophes followed by operators, expressions such as
+        "1-1", quoted search phrases with OR, some base64 or JSON fragments.
+  - id: "942120"
+    summary: >-
+      Looks for SQL operators: != and ==, && and ||, ->, >=, <=, <>, <<, >>, XOR, REGEXP, RLIKE, ILIKE, IS NULL,
+      NOT BETWEEN, LIKE ... ESCAPE, IN (1, 2) and COLLATE.
+    falsePositives:
+      - >-
+        Code, formulas and comparisons in free text ("x >= 10", "a -> b", "if a != b"), arrows in prose, lists in
+        parentheses such as "in (1, 2, 3)".
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942150"
+    summary: >-
+      Looks for an SQL function name followed by an opening parenthesis, possibly after spaces: json(, abs(, char(,
+      count(, date(, format(, if(, length(, max(, min(, now(, replace(, round(, sum(, time(, user(, version(, year(
+      and many more.
+    falsePositives:
+      - >-
+        Prose with a common word before a parenthesis ("count (approx.)", "date (optional)", "version (2.1)"),
+        spreadsheet formulas, code.
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942170"
+    summary: >-
+      Looks for time-based blind SQL injection: SELECT or a semicolon followed by BENCHMARK(, SLEEP( or IF( with an
+      argument.
+    falsePositives:
+      - Code samples with "; if (" conditions in Markdown or rich-text fields.
+  - id: "942200"
+    summary: >-
+      Detects comment- and space-obfuscated MySQL injection and backtick termination: a comma followed by a quoted
+      string or hexadecimal literal at the end of the value, SELECT ... FROM, or a statement keyword followed by
+      (space(. Values made only of letters, digits, comma, minus and equals are skipped.
+    falsePositives:
+      - >-
+        Free text and CSV-like values with a comma followed by quoted text ("Hello, 'world'"), lists of quoted
+        tags.
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942230"
+    summary: >-
+      Looks for conditional SQL injection: CASE WHEN ... THEN, ) LIKE (, SELECT ... HAVING, and IF(column followed
+      by a comparison.
+    falsePositives:
+      - Code samples with conditions such as if (a < b && c > d) in Markdown or rich-text fields.
+  - id: "942260"
+    summary: >-
+      Detects basic SQL authentication bypass shapes: a quote followed by AND, OR or LIKE and a comparison, LIKE
+      followed by a quote, LIKE '%, and SELECT ... FROM.
+    falsePositives:
+      - >-
+        English text such as "something like 'this'" or "select the file from the list".
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942290"
+    summary: >-
+      Matches MongoDB query and aggregation operator names written with a dollar sign ($eq, $ne, $gt, $in, $or,
+      $and, $not, $regex, $where, $expr and about two hundred more), optionally in brackets as in a[$ne]=1. Such
+      operators in a parameter turn a value comparison into a query (NoSQL injection).
+    danger: >-
+      NoSQL injection lets an attacker change a database query, for example log in without a password with
+      password[$ne]=x, or read records one character at a time with $regex.
+    falsePositives:
+      - >-
+        Strapi REST filters: the documented query syntax uses these operators (filters[title][$eq]=hello,
+        filters[id][$in][0]=1, filters[$or][0]...).
+      - GraphQL requests whose variables are named like operators ($first, $filter).
+    tuning:
+      - >-
+        Exclude the rule for the API path prefix of the product whose query syntax uses these operators. For Strapi,
+        the strapi CVE pack keeps blocking the filters that abuse admin-user relations.
+    snippets:
+      - label: Exclude the rule for the Strapi Content API prefix
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "Strapi REST filters use MongoDB operator names ($eq, $in, $or) by design"
+                  ruleIds: ["942290"]
+                  paths: ["/api/*"]
+  - id: "942340"
+    summary: >-
+      Detects SQL authentication bypass shapes built from a quote and operators: IN (SELECT, a quote followed by a
+      number and a comment, IS followed by a number, a logical operator followed by true, false or array[, SIMILAR
+      TO, and EXCEPT SELECT.
+    falsePositives:
+      - Free text with quotes followed by operators or numbers; code samples.
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942360"
+    summary: >-
+      Detects concatenated SQL and SQL file access: a statement keyword followed by CHAR, GROUP_CONCAT or LOAD_FILE,
+      LOAD_FILE(, a quote followed by REGEXP, "... AS x FROM", and a value that starts with digits or punctuation
+      followed by a statement keyword and a word (1 UNION ALL ..., 5 SELECT x).
+    falsePositives:
+      - >-
+        English text with "as ... from" ("known as Bob from Paris") or a numbered line that starts with a statement
+        verb ("1. Select your plan", "2) Update profile").
+  - id: "942361"
+    summary: >-
+      Fires when a value starts with digits or punctuation and then the keyword ALTER or UNION, the start of an
+      injected statement after a closed number or string.
+    falsePositives:
+      - Street addresses and names such as "1 Union Street" or "12 Union Square" in address or search fields.
+    tuning:
+      - Exclude the rule for address fields; the rule is paranoia level 2.
+  - id: "942370"
+    summary: >-
+      Detects classic injection probes built from a quote followed by operators, comments or digits ('*1 or 1',
+      '^'), the trial-and-error inputs attackers send to find an injectable parameter.
+    falsePositives:
+      - Free text with quotes followed by symbols, prices or arithmetic; passwords and tokens in scanned fields.
+    tuning:
+      - Exclude the rule for free-text fields; the rule is paranoia level 2.
+  - id: "942430"
+    summary: >-
+      Counts SQL-relevant special characters in a value (! " # $ % & ' ( ) * + - : ; < = > @ [ ] ^ ` { | } ~ and
+      typographic quotes) and fires at twelve or more. It catches heavily obfuscated injections that no keyword rule
+      matches.
+    falsePositives:
+      - >-
+        JSON or URLs stored in one field, Markdown, emoticons, passwords and tokens that are scanned as free text,
+        long query strings passed as a value.
+    tuning:
+      - >-
+        Exclude the rule for fields that hold structured text; declare password and token fields with a format or
+        pattern in the OpenAPI document so they are not scanned. The rule is paranoia level 2 with severity warning.
+  - id: "942440"
+    summary: >-
+      Detects SQL comment sequences: /*, */, /*!, '-- or ;--, -- followed by a space, # followed later by a space,
+      and a NUL after a semicolon. Values that look like a JWT or a base64url token are skipped.
+    falsePositives:
+      - >-
+        Markdown headings after other text ("Intro" followed by a line "# Title"), "C# developer", double dashes
+        used as punctuation ("yes -- maybe"), CSS or code comments.
+    tuning:
+      - Exclude the rule for free-text and Markdown fields; the rule is paranoia level 2.
+  - id: "942450"
+    summary: >-
+      Detects SQL hexadecimal and binary literals: 0x followed by at least three hex digits, X'...' and B'...'.
+      Attackers use them to write strings without quotes.
+    falsePositives:
+      - >-
+        Values that are hex numbers by nature: Ethereum and other blockchain addresses, memory addresses in stack
+        traces, colour or id values written as 0x....
+    tuning:
+      - >-
+        Declare such fields with a pattern in the OpenAPI document (for example ^0x[0-9a-fA-F]{40}$) so they are not
+        scanned, or exclude the rule for them. The rule is paranoia level 2.
+  - id: "942510"
+    summary: >-
+      Fires on short text enclosed in backticks (two to 29 characters of identifiers, digits and operators) or a
+      base64 string in backticks, which MySQL treats as a quoted identifier and attackers use to bypass quote
+      filters.
+    falsePositives:
+      - Markdown inline code (`npm install`, `id`), chat and comment fields that support Markdown.
+    tuning:
+      - Exclude the rule for Markdown fields; the rule is paranoia level 2.
+  - id: drupal-0001
+    summary: >-
+      Blocks a JSON:API filter whose condition value is an array with a non-numeric key
+      (filter[...][value][<key>]). On PostgreSQL, Drupal core before the fix passes such keys into the SQL of an
+      entity query; legitimate filters send list values with numeric or empty keys only. The rule covers the
+      published JSON:API entry point, not every path into an entity query.
+    danger: >-
+      SQL injection without authentication (Drupal rated it highly critical): an anonymous visitor can read or change
+      the site's database.
+    falsePositives:
+      - >-
+        None expected from Drupal's own clients. A custom JSON:API client that builds filters with named keys in a
+        condition value would match.
+    tuning:
+      - >-
+        Upgrade Drupal core to a fixed release (see affects), then turn the rule off. The rule matters only for sites
+        on PostgreSQL.
+  - id: drupal-0002
+    summary: >-
+      Blocks a JSON login or password reset request (user/login, user/password, method POST) whose name or mail
+      member is an object instead of a string, the second published entry point of CVE-2026-9082.
+    danger: >-
+      SQL injection through the login form without authentication, on Drupal sites that use PostgreSQL.
+    falsePositives:
+      - >-
+        None expected: Drupal clients send name and mail as strings.
+    tuning:
+      - Upgrade Drupal core to a fixed release, then turn the rule off.
+  - id: drupal-0003
+    summary: >-
+      Blocks every request to the Drupal installer, core/install.php. On an installed site the installer can, under
+      the conditions in SA-CORE-2026-017, be used to attempt a reinstall. The rule also blocks a fresh installation
+      behind the gateway.
+    danger: >-
+      A reinstall would hand the site to the attacker (a new administrator account) and can destroy its content.
+    falsePositives:
+      - Installing a new Drupal site behind the gateway.
+    tuning:
+      - Turn the rule off with virtualPatchOverrides.disabledRules while installing, then turn it back on.
+      - Upgrade Drupal core to a fixed release.
+  - id: gitlab-0001
+    summary: >-
+      Blocks a client-sent parameter named file.path (query, form, multipart or JSON) on a GitLab /api/v4/ route.
+      GitLab Workhorse adds that field itself after it stores an upload; a client in front of Workhorse never sends
+      it. Public analysis of CVE-2026-85706 shows it abused on the repository commits and files API.
+    danger: >-
+      Critical (CVSS 10.0): without authentication, a forged file.path makes GitLab treat a file of the attacker's
+      choosing on the server as the upload, which leads to file disclosure or worse.
+    falsePositives:
+      - >-
+        None expected: only Workhorse sets file.path, behind the gateway.
+    tuning:
+      - Upgrade GitLab to a fixed release (see affects), then turn the rule off.
+  - id: nextjs-0001
+    summary: >-
+      Blocks a React Server Components reply payload (the body of a Server Function or Server Action call) with a
+      reference path that walks into an inherited property, __proto__, constructor or prototype. The fixed decoder
+      accepts only an object's own properties on reference paths.
+    danger: >-
+      Critical (CVSS 10.0), unauthenticated remote code execution in the Node.js server of applications that use
+      React Server Components, including the Next.js App Router. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: legitimate reply payloads reference own properties only.
+    tuning:
+      - >-
+        Upgrade react-server-dom-* (or Next.js, which bundles it) to a fixed release, then turn the rule off for the
+        application's routes.
+  - id: nextjs-0002
+    summary: >-
+      Blocks an encoded or literal backslash next to a dot-dot segment in a Next.js data route (/_next/data/...).
+      On Windows hosts the incremental cache of affected versions resolves such a path outside the cache root.
+    danger: >-
+      Critical: reading or poisoning files outside the cache directory of a Next.js server on Windows.
+    falsePositives:
+      - >-
+        None expected: Next.js data routes never contain backslashes.
+    tuning:
+      - >-
+        Upgrade Next.js to a fixed release, then turn the rule off. Servers that do not run on Windows are not
+        affected.
+  - id: nextjs-0003
+    summary: >-
+      The same marker as nextjs-0002, an encoded or literal backslash next to a dot-dot segment, in any route path.
+      It ships in count (log only) because application routes cannot be scoped and the marker is not unique to
+      Next.js.
+    danger: >-
+      The same vulnerability through dynamic App Router and Pages Router routes. A logged hit is an exploit attempt
+      or a path that some other application sends.
+    falsePositives:
+      - Applications behind the same gateway whose paths contain backslashes next to dot-dot segments.
+    tuning:
+      - >-
+        Where no legitimate request matches, make it block by referencing a copy of the pack with stage: block on
+        this rule from your own ConfigMap.
+      - Upgrade Next.js to a fixed release.
+  - id: spring-0001
+    summary: >-
+      Logs a request path segment that starts with a URL or Spring resource prefix (classpath:, file:, jar:, http:
+      and similar). In affected Spring MVC versions, an XsltView resolved from the request path turns it into a
+      stylesheet location. Count only, because any Spring application path can reach it and the marker is not
+      unique to Spring.
+    danger: >-
+      With XsltView and a /** mapping that renders a view without an explicit view name, the attacker chooses the
+      stylesheet, which can read files or run code through XSLT.
+    falsePositives:
+      - >-
+        Paths of other applications that contain a segment such as http: or file: (proxies, URL shorteners).
+    tuning:
+      - >-
+        Upgrade spring-webmvc to a fixed release. Where no legitimate request matches, make the rule block from a
+        copy of the pack with stage: block.
+  - id: spring-0002
+    summary: >-
+      Logs a request path with a dot-dot segment (slash or backslash separated) or a WEB-INF or META-INF segment,
+      which the fixed XsltView rejects in the stylesheet location. Count only, for the same reason as spring-0001.
+    danger: >-
+      The same vulnerability: a path that becomes a view name pointing at files inside the application (WEB-INF) or
+      outside the view directory.
+    falsePositives:
+      - Paths of other applications with such segments; scanners probing for WEB-INF.
+    tuning:
+      - Upgrade spring-webmvc to a fixed release.
+  - id: strapi-0001
+    summary: >-
+      Blocks the query parameters where, orderBy or groupBy when they reach into the createdBy, updatedBy or
+      publishedBy admin-user relation (any field, any nesting, any operator, in the bracket spellings Strapi's query
+      parser accepts). Affected Strapi versions let a Content API caller filter or sort by fields of the
+      administrator who created an entry, which leaks those fields one character at a time.
+    danger: >-
+      It discloses administrator email addresses, password hashes and password-reset tokens, which leads to an
+      administrator account takeover of the CMS.
+    falsePositives:
+      - >-
+        A front end that filters content by author fields through createdBy or updatedBy (rare: Strapi documents
+        those relations as private).
+    tuning:
+      - Upgrade @strapi/strapi to 5.37.0 or later, then turn the rule off.
+  - id: strapi-0002
+    summary: >-
+      The filters variant of CVE-2026-27886: blocks filters[...] queries that go through createdBy, updatedBy or
+      publishedBy into a private admin-user field (email, password, reset and registration tokens, confirmation
+      token, isActive, blocked, roles), which leak the field by the presence or absence of results.
+    danger: >-
+      The same disclosure as strapi-0001: administrator emails, password hashes and reset tokens, then an account
+      takeover.
+    falsePositives:
+      - >-
+        None expected: public front ends do not filter by private admin-user fields.
+    tuning:
+      - Upgrade @strapi/strapi to 5.37.0 or later, then turn the rule off.
+  - id: wordpress-0001
+    summary: >-
+      Blocks the query or form variable pagename when it carries a dot-dot sequence once WordPress decodes it
+      (plain, encoded and double-encoded). Page slugs never contain dots, and get_page_template() in affected
+      versions resolves such a value outside the theme directory.
+    danger: >-
+      An unauthenticated visitor makes WordPress include a local PHP file, which leads to code execution or file
+      disclosure.
+    falsePositives:
+      - >-
+        None expected: WordPress page slugs contain no dots.
+    tuning:
+      - Upgrade WordPress to a fixed release (7.1.2, 7.0.6, 6.9.9, 6.8.10 or the backport of your branch).
+  - id: wordpress-0002
+    summary: >-
+      Blocks a REST API batch request whose sub-request (requests[].path or requests[].body) carries the posts
+      collection parameter author_exclude or author__not_in. Batch sub-requests cannot be GET requests, so no
+      legitimate batch carries it; in affected versions a misaligned batch lets the parameter reach WP_Query without
+      validation.
+    danger: >-
+      Critical SQL injection without authentication through the REST batch route.
+    falsePositives:
+      - None expected from WordPress clients.
+    tuning:
+      - Upgrade WordPress to a fixed release.
+  - id: wordpress-0003
+    summary: >-
+      Blocks a REST API batch request (on the batch route or the site root with rest_route) whose sub-request path
+      does not start with a single slash. WordPress clients always send a route path such as /wp/v2/posts/42; a
+      failing sub-request is the first step of the index misalignment behind CVE-2026-63030.
+    danger: >-
+      The same batch route confusion that lets later sub-requests skip parameter validation.
+    falsePositives:
+      - None expected from WordPress clients.
+    tuning:
+      - Upgrade WordPress to a fixed release.
+fixed:
+  - id: "openapi:undefinedEndpoint"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: no operation matched"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The request did not match any operation of the OpenAPI document attached to the route (method and path
+      template, servers and base path). In strict mode this is a violation (score 5 by default); in enforce-known it
+      is not a violation and signatures still run; in monitor it is logged.
+    danger: >-
+      Endpoints outside the specification are untested code paths: forgotten debug and admin routes, old API
+      versions, framework defaults.
+    falsePositives:
+      - The specification is older than the deployed API (a new endpoint is not documented yet).
+    tuning:
+      - Add the operation to the specification, or run the policy in enforce-known until the specification is complete.
+      - Change the score of the class with openapi.violationScores.undefinedEndpoint.
+    snippets:
+      - label: Validate only documented operations while the specification is incomplete
+        yaml: |
+          spec:
+            defaults:
+              mode: enforce-known
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:undefinedParameter"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: undeclared query parameter"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The request carried a query parameter the operation does not declare. It scores 5 in strict mode and is logged
+      with score 0 in enforce-known. Undeclared headers and cookies are never violations; undeclared body properties
+      follow the schema's additionalProperties (bodySchema).
+    danger: >-
+      Undeclared parameters reach framework features nobody reviewed: debug switches, mass assignment of fields such
+      as role or isAdmin, parameter pollution.
+    falsePositives:
+      - Tracking parameters (utm_*), cache busters and client extras the specification does not list.
+    tuning:
+      - Declare the parameter in the specification, or lower openapi.violationScores.undefinedParameter.
+    snippets:
+      - label: Log undeclared query parameters without scoring them
+        yaml: |
+          spec:
+            defaults:
+              openapi:
+                violationScores:
+                  undefinedParameter: 0
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:typeMismatch"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: parameter type mismatch"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      A path, query, header or cookie parameter did not have the type, format, enum, length or pattern the
+      specification declares, or a declared parameter that is not an exploded array appeared more than once.
+      Scored 5 in enforce-known and strict.
+    danger: >-
+      Values of the wrong type hit code that assumes the declared type: injection through a field expected to be a
+      number, parser confusion through repeated parameters.
+    falsePositives:
+      - A client that sends a format the specification does not allow yet (a new enum value, a longer id).
+    tuning:
+      - Fix the specification and redeploy it; OpenAPI violations cannot be excluded by rule id.
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:requiredMissing"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: required parameter missing"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      A parameter or body the operation declares as required was absent. Scored 5 in enforce-known and strict.
+    danger: >-
+      Requests without required inputs are hand-made: probing, broken clients, or attempts to reach a default code
+      path.
+    falsePositives:
+      - The specification marks as required a parameter that the backend treats as optional.
+    tuning:
+      - Fix the specification; OpenAPI violations cannot be excluded by rule id.
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:bodySchema"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: request body violates the schema"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design", "A08:2021 Software and Data Integrity Failures"]
+    summary: >-
+      The JSON body broke the operation's schema: a wrong type, a missing required property, an undeclared property
+      where additionalProperties is false, or a length, range, pattern, format or enum constraint. Validation is
+      streaming. Scored 5 in enforce-known and strict.
+    danger: >-
+      Bodies outside the contract are how mass assignment (extra isAdmin or role properties), type confusion and
+      oversized values that break parsers reach the backend.
+    falsePositives:
+      - The specification lags behind the deployed API (a new property, a looser constraint).
+    tuning:
+      - >-
+        Fix the specification (declare the property or loosen the constraint) and redeploy it; the event shows which
+        specification version ran.
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:contentType"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: content type not declared for the operation"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The body's Content-Type is not one of the media types the operation declares. Scored 5 in enforce-known and
+      strict.
+    danger: >-
+      A different content type picks a different parser in the backend (XML instead of JSON), which can bypass
+      validation or open XML attacks.
+    falsePositives:
+      - Clients that send a charset or a vendor media type the specification does not list.
+    tuning:
+      - Declare the media type in the operation's requestBody.
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: "openapi:authMissing"
+    kind: openapi
+    family: openapi
+    title: "OpenAPI: required credential missing"
+    severity: critical
+    ruleSet: positive model
+    operator: schema
+    owasp: ["A07:2021 Identification and Authentication Failures"]
+    summary: >-
+      The request carried no credential in a place a security scheme of the operation requires (header, query or
+      cookie). FastWAF checks presence only; it does not verify tokens. Scored 5 in enforce-known and strict.
+    danger: >-
+      Requests without credentials to protected operations are probes for broken access control.
+    falsePositives:
+      - The specification requires a scheme that the backend does not enforce for this operation.
+    tuning:
+      - Fix the operation's security requirement in the specification.
+    docs:
+      - label: Positive model and modes
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/positive-model.md
+  - id: protocol.duplicateContentLength
+    kind: hard
+    title: "Protocol check: more than one Content-Length"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    capec: ["CAPEC-33"]
+    summary: >-
+      The request carried more than one Content-Length header. FastWAF refuses it with 400 (protocol_violation).
+    danger: >-
+      Two lengths let the gateway and the backend disagree on where the body ends, the basis of request smuggling,
+      which hides a second request from the WAF.
+    tuning:
+      - >-
+        Not configurable: fix the client or the proxy that adds the second header.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.invalidContentLength
+    kind: hard
+    title: "Protocol check: Content-Length is not a number"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    capec: ["CAPEC-33"]
+    summary: >-
+      The Content-Length header is empty, longer than 19 digits or not a decimal number. FastWAF refuses it with 400.
+    danger: Servers parse malformed lengths differently, another source of request smuggling.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.contentLengthWithTransferEncoding
+    kind: hard
+    title: "Protocol check: Content-Length together with Transfer-Encoding"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    capec: ["CAPEC-33"]
+    summary: >-
+      The request carried both Content-Length and Transfer-Encoding. RFC 9112 makes such a message ambiguous, so
+      FastWAF refuses it with 400.
+    danger: >-
+      This is the classic request-smuggling shape (CL.TE and TE.CL): the gateway and the backend can disagree on
+      where the request ends.
+    tuning:
+      - >-
+        Not configurable: legitimate HTTP libraries never send both.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.duplicateHost
+    kind: hard
+    title: "Protocol check: more than one Host header"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: The request carried more than one Host header. FastWAF refuses it with 400.
+    danger: >-
+      Components that pick different Host values route or authorize the request differently (host header attacks,
+      cache poisoning).
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.hostAuthorityMismatch
+    kind: hard
+    title: "Protocol check: Host and :authority differ"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: >-
+      The request carried both a Host header and an :authority pseudo-header whose hosts differ. FastWAF refuses it
+      with 400.
+    danger: Routing on one host while the backend sees another bypasses host-based routing and access rules.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.invalidHeaderName
+    kind: hard
+    title: "Protocol check: invalid header name"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: >-
+      A header name has characters outside the RFC 9110 token alphabet. FastWAF refuses it with 400.
+    danger: Malformed names are parsed differently by different servers and are used to smuggle headers.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.invalidHeaderValue
+    kind: hard
+    title: "Protocol check: CR, LF or NUL in a header value"
+    owasp: ["A03:2021 Injection"]
+    capec: ["CAPEC-34"]
+    summary: A header value contains a carriage return, a line feed or a NUL byte. FastWAF refuses it with 400.
+    danger: CR and LF in values inject headers or split responses; NUL truncates values in some servers.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.duplicateContentType
+    kind: hard
+    title: "Protocol check: more than one Content-Type"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: >-
+      The request carried more than one Content-Type header. FastWAF refuses it with 400, because the content type
+      decides the body parser.
+    danger: >-
+      If the WAF and the backend pick different content types, the WAF inspects the body with the wrong parser and
+      misses the payload.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.unsupportedTransferEncoding
+    kind: hard
+    title: "Protocol check: Transfer-Encoding other than chunked"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    capec: ["CAPEC-33"]
+    summary: >-
+      The Transfer-Encoding header is something other than a single chunked. FastWAF refuses it with 400.
+    danger: Unusual or obfuscated transfer codings are a request-smuggling technique.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.invalidMethod
+    kind: hard
+    title: "Protocol check: invalid method"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: The request method is not an RFC 9110 token. FastWAF refuses it with 400.
+    danger: Malformed methods are hand-made requests that probe parser differences.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: protocol.invalidTarget
+    kind: hard
+    title: "Protocol check: invalid request target"
+    owasp: ["A05:2021 Security Misconfiguration"]
+    summary: >-
+      The request target is empty, not in origin form (it does not start with /, except OPTIONS *), or contains
+      bytes that a request target may not contain. FastWAF refuses it with 400.
+    danger: Malformed targets are parsed differently by the gateway and the backend and can bypass path rules.
+    tuning:
+      - >-
+        Not configurable: fix the client.
+    docs:
+      - label: Protocol checks
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/concepts/pipeline.md#protocol-checks
+  - id: limit.headerCount
+    kind: hard
+    title: "Header limit: too many headers"
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The request carried more headers than limits.maxHeaders (default 100). FastWAF refuses it with 431
+      (header_limit).
+    danger: Very many headers exhaust memory and CPU in parsers and are used to hide a payload from inspection.
+    falsePositives:
+      - Clients behind several proxies that each add headers.
+    tuning:
+      - Raise limits.maxHeaders for the route that needs it.
+    snippets:
+      - label: Raise the header count limit
+        yaml: |
+          spec:
+            defaults:
+              limits:
+                maxHeaders: 200
+    docs:
+      - label: Limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#limits
+  - id: limit.headerBytes
+    kind: hard
+    title: "Header limit: one header too large"
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      One header (name and value), or the request target, is larger than limits.maxHeaderBytes (default 8Ki).
+      FastWAF refuses it with 431.
+    danger: Oversized headers exhaust parser buffers and carry long payloads past other components.
+    falsePositives:
+      - Large cookies or bearer tokens (JWTs with many claims).
+    tuning:
+      - Raise limits.maxHeaderBytes for the route that needs it, or shrink the cookie or token.
+    snippets:
+      - label: Raise the per-header size limit
+        yaml: |
+          spec:
+            defaults:
+              limits:
+                maxHeaderBytes: 16Ki
+    docs:
+      - label: Limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#limits
+  - id: limit.totalHeaderBytes
+    kind: hard
+    title: "Header limit: all headers too large"
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      All headers together are larger than limits.maxTotalHeaderBytes (default 64Ki). FastWAF refuses the request
+      with 431.
+    danger: Oversized header blocks exhaust memory in the gateway, the WAF and the backend.
+    falsePositives:
+      - Many large cookies set by several applications on one domain.
+    tuning:
+      - Raise limits.maxTotalHeaderBytes for the route that needs it.
+    docs:
+      - label: Limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#limits
+  - id: limit.args
+    kind: hard
+    title: "Argument limit: too many query or form arguments"
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The query string or form body has more arguments than limits.maxArgs (default 1000). FastWAF refuses the
+      request with 400 (limit_exceeded).
+    danger: Huge argument counts are a denial-of-service technique (hash collisions, parser cost) and an evasion.
+    falsePositives:
+      - Bulk forms and filter UIs that send very many parameters.
+    tuning:
+      - Raise limits.maxArgs for the operation's route, or send bulk data as a JSON body.
+    docs:
+      - label: Limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#limits
+  - id: bodyLimits.maxBodyBytes
+    kind: hard
+    title: Body size limit
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      The body is larger than bodyLimits.maxBodyBytes (default 1Mi, at most 16Mi), measured from Content-Length or
+      while the body arrives. The policy's oversizeAction applies: block (413, the default) or allowUninspected (the
+      request passes without body inspection and the decision is logged).
+    danger: >-
+      Oversized bodies exhaust memory and push a payload past the inspected part; without the limit a large request
+      could hide an attack in its tail.
+    falsePositives:
+      - Uploads and imports larger than the limit.
+    tuning:
+      - Raise bodyLimits.maxBodyBytes for the upload route only (a route or route-rule policy), not for the whole host.
+    snippets:
+      - label: Raise the body limit for the import route
+        yaml: |
+          spec:
+            defaults:
+              bodyLimits:
+                maxBodyBytes: 8Mi
+    docs:
+      - label: Body limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#bodylimits
+  - id: rateLimits.*
+    kind: hard
+    title: Local rate limit
+    owasp: ["A04:2021 Insecure Design"]
+    summary: >-
+      A rate limit of the policy (rateLimits[].name; the console looks up rateLimits.<name> here) counted more
+      requests per key than it allows in the period and answered 429 with Retry-After. The key is the client
+      address, the route, both, or (Enterprise) a JWT claim or an API key; each data-plane pod counts on its own
+      unless the limit is distributed (Enterprise).
+    danger: >-
+      Floods from one key exhaust backend capacity (search, login, checkout) and are typical of scraping, credential
+      stuffing and brute force.
+    falsePositives:
+      - Many users behind one NAT or proxy address share a clientIP key.
+    tuning:
+      - Raise requests or burst for the limit, or key by an API key or JWT claim when many clients share an address.
+    snippets:
+      - label: A per-client limit with a burst
+        yaml: |
+          spec:
+            defaults:
+              rateLimits:
+                - name: per-client
+                  key: clientIP
+                  requests: 100
+                  period: 1s
+                  burst: 200
+    docs:
+      - label: Rate limits
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#ratelimits
+  - id: staticRules.*
+    kind: hard
+    title: Static deny rule
+    owasp: ["A01:2021 Broken Access Control"]
+    summary: >-
+      A static deny rule of the policy (staticRules[].name; the console looks up staticRules.<name> here) matched
+      before any inspection, on source CIDRs, methods, paths or headers.
+    danger: The policy owner denies such requests outright, for example a range that scanned or abused the service.
+    falsePositives:
+      - A range or path that was denied for a reason that no longer holds.
+    tuning:
+      - >-
+        Static rules are owner decisions: change the match or remove the rule in the policy, with its comment.
+    docs:
+      - label: Static rules
+        url: https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/fastwafpolicy.md#staticrules

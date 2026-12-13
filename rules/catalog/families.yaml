@@ -1,0 +1,318 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: CatalogFamilies
+owaspByTag:
+  attack-sqli: ["A03:2021 Injection"]
+  attack-xss: ["A03:2021 Injection"]
+  attack-rce: ["A03:2021 Injection"]
+  attack-injection-php: ["A03:2021 Injection"]
+  attack-injection-java: ["A03:2021 Injection"]
+  attack-injection-generic: ["A03:2021 Injection"]
+  attack-ssti: ["A03:2021 Injection"]
+  attack-rfi: ["A03:2021 Injection"]
+  attack-generic: ["A03:2021 Injection"]
+  attack-lfi: ["A01:2021 Broken Access Control"]
+  attack-ssrf: ["A10:2021 Server-Side Request Forgery"]
+  attack-fixation: ["A07:2021 Identification and Authentication Failures"]
+  attack-session-fixation: ["A07:2021 Identification and Authentication Failures"]
+  attack-protocol: ["A05:2021 Security Misconfiguration"]
+  attack-multipart-header: ["A05:2021 Security Misconfiguration"]
+  attack-deprecated-header: ["A05:2021 Security Misconfiguration"]
+  attack-cve: ["A06:2021 Vulnerable and Outdated Components"]
+families:
+  - family: sqli
+    summary: >-
+      Looks for text that would change the meaning of a database query if the application pasted the value into
+      SQL: a quote that closes a string followed by SQL, boolean tautologies, UNION SELECT, stacked queries,
+      comment sequences, time-delay functions and database-specific functions. The libinjection rules tokenize
+      the value as SQL instead of matching keywords.
+    danger: >-
+      SQL injection lets an attacker read or change any data the application's database account can reach
+      (customer records, password hashes, orders) and on some databases run commands on the database host. It is
+      one of the most exploited web vulnerabilities and is usually automated with tools such as sqlmap.
+    falsePositives:
+      - >-
+        Free-text fields where people write SQL-like English or punctuation: support tickets, notes, comments,
+        search boxes ("select one or more", "O'Brien", "rock 'n' roll", text with many quotes and brackets).
+      - >-
+        Fields that carry code or query languages on purpose: report builders, admin consoles, GraphQL documents,
+        Markdown with code samples.
+      - >-
+        Structured values that tokenize like SQL: MongoDB-style filter operators ($eq, $in, $or), JSON or CSV
+        stored in a single field, long hexadecimal ids.
+    tuning:
+      - >-
+        Exclude the rule only for the field and operation that legitimately carries such text, with a comment that
+        names the reason; never for the whole route or policy.
+      - >-
+        If the field is not free text, describe it in the OpenAPI document (enum, format, or a pattern anchored at
+        both ends that allows only letters, digits and _.:+-): the type-aware model then stops scanning it and the
+        positive model rejects bad values instead.
+      - >-
+        For a rich-text field that legitimately carries code, exclude the sqli family for that one field rather than
+        rule by rule.
+    snippets:
+      - label: Exclude the whole SQL injection family for one free-text field of one operation
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "<field> is a rich-text field that may contain SQL samples"
+                  families: [sqli]
+                  operations: ["<operationId>"]
+                  fields: ["/body/<json-pointer>"]
+  - family: xss
+    summary: >-
+      Looks for HTML or JavaScript that a browser would run if the application reflected or stored the value: script
+      tags, event-handler attributes (onerror=, onload=), javascript: and data: URLs, dangerous tags (iframe,
+      object, embed, svg), JavaScript calls and DOM properties, and encodings used to hide them. The libinjection
+      rule parses the value as HTML.
+    danger: >-
+      Cross-site scripting runs the attacker's script in other users' browsers under your site's origin: session and
+      token theft, actions on the victim's behalf, credential phishing on a trusted page, defacement. Stored XSS in
+      a CMS or ticket system reaches every reader, including administrators.
+    falsePositives:
+      - >-
+        Rich-text editors, CMS and block editors that legitimately submit HTML (post bodies, email templates,
+        documentation pages).
+      - >-
+        Markdown fields with inline HTML or code samples (console.log(...), document.querySelector in a code block).
+      - >-
+        Plain prose that looks like markup: "a <b> tag", "x <= y", words starting with "on" followed by "=" in
+        key=value text.
+    tuning:
+      - >-
+        Exclude the rule for the rich-text field of the editing operation only, and make sure the application
+        sanitizes HTML on output.
+      - >-
+        Keep the rules on for every other field: names, comments, search boxes and query parameters should never
+        need markup.
+    snippets:
+      - label: Exclude the whole XSS family for the HTML field of the editor operation
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "<field> holds editor HTML that the application sanitizes on output"
+                  families: [xss]
+                  operations: ["<operationId>"]
+                  fields: ["/body/<json-pointer>"]
+  - family: rce
+    summary: >-
+      Looks for operating-system command injection: a shell separator or substitution (; | & $( ` <( ) followed by a
+      Unix or Windows command, shell expressions such as ${...} and $(...), PowerShell commands and aliases, brace
+      expansion, Shellshock function definitions and the evasions shells allow (quotes inside words, backslashes,
+      wildcards).
+    danger: >-
+      Remote command execution lets an attacker run programs on the server with the application's privileges: read
+      secrets and credentials, install a backdoor or a crypto miner, move laterally inside the cluster. It is
+      usually a full compromise of the workload.
+    falsePositives:
+      - >-
+        Fields that carry shell commands or scripts on purpose: CI configuration, job logs, code snippets, Markdown
+        code blocks, documentation and DevOps tooling.
+      - >-
+        Prose with short words that are also commands after punctuation ("; time to go", "| more info"), or template
+        syntax such as ${name} and $(selector).
+      - >-
+        File names and route segments with brackets or parentheses ([slug], (group)) in build artefacts.
+    tuning:
+      - >-
+        Exclude the rule for the one field that carries scripts or logs, for the operation that accepts them.
+      - >-
+        Prefer the narrow field exclusion over turning the family off: the same text in any other field is a real
+        command injection attempt.
+    snippets:
+      - label: Exclude the command injection family for a field that holds scripts or job logs
+        yaml: |
+          spec:
+            defaults:
+              exclusions:
+                - comment: "<field> carries shell scripts by design"
+                  families: [rce]
+                  operations: ["<operationId>"]
+                  fields: ["/body/<json-pointer>"]
+  - family: lfi
+    summary: >-
+      Looks for attempts to read files from the server through the application: path traversal sequences (../ and
+      their encoded forms), names of operating-system files (etc/passwd, win.ini, /proc/ entries), and requests for
+      files that hold secrets or source code (.env, .git/, .htpasswd, .git-credentials, editor swap files).
+    danger: >-
+      Local file inclusion and path traversal expose configuration, credentials, keys and source code, and are often
+      the first step to remote code execution (log poisoning, reading session files).
+    falsePositives:
+      - >-
+        File-management features and APIs that legitimately take relative paths or file names as parameters.
+      - >-
+        Repository and developer tooling whose URLs contain dot-files (the .git/ paths of Git smart HTTP and Git
+        LFS).
+      - >-
+        Documentation or support text that mentions file names such as .env, /etc/hosts or .bashrc.
+    tuning:
+      - >-
+        Exclude the rule only for the field or path of the feature that takes file names, and make sure the
+        application resolves paths against an allowlisted root.
+      - >-
+        Declare file-name parameters in the OpenAPI document with an anchored pattern (for example
+        ^[a-z0-9-]+\.pdf$) so the type-aware model stops scanning them.
+  - family: rfi
+    summary: >-
+      Looks for remote file inclusion: a parameter whose value is a URL to an IP address, a URL ending in a question
+      mark (the trick that cuts off a server-side file extension), or a URL in a parameter name that vulnerable PHP
+      applications use for includes.
+    danger: >-
+      Remote file inclusion makes the server load and run code from an attacker's host (classically PHP include with
+      allow_url_include), which is remote code execution. The same values also probe for server-side request
+      forgery.
+    falsePositives:
+      - >-
+        Webhook, callback and redirect URL fields that legitimately point to an IP address (internal services, test
+        environments).
+      - >-
+        Integration settings pages that store URLs of other systems.
+    tuning:
+      - >-
+        Exclude the rule for the URL field of the integration settings operation only, and validate URLs on the
+        server (scheme and host allowlist).
+  - family: protocol
+    summary: >-
+      Checks that the request looks like HTTP as browsers and well-behaved clients send it: header formats, a Host
+      header that is a name, no conflicting headers, no control or non-printable bytes, no CR/LF in values (header
+      injection and response splitting), sane multipart part headers, and no multiple URL encoding.
+    danger: >-
+      Protocol anomalies are typical of hand-written attack traffic and of evasion: double encoding hides payloads
+      from other checks, CR/LF injection splits responses or forges headers, request smuggling makes the gateway and
+      the backend disagree on where a request ends.
+    falsePositives:
+      - >-
+        Health checks, monitoring and IoT clients that call the service by IP address, omit common headers or send
+        unusual ones.
+      - >-
+        Clients that encode values more than once or send binary or non-ASCII text in fields (higher paranoia
+        levels).
+    tuning:
+      - >-
+        Exclude the rule for the health-check path or for the one header or field concerned, rather than for the
+        whole host.
+      - >-
+        Give machine clients their own route and policy when their traffic differs from browser traffic.
+  - family: scanner
+    summary: >-
+      Recognises the User-Agent strings of automated attack and vulnerability scanners (sqlmap, Nikto, Nuclei,
+      Acunetix, Nessus, OpenVAS, dirbuster, gobuster, WPScan and others).
+    danger: >-
+      A scanner against production is reconnaissance: it maps endpoints and probes for known vulnerabilities, and the
+      requests that follow are often real exploit attempts. Blocking it early also cuts load and log noise.
+    falsePositives:
+      - Your own authorised security scans and penetration tests.
+      - Monitoring or QA tools that reuse a scanner library's default User-Agent.
+    tuning:
+      - >-
+        Let an authorised scanner through by its source range with a static allow rule, not by excluding the rule:
+        the User-Agent is trivial to forge. A static allow skips route validation and signatures for that range
+        (protocol checks and limits still apply), so remove it when the test ends.
+      - Ask internal tools to send their own User-Agent.
+    snippets:
+      - label: Let an authorised scanner through by source range instead of excluding the rule
+        yaml: |
+          spec:
+            defaults:
+              staticRules:
+                - name: pentest-2027-q1
+                  action: allow
+                  comment: "authorised penetration test, ticket <id>; remove after the test"
+                  match:
+                    sourceCIDRs: ["198.51.100.0/28"]
+  - family: php
+    summary: >-
+      Looks for PHP code injection: PHP open tags, configuration directives, superglobal variables ($_GET, $_POST),
+      dangerous function names and calls (system, exec, eval, base64_decode), wrapper schemes (php://, phar://),
+      serialized PHP objects, and uploads of PHP scripts.
+    danger: >-
+      PHP injection leads to code execution in the web application's process, the usual way web shells get onto PHP
+      servers (WordPress, Drupal, Magento and custom PHP).
+    falsePositives:
+      - >-
+        Code samples in rich-text or Markdown fields (developer blogs, documentation, block editor code blocks).
+      - Prose that names PHP functions or variables.
+    tuning:
+      - Exclude the rule for the field that carries code samples.
+      - >-
+        If no backend behind the policy runs PHP, the family adds false positives without protection: turn it off
+        for that policy.
+    snippets:
+      - label: Turn the PHP family off for a policy whose backends do not run PHP
+        yaml: |
+          spec:
+            defaults:
+              signatures:
+                families:
+                  php: false
+  - family: java
+    summary: >-
+      Looks for attacks on Java applications: suspicious Java class names (Runtime, ProcessBuilder, ClassLoader),
+      serialized Java objects (raw or base64 magic bytes), deserialization gadget chains, Log4Shell JNDI lookups
+      (${jndi:ldap://...}) and their obfuscated forms, and uploads of Java scripts (.jsp).
+    danger: >-
+      These are remote code execution attacks: unsafe deserialization and JNDI lookups make the JVM load and run
+      attacker-supplied classes. Log4Shell (CVE-2021-44228) is still scanned for daily.
+    falsePositives:
+      - >-
+        Fields that carry Java code, stack traces or class names on purpose (developer tools, error reporting,
+        support tickets).
+      - Binary or base64 payloads that happen to contain the Java serialization magic bytes.
+    tuning:
+      - Exclude the rule for the field that carries stack traces or code.
+      - >-
+        If no backend behind the policy runs on the JVM, disable the rules that fire with signatures.disabledRules
+        rather than the whole family, and keep the Log4Shell rules (944150, 944151, 944152) if anything on the
+        request path, such as a Java proxy or log pipeline, logs request data with Log4j.
+  - family: generic
+    summary: >-
+      Attacks that are not tied to one language or platform: Node.js and JavaScript injection (eval, child_process,
+      require), JavaScript prototype pollution (__proto__, constructor.prototype), server-side request forgery
+      (cloud metadata URLs, internal hosts), server-side template injection ({{...}}, ${...}), Ruby and Perl
+      injection, ORM lookup operator injection, and session fixation through cookies set in HTML.
+    danger: >-
+      Depending on the rule: code execution in the application runtime, reading cloud credentials through the
+      metadata service (SSRF), changing object prototypes to bypass checks, or taking over a session.
+    falsePositives:
+      - >-
+        Markdown and rich-text fields with JavaScript code samples (console.log, eval, function() {...}).
+      - >-
+        Template sources and configuration that legitimately contain {{ }} or ${ } placeholders.
+      - URL fields that point to internal hosts by design (integration settings).
+    tuning:
+      - Exclude the rule for the field that carries code or templates, for the operation that accepts it.
+  - family: custom
+    summary: >-
+      A rule outside the attack families of the CRS: an example or site-specific rule from a FastWAF rule set.
+    danger: >-
+      The rule's own description says what it flags; custom rules usually encode a local policy (a header that must
+      not carry certain addresses, a value that must not appear).
+    falsePositives:
+      - >-
+        Depends on the rule: check its targets and pattern against the request.
+    tuning:
+      - Exclude the rule for the field or path concerned, or disable it in the policy if it does not apply.
+  - family: virtual-patch
+    summary: >-
+      A virtual patch from a CVE rule pack: a narrow rule written for one published vulnerability in one product, so
+      the hole is closed at the gateway until the application is upgraded.
+    danger: >-
+      The vulnerability is public and has an advisory; exploit code usually follows within days. A hit means someone
+      sent the exploit's request shape to this route.
+    falsePositives:
+      - >-
+        Rare by design: every pack rule keys on a marker of the exploit and is checked against legitimate traffic of
+        the covered products. A hit from a legitimate client usually means the application uses the vulnerable
+        feature on purpose.
+    tuning:
+      - >-
+        Upgrade the product to a fixed version (see affects), then turn the rule off with
+        virtualPatchOverrides.disabledRules for the routes of that product.
+      - >-
+        Exclusions, paranoia levels and the threshold do not turn pack rules off: one hit blocks. mode: monitor turns
+        every block of the policy, pack rules included, into a log entry.
+      - >-
+        A pack the Gateway owner lists in enforcedPacks cannot be turned off by a route policy; ask the Gateway
+        owner.

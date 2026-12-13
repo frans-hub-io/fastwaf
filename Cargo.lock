@@ -918,6 +918,7 @@ dependencies = [
  "fastwaf-rules",
  "regex",
  "regex-syntax",
+ "serde",
  "serde-saphyr",
  "serde_json",
 ]

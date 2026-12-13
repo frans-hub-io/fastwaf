@@ -23,7 +23,7 @@
 //!
 //! Regenerate with `fastwaf-crs transpile <crs>/rules --out rules/crs/v4.31.0 --crs-commit <sha>`
 //! and update the file list below when the set of files changes (a test checks it against the
-//! directory).
+//! directory); then regenerate the rule catalog with `fastwaf-crs catalog` (see [`crate::catalog`]).
 
 use std::collections::BTreeSet;
 

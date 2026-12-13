@@ -21,11 +21,14 @@
 //!   the virtual-patch stage (pipeline step 2) by the controller, never into signatures.
 //! - [`crs`]: the embedded OWASP CRS v4.31.0 rule set ([`CRS_V4_31_0`]) written by the
 //!   `fastwaf-crs` transpiler, with its `testoverride.yaml` and `NOTICE`.
+//! - [`catalog`]: the rule catalog (`rules/catalog.json`) the console's event detail shows, one
+//!   card per rule id of the embedded rule sets and the shipped CVE packs.
 //!
 //! Dependency direction (§2.1): `core` ← `ir` ← `rules` ← `engine`. This crate does no I/O
 //! (it reads clocks: wall time and the thread CPU clock in [`clock`]).
 
 mod backtrack;
+pub mod catalog;
 pub mod clock;
 pub mod compile;
 pub mod crs;
