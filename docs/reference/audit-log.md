@@ -8,7 +8,7 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 ```json
 {"timestamp": "2026-12-12T10:00:00.123Z", "level": "INFO", "target": "audit", "fields": {
   "schema": 1, "event": "fastwaf.decision",
-  "requestId": "k3vq7m2h5xw4n6p8r2t5y7z3ab", "gatewayRequestId": "8c1e3f", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "requestId": "k3vq7m2h5xw4n6p7r2t5y7z3ab", "gatewayRequestId": "8c1e3f", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "adapter": "ext_proc", "gateway": "envoy-gateway",
   "binding": {"kind": "route", "ref": "httproute/shop/orders/rule/0"},
   "policy": {"name": "shop/orders-api", "digest": "sha256:9f2c...",
@@ -56,10 +56,10 @@ Only names, locations and rule ids are recorded. Logging of matched snippets is 
 ## Searching
 
 ```sh
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p8r2t5y7z3ab"'
+kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"'
 ```
 
-Loki: `{namespace="fastwaf-system", container="dataplane"} |= "k3vq7m2h5xw4n6p8r2t5y7z3ab" | json | target="audit" |
-fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"` (adapt the stream selector to your labels). Elasticsearch: a `term`
+Loki: `{namespace="fastwaf-system", container="dataplane"} |= "k3vq7m2h5xw4n6p7r2t5y7z3ab" | json | target="audit" |
+fields_requestId="k3vq7m2h5xw4n6p7r2t5y7z3ab"` (adapt the stream selector to your labels). Elasticsearch: a `term`
 query on `fields.requestId` with `target: audit`. The Grafana dashboard has a **Find request** panel. See
 [Find a request](../operations/observability.md#find-a-request) for the full queries.

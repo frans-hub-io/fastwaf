@@ -27,7 +27,7 @@ fn fragments() -> Vec<&'static [u8]> {
         b"caf\xc3\xa9 cr\xc3\xa8me br\xc3\xbbl\xc3\xa9e",
         b"%E2%82%AC%2050%20off",
         b"someone@example.com",
-        b"k3vq7m2h5xw4n6p8r2t5y7z3ab",
+        b"k3vq7m2h5xw4n6p7r2t5y7z3ab",
     ]
 }
 

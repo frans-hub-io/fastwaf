@@ -95,10 +95,10 @@ the row stays empty.
 
 ```logql
 {namespace="fastwaf-system", container="dataplane"}
-  |= "k3vq7m2h5xw4n6p8r2t5y7z3ab"
+  |= "k3vq7m2h5xw4n6p7r2t5y7z3ab"
   | json
   | target="audit"
-  | fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"
+  | fields_requestId="k3vq7m2h5xw4n6p7r2t5y7z3ab"
 ```
 
 The line filter (`|=`) keeps the query cheap; `| json` flattens nested keys with `_`, so `fields.requestId` becomes
@@ -124,7 +124,7 @@ GET logs-*/_search
     "bool": {
       "filter": [
         {"term": {"target": "audit"}},
-        {"term": {"fields.requestId": "k3vq7m2h5xw4n6p8r2t5y7z3ab"}}
+        {"term": {"fields.requestId": "k3vq7m2h5xw4n6p7r2t5y7z3ab"}}
       ]
     }
   },
@@ -132,7 +132,7 @@ GET logs-*/_search
 }
 ```
 
-In Kibana or OpenSearch Dashboards (KQL): `target : "audit" and fields.requestId : "k3vq7m2h5xw4n6p8r2t5y7z3ab"`.
+In Kibana or OpenSearch Dashboards (KQL): `target : "audit" and fields.requestId : "k3vq7m2h5xw4n6p7r2t5y7z3ab"`.
 Map `fields.requestId` as `keyword` (with dynamic mapping use `fields.requestId.keyword` in `term` queries). When your
 shipper stores the parsed line under a key (for example `json.` or `log_processed.`), prefix the field names with it.
 The request id also answers "which rules fired": the same document holds `fields.findings[].rule`.

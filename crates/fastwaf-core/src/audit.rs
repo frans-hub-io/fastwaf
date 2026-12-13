@@ -212,7 +212,7 @@ mod tests {
         let ev = AuditEvent {
             schema: crate::names::AUDIT_SCHEMA,
             event: crate::names::audit::DECISION,
-            request_id: RequestId::parse(b"k3vq7m2h5xw4n6p8r2t5y7z3ab").unwrap(),
+            request_id: RequestId::parse(b"k3vq7m2h5xw4n6p7r2t5y7z3ab").unwrap(),
             gateway_request_id: None,
             trace_id: None,
             adapter: AdapterKind::ExtProc,
@@ -250,7 +250,7 @@ mod tests {
         };
         assert_eq!(ev.request.path.len(), 256);
         let v = serde_json::to_value(&ev).unwrap();
-        assert_eq!(v["requestId"], "k3vq7m2h5xw4n6p8r2t5y7z3ab");
+        assert_eq!(v["requestId"], "k3vq7m2h5xw4n6p7r2t5y7z3ab");
         assert_eq!(v["adapter"], "ext_proc");
         assert_eq!(v["gateway"], "envoy-gateway");
         assert_eq!(v["binding"]["ref"], "httproute/shop/orders/rule/0");

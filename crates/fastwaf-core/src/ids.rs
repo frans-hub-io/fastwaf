@@ -351,7 +351,7 @@ mod tests {
             "4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18",
             "a",
             "ABC_def-123",
-            "k3vq7m2h5xw4n6p8r2t5y7z3ab",
+            "k3vq7m2h5xw4n6p7r2t5y7z3ab",
             &"x".repeat(64),
         ] {
             let (id, src) = RequestId::adopt_or_generate(Some(ok.as_bytes()));

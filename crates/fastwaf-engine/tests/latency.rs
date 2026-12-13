@@ -236,7 +236,7 @@ fn browser_headers(h: &mut HeaderList) {
     );
     h.push(
         "cookie",
-        "session=k3vq7m2h5xw4n6p8r2t5y7z3ab; theme=dark; consent=analytics%3D0%2Cads%3D0",
+        "session=k3vq7m2h5xw4n6p7r2t5y7z3ab; theme=dark; consent=analytics%3D0%2Cads%3D0",
     );
     h.push("x-request-id", "4bf92f3577b34da6a3ce929d0e0e4736");
 }

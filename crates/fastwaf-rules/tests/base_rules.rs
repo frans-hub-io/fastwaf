@@ -129,7 +129,7 @@ fn benign_request_is_clean() {
         ),
         Pair::new(b"x-real-ip", b"198.51.100.20"),
     ];
-    let c = [Pair::new(b"session", b"k3vq7m2h5xw4n6p8r2t5y7z3ab")];
+    let c = [Pair::new(b"session", b"k3vq7m2h5xw4n6p7r2t5y7z3ab")];
     let body = [
         Pair::new(b"/name", b"Jane O'Neil"),
         Pair::new(b"/comment", b"Great service, will order again. 5/5"),
