@@ -245,3 +245,224 @@ seccompProfile:
     verbs: [patch]
   {{- end }}
 {{- end }}
+
+{{- define "fastwaf.consoleName" -}}fastwaf-console{{- end -}}
+
+{{- define "fastwaf.consoleEnabled" -}}
+{{- if and .Values.console.enabled (eq .Values.edition "enterprise") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleImage" -}}
+{{- $c := .Values.console.image -}}
+{{- if $c.tag -}}
+{{- if $c.digest -}}
+{{- printf "%s:%s@%s" .Values.image.enterpriseRepository $c.tag $c.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.enterpriseRepository $c.tag -}}
+{{- end -}}
+{{- else -}}
+{{- include "fastwaf.image" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleCollectorSan" -}}
+{{- printf "fastwaf-console-collector.%s.svc" .Values.console.namespace -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleTlsMode" -}}
+{{- $mode := .Values.console.tls.mode -}}
+{{- if eq $mode "auto" -}}
+{{- if .Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate" -}}
+certManager
+{{- else -}}
+helm
+{{- end -}}
+{{- else -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleCollectorSecret" -}}
+{{- if eq (include "fastwaf.consoleTlsMode" .) "existing" -}}
+{{- .Values.console.tls.existingSecret -}}
+{{- else -}}
+fastwaf-console-collector-tls
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleDataPlaneCa" -}}
+{{- if .Values.console.tls.dataPlaneCaBundle -}}
+{{- .Values.console.tls.dataPlaneCaBundle -}}
+{{- else -}}
+{{- $s := lookup "v1" "Secret" .Release.Namespace (include "fastwaf.dataplaneTlsSecret" .) | default dict -}}
+{{- $d := $s.data | default dict -}}
+{{- with index $d "ca.crt" -}}
+{{- b64dec . -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleDbSecrets" -}}
+{{- $db := .Values.console.database -}}
+{{- if eq $db.mode "trial" -}}
+{{- $s := $db.trial.existingSecret -}}
+{{- toJson (dict "collector" $s "api" $s "maintenance" $s "owner" $s) -}}
+{{- else -}}
+{{- toJson $db.external.existingSecrets -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleGreptime" -}}
+{{- if eq .Values.console.database.events.engine "greptimedb" -}}true{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleConfig" -}}
+{{- $c := .Values.console -}}
+{{- $db := $c.database -}}
+{{- $user := deepCopy ($c.config | default dict) -}}
+{{- $roles := list "collector" "api" "maintenance" -}}
+{{- $creds := dict "collector" "/etc/fastwaf/db/collector" "api" "/etc/fastwaf/db/api" "maintenance" "/etc/fastwaf/db/maintenance" "migrations" "/etc/fastwaf/db/owner" -}}
+{{- $database := dict -}}
+{{- if eq $db.mode "trial" -}}
+{{- $database = dict "host" (printf "fastwaf-console-db.%s.svc" $c.namespace) "port" 5432 "name" "fastwaf_console" "sslMode" "disable" -}}
+{{- else -}}
+{{- $database = dict "host" $db.external.host "port" (int $db.external.port) "name" $db.external.name "sslMode" $db.external.sslMode -}}
+{{- if $db.external.caConfigMap -}}
+{{- $_ := set $database "caFile" "/etc/fastwaf/db-ca/ca.crt" -}}
+{{- end -}}
+{{- end -}}
+{{- $store := dict "database" $database "credentials" $creds "trial" (eq $db.mode "trial") -}}
+{{- if include "fastwaf.consoleGreptime" . -}}
+{{- $g := $db.events.greptimedb -}}
+{{- $gt := dict "grpcEndpoint" $g.grpcEndpoint "sqlEndpoint" $g.sqlEndpoint "database" $g.database -}}
+{{- if $g.tls.existingSecret -}}
+{{- $_ := set $gt "tls" (dict "caFile" "/etc/fastwaf/greptimedb-tls/ca.crt" "certFile" "/etc/fastwaf/greptimedb-tls/tls.crt" "keyFile" "/etc/fastwaf/greptimedb-tls/tls.key") -}}
+{{- end -}}
+{{- if $g.existingSecrets.api -}}
+{{- $_ := set $gt "credentials" (dict "collector" "/etc/fastwaf/greptimedb/collector" "api" "/etc/fastwaf/greptimedb/api" "maintenance" "/etc/fastwaf/greptimedb/maintenance" "migrations" "/etc/fastwaf/greptimedb/owner") -}}
+{{- end -}}
+{{- $_ := set $store "events" (dict "engine" "greptimedb" "greptimedb" $gt) -}}
+{{- end -}}
+{{- $selector := include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | fromYaml -}}
+{{- $events := dict "retentionDays" (int $c.events.retentionDays) "byteBudget" (int64 (default 0 $c.events.byteBudget)) "clientIp" $c.events.clientIp -}}
+{{- if $c.events.maskKey.existingSecret -}}
+{{- $_ := set $events "maskKeyFile" "/etc/fastwaf/mask-key/mask-key" -}}
+{{- end -}}
+{{- $auth := dict -}}
+{{- if $c.oidc.issuerUrl -}}
+{{- $_ := set $auth "oidc" (dict "issuerUrl" $c.oidc.issuerUrl "clientId" $c.oidc.clientId "clientSecretFile" "/etc/fastwaf/oidc/client-secret") -}}
+{{- end -}}
+{{- if $c.access.existingConfigMap -}}
+{{- $_ := set $auth "accessFile" "/etc/fastwaf/access/access.yaml" -}}
+{{- end -}}
+{{- if $c.staticTokens.existingSecret -}}
+{{- $_ := set $auth "staticTokensFile" "/etc/fastwaf/tokens/tokens" -}}
+{{- end -}}
+{{- $tls := dict -}}
+{{- if include "fastwaf.consoleDataPlaneCa" . -}}
+{{- $_ := set $tls "collector" (dict "certFile" "/etc/fastwaf/console-tls/tls.crt" "keyFile" "/etc/fastwaf/console-tls/tls.key" "dataPlaneCaFile" "/etc/fastwaf/dataplane-ca/ca.crt") -}}
+{{- end -}}
+{{- $defaults := dict
+  "logFormat" "json"
+  "controller" (dict "mergeVersionCheck" true)
+  "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond))
+  "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvals" $c.approvals "writeNamespaces" $c.writeNamespaces)
+  "hub" (dict "clusters" $c.hub.clusters)
+  "siem" (dict "destinations" $c.siem.destinations)
+-}}
+{{- $forced := dict
+  "mode" (ternary "hub" "cluster" $c.hub.enabled)
+  "clusterName" $c.clusterName
+  "environment" $c.environment
+  "listen" (dict "http" "0.0.0.0:8080" "admin" "0.0.0.0:9090" "federation" "")
+  "dataPlane" (dict "namespace" .Release.Namespace "podSelector" $selector "portName" "snapshot" "expectedSan" (include "fastwaf.dataplaneSan" .))
+  "controller" (dict "namespace" .Release.Namespace "entitlementsConfigMap" "fastwaf-entitlements")
+  "store" $store
+  "events" $events
+  "auth" $auth
+-}}
+{{- if $c.publicUrl -}}
+{{- $_ := set $forced "publicUrl" $c.publicUrl -}}
+{{- end -}}
+{{- if $tls -}}
+{{- $_ := set $forced "tls" $tls -}}
+{{- end -}}
+{{- $cfg := mustMergeOverwrite $defaults $user $forced -}}
+{{- toPrettyJson $cfg -}}
+{{- end -}}
+
+{{- define "fastwaf.validateConsole" -}}
+{{- $c := .Values.console -}}
+{{- if $c.enabled -}}
+{{- if ne .Values.edition "enterprise" -}}
+{{- fail "console.enabled needs edition: enterprise (the console is a subcommand of the Enterprise image)" -}}
+{{- end -}}
+{{- if not $c.clusterName -}}
+{{- fail "console.clusterName is required with console.enabled" -}}
+{{- end -}}
+{{- if eq $c.namespace .Release.Namespace -}}
+{{- fail "console.namespace must differ from the release namespace (the console runs in its own namespace)" -}}
+{{- end -}}
+{{- if $c.image.tag -}}
+{{- $want := regexFind "^[0-9]+\\.[0-9]+" .Chart.AppVersion -}}
+{{- $got := regexFind "^v?[0-9]+\\.[0-9]+" $c.image.tag | trimPrefix "v" -}}
+{{- if ne $want $got -}}
+{{- fail (printf "console.image.tag %s must share major.minor %s with the chart appVersion %s" $c.image.tag $want .Chart.AppVersion) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $c.image.digest (not $c.image.tag) -}}
+{{- fail "console.image.digest needs console.image.tag" -}}
+{{- end -}}
+{{- if not (or $c.oidc.issuerUrl $c.staticTokens.existingSecret) -}}
+{{- fail "console: set console.oidc (issuerUrl, clientId, existingSecret) or console.staticTokens.existingSecret, or nobody can sign in" -}}
+{{- end -}}
+{{- if $c.oidc.issuerUrl -}}
+{{- if not (and $c.oidc.clientId $c.oidc.existingSecret $c.publicUrl) -}}
+{{- fail "console.oidc.issuerUrl needs console.oidc.clientId, console.oidc.existingSecret and console.publicUrl" -}}
+{{- end -}}
+{{- end -}}
+{{- $db := $c.database -}}
+{{- if eq $db.mode "trial" -}}
+{{- if not $db.trial.existingSecret -}}
+{{- fail "console.database.mode trial needs console.database.trial.existingSecret (keys username and password)" -}}
+{{- end -}}
+{{- if include "fastwaf.consoleGreptime" . -}}
+{{- fail "console.database.mode trial supports only events.engine postgres (the trial database is PostgreSQL)" -}}
+{{- end -}}
+{{- else -}}
+{{- if not $db.external.host -}}
+{{- fail "console.database.external.host is required with console.database.mode external" -}}
+{{- end -}}
+{{- range $role := list "collector" "api" "maintenance" "owner" -}}
+{{- if not (index $db.external.existingSecrets $role) -}}
+{{- fail (printf "console.database.external.existingSecrets.%s is required (a Secret with username and password)" $role) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if include "fastwaf.consoleGreptime" . -}}
+{{- $g := $db.events.greptimedb -}}
+{{- if not (and $g.grpcEndpoint $g.sqlEndpoint) -}}
+{{- fail "console.database.events.engine greptimedb needs greptimedb.grpcEndpoint and greptimedb.sqlEndpoint" -}}
+{{- end -}}
+{{- $set := 0 -}}
+{{- range $role := list "collector" "api" "maintenance" "owner" -}}
+{{- if index $g.existingSecrets $role -}}{{- $set = add1 $set -}}{{- end -}}
+{{- end -}}
+{{- if and (ne (int $set) 0) (ne (int $set) 4) -}}
+{{- fail "console.database.events.greptimedb.existingSecrets: set all four logins or none (GreptimeDB without authentication)" -}}
+{{- end -}}
+{{- end -}}
+{{- $tlsMode := include "fastwaf.consoleTlsMode" . -}}
+{{- if eq $tlsMode "existing" -}}
+{{- if not (and $c.tls.existingSecret $c.tls.caBundle) -}}
+{{- fail "console.tls.mode existing needs console.tls.existingSecret and console.tls.caBundle" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $c.route.enabled (not $c.route.parentRefs) -}}
+{{- fail "console.route.enabled needs console.route.parentRefs (the operator's Gateway)" -}}
+{{- end -}}
+{{- if and .Values.networkPolicy.enabled (not $c.networkPolicy.ingressFrom) -}}
+{{- fail "console.networkPolicy.ingressFrom must list the Gateway pods allowed to reach the console on 8080, or set networkPolicy.enabled=false" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

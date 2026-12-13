@@ -1,0 +1,134 @@
+{{- /*
+The bundled trial database (console.database.mode: trial): one PostgreSQL, one login that the
+console switches roles with, labelled "trial database" in the UI. Not for production.
+*/ -}}
+{{- if and (include "fastwaf.consoleEnabled" .) (eq .Values.console.database.mode "trial") }}
+{{- $c := .Values.console -}}
+{{- $t := $c.database.trial -}}
+{{- $ns := $c.namespace -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-db
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-database") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-db
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 4 }}
+spec:
+  serviceName: {{ include "fastwaf.consoleName" . }}-db
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-database") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $t.runAsUser }}
+        runAsGroup: {{ $t.runAsUser }}
+        fsGroup: {{ $t.runAsUser }}
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: {{ $t.image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: POSTGRES_DB
+              value: fastwaf_console
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $t.existingSecret }}
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $t.existingSecret }}
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -d, fastwaf_console]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -d, fastwaf_console]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml $t.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-database") | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with $t.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $t.storage }}
+{{- end }}

@@ -1,0 +1,101 @@
+edition: enterprise
+image:
+  repository: docker.io/franshub/fastwaf
+  enterpriseRepository: docker.io/franshub/fastwaf-enterprise
+  tag: 0.1.0
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+license:
+  existingSecret: fastwaf-license
+networkPolicy:
+  enabled: true
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+  kubeApiCIDRs:
+    - 198.51.100.10/32
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+console:
+  enabled: true
+  namespace: fastwaf-console
+  clusterName: prod-eu-1
+  environment: production
+  publicUrl: https://waf-console.example.com
+  image:
+    tag: 0.1.1
+    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  oidc:
+    issuerUrl: https://idp.example.com/realms/example
+    clientId: fastwaf-console
+    existingSecret: fastwaf-console-oidc
+  access:
+    existingConfigMap: fastwaf-console-access
+  database:
+    mode: external
+    external:
+      host: db.example.com
+      port: 5432
+      name: fastwaf_console
+      sslMode: verify-full
+      caConfigMap: fastwaf-console-db-ca
+      existingSecrets:
+        collector: fastwaf-console-db-collector
+        api: fastwaf-console-db-api
+        maintenance: fastwaf-console-db-maintenance
+        owner: fastwaf-console-db-owner
+    events:
+      engine: greptimedb
+      greptimedb:
+        grpcEndpoint: greptimedb.example.com:4001
+        sqlEndpoint: greptimedb.example.com:4003
+        database: fastwaf_console
+        tls:
+          existingSecret: fastwaf-console-greptimedb-tls
+        existingSecrets:
+          collector: fastwaf-console-gt-collector
+          api: fastwaf-console-gt-api
+          maintenance: fastwaf-console-gt-maintenance
+          owner: fastwaf-console-gt-owner
+  tls:
+    mode: helm
+    dataPlaneCaBundle: |
+      -----BEGIN CERTIFICATE-----
+      MIIBbzCCARWgAwIBAgIBATAKBggqhkjOPQQDAjAcMRowGAYDVQQDExFmYXN0d2Fm
+      LWRhdGFwbGFuZS1jYTAeFw0yNjEyMTMwMDAwMDBaFw0zNjEyMTEwMDAwMDBaMBwx
+      -----END CERTIFICATE-----
+  events:
+    retentionDays: 30
+    byteBudget: 107374182400
+    clientIp: truncated
+    maskKey:
+      existingSecret: fastwaf-console-mask-key
+  route:
+    enabled: true
+    parentRefs:
+      - name: internal
+        namespace: infra
+        sectionName: https
+    hostnames:
+      - waf-console.example.com
+  config:
+    links:
+      traceUrlTemplate: "https://tracing.example.com/trace/{traceId}"
+  networkPolicy:
+    ingressFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: envoy-gateway-system
+    databaseEgress:
+      - to:
+          - ipBlock:
+              cidr: 203.0.113.20/32
+        ports:
+          - port: 5432
+            protocol: TCP
+          - port: 4001
+            protocol: TCP
+          - port: 4003
+            protocol: TCP

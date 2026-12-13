@@ -17,6 +17,8 @@
 //! (§5.5); under Community nothing is stored. An edition with a real license evaluator registers
 //! a [`LicenseStateStore`] in [`ControllerOptions::license_state`]: the controller then watches
 //! the license Secret and persists the evaluator's state in ConfigMap `fastwaf-license-state`.
+//! Every edition's leader also writes the non-secret entitlement summary to ConfigMap
+//! `fastwaf-entitlements` ([`crate::summary`]) when it changes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
@@ -67,6 +69,7 @@ use crate::plugin::{ControllerPlugins, ReferenceGrantIndex, SourceLimits};
 use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
 };
+use crate::summary::{ENTITLEMENTS_CONFIG_MAP, EntitlementSummary, SUMMARY_KEY};
 
 /// Field manager of every write.
 pub const FIELD_MANAGER: &str = "fastwaf-controller";
@@ -419,6 +422,10 @@ struct Ctl {
     lost: BTreeSet<PolicyKey>,
     entitlement: Option<EntitlementState>,
     license_time_floor: Option<DateTime<Utc>>,
+    /// Entitlement summary known to be stored during this leadership, and when that was
+    /// last confirmed (re-read once per resync interval, so a deleted or edited ConfigMap is
+    /// restored).
+    summary_written: Option<(EntitlementSummary, Instant)>,
 }
 
 /// The latest API server timestamp on an object: `creationTimestamp` and the
@@ -646,12 +653,16 @@ impl Ctl {
             Some(floor) if floor > clock && self.clock.is_none() => floor,
             _ => clock,
         };
-        let state = self.entitlements.evaluate(
-            self.license.1.as_deref(),
-            self.cluster_uid.as_deref().unwrap_or_default(),
-            now,
-        );
+        let cluster_uid = self.cluster_uid.clone().unwrap_or_default();
+        let state = self
+            .entitlements
+            .evaluate(self.license.1.as_deref(), &cluster_uid, now);
         self.persist_license_state().await;
+        let details =
+            self.entitlements
+                .license_details(self.license.1.as_deref(), &cluster_uid, now);
+        self.write_entitlement_summary(EntitlementSummary::from_state(&state, &details))
+            .await;
         self.metrics.license_state.clear();
         self.metrics
             .license_state
@@ -775,6 +786,78 @@ impl Ctl {
                 Err(kube::Error::Api(e)) if e.code == 409 => continue,
                 Err(e) => {
                     tracing::warn!(error = %short_error(&e), "storing the persisted license state failed");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Writes the entitlement summary when its content differs from what is stored (leader
+    /// only; `resourceVersion` precondition, one retry on a conflict). `updatedAt` changes only
+    /// with the content. The stored copy is re-read at most once per resync interval.
+    async fn write_entitlement_summary(&mut self, summary: EntitlementSummary) {
+        if !self.leading() {
+            return;
+        }
+        let recheck = Duration::from_secs(self.cfg.reconcile.resync_seconds.max(1));
+        if self
+            .summary_written
+            .as_ref()
+            .is_some_and(|(w, at)| w.same_content(&summary) && at.elapsed() < recheck)
+        {
+            return;
+        }
+        let api = self.state_api();
+        for _ in 0..2 {
+            let current = match api.get_opt(ENTITLEMENTS_CONFIG_MAP).await {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(error = %short_error(&e), "reading the entitlement summary failed");
+                    return;
+                }
+            };
+            if let Some(stored) = current
+                .as_ref()
+                .and_then(|c| EntitlementSummary::from_data(c.data.as_ref()))
+                && stored.same_content(&summary)
+            {
+                self.summary_written = Some((stored, Instant::now()));
+                return;
+            }
+            let text = summary.stamped(crate::now()).to_json();
+            let result = match current {
+                Some(mut cm) => {
+                    cm.data
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert(SUMMARY_KEY.to_owned(), text);
+                    api.replace(ENTITLEMENTS_CONFIG_MAP, &Default::default(), &cm)
+                        .await
+                }
+                None => {
+                    let cm: ConfigMap = match serde_json::from_value(json!({
+                        "metadata": {"name": ENTITLEMENTS_CONFIG_MAP,
+                                     "labels": {"app.kubernetes.io/managed-by": "fastwaf"}},
+                        "data": {SUMMARY_KEY: text},
+                    })) {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+                    api.create(&Default::default(), &cm).await
+                }
+            };
+            match result {
+                Ok(_) => {
+                    tracing::info!(
+                        edition = %summary.edition,
+                        state = %summary.state,
+                        "entitlement summary written"
+                    );
+                    self.summary_written = Some((summary, Instant::now()));
+                    return;
+                }
+                Err(kube::Error::Api(e)) if e.code == 409 => continue,
+                Err(e) => {
+                    tracing::warn!(error = %short_error(&e), "writing the entitlement summary failed");
                     return;
                 }
             }
@@ -1857,6 +1940,7 @@ impl Ctl {
                 self.written.clear();
                 self.accepted = None;
                 self.license_state_stored = None;
+                self.summary_written = None;
                 tracing::info!(epoch = status.epoch, "became leader");
             }
             (false, Some(_)) => {
@@ -1864,6 +1948,7 @@ impl Ctl {
                 self.last = None;
                 self.accepted = None;
                 self.license_state_stored = None;
+                self.summary_written = None;
                 tracing::info!("lost leadership; stopped writing and pushing");
             }
             (false, None) => {}
@@ -2131,6 +2216,7 @@ pub async fn run_controller_with(
         lost: BTreeSet::new(),
         entitlement: None,
         license_time_floor: None,
+        summary_written: None,
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));

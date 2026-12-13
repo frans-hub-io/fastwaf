@@ -68,6 +68,38 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | include the pack (it then applies by default); a name without a shipped file fails the install |
 | `cvePacks.packs.<pack>.stage` | `block` | `count` makes every rule of the pack only log; `block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
 | `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may read the ConfigMap; renders a ReferenceGrant when not empty |
+| `console.enabled` | `false` | Enterprise console (see [Console](#console-enterprise)); needs `edition: enterprise` |
+| `console.namespace` / `createNamespace` | `fastwaf-console` / `false` | the console's own namespace (must differ from the release namespace); `createNamespace` renders it |
+| `console.clusterName` / `environment` / `publicUrl` | `""` / `production` / `""` | cluster name shown in the console and its audit (required); `production` or `nonProduction`; public URL (required with OIDC) |
+| `console.image.tag` / `digest` | `""` / `""` | empty = the chart image; a tag must share major.minor with the chart `appVersion` |
+| `console.replicas` / `resources` | `2` / 250m/384Mi requests, 1 CPU/1Gi limits | a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
+| `console.config` | `{}` | merged into `console.yaml` (for example `links`, `audit`, `rollups`, `auth.session`); the keys the chart derives cannot be overridden |
+| `console.oidc.issuerUrl` / `clientId` / `existingSecret` | `""` | OIDC sign-in; the Secret holds key `client-secret` |
+| `console.staticTokens.existingSecret` | `""` | Secret with key `tokens` (static API tokens for automation) |
+| `console.access.existingConfigMap` | `""` | ConfigMap with key `access.yaml` (role bindings) |
+| `console.database.mode` | `external` | `external` (your PostgreSQL) or `trial` (one bundled PostgreSQL, labelled "trial database", not for production) |
+| `console.database.external.host` / `port` / `name` / `sslMode` / `caConfigMap` | `""` / `5432` / `fastwaf_console` / `verify-full` / `""` | `caConfigMap`: ConfigMap with key `ca.crt` for `verify-*` |
+| `console.database.external.existingSecrets.{collector,api,maintenance,owner}` | `""` | one Secret per login (keys `username`, `password`); `owner` is mounted only into the migration Job |
+| `console.database.trial.existingSecret` / `storage` / `storageClassName` / `image` / `runAsUser` / `resources` | `""` / `10Gi` / `""` / `docker.io/library/postgres:18-alpine` / `70` / 100m/256Mi, 1 CPU/1Gi | trial database; the Secret (keys `username`, `password`) is required |
+| `console.database.events.engine` | `postgres` | `postgres` or `greptimedb` (raw events in a GreptimeDB you run; PostgreSQL stays required for everything else) |
+| `console.database.events.greptimedb.grpcEndpoint` / `sqlEndpoint` / `database` | `""` / `""` / `fastwaf_console` | `host:port` of the gRPC ingester (4001) and the PostgreSQL-wire SQL endpoint (4003) |
+| `console.database.events.greptimedb.tls.existingSecret` | `""` | Secret with `ca.crt`, `tls.crt`, `tls.key`; empty = plain |
+| `console.database.events.greptimedb.existingSecrets.{collector,api,maintenance,owner}` | `""` | all four or none (GreptimeDB without authentication) |
+| `console.tls.mode` | `auto` | console identity on 9444: `auto` (`certManager` when cert-manager is installed, else `helm`), `helm`, `certManager`, `existing` |
+| `console.tls.existingSecret` / `caBundle` | `""` | `existing` mode: the collector certificate Secret and the PEM of its dedicated CA |
+| `console.tls.dataPlaneCaBundle` | `""` | PEM of the CA that issues the data-plane serving certificate; empty = read from the data-plane TLS Secret on upgrade |
+| `console.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `365` / `60` | |
+| `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
+| `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key`, so all replicas mask client addresses alike |
+| `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
+| `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | reserved for the data-plane decision stream; no effect yet |
+| `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
+| `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
+| `console.git`, `approvals`, `writeNamespaces`, `hub`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
+| `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
+| `console.networkPolicy.federationFrom` / `databaseEgress` / `extraEgress` | `[]` | peers on 9445 (hub, later); egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer) |
+| `console.migration.backoffLimit` / `activeDeadlineSeconds` / `resources` | `3` / `600` / 100m/128Mi, 500m/256Mi | the migration Job |
+| `console.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
 
 YAML 1.1 reads unquoted `on` and `off` as booleans; the chart accepts both spellings in
 `controller.config.gateways`, but quoting (`"off"`) is clearer.
@@ -156,6 +188,49 @@ The controller reads the Secret through the API (a Role allows `get` on that one
 not mounted into any pod and the data plane never sees it. Without the Secret the Enterprise image
 behaves exactly as Community.
 
+## Console (Enterprise)
+
+The console is part of FastWAF Enterprise: `fastwaf console serve` in the Enterprise image, rendered only with
+`edition: enterprise` and `console.enabled: true` (off by default). It never sits in the request path; with the
+console down, protection and the audit log are unchanged. See the
+[console operations page](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/console.md) for what it does.
+
+What the chart renders:
+
+| Object | Namespace | Content |
+|---|---|---|
+| Deployment, Service `fastwaf-console` | console | `fastwaf console serve`; port 8080 (API and UI), 9090 (admin: `/healthz`, `/readyz`, `/metrics`) |
+| ServiceAccount `fastwaf-console` | console | reads the Kubernetes API, writes nothing |
+| ClusterRole `fastwaf-console` | cluster | get/list/watch on FastWafPolicies, Gateways, HTTPRoutes, GRPCRoutes, GatewayClasses, ReferenceGrants and events |
+| Role `fastwaf-console` | release | pods list/watch (data-plane discovery); get on ConfigMap `fastwaf-entitlements` only |
+| Role `fastwaf-console-collector` | console | its collector Lease (`fastwaf-console-collector`) |
+| ConfigMap `fastwaf-console-config` | console | `console.yaml` |
+| Job `fastwaf-console-migrate` (Helm hook) | console | `fastwaf console migrate` with the schema-owner logins, which the running console never mounts |
+| NetworkPolicies | console, release | see below |
+| HTTPRoute and `FastWafPolicy` `fastwaf-console` | console | with `console.route.enabled` |
+| StatefulSet and Service `fastwaf-console-db` | console | with `console.database.mode: trial` |
+
+Secrets are only referenced: create the database logins, the OIDC client secret and the other Secrets in the console
+namespace before installing. With `createNamespace: false` (default) the namespace must exist too, and the migration
+Job runs before the release's objects (`pre-install`, `pre-upgrade`). With `createNamespace: true` the release creates
+the namespace and the Job runs after it (`post-install`, `post-upgrade`); create the Secrets right after the namespace
+appears, and do not use `helm install --wait` for that first install, because the console is not ready until the
+schema exists. The trial database migrates from an init container of the console instead of a Job.
+
+The console reads the controller's entitlement summary, ConfigMap `fastwaf-entitlements` in the release namespace,
+written by the controller of either edition (`edition: community` without a license). It refuses to show effective
+settings when its merge-code version differs from the `mergeCodeVersion` there. It needs a license that grants
+`console`.
+
+Console identity on the internal port 9444 (`console.tls.mode`): the collector presents a client certificate from a
+CA dedicated to the console (Secret `fastwaf-console-collector-tls` in the console namespace); the public CA
+certificate goes to ConfigMap `fastwaf-console-ca` in the release namespace for the data plane, and the data-plane
+serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. `helm` generates both and keeps them across
+upgrades (renewal inside `renewBeforeDays`, the previous CA stays in the bundle); `certManager` keeps a
+chart-generated CA key pair in Secret `fastwaf-console-ca` behind a CA Issuer in the console namespace that issues
+the collector Certificate; `existing` takes your Secret and CA bundle. The console's ServiceAccount has no access to
+the controller CA or any TLS Secret in the release namespace.
+
 ## Internal mTLS (controller to data plane, port 9444)
 
 The leader controller pushes snapshots to every data-plane pod over gRPC with mutual TLS. The
@@ -222,6 +297,16 @@ Controller:
   cluster DNS pods carry other labels or run in another namespace), to data-plane pods on 9444,
   `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
 
+With the console (Enterprise):
+
+- console pods: ingress on 8080 from `console.networkPolicy.ingressFrom` (required), 9090 from
+  `networkPolicy.metricsFrom`, 9445 from `console.networkPolicy.federationFrom`; egress to the API server (as for the
+  controller), DNS, data-plane pods on 9444 in the release namespace, the trial database, and
+  `console.networkPolicy.databaseEgress` and `extraEgress`;
+- data plane: one more policy, `fastwaf-dataplane-console`, admits 9444 from pods that match both the console
+  namespace and the console pod labels (one peer element, so both must match);
+- the migration Job: DNS and `databaseEgress` only; the trial database: 5432 from console pods only, no egress.
+
 The CNI must enforce NetworkPolicy; on clusters without enforcement the policies are inert.
 
 ## Security defaults
@@ -241,7 +326,7 @@ binding. The controller RBAC is the set its envtest exercises:
 | ClusterRole, only without `watchNamespaces` | gateways, httproutes, grpcroutes, fastwafpolicies and configmaps get/list/watch; gateways/status and fastwafpolicies/status patch; httproutes patch only with `traefik.routeAttachment: patch`; glue objects (below) |
 | Role `fastwaf-controller-watch`, each of `watchNamespaces` | the same read and status rules, per namespace |
 | Role `fastwaf-controller-glue`, each glue namespace (with `watchNamespaces`) | policy and Gateway glue objects (below) without the data-plane kinds; `envoyfilters` is left out in `istio.rootNamespace` unless `glueNamespaces` lists it |
-| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); configmaps get/list/watch/create, update/delete only on `fastwaf-controller-state` and `fastwaf-license-state`; referencegrants create, update/patch/delete only on `fastwaf-glue`, `fastwaf-glue-2` … `fastwaf-glue-64`; with `watchNamespaces` also the data-plane glue kinds (kgateway backendconfigpolicies, Istio destinationrules) |
+| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); configmaps get/list/watch/create, update/delete only on `fastwaf-controller-state`, `fastwaf-license-state` and `fastwaf-entitlements`; referencegrants create, update/patch/delete only on `fastwaf-glue`, `fastwaf-glue-2` … `fastwaf-glue-64`; with `watchNamespaces` also the data-plane glue kinds (kgateway backendconfigpolicies, Istio destinationrules) |
 | Role, Enterprise only | secrets get/list/watch on the license Secret name; configmaps update/delete (the accepted Enterprise subsets `fastwaf-ee-accepted-<policy uid>` cannot be named in RBAC; the controller only updates or deletes ConfigMaps it finds by the `fastwaf.franshub.io/state=accepted-subset` label) |
 
 Glue objects are get/list/watch/create/update/patch/delete, per gateway unless

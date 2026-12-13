@@ -1,0 +1,139 @@
+{{- if and (include "fastwaf.consoleEnabled" .) .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+{{- $cnp := .Values.console.networkPolicy -}}
+{{- $ns := .Values.console.namespace -}}
+{{- $trial := eq .Values.console.database.mode "trial" -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- toYaml $cnp.ingressFrom | nindent 8 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- with $np.metricsFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9090
+          protocol: TCP
+    {{- end }}
+    {{- with $cnp.federationFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9445
+          protocol: TCP
+    {{- end }}
+  egress:
+    - ports:
+        {{- range $np.kubeApiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $np.kubeApiCIDRs }}
+      to:
+        {{- range $np.kubeApiCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    - to:
+        {{- toYaml (list $np.dnsSelector) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 14 }}
+      ports:
+        - port: 9444
+          protocol: TCP
+    {{- if $trial }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-database") | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    {{- end }}
+    {{- with $cnp.databaseEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with $cnp.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if not $trial }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-migrate") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-migrate") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        {{- toYaml (list $np.dnsSelector) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- with $cnp.databaseEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- else }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-database
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console-database") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+  egress: []
+{{- end }}
+{{- end }}

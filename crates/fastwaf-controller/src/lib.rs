@@ -25,6 +25,7 @@ pub mod plugin;
 pub mod rbac;
 pub mod sources;
 pub mod status;
+pub mod summary;
 
 pub use config::ControllerConfig;
 pub use controller::{
@@ -32,7 +33,7 @@ pub use controller::{
 };
 pub use crd::{FastWafPolicy, FastWafPolicySpec, FastWafPolicyStatus, crd_yaml};
 pub use entitlements::{
-    CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseStateStore,
-    LicenseStatus,
+    ClusterBinding, CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseDetails,
+    LicenseStateStore, LicenseStatus, ProductionClusters,
 };
 pub use plugin::{ControllerPlugins, ExtensionObject, PolicyExtension, PolicySource, SourceKind};

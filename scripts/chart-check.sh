@@ -17,12 +17,13 @@ k8s_schemas="${K8S_SCHEMA_DIR:-$work/k8s-schemas}"
 crd_schemas="${CRD_SCHEMA_DIR:-$work/crd-schemas}"
 schema_repo="https://raw.githubusercontent.com/yannh/kubernetes-json-schema"
 schema_commit="${K8S_SCHEMA_COMMIT:-8f3a9bddccbbf525cf0ec3580f752659011e1fa8}"
-k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2"
+k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 namespace-v1 job-batch-v1 statefulset-apps-v1"
 k8s_local_kinds="customresourcedefinition-apiextensions-v1 _definitions"
 crd_sources=(
   "cert-manager.crds.yaml|https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml|29810b2a84c8ee0731a79679ee1dfd7e93cd750eb0244542eec47fa8700f2749"
   "monitoring-servicemonitors.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml|373fabaf6f5b68c5a155fa94486d4e8a2863c4aa6478b066a62d0767cd86ab1f"
   "monitoring-prometheusrules.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml|76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb"
+  "gateway-api-standard.yaml|https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml|4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1"
 )
 capabilities=(--api-versions cert-manager.io/v1/Certificate --api-versions cert-manager.io/v1/Issuer --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule)
 render=(template fastwaf "$chart" --namespace "$namespace" --kube-version "$k8s_version")
@@ -59,6 +60,55 @@ echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yam
   --set tls.internal.certManager.issuerRef.kind=ClusterIssuer > "$out/cert-manager-issuer.yaml"
 grep -q 'name: org-ca' "$out/cert-manager-issuer.yaml" || fail "certManager.issuerRef is not used for the data-plane certificate"
 echo "rendered cert-manager-issuer: $(grep -c '^kind:' "$out/cert-manager-issuer.yaml") objects"
+
+echo "== console (Enterprise)"
+if grep -q 'fastwaf-console' "$out/default.yaml" "$out/enterprise.yaml"; then fail "the console is rendered without console.enabled"; fi
+console_out="$work/console"
+mkdir -p "$console_out"
+c="$out/console.yaml"
+grep -q '^kind: Deployment$' "$c" || fail "console fixture rendered no Deployment"
+grep -A1 -- '- console$' "$c" | grep -q -- '- serve$' || fail "the console Deployment does not run fastwaf console serve"
+grep -q 'helm.sh/hook: pre-install,pre-upgrade' "$c" || fail "the migration Job is not a pre-install/pre-upgrade hook"
+grep -A1 -- '- console$' "$c" | grep -q -- '- migrate$' || fail "the migration Job does not run fastwaf console migrate"
+grep -q 'resourceNames: \[fastwaf-entitlements\]' "$c" || fail "the console Role does not name the entitlements ConfigMap"
+grep -q '^  name: fastwaf-dataplane-console$' "$c" || fail "no data-plane NetworkPolicy for the console on 9444"
+grep -q '"engine": "greptimedb"' "$c" || fail "store.events.engine greptimedb is not rendered"
+grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.1.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
+grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
+t="$out/console-trial.yaml"
+grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"
+grep -q '^kind: Namespace$' "$t" || fail "console.createNamespace did not render the Namespace"
+if grep -q '^kind: Job$' "$t"; then fail "the trial database renders a migration Job (it migrates in an init container)"; fi
+if grep -q '"events":.*"engine"' "$t"; then fail "store.events is rendered for the PostgreSQL engine"; fi
+"$helm" "${render[@]}" "${capabilities[@]}" -f "$chart/ci/console-values.yaml" --set console.tls.mode=auto > "$out/console-cert-manager.yaml"
+grep -q '^  name: fastwaf-console-ca$' "$out/console-cert-manager.yaml" || fail "console.tls.mode auto did not pick cert-manager"
+grep -q 'secretName: fastwaf-console-ca' "$out/console-cert-manager.yaml" || fail "the console CA Issuer is not rendered"
+"$helm" "${render[@]}" -f "$chart/ci/console-values.yaml" --set console.createNamespace=true > "$console_out/create-ns.yaml"
+grep -q 'helm.sh/hook: post-install,post-upgrade' "$console_out/create-ns.yaml" || fail "the migration hook does not wait for a namespace the release creates"
+reject_console() {
+  local why="$1"
+  shift
+  if "$helm" "${render[@]}" -f "$chart/ci/console-values.yaml" "$@" >/dev/null 2>&1; then
+    fail "accepted: $why"
+  fi
+  echo "rejected: $why"
+}
+reject_console "console on community" --set edition=community --set license.existingSecret=
+reject_console "console without clusterName" --set console.clusterName=
+reject_console "console image of another minor" --set console.image.tag=0.2.0
+reject_console "console in the release namespace" --set console.namespace=fastwaf-system
+reject_console "console without a sign-in method" --set console.oidc.issuerUrl=
+reject_console "console OIDC without publicUrl" --set console.publicUrl=
+reject_console "console database without the owner login" --set console.database.external.existingSecrets.owner=
+reject_console "trial database with GreptimeDB" --set console.database.mode=trial --set console.database.trial.existingSecret=db
+reject_console "GreptimeDB without endpoints" --set console.database.events.greptimedb.sqlEndpoint=
+reject_console "GreptimeDB with some logins only" --set console.database.events.greptimedb.existingSecrets.api=
+reject_console "console tls existing without a CA bundle" --set console.tls.mode=existing --set console.tls.existingSecret=x
+reject_console "console route without parentRefs" --set 'console.route.parentRefs=null'
+reject_console "console network policy without ingressFrom" --set 'console.networkPolicy.ingressFrom=null'
+reject_console "unknown console key" --set console.unknown=1
+reject_console "console events retention above 90 days" --set console.events.retentionDays=120
+echo "console ok: off by default, Deployment, hook Job, RBAC by name, 9444 policy, engines, trial, cert-manager"
 
 echo "== CVE rule packs"
 grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"
@@ -174,18 +224,18 @@ check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/defau
 check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml"
 
 echo "== schemas"
-if [ ! -d "$k8s_schemas/v$k8s_version-standalone-strict" ]; then
-  mkdir -p "$k8s_schemas/v$k8s_version-standalone-strict"
-  for kind in $k8s_kinds; do
-    curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
-      "$schema_repo/$schema_commit/v$k8s_version-standalone-strict/$kind.json"
-  done
-  for kind in $k8s_local_kinds; do
-    curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
-      "$schema_repo/$schema_commit/v$k8s_version-local/$kind.json"
-  done
-fi
-if [ ! -d "$crd_schemas/cert-manager.io" ]; then
+mkdir -p "$k8s_schemas/v$k8s_version-standalone-strict"
+for kind in $k8s_kinds; do
+  [ -s "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" ] && continue
+  curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
+    "$schema_repo/$schema_commit/v$k8s_version-standalone-strict/$kind.json"
+done
+for kind in $k8s_local_kinds; do
+  [ -s "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" ] && continue
+  curl -fsSL --retry 3 -o "$k8s_schemas/v$k8s_version-standalone-strict/$kind.json" \
+    "$schema_repo/$schema_commit/v$k8s_version-local/$kind.json"
+done
+if [ ! -d "$crd_schemas/cert-manager.io" ] || [ ! -d "$crd_schemas/gateway.networking.k8s.io" ]; then
   src="$work/crd-sources"
   mkdir -p "$src" "$crd_schemas"
   for entry in "${crd_sources[@]}"; do

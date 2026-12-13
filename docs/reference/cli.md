@@ -22,6 +22,11 @@ fastwaf <command>
 | `fastwaf rules gate` | check CVE rule packs against attack samples, variants, legitimate corpora, the CRS baseline and a time budget |
 | `fastwaf version` | print the version and edition |
 
+The Enterprise image adds `fastwaf console` (`serve`, `migrate`, `check-config`) for the
+[console](../operations/console.md), and `fastwaf check-config --role console`. Edition binaries add such subcommands
+to the same parser through `fastwaf::Wiring::commands` and `Wiring::check_config_roles`, so they appear in
+`fastwaf --help` and share its error handling; the Community subcommands stay the same in every edition.
+
 The offline commands (`compile`, `test`, `conformance`, `glue`) need no cluster: they run the controller's own
 target analysis, source resolution, merge, lowering and compile checks over files, and load the result with the data
 plane's own snapshot builder, so what they print is what the cluster would do with the same objects.

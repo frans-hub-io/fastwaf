@@ -1,0 +1,47 @@
+{{- if and (include "fastwaf.consoleEnabled" .) .Values.console.route.enabled }}
+{{- $r := .Values.console.route -}}
+{{- $ns := .Values.console.namespace -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml $r.parentRefs | nindent 4 }}
+  {{- with $r.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - name: console
+      backendRefs:
+        - name: {{ include "fastwaf.consoleName" . }}
+          port: 8080
+{{- if $r.policy.enabled }}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "fastwaf.consoleName" . }}
+  defaults:
+    bodyLimits:
+      maxBodyBytes: 1Mi
+    exclusions:
+      - comment: "console event search, live tail and export carry attack strings as search terms"
+        families: [sqli, xss, rce, lfi, rfi, php, java, generic]
+        paths:
+          - /api/v1/events*
+          - /api/v1/overview
+{{- end }}
+{{- end }}

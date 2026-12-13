@@ -150,3 +150,132 @@ cvePacks:
       enabled: true
       stage: block
   referenceGrantNamespaces: []
+
+console:
+  enabled: false
+  namespace: fastwaf-console
+  createNamespace: false
+  clusterName: ""
+  environment: production
+  publicUrl: ""
+  image:
+    tag: ""
+    digest: ""
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  config: {}
+  oidc:
+    issuerUrl: ""
+    clientId: ""
+    existingSecret: ""
+  staticTokens:
+    existingSecret: ""
+  access:
+    existingConfigMap: ""
+  database:
+    mode: external
+    external:
+      host: ""
+      port: 5432
+      name: fastwaf_console
+      sslMode: verify-full
+      caConfigMap: ""
+      existingSecrets:
+        collector: ""
+        api: ""
+        maintenance: ""
+        owner: ""
+    trial:
+      storage: 10Gi
+      storageClassName: ""
+      existingSecret: ""
+      image: docker.io/library/postgres:18-alpine
+      runAsUser: 70
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+    events:
+      engine: postgres
+      greptimedb:
+        grpcEndpoint: ""
+        sqlEndpoint: ""
+        database: fastwaf_console
+        tls:
+          existingSecret: ""
+        existingSecrets:
+          collector: ""
+          api: ""
+          maintenance: ""
+          owner: ""
+  tls:
+    mode: auto
+    existingSecret: ""
+    caBundle: ""
+    dataPlaneCaBundle: ""
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 365
+      renewBeforeDays: 60
+  events:
+    retentionDays: 30
+    byteBudget: ""
+    clientIp: full
+    maskKey:
+      existingSecret: ""
+  ingest:
+    globalEventsPerSecond: 500
+    perPodEventsPerSecond: 100
+    ringBytes: 16Mi
+  route:
+    enabled: false
+    parentRefs: []
+    hostnames:
+      - waf-console.example.com
+    policy:
+      enabled: true
+  git:
+    requireProtectedBranch: true
+    mappings: []
+  approvals:
+    gitops: repository
+  writeNamespaces: []
+  networkPolicy:
+    ingressFrom: []
+    federationFrom: []
+    databaseEgress: []
+    extraEgress: []
+  hub:
+    enabled: false
+    clusters: []
+  siem:
+    destinations: []
+  migration:
+    backoffLimit: 3
+    activeDeadlineSeconds: 600
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  extraEnv: []
+  podAnnotations: {}
+  podLabels: {}
+  serviceAccount:
+    annotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""

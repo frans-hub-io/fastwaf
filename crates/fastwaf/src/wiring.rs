@@ -5,7 +5,10 @@
 //! Another edition builds its own binary on this library: it starts from
 //! [`Wiring::community`], adds its plugins to the registry and the controller plugins, supplies
 //! its `Entitlements` (and, when it evaluates real licenses, a `LicenseStateStore`), sets its
-//! edition name and calls [`crate::cli::main_with`]. This crate never names such an edition.
+//! edition name and calls [`crate::cli::main_with`]. Subcommands of its own go into
+//! [`Wiring::commands`] (and their `check-config` roles into [`Wiring::check_config_roles`]);
+//! they join the same parser, help and error handling as the Community subcommands. This crate
+//! never names such an edition.
 
 use std::sync::Arc;
 
@@ -13,6 +16,9 @@ use fastwaf_controller::{
     CommunityEntitlements, ControllerConfig, ControllerPlugins, Entitlements, LicenseStateStore,
 };
 use fastwaf_core::PluginRegistry;
+
+use crate::check_config::CheckConfigRole;
+use crate::cli::ExtraCommand;
 
 /// Builds the data-plane plugin registry.
 pub type RegistryFn = Arc<dyn Fn() -> PluginRegistry + Send + Sync>;
@@ -57,6 +63,11 @@ pub struct Wiring {
     pub licensing: LicensingFn,
     /// Extra lines `fastwaf version` prints after the edition.
     pub version_notes: Vec<String>,
+    /// Subcommands added to the Community ones (none in Community).
+    pub commands: Vec<ExtraCommand>,
+    /// `fastwaf check-config --role` values added to `controller` and `dataplane` (none in
+    /// Community).
+    pub check_config_roles: Vec<CheckConfigRole>,
 }
 
 impl Wiring {
@@ -74,6 +85,8 @@ impl Wiring {
                 state: None,
             }),
             version_notes: Vec::new(),
+            commands: Vec::new(),
+            check_config_roles: Vec::new(),
         }
     }
 }
@@ -82,6 +95,8 @@ impl std::fmt::Debug for Wiring {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Wiring")
             .field("edition", &self.edition)
+            .field("commands", &self.commands)
+            .field("check_config_roles", &self.check_config_roles)
             .finish_non_exhaustive()
     }
 }

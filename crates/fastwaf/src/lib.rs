@@ -1,7 +1,8 @@
 //! The FastWAF Community binary (contract §2.1, §10.4): wires the built-in plugins and exposes
 //! the subcommands. This library half holds what the subcommands share and what tests reuse;
 //! other binaries built on the FastWAF crates reuse it through [`wiring::Wiring`] and
-//! [`cli::main_with`], so every edition has the same subcommands and configuration.
+//! [`cli::main_with`], so every edition has the same subcommands and configuration; an edition
+//! adds its own subcommands through [`wiring::Wiring::commands`] ([`cli::ExtraCommand`]).
 //!
 //! - `fastwaf dataplane`: configuration from `FASTWAF_CONFIG` (default
 //!   `/etc/fastwaf/dataplane.yaml`), environment and flags; runs [`fastwaf_dataplane::run_dataplane`].

@@ -90,7 +90,7 @@ rules:
     verbs: [get, list, watch, create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [fastwaf-controller-state, fastwaf-license-state]
+    resourceNames: [fastwaf-controller-state, fastwaf-license-state, fastwaf-entitlements]
     verbs: [update, delete]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [referencegrants]
