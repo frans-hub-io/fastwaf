@@ -111,18 +111,45 @@
       "targets": [{"refId": "A", "expr": "topk(10, sum by (rule) (increase(fastwaf_rule_hits_total{namespace=\"$namespace\"}[$__range])))", "legendFormat": "{{rule}}"}]
     },
     {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Overload: shed requests and rejected evaluations",
+      "description": "Requests answered with reason overloaded under the failure mode (no evaluation slot in time). Any rate above zero means the data plane needs more CPU or replicas.",
+      "gridPos": {"x": 0, "y": 32, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum by (adapter) (rate(fastwaf_shed_total{namespace=\"$namespace\"}[$__rate_interval]))", "legendFormat": "shed {{adapter}}"},
+        {"refId": "B", "expr": "sum by (cause) (rate(fastwaf_eval_rejected_total{namespace=\"$namespace\"}[$__rate_interval]))", "legendFormat": "rejected {{cause}}"}
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Evaluation queue: waiting, running, slots and p99 wait",
+      "gridPos": {"x": 12, "y": 32, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": [{"matcher": {"id": "byName", "options": "p99 wait"}, "properties": [{"id": "unit", "value": "s"}, {"id": "custom.axisPlacement", "value": "right"}]}]},
+      "targets": [
+        {"refId": "A", "expr": "sum(fastwaf_eval_queued{namespace=\"$namespace\"})", "legendFormat": "waiting"},
+        {"refId": "B", "expr": "sum(fastwaf_eval_in_flight{namespace=\"$namespace\"})", "legendFormat": "running"},
+        {"refId": "C", "expr": "sum(fastwaf_eval_slots{namespace=\"$namespace\"})", "legendFormat": "slots"},
+        {"refId": "D", "expr": "histogram_quantile(0.99, sum by (le) (rate(fastwaf_eval_queue_wait_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "p99 wait"}
+      ]
+    },
+    {
       "id": 9,
       "type": "row",
       "title": "Find request",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 32, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 40, "w": 24, "h": 1},
       "panels": [
         {
           "id": 10,
           "type": "logs",
           "title": "Audit events of request $requestid",
           "description": "Enter a request id (the x-request-id of the response or the id on the block page) in Request ID. Needs a Loki data source that holds the data-plane logs; adapt Log stream labels to your collector.",
-          "gridPos": {"x": 0, "y": 33, "w": 24, "h": 12},
+          "gridPos": {"x": 0, "y": 41, "w": 24, "h": 12},
           "datasource": {"type": "loki", "uid": "${loki}"},
           "options": {"showTime": true, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none"},
           "targets": [

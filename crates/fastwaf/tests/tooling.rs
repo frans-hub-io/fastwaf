@@ -480,3 +480,32 @@ fn failure_mode_docs_give_no_snapshot_to_the_data_plane_setting() {
         }
     }
 }
+
+#[test]
+fn dashboard_shows_overload_and_the_evaluation_queue() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy/helm/fastwaf/files/dashboards/fastwaf.json");
+    let d: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).expect("json");
+    let exprs: Vec<String> = d["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["targets"].as_array().cloned().unwrap_or_default())
+        .map(|t| t["expr"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    for metric in [
+        "fastwaf_shed_total",
+        "fastwaf_eval_rejected_total",
+        "fastwaf_eval_queued",
+        "fastwaf_eval_in_flight",
+        "fastwaf_eval_slots",
+        "fastwaf_eval_queue_wait_seconds_bucket",
+    ] {
+        assert!(
+            exprs
+                .iter()
+                .any(|e| e.contains(metric) && e.contains("namespace=\"$namespace\"")),
+            "the dashboard must chart {metric}: overload is otherwise invisible"
+        );
+    }
+}
