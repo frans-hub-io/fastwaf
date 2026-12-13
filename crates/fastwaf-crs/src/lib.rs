@@ -1,6 +1,7 @@
 //! `fastwaf-crs`: offline OWASP CRS → FastWAF native rule transpiler (ADR-13, FW-R41).
 //!
-//! A development tool, not shipped in images. It parses the SecLang `.conf` files of a CRS
+//! The transpiler is a development tool; the binary links only the SecLang parser, for
+//! `fastwaf migrate ingress-nginx`. It parses the SecLang `.conf` files of a CRS
 //! release ([`seclang`]), translates every request-side rule into the native rule format or
 //! records why it could not ([`translate`]), and writes the committed rule set
 //! ([`emit`], [`ftw`]):
