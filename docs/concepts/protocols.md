@@ -11,6 +11,10 @@ HTTP/3 requests are all decided the same way.
   that differ is a protocol violation.
 - gRPC over HTTP/2 passes through the same pipeline. `GRPCRoute` targets are supported by the policy API; see the
   [gateway pages](../gateways/index.md) for what each gateway supports.
+- gRPC message bodies are length-prefixed binary protobuf and are not decoded in 0.1. A body without a structured
+  parser is scanned only up to its first NUL or control byte, and a gRPC frame starts with one, so signatures see
+  no message fields. What applies to gRPC is the path (`/<package>.<Service>/<Method>`), the headers and metadata,
+  static rules, limits and rate limits: deny or allow methods with static rules on the path.
 - The gateway terminates TLS. FastWAF sees decrypted requests; the traffic between gateway and data plane is
   inside the cluster and limited by NetworkPolicy (TLS on the gateway-to-data-plane ports is not available in 0.1).
 
