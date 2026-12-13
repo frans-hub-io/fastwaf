@@ -55,6 +55,10 @@ done
 grep -q '^kind: Certificate$' "$out/auto-cert-manager.yaml" || fail "tls.internal.mode auto did not pick cert-manager"
 grep -q '^kind: Secret$' "$out/default.yaml" || fail "tls.internal.mode auto without cert-manager did not render Helm certificates"
 echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yaml") objects"
+"$helm" "${render[@]}" -f "$chart/ci/cert-manager-values.yaml" --set tls.internal.certManager.issuerRef.name=org-ca \
+  --set tls.internal.certManager.issuerRef.kind=ClusterIssuer > "$out/cert-manager-issuer.yaml"
+grep -q 'name: org-ca' "$out/cert-manager-issuer.yaml" || fail "certManager.issuerRef is not used for the data-plane certificate"
+echo "rendered cert-manager-issuer: $(grep -c '^kind:' "$out/cert-manager-issuer.yaml") objects"
 
 echo "== CVE rule packs"
 grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"

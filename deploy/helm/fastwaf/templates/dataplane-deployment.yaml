@@ -101,6 +101,9 @@ spec:
             - name: tls
               mountPath: /etc/fastwaf/tls
               readOnly: true
+            - name: peer-ca
+              mountPath: /etc/fastwaf/peer-ca
+              readOnly: true
       volumes:
         - name: config
           configMap:
@@ -109,6 +112,13 @@ spec:
           secret:
             secretName: {{ include "fastwaf.dataplaneTlsSecret" . }}
             defaultMode: 0440
+        - name: peer-ca
+          secret:
+            secretName: {{ include "fastwaf.controllerTlsSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
       topologySpreadConstraints:
         {{- include "fastwaf.topologySpread" (dict "root" . "component" "dataplane") | nindent 8 }}
       {{- with $d.nodeSelector }}

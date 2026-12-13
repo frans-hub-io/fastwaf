@@ -3,56 +3,32 @@
 {{- $ns := .Release.Namespace -}}
 {{- $now := now | unixEpoch | int64 -}}
 {{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
-{{- $caSecret := lookup "v1" "Secret" $ns "fastwaf-internal-ca" | default dict -}}
-{{- $caData := $caSecret.data | default dict -}}
-{{- $caAnn := ($caSecret.metadata | default dict).annotations | default dict -}}
-{{- $caNotAfter := index $caAnn "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
-{{- $ca := dict -}}
-{{- $caCrt := "" -}}
-{{- $caKey := "" -}}
-{{- if and (index $caData "tls.crt") (index $caData "tls.key") (gt $caNotAfter $renewAt) -}}
-{{- $caCrt = index $caData "tls.crt" -}}
-{{- $caKey = index $caData "tls.key" -}}
-{{- $ca = buildCustomCert $caCrt $caKey -}}
-{{- else -}}
-{{- $ca = genCAWithKey "fastwaf-internal-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
-{{- $caCrt = $ca.Cert | b64enc -}}
-{{- $caKey = $ca.Key | b64enc -}}
-{{- $caNotAfter = add $now (mul (int $h.caValidityDays) 86400) -}}
-{{- end }}
-apiVersion: v1
-kind: Secret
-type: kubernetes.io/tls
-metadata:
-  name: fastwaf-internal-ca
-  namespace: {{ $ns }}
-  labels:
-    {{- include "fastwaf.labels" . | nindent 4 }}
-  annotations:
-    fastwaf.franshub.io/not-after: {{ $caNotAfter | quote }}
-data:
-  tls.crt: {{ $caCrt }}
-  tls.key: {{ $caKey }}
 {{- $leaves := list
   (dict "name" "fastwaf-controller-tls" "san" (include "fastwaf.controllerSan" .) "component" "controller")
   (dict "name" "fastwaf-dataplane-tls" "san" (include "fastwaf.dataplaneSan" .) "component" "dataplane") -}}
-{{- range $leaf := $leaves }}
+{{- range $i, $leaf := $leaves }}
 {{- $s := lookup "v1" "Secret" $ns $leaf.name | default dict -}}
 {{- $d := $s.data | default dict -}}
 {{- $ann := ($s.metadata | default dict).annotations | default dict -}}
 {{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
 {{- $crt := "" -}}
 {{- $key := "" -}}
-{{- if and (index $d "tls.crt") (index $d "tls.key") (eq (index $d "ca.crt" | default "") $caCrt) (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") $leaf.san) (gt $notAfter $renewAt) -}}
+{{- $caCrt := "" -}}
+{{- if and (index $d "tls.crt") (index $d "tls.key") (index $d "ca.crt") (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") $leaf.san) (eq (index $ann "fastwaf.franshub.io/ca-scope" | default "") $leaf.component) (gt $notAfter $renewAt) -}}
 {{- $crt = index $d "tls.crt" -}}
 {{- $key = index $d "tls.key" -}}
+{{- $caCrt = index $d "ca.crt" -}}
 {{- else -}}
+{{- $ca := genCAWithKey (printf "fastwaf-%s-ca" $leaf.component) (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
 {{- $cert := genSignedCertWithKey $leaf.san nil (list $leaf.san) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
 {{- $crt = $cert.Cert | b64enc -}}
 {{- $key = $cert.Key | b64enc -}}
+{{- $caCrt = $ca.Cert | b64enc -}}
 {{- $notAfter = add $now (mul (int $h.certValidityDays) 86400) -}}
 {{- end }}
+{{- if $i }}
 ---
+{{- end }}
 apiVersion: v1
 kind: Secret
 type: kubernetes.io/tls
@@ -64,6 +40,7 @@ metadata:
   annotations:
     fastwaf.franshub.io/not-after: {{ $notAfter | quote }}
     fastwaf.franshub.io/dns-names: {{ $leaf.san | quote }}
+    fastwaf.franshub.io/ca-scope: {{ $leaf.component | quote }}
 data:
   tls.crt: {{ $crt }}
   tls.key: {{ $key }}

@@ -108,7 +108,9 @@ spec:
 ```
 
 `virtualPatchOverrides.disabledPacks: [strapi]` turns a whole pack off for the policy;
-`virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. A policy can also name a
+`virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. A Gateway policy keeps a
+pack on for every route with `overrides: {mode: enforce-known, virtualPatchOverrides: {enforcedPacks:
+[strapi]}}`; route policies then cannot turn it off. A policy can also name a
 pack explicitly with `virtualPatchRefs` (for example a pack kept in its own ConfigMap); an explicit
 reference wins over the installed pack with the same name. Policies that reference the chart's
 ConfigMap from other namespaces need a ReferenceGrant; list their namespaces in
@@ -146,12 +148,21 @@ so renewals need no restart.
 | `tls.internal.mode` | What the chart does |
 |---|---|
 | `auto` (default) | `certManager` when the cluster serves `cert-manager.io/v1`, otherwise `helm` |
-| `certManager` | a self-signed Issuer bootstraps a namespace CA (ECDSA P-256, `caDuration`); a CA Issuer signs both leaf certificates (`duration`, `renewBefore`). Set `certManager.issuerRef` to use your own Issuer or ClusterIssuer instead; it must fill `ca.crt` in the Secrets (CA and Vault issuers do) |
-| `helm` | Helm generates an ECDSA CA and both leaf certificates and stores them in Secrets. On upgrades the chart reads them back (`lookup`) and keeps them; a certificate is reissued by the first upgrade within `helm.renewBeforeDays` of its expiry (leaf default 730 days, CA 3650 days) |
-| `existingSecrets` | you provide two `kubernetes.io/tls` Secrets with `tls.crt`, `tls.key` and `ca.crt` and the SANs above |
+| `certManager` | a self-signed Issuer bootstraps two namespace CAs (ECDSA P-256, `caDuration`): `fastwaf-controller-ca` issues the controller certificate and nothing else, `fastwaf-internal-ca` issues the data-plane certificate (`duration`, `renewBefore`). The controller certificate is for client authentication only, the data-plane certificate for server authentication only. Set `certManager.issuerRef` to issue the data-plane certificate from your own Issuer or ClusterIssuer instead; it must fill `ca.crt` in the Secret (CA and Vault issuers do). The controller certificate always comes from `fastwaf-controller-ca` |
+| `helm` | Helm generates each leaf certificate together with its own ECDSA CA, which signs that one certificate; the CA private key is not stored. Each Secret holds `tls.crt`, `tls.key` and its CA as `ca.crt`. On upgrades the chart reads the Secrets back (`lookup`) and keeps them; a certificate and its CA are reissued by the first upgrade within `helm.renewBeforeDays` of the certificate's expiry (default validity 730 days) |
+| `existingSecrets` | you provide two `kubernetes.io/tls` Secrets with `tls.crt`, `tls.key`, the SANs above and, as `ca.crt`, the CA that issued that Secret's certificate. Issue the controller certificate from a CA that issues no other certificate |
+
+Each side trusts only the CA of the other side: the data plane mounts `ca.crt` of the controller Secret
+and accepts a client certificate only if that CA issued it and it carries the controller SAN; the
+controller mounts `ca.crt` of the data-plane Secret to verify the data planes. When the CA a data-plane
+pod trusts for the controller changes, the pod closes its open snapshot streams and the controller
+reconnects with the new certificate; a stream also ends when the controller certificate expires. A
+data-plane pod refuses a controller whose epoch is more than 1024 above the highest epoch it has seen
+(epochs grow by one per leader change); restarting the pod clears that.
 
 `helm template` and GitOps tools that render without cluster access cannot `lookup`, so `helm`
-mode would issue new certificates on every render. Use `certManager` or `existingSecrets` there.
+mode would issue new certificates (and CAs) on every render, and the rendered Secrets would carry
+the private keys into the rendered output. Use `certManager` or `existingSecrets` there.
 When the CA changes, both sides pick up the new files within about two minutes (kubelet Secret
 sync plus the 60-second poll); snapshot delivery pauses for that window while data planes keep
 serving their last snapshot.

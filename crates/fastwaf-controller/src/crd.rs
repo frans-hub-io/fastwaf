@@ -546,13 +546,18 @@ pub struct NormalizationSpec {
 pub struct ConfigMapKeyRef {
     /// ConfigMap name.
     #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    ))]
     pub name: String,
     /// Key in `data` or `binaryData` (gzip allowed in `binaryData`).
     #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(pattern = r"^[-._a-zA-Z0-9]+$"))]
     pub key: String,
     /// Namespace; default the policy's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub namespace: Option<String>,
 }
 
@@ -925,14 +930,19 @@ pub struct VirtualPatchRefSpec {
 pub struct PackConfigMapRef {
     /// ConfigMap name.
     #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    ))]
     pub name: String,
     /// Key in `data` or `binaryData`; default `<pack>.yaml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(pattern = r"^[-._a-zA-Z0-9]+$"))]
     pub key: Option<String>,
     /// Namespace; default the policy's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub namespace: Option<String>,
 }
 
@@ -952,7 +962,8 @@ impl VirtualPatchRefSpec {
 }
 
 /// `virtualPatchOverrides`. Each list is replaced as a whole by a more specific level (GEP-713:
-/// Gateway `overrides` win).
+/// Gateway `overrides` win). A pack in `enforcedPacks` applies in full whatever the other
+/// lists and `virtualPatchDefaults` say.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualPatchOverridesSpec {
@@ -966,6 +977,13 @@ pub struct VirtualPatchOverridesSpec {
     #[schemars(length(max = 1000))]
     #[schemars(inner(regex(pattern = r"^[0-9A-Za-z_.-]{1,32}$")))]
     pub disabled_rules: Option<Vec<String>>,
+    /// Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules`
+    /// and `virtualPatchDefaults: false` do not turn them off. Set it in Gateway `overrides`
+    /// to keep packs on for every route of the Gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 16))]
+    #[schemars(inner(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")))]
+    pub enforced_packs: Option<Vec<String>>,
 }
 
 /// Rule severity.
@@ -1097,7 +1115,8 @@ pub struct FastWafPolicyStatus {
     pub openapi: Vec<OpenApiStatus>,
     /// CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and
     /// the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus
-    /// `virtualPatchOverrides.disabledPacks`.
+    /// `virtualPatchOverrides.disabledPacks`; packs in `virtualPatchOverrides.enforcedPacks`
+    /// always apply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
     pub virtual_patch_packs: Vec<VirtualPatchPackStatus>,

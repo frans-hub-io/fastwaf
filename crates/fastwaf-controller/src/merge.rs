@@ -16,7 +16,7 @@
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
 //! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
-//! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules` | replaced as a whole (a later layer wins, so Gateway `overrides` can re-enable a pack) |
+//! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules` | union |
 //! | `signatures.families`, `openapi.violationActions` | key-wise replace |
@@ -135,6 +135,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         |d: &mut VirtualPatchOverridesSpec, s| {
             set(&mut d.disabled_packs, &s.disabled_packs);
             set(&mut d.disabled_rules, &s.disabled_rules);
+            set(&mut d.enforced_packs, &s.enforced_packs);
         },
     );
     set(&mut dst.virtual_patch_defaults, &src.virtual_patch_defaults);

@@ -139,6 +139,12 @@ pub trait Entitlements: Send + Sync + 'static {
     fn reads_license(&self) -> bool {
         true
     }
+
+    /// True when this build accepts development license keys. The controller then logs a
+    /// warning at start and sets `fastwaf_license_dev_keys` to 1.
+    fn accepts_dev_keys(&self) -> bool {
+        false
+    }
 }
 
 /// ConfigMap (controller namespace) holding the persisted license state (§8.2 step 7).
@@ -146,10 +152,10 @@ pub const LICENSE_STATE_CONFIG_MAP: &str = "fastwaf-license-state";
 /// Key of the state in [`LICENSE_STATE_CONFIG_MAP`].
 pub const LICENSE_STATE_KEY: &str = "state.json";
 /// Largest persisted license state the controller stores.
-pub const MAX_LICENSE_STATE_BYTES: usize = 4096;
+pub const MAX_LICENSE_STATE_BYTES: usize = 32 * 1024;
 
 /// Persisted license state of an [`Entitlements`] implementation that evaluates real licenses
-/// (contract §8.2 step 7, §14: time high-water mark, last valid license id).
+/// (contract §8.2 step 7, §14: time high-water mark, last valid license).
 ///
 /// [`Entitlements::evaluate`] is synchronous and its signature is final, so the implementation
 /// keeps the state in memory and the controller owns the storage:

@@ -359,17 +359,20 @@ spec:
                                   description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[-._a-zA-Z0-9]+$
                                   type: string
                                 name:
                                   description: ConfigMap name.
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                                   type: string
                                 namespace:
                                   description: Namespace; default the policy's namespace.
                                   maxLength: 63
                                   minLength: 1
                                   nullable: true
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
                               - key
@@ -641,17 +644,20 @@ spec:
                                   description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[-._a-zA-Z0-9]+$
                                   type: string
                                 name:
                                   description: ConfigMap name.
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                                   type: string
                                 namespace:
                                   description: Namespace; default the policy's namespace.
                                   maxLength: 63
                                   minLength: 1
                                   nullable: true
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
                               - key
@@ -819,6 +825,17 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                      enforcedPacks:
+                        description: |-
+                          Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules`
+                          and `virtualPatchDefaults: false` do not turn them off. Set it in Gateway `overrides`
+                          to keep packs on for every route of the Gateway.
+                        items:
+                          pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                          type: string
+                        maxItems: 16
+                        nullable: true
+                        type: array
                     type: object
                   virtualPatchRefs:
                     description: |-
@@ -836,17 +853,20 @@ spec:
                               maxLength: 253
                               minLength: 1
                               nullable: true
+                              pattern: ^[-._a-zA-Z0-9]+$
                               type: string
                             name:
                               description: ConfigMap name.
                               maxLength: 253
                               minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                               type: string
                             namespace:
                               description: Namespace; default the policy's namespace.
                               maxLength: 63
                               minLength: 1
                               nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                               type: string
                           required:
                           - name
@@ -1312,17 +1332,20 @@ spec:
                                   description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[-._a-zA-Z0-9]+$
                                   type: string
                                 name:
                                   description: ConfigMap name.
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                                   type: string
                                 namespace:
                                   description: Namespace; default the policy's namespace.
                                   maxLength: 63
                                   minLength: 1
                                   nullable: true
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
                               - key
@@ -1594,17 +1617,20 @@ spec:
                                   description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[-._a-zA-Z0-9]+$
                                   type: string
                                 name:
                                   description: ConfigMap name.
                                   maxLength: 253
                                   minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                                   type: string
                                 namespace:
                                   description: Namespace; default the policy's namespace.
                                   maxLength: 63
                                   minLength: 1
                                   nullable: true
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
                               - key
@@ -1772,6 +1798,17 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                      enforcedPacks:
+                        description: |-
+                          Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules`
+                          and `virtualPatchDefaults: false` do not turn them off. Set it in Gateway `overrides`
+                          to keep packs on for every route of the Gateway.
+                        items:
+                          pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                          type: string
+                        maxItems: 16
+                        nullable: true
+                        type: array
                     type: object
                   virtualPatchRefs:
                     description: |-
@@ -1789,17 +1826,20 @@ spec:
                               maxLength: 253
                               minLength: 1
                               nullable: true
+                              pattern: ^[-._a-zA-Z0-9]+$
                               type: string
                             name:
                               description: ConfigMap name.
                               maxLength: 253
                               minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                               type: string
                             namespace:
                               description: Namespace; default the policy's namespace.
                               maxLength: 63
                               minLength: 1
                               nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                               type: string
                           required:
                           - name
@@ -2111,7 +2151,8 @@ spec:
                 description: |-
                   CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and
                   the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus
-                  `virtualPatchOverrides.disabledPacks`.
+                  `virtualPatchOverrides.disabledPacks`; packs in `virtualPatchOverrides.enforcedPacks`
+                  always apply.
                 items:
                   description: One `status.virtualPatchPacks[]` entry.
                   properties:

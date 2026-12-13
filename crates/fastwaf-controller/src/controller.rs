@@ -3,7 +3,8 @@
 //!
 //! Every replica runs the reflectors (caches stay warm, ADR-30). Only the leader reconciles:
 //! it rebuilds the whole desired state from the caches on every change (debounced) and at
-//! least every `reconcile.resyncSeconds`, applies glue with server-side apply, deletes orphaned
+//! least every `reconcile.resyncSeconds`, applies every glue object with server-side apply on
+//! every pass (so edits made outside the controller are reverted), deletes orphaned
 //! glue by label, pushes snapshots and writes status. A status tick refreshes `Programmed`
 //! while data-plane pods apply.
 //!
@@ -97,7 +98,10 @@ pub struct ControllerOptions {
     /// makes the controller watch the license Secret (`license.secretName`), which needs
     /// `secrets get/list/watch` on that name in the controller namespace.
     pub license_state: Option<Arc<dyn LicenseStateStore>>,
-    /// Time passed to `Entitlements::evaluate` (default: the system clock).
+    /// Time passed to `Entitlements::evaluate` (default: the system clock). With the system
+    /// clock the controller never passes a time earlier than the latest API server timestamp
+    /// it has seen on the license Secret or the license state ConfigMap; an explicit clock is
+    /// passed as is.
     pub clock: Option<ClockFn>,
 }
 
@@ -410,6 +414,29 @@ struct Ctl {
     clock: Option<ClockFn>,
     accepted: Option<HashMap<String, Accepted>>,
     lost: BTreeSet<PolicyKey>,
+    entitlement: Option<EntitlementState>,
+    license_time_floor: Option<DateTime<Utc>>,
+}
+
+/// The latest API server timestamp on an object: `creationTimestamp` and the
+/// `managedFields[].time` of its writes (set by the API server, not by the writer's clock).
+fn server_time(
+    meta: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
+) -> Option<DateTime<Utc>> {
+    let micros = |t: &k8s_openapi::jiff::Timestamp| {
+        DateTime::<Utc>::from_timestamp_micros(t.as_microsecond())
+    };
+    meta.creation_timestamp
+        .iter()
+        .map(|t| &t.0)
+        .chain(
+            meta.managed_fields
+                .iter()
+                .flatten()
+                .filter_map(|f| f.time.as_ref().map(|t| &t.0)),
+        )
+        .filter_map(micros)
+        .max()
 }
 
 fn group_kind_label(api_version: &str) -> &'static str {
@@ -423,7 +450,28 @@ fn group_kind_label(api_version: &str) -> &'static str {
     }
 }
 
-fn object_key(o: &DynamicObject) -> (String, String, String, String) {
+/// Policies named at most in a Gateway's `FastWafPolicyAffected` message.
+const MAX_AFFECTED_NAMED: usize = 20;
+
+/// The `FastWafPolicyAffected` message: the policies by `namespace/name`, sorted, at most
+/// [`MAX_AFFECTED_NAMED`] of them followed by the number of the others.
+fn affected_message(policies: &[String]) -> String {
+    let mut ps = policies.to_vec();
+    ps.sort();
+    ps.dedup();
+    let rest = ps.len().saturating_sub(MAX_AFFECTED_NAMED);
+    ps.truncate(MAX_AFFECTED_NAMED);
+    let mut msg = format!("affected by FastWafPolicy {}", ps.join(", "));
+    if rest > 0 {
+        msg.push_str(&format!(" and {rest} more"));
+    }
+    msg
+}
+
+/// `(apiVersion, kind, namespace, name)` of a glue object.
+type GlueKey = (String, String, String, String);
+
+fn object_key(o: &DynamicObject) -> GlueKey {
     let t = o.types.clone().unwrap_or_default();
     (
         t.api_version,
@@ -509,22 +557,31 @@ impl Ctl {
     async fn entitlement_state(&mut self) -> EntitlementState {
         if self.cluster_uid.is_none() {
             let api: Api<Namespace> = Api::all(self.client.clone());
-            self.cluster_uid = Some(
-                api.get_opt("kube-system")
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|n| n.metadata.uid)
-                    .unwrap_or_default(),
-            );
+            match api.get_opt("kube-system").await {
+                Ok(ns) => {
+                    self.cluster_uid = Some(ns.and_then(|n| n.metadata.uid).unwrap_or_default());
+                }
+                Err(e) => {
+                    tracing::warn!(error = %short_error(&e), "reading the cluster UID failed; retrying on the next pass");
+                    if let Some(prev) = &self.entitlement {
+                        return prev.clone();
+                    }
+                }
+            }
         }
         if !self.entitlements.reads_license() {
             self.license = (Some(Instant::now()), None);
         } else if let Some(store) = &self.watches.license {
-            let bytes = store
+            let secret = store
                 .state()
                 .iter()
                 .find(|s| s.metadata.name.as_deref() == Some(self.cfg.license.secret_name.as_str()))
+                .cloned();
+            if let Some(t) = secret.as_ref().and_then(|s| server_time(&s.metadata)) {
+                self.raise_license_time_floor(t);
+            }
+            let bytes = secret
+                .as_ref()
                 .and_then(|s| s.data.as_ref())
                 .and_then(|d| d.get(&self.cfg.license.key).map(|b| b.0.clone()));
             self.license = (Some(Instant::now()), bytes);
@@ -535,11 +592,15 @@ impl Ctl {
             if stale {
                 let api: Api<Secret> =
                     Api::namespaced(self.client.clone(), &self.cfg.pod.namespace);
-                let bytes = api
+                let secret = api
                     .get_opt(&self.cfg.license.secret_name)
                     .await
                     .ok()
-                    .flatten()
+                    .flatten();
+                if let Some(t) = secret.as_ref().and_then(|s| server_time(&s.metadata)) {
+                    self.raise_license_time_floor(t);
+                }
+                let bytes = secret
                     .and_then(|s| s.data)
                     .and_then(|d| d.get(&self.cfg.license.key).map(|b| b.0.clone()));
                 self.license = (Some(Instant::now()), bytes);
@@ -548,7 +609,11 @@ impl Ctl {
         if self.license_state.is_some() && self.license_state_stored.is_none() {
             self.restore_license_state().await;
         }
-        let now = self.clock.as_ref().map_or_else(crate::now, |c| c());
+        let clock = self.clock.as_ref().map_or_else(crate::now, |c| c());
+        let now = match self.license_time_floor {
+            Some(floor) if floor > clock && self.clock.is_none() => floor,
+            _ => clock,
+        };
         let state = self.entitlements.evaluate(
             self.license.1.as_deref(),
             self.cluster_uid.as_deref().unwrap_or_default(),
@@ -565,7 +630,16 @@ impl Ctl {
         if let Some(e) = state.expires_at {
             self.metrics.license_expiry.set(e.timestamp() as f64);
         }
+        self.entitlement = Some(state.clone());
         state
+    }
+
+    /// Licensing never evaluates at a time earlier than an API server timestamp seen on the
+    /// license Secret or the license state ConfigMap.
+    fn raise_license_time_floor(&mut self, t: DateTime<Utc>) {
+        if self.license_time_floor.is_none_or(|f| t > f) {
+            self.license_time_floor = Some(t);
+        }
     }
 
     fn state_api(&self) -> Api<ConfigMap> {
@@ -574,9 +648,12 @@ impl Ctl {
 
     /// Reads `fastwaf-license-state` and hands it to the license state store; returns the
     /// stored bytes and the ConfigMap (`None` when the read failed).
-    async fn read_license_state(&self) -> Option<(Option<Vec<u8>>, Option<ConfigMap>)> {
+    async fn read_license_state(&mut self) -> Option<(Option<Vec<u8>>, Option<ConfigMap>)> {
         match self.state_api().get_opt(LICENSE_STATE_CONFIG_MAP).await {
             Ok(cm) => {
+                if let Some(t) = cm.as_ref().and_then(|c| server_time(&c.metadata)) {
+                    self.raise_license_time_floor(t);
+                }
                 let bytes = cm
                     .as_ref()
                     .and_then(|c| c.data.as_ref())
@@ -642,7 +719,6 @@ impl Ctl {
                         .insert(LICENSE_STATE_KEY.to_owned(), text);
                     api.replace(LICENSE_STATE_CONFIG_MAP, &Default::default(), &cm)
                         .await
-                        .map(|_| ())
                 }
                 None => {
                     let cm: ConfigMap = match serde_json::from_value(json!({
@@ -653,11 +729,14 @@ impl Ctl {
                         Ok(c) => c,
                         Err(_) => return,
                     };
-                    api.create(&Default::default(), &cm).await.map(|_| ())
+                    api.create(&Default::default(), &cm).await
                 }
             };
             match result {
-                Ok(()) => {
+                Ok(written) => {
+                    if let Some(t) = server_time(&written.metadata) {
+                        self.raise_license_time_floor(t);
+                    }
                     self.license_state_stored = Some(Some(want));
                     return;
                 }
@@ -1149,8 +1228,7 @@ impl Ctl {
         )) {
             kinds.push(rg.clone());
         }
-        let mut existing: HashMap<(String, String, String, String), Option<String>> =
-            HashMap::new();
+        let mut existing: HashMap<GlueKey, (Option<String>, Option<String>)> = HashMap::new();
         let lp = ListParams::default().labels(&format!(
             "{}={}",
             fastwaf_glue::names::LABEL_MANAGED_BY,
@@ -1168,7 +1246,8 @@ impl Ctl {
                             kind: ar.kind.clone(),
                         });
                         let hash = o.annotations().get(GLUE_HASH_ANNOTATION).cloned();
-                        existing.insert(object_key(&o), hash);
+                        let version = o.metadata.resource_version.clone();
+                        existing.insert(object_key(&o), (hash, version));
                     }
                 }
                 Err(e) => tracing::debug!(kind = %ar.kind, error = %e, "listing glue failed"),
@@ -1191,13 +1270,10 @@ impl Ctl {
                 .entry((group_kind_label(&key.0).to_owned(), key.1.clone()))
                 .or_default() += 1;
             let hash = glue_hash(&o);
-            if existing
+            let unchanged_version = existing
                 .get(&key)
-                .is_some_and(|h| h.as_deref() == Some(hash.as_str()))
-            {
-                plan.glue_objects.push(o);
-                continue;
-            }
+                .filter(|(h, _)| h.as_deref() == Some(hash.as_str()))
+                .and_then(|(_, v)| v.clone());
             o.metadata
                 .annotations
                 .get_or_insert_with(BTreeMap::new)
@@ -1211,35 +1287,44 @@ impl Ctl {
             }
             let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), &key.2, ar);
             let pp = PatchParams::apply(FIELD_MANAGER).force();
-            if let Err(e) = api.patch(&key.3, &pp, &Patch::Apply(&o)).await {
-                let owner = o
-                    .labels()
-                    .get(fastwaf_glue::names::LABEL_POLICY_UID)
-                    .and_then(|u| uid_to_policy.get(u))
-                    .cloned();
-                tracing::warn!(kind = %key.1, namespace = %key.2, name = %key.3, error = %e, "applying glue failed");
-                if let Some(p) = owner {
-                    let ancestors: Vec<_> = plan
-                        .ancestors
-                        .get(&p)
-                        .map(|m| m.keys().cloned().collect())
-                        .unwrap_or_default();
-                    for anc in ancestors {
-                        plan.issues
-                            .entry(p.clone())
-                            .or_default()
-                            .entry(anc)
-                            .or_default()
-                            .insert(Issue {
-                                reason: "ApplyFailed",
-                                message: format!(
-                                    "applying {} {}/{} failed: {}",
-                                    key.1,
-                                    key.2,
-                                    key.3,
-                                    short_error(&e)
-                                ),
-                            });
+            match api.patch(&key.3, &pp, &Patch::Apply(&o)).await {
+                Ok(applied) => {
+                    if let Some(before) = unchanged_version
+                        && applied.metadata.resource_version.as_ref() != Some(&before)
+                    {
+                        tracing::warn!(kind = %key.1, namespace = %key.2, name = %key.3, "glue edited outside the controller; restored the desired state");
+                    }
+                }
+                Err(e) => {
+                    let owner = o
+                        .labels()
+                        .get(fastwaf_glue::names::LABEL_POLICY_UID)
+                        .and_then(|u| uid_to_policy.get(u))
+                        .cloned();
+                    tracing::warn!(kind = %key.1, namespace = %key.2, name = %key.3, error = %e, "applying glue failed");
+                    if let Some(p) = owner {
+                        let ancestors: Vec<_> = plan
+                            .ancestors
+                            .get(&p)
+                            .map(|m| m.keys().cloned().collect())
+                            .unwrap_or_default();
+                        for anc in ancestors {
+                            plan.issues
+                                .entry(p.clone())
+                                .or_default()
+                                .entry(anc)
+                                .or_default()
+                                .insert(Issue {
+                                    reason: "ApplyFailed",
+                                    message: format!(
+                                        "applying {} {}/{} failed: {}",
+                                        key.1,
+                                        key.2,
+                                        key.3,
+                                        short_error(&e)
+                                    ),
+                                });
+                        }
                     }
                 }
             }
@@ -1695,12 +1780,7 @@ impl Ctl {
                         .find(|c| c.get("type").and_then(|t| t.as_str()) == Some(AFFECTED))
                         .cloned()
                 });
-            let want = affected.get(&key).map(|ps| {
-                let mut ps = ps.clone();
-                ps.sort();
-                ps.dedup();
-                format!("affected by FastWafPolicy {}", ps.join(", "))
-            });
+            let want = affected.get(&key).map(|ps| affected_message(ps));
             let conditions = match (&want, &ours) {
                 (None, None) => continue,
                 (Some(msg), Some(o))
@@ -1833,6 +1913,12 @@ pub async fn run_controller_with(
         .map_err(|e| anyhow::anyhow!("{}: {}", e.path, e.message))?;
     let edition = options.edition.unwrap_or("community");
     let metrics = Arc::new(ControllerMetrics::new(edition));
+    if entitlements.accepts_dev_keys() {
+        metrics.license_dev_keys.set(1);
+        tracing::warn!(
+            "this build accepts development license keys; it is for development only and must not run in production"
+        );
+    }
     let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if options.serve_admin {
         serve_admin(
@@ -2057,6 +2143,8 @@ pub async fn run_controller_with(
         clock: options.clock.clone(),
         accepted: None,
         lost: BTreeSet::new(),
+        entitlement: None,
+        license_time_floor: None,
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));
@@ -2121,4 +2209,58 @@ pub async fn run_controller_with(
     election_stop.cancel();
     let _ = election.await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ManagedFieldsEntry, ObjectMeta, Time};
+
+    fn at(s: &str) -> Time {
+        Time(s.parse().unwrap())
+    }
+
+    #[test]
+    fn affected_message_is_bounded() {
+        let few = vec![
+            "shop/b".to_owned(),
+            "infra/a".to_owned(),
+            "shop/b".to_owned(),
+        ];
+        assert_eq!(
+            affected_message(&few),
+            "affected by FastWafPolicy infra/a, shop/b"
+        );
+        let many: Vec<String> = (0..500).map(|i| format!("ns-{i:03}/policy")).collect();
+        let msg = affected_message(&many);
+        assert!(msg.ends_with(" and 480 more"), "{msg}");
+        assert!(msg.len() < 1024, "{}", msg.len());
+    }
+
+    #[test]
+    fn server_time_is_the_latest_api_server_timestamp() {
+        assert_eq!(server_time(&ObjectMeta::default()), None);
+        let meta = ObjectMeta {
+            creation_timestamp: Some(at("2026-01-01T00:00:00Z")),
+            managed_fields: Some(vec![
+                ManagedFieldsEntry {
+                    time: Some(at("2026-12-01T10:00:00Z")),
+                    ..Default::default()
+                },
+                ManagedFieldsEntry {
+                    time: None,
+                    ..Default::default()
+                },
+                ManagedFieldsEntry {
+                    time: Some(at("2026-06-01T00:00:00Z")),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            server_time(&meta).map(|t| t.to_rfc3339()),
+            Some("2026-12-01T10:00:00+00:00".to_owned())
+        );
+    }
 }

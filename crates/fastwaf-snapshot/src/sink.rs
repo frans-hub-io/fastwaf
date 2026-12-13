@@ -8,8 +8,11 @@
 //!    controller identity; a new stream of the same identity replaces the old one (the old
 //!    one ends with `ABORTED`).
 //! 2. The first message must be `Hello` (else `INVALID_ARGUMENT`). An epoch lower than the
-//!    highest epoch seen (from earlier `Hello`s and the applied snapshot) is refused with
-//!    `FAILED_PRECONDITION`. The pod answers `HelloAck`.
+//!    highest epoch seen (from earlier `Hello`s and the applied snapshot), or more than
+//!    [`MAX_EPOCH_STEP`] above it, is refused with `FAILED_PRECONDITION`. The pod answers
+//!    `HelloAck`. The stream ends with `UNAUTHENTICATED` when the client certificate reaches its
+//!    `notAfter`, and with `UNAVAILABLE` when [`SnapshotSinkService::close_streams`] closes it
+//!    (the client CA changed).
 //! 3. `Offer`: the manifest is verified (§5.3 step 1) and admitted by `(epoch, sequence)`.
 //!    A manifest equal to the current one gets `Need{}` and `Applied{ok}` (no-op); a refused
 //!    one gets `Applied{ok: false}` without `Need`; otherwise the pod answers `Need` with the
@@ -50,10 +53,20 @@ use crate::proto::{
     Plugin, Pong,
 };
 use crate::store::Admission;
-use crate::tls::san_matches;
+use crate::tls::{not_after, san_matches};
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
 
 /// How long a new stream may take to send `Hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Largest step above the highest epoch a pod has seen that a `Hello` may take. Epochs grow
+/// by one per leadership change; a pod that has seen epoch `n` refuses `Hello`s above
+/// `n + MAX_EPOCH_STEP` until it restarts (a restarted pod accepts any first epoch).
+pub const MAX_EPOCH_STEP: u64 = 1024;
 const OUTBOUND_QUEUE: usize = 32;
 
 /// One apply outcome, reported to [`SinkConfig::observer`] (metrics such as
@@ -143,8 +156,14 @@ pub struct SinkStats {
     pub streams: u64,
     /// Streams replaced by a newer one of the same identity.
     pub replaced: u64,
-    /// Streams refused (auth, missing `Hello`, stale epoch).
+    /// Streams refused (auth, missing `Hello`, stale epoch, epoch step too large).
     pub refused: u64,
+    /// `Hello`s refused because the epoch was more than [`MAX_EPOCH_STEP`] above the highest
+    /// epoch seen.
+    pub epoch_jumps: u64,
+    /// Streams closed by [`SnapshotSinkService::close_streams`] or at the client
+    /// certificate's `notAfter`.
+    pub closed: u64,
     /// Offers received.
     pub offers: u64,
     /// Offers that were no-ops (same digest as current).
@@ -168,6 +187,8 @@ struct Counters {
     streams: AtomicU64,
     replaced: AtomicU64,
     refused: AtomicU64,
+    epoch_jumps: AtomicU64,
+    closed: AtomicU64,
     offers: AtomicU64,
     noops: AtomicU64,
     objects_received: AtomicU64,
@@ -341,6 +362,8 @@ impl SnapshotSinkService {
             streams: get(&c.streams),
             replaced: get(&c.replaced),
             refused: get(&c.refused),
+            epoch_jumps: get(&c.epoch_jumps),
+            closed: get(&c.closed),
             offers: get(&c.offers),
             noops: get(&c.noops),
             objects_received: get(&c.objects_received),
@@ -356,9 +379,22 @@ impl SnapshotSinkService {
     pub fn close_all(&self) {
         self.shared.root.cancel();
     }
+
+    /// Ends every open stream with `UNAVAILABLE` and keeps accepting new ones (the client CA
+    /// changed: the controller reconnects and is verified against the new CA). Returns the
+    /// number of streams closed.
+    pub fn close_streams(&self) -> usize {
+        let slots: Vec<StreamSlot> = lock(&self.shared.streams).drain().map(|(_, s)| s).collect();
+        for s in &slots {
+            s.token.cancel();
+        }
+        bump(&self.shared.counters.closed, slots.len() as u64);
+        slots.len()
+    }
 }
 
-fn authorize<T>(request: &Request<T>, expected: &str) -> Result<String, Status> {
+/// The client identity and the `notAfter` of its certificate (seconds since the epoch).
+fn authorize<T>(request: &Request<T>, expected: &str) -> Result<(String, Option<i64>), Status> {
     let certs = request
         .peer_certs()
         .ok_or_else(|| Status::unauthenticated("a client certificate is required"))?;
@@ -366,7 +402,7 @@ fn authorize<T>(request: &Request<T>, expected: &str) -> Result<String, Status> 
         .first()
         .ok_or_else(|| Status::unauthenticated("a client certificate is required"))?;
     if san_matches(leaf.as_ref(), expected) {
-        Ok(expected.to_ascii_lowercase())
+        Ok((expected.to_ascii_lowercase(), not_after(leaf.as_ref())))
     } else {
         Err(Status::permission_denied(
             "client certificate does not carry the controller SAN",
@@ -388,7 +424,8 @@ impl SnapshotSink for SnapshotSinkService {
             if shared.root.is_cancelled() {
                 return Err(refused(Status::unavailable("data plane shutting down")));
             }
-            let identity = authorize(&request, &shared.config.controller_san).map_err(refused)?;
+            let (identity, expires) =
+                authorize(&request, &shared.config.controller_san).map_err(refused)?;
             let mut inbound = request.into_inner();
             let hello = match tokio::time::timeout(HELLO_TIMEOUT, inbound.message()).await {
                 Ok(Ok(Some(ControllerMessage {
@@ -409,6 +446,18 @@ impl SnapshotSink for SnapshotSinkService {
                 if hello.epoch < floor {
                     return Err(refused(Status::failed_precondition(format!(
                         "epoch {} is older than epoch {floor}",
+                        hello.epoch
+                    ))));
+                }
+                if floor > 0 && hello.epoch - floor > MAX_EPOCH_STEP {
+                    bump(&shared.counters.epoch_jumps, 1);
+                    tracing::warn!(
+                        epoch = hello.epoch,
+                        highest = floor,
+                        "Hello refused: epoch is more than {MAX_EPOCH_STEP} above the highest epoch seen"
+                    );
+                    return Err(refused(Status::failed_precondition(format!(
+                        "epoch {} is more than {MAX_EPOCH_STEP} above epoch {floor}",
                         hello.epoch
                     ))));
                 }
@@ -437,7 +486,11 @@ impl SnapshotSink for SnapshotSinkService {
                 pending: None,
                 reassembler: Reassembler::new(),
             };
-            tokio::spawn(session.run(inbound, token, identity, id));
+            let deadline = expires.and_then(|t| {
+                let left = t.saturating_sub(unix_now()).max(0).unsigned_abs();
+                tokio::time::Instant::now().checked_add(Duration::from_secs(left))
+            });
+            tokio::spawn(session.run(inbound, token, identity, id, deadline));
             Ok(Response::new(
                 Box::pin(ReceiverStream::new(rx)) as SyncStream
             ))
@@ -513,15 +566,32 @@ impl Session {
         token: CancellationToken,
         identity: String,
         id: u64,
+        deadline: Option<tokio::time::Instant>,
     ) {
+        let expiry = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expiry);
         let end = loop {
             let message = tokio::select! {
                 () = token.cancelled() => {
+                    let replaced = lock(&self.shared.streams)
+                        .get(&identity)
+                        .is_some_and(|s| s.id != id);
                     break Some(if self.shared.root.is_cancelled() {
                         Status::unavailable("data plane shutting down")
-                    } else {
+                    } else if replaced {
                         Status::aborted("replaced by a newer stream")
+                    } else {
+                        Status::unavailable("stream closed after a TLS change; reconnect")
                     });
+                }
+                () = &mut expiry => {
+                    bump(&self.shared.counters.closed, 1);
+                    break Some(Status::unauthenticated("client certificate expired"));
                 }
                 m = inbound.message() => m,
             };
@@ -789,6 +859,13 @@ async fn apply_pending(
 ) -> Result<Option<Arc<EngineSnapshot>>, Vec<ApplyError>> {
     let _guard = shared.apply_lock.lock().await;
     let manifest = pending.manifest;
+    if manifest.epoch < *lock(&shared.max_epoch) {
+        return Err(vec![apply_error_code(
+            "manifest",
+            "stale",
+            "a controller with a newer epoch connected",
+        )]);
+    }
     match shared.store.admission(&manifest) {
         Admission::Apply => {}
         Admission::NoOp => return Ok(None),

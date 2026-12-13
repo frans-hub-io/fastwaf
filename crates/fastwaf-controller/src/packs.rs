@@ -11,7 +11,10 @@
 //!   explicit reference to a pack with the same name wins over the default pack.
 //!
 //! A pack rule applies unless its pack is in `virtualPatchOverrides.disabledPacks` or its id
-//! is in `virtualPatchOverrides.disabledRules`. Pack rules never expire: a `reviewBy` date in
+//! is in `virtualPatchOverrides.disabledRules`. A pack in `virtualPatchOverrides.enforcedPacks`
+//! applies in full: those lists do not apply to it, and an installed enforced pack applies even
+//! with `virtualPatchDefaults: false` (a warning, `policy.packEnforced`, names each setting that
+//! has no effect). Pack rules never expire: a `reviewBy` date in
 //! the past is a warning (`policy.packReviewDue`) and the rule keeps applying. An inline
 //! `virtualPatches[]` id equal to an explicit pack rule id is an error, so an inline patch
 //! cannot replace (and mute) a pack rule. For default packs the same collision never fails the
@@ -70,6 +73,17 @@ pub fn today(now: DateTime<Utc>) -> ReviewDate {
 struct Overrides {
     packs: BTreeSet<String>,
     rules: BTreeSet<String>,
+    enforced: BTreeSet<String>,
+}
+
+impl Overrides {
+    fn pack_off(&self, pack: &str) -> bool {
+        self.packs.contains(pack) && !self.enforced.contains(pack)
+    }
+
+    fn rule_off(&self, pack: &str, id: &str) -> bool {
+        self.rules.contains(id) && !self.enforced.contains(pack)
+    }
 }
 
 fn overrides(s: &PolicySettings) -> Overrides {
@@ -85,6 +99,11 @@ fn overrides(s: &PolicySettings) -> Overrides {
             .unwrap_or_default()
             .into_iter()
             .collect(),
+        enforced: o
+            .and_then(|o| o.enforced_packs.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -94,20 +113,27 @@ pub fn uses_defaults(s: &PolicySettings) -> bool {
     s.virtual_patch_defaults != Some(false)
 }
 
-/// The default packs that apply to the merged settings before overrides: none with
-/// `virtualPatchDefaults: false`, and never one whose name `virtualPatchRefs` already names.
+/// The default packs that apply to the merged settings before overrides: with
+/// `virtualPatchDefaults: false` only the enforced ones, and never one whose name
+/// `virtualPatchRefs` already names.
 pub fn implicit_packs<'a>(
     s: &PolicySettings,
     defaults: &'a [ResolvedPack],
 ) -> Vec<&'a ResolvedPack> {
-    if !uses_defaults(s) {
-        return Vec::new();
-    }
+    let all = uses_defaults(s);
+    let ov = overrides(s);
     let refs = s.virtual_patch_refs.as_deref().unwrap_or_default();
     defaults
         .iter()
+        .filter(|d| all || ov.enforced.contains(&d.pack.name))
         .filter(|d| !refs.iter().any(|r| r.pack == d.pack.name))
         .collect()
+}
+
+/// True when the merged settings need the installed packs: they take the defaults, or they
+/// enforce a pack by name.
+pub fn needs_installed(s: &PolicySettings) -> bool {
+    uses_defaults(s) || !overrides(s).enforced.is_empty()
 }
 
 fn review_due(pack: &str, id: &str, due: ReviewDate, pointer: &str) -> Diagnostic {
@@ -154,12 +180,12 @@ pub fn lower_packs(
             continue;
         };
         known_rules.extend(rp.pack.rules.iter().map(|x| x.rule.id.clone()));
-        if ov.packs.contains(&r.pack) {
+        if ov.pack_off(&r.pack) {
             continue;
         }
         for rule in &rp.pack.rules {
             let id = &rule.rule.id;
-            if ov.rules.contains(id) {
+            if ov.rule_off(&r.pack, id) {
                 continue;
             }
             if let Some(j) = inline.get(id.as_str()) {
@@ -203,12 +229,12 @@ pub fn lower_packs(
     for rp in &implicit {
         let name = &rp.pack.name;
         known_rules.extend(rp.pack.rules.iter().map(|x| x.rule.id.clone()));
-        if ov.packs.contains(name) || full {
+        if ov.pack_off(name) || full {
             continue;
         }
         for rule in &rp.pack.rules {
             let id = &rule.rule.id;
-            if ov.rules.contains(id) {
+            if ov.rule_off(name, id) {
                 continue;
             }
             if let Some(other) = owner.get(id) {
@@ -249,8 +275,44 @@ pub fn lower_packs(
             keep
         });
     }
+    let applied =
+        |p: &str| refs.iter().any(|r| r.pack == p) || implicit.iter().any(|d| d.pack.name == p);
+    for p in &ov.enforced {
+        if !applied(p) {
+            warnings.push(unknown_override(
+                "/virtualPatchOverrides/enforcedPacks",
+                format!("enforcedPacks names {p}, which is neither referenced nor installed"),
+            ));
+        } else if ov.packs.contains(p) {
+            warnings.push(enforced(
+                "/virtualPatchOverrides/disabledPacks",
+                format!("disabledPacks names {p}, which enforcedPacks keeps on; it applies"),
+            ));
+        } else if !uses_defaults(s) && !refs.iter().any(|r| &r.pack == p) {
+            warnings.push(enforced(
+                DEFAULTS_POINTER,
+                format!("installed pack {p} is enforced; it applies although virtualPatchDefaults is false"),
+            ));
+        }
+    }
+    let enforced_rules: BTreeSet<&str> = packs
+        .iter()
+        .chain(implicit.iter().copied())
+        .filter(|rp| ov.enforced.contains(&rp.pack.name) && applied(&rp.pack.name))
+        .flat_map(|rp| rp.pack.rules.iter().map(|x| x.rule.id.as_str()))
+        .collect();
+    for id in ov
+        .rules
+        .iter()
+        .filter(|id| enforced_rules.contains(id.as_str()))
+    {
+        warnings.push(enforced(
+            "/virtualPatchOverrides/disabledRules",
+            format!("disabledRules names {id}, a rule of an enforced pack; it applies"),
+        ));
+    }
     for p in &ov.packs {
-        if !refs.iter().any(|r| &r.pack == p) && !implicit.iter().any(|d| &d.pack.name == p) {
+        if !applied(p) {
             warnings.push(unknown_override(
                 "/virtualPatchOverrides/disabledPacks",
                 format!("disabledPacks names {p}, which is neither referenced nor installed"),
@@ -265,6 +327,12 @@ pub fn lower_packs(
             ));
         }
     }
+}
+
+fn enforced(pointer: &str, message: String) -> Diagnostic {
+    Diagnostic::warning(codes::POLICY_PACK_ENFORCED, message)
+        .with_source("policy")
+        .with_pointer(pointer.to_owned())
 }
 
 fn unknown_override(pointer: &str, message: String) -> Diagnostic {
@@ -295,13 +363,13 @@ pub fn pack_status(
         .map(|rp| (PackSourceStatus::Default, rp));
     explicit
         .chain(implicit)
-        .filter(|(_, rp)| !ov.packs.contains(&rp.pack.name))
+        .filter(|(_, rp)| !ov.pack_off(&rp.pack.name))
         .map(|(source, rp)| {
             let (on, off): (Vec<_>, Vec<_>) = rp
                 .pack
                 .rules
                 .iter()
-                .partition(|x| !ov.rules.contains(&x.rule.id));
+                .partition(|x| !ov.rule_off(&rp.pack.name, &x.rule.id));
             VirtualPatchPackStatus {
                 pack: rp.pack.name.clone(),
                 source,
@@ -532,6 +600,89 @@ mod tests {
 
         let (_, _, w) = run_defaults(&s, &[], &[]);
         assert_eq!(w.len(), 1, "an override of a pack that is not installed");
+        assert_eq!(w[0].code, codes::POLICY_PACK_OVERRIDE_UNKNOWN);
+    }
+
+    /// Gateway `overrides` with `enforcedPacks` merged over a route policy that turns the pack
+    /// off in every way the route level can.
+    #[test]
+    fn gateway_enforced_packs_apply_whatever_the_route_level_says() {
+        use crate::merge::{Layer, merge_chain};
+        use fastwaf_ir::Level;
+        let gateway_overrides = PolicySettings {
+            virtual_patch_overrides: Some(VirtualPatchOverridesSpec {
+                enforced_packs: Some(vec!["strapi".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let route_off = [
+            PolicySettings {
+                virtual_patch_overrides: Some(VirtualPatchOverridesSpec {
+                    disabled_packs: Some(vec!["strapi".into()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            PolicySettings {
+                virtual_patch_overrides: Some(VirtualPatchOverridesSpec {
+                    disabled_rules: Some(vec!["strapi-0001".into(), "strapi-0002".into()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            PolicySettings {
+                virtual_patch_defaults: Some(false),
+                ..Default::default()
+            },
+            PolicySettings {
+                virtual_patch_defaults: Some(false),
+                virtual_patch_overrides: Some(VirtualPatchOverridesSpec {
+                    enforced_packs: Some(vec![]),
+                    disabled_packs: Some(vec!["strapi".into()]),
+                    disabled_rules: Some(vec!["strapi-0001".into()]),
+                }),
+                ..Default::default()
+            },
+        ];
+        for route in &route_off {
+            let merged = merge_chain(&[
+                Layer {
+                    level: Level::Route,
+                    settings: route,
+                },
+                Layer {
+                    level: Level::Gateway,
+                    settings: &gateway_overrides,
+                },
+            ]);
+            for (packs, defaults) in [(vec![], vec![strapi()]), (vec![strapi()], vec![])] {
+                let mut merged = merged.clone();
+                if !packs.is_empty() {
+                    merged.virtual_patch_refs = settings(None).virtual_patch_refs;
+                }
+                let (ir, e, w) = run_defaults(&merged, &packs, &defaults);
+                assert!(e.is_empty(), "{e:?}");
+                assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002"], "{route:?}");
+                assert!(
+                    w.iter().all(|d| d.code == codes::POLICY_PACK_ENFORCED),
+                    "{w:?}"
+                );
+                let st = pack_status(&merged, &packs, &defaults, at("2026-12-12T00:00:00Z"));
+                assert_eq!((st.len(), st[0].rules, st[0].disabled_rules), (1, 2, 0));
+            }
+        }
+        let alone = merge_chain(&[Layer {
+            level: Level::Route,
+            settings: &route_off[0],
+        }]);
+        let (ir, _, _) = run_defaults(&alone, &[], &[strapi()]);
+        assert!(
+            ir.virtual_patches.is_empty(),
+            "without enforcement the route opts out"
+        );
+        let (_, _, w) = run_defaults(&gateway_overrides, &[], &[]);
+        assert_eq!(w.len(), 1);
         assert_eq!(w[0].code, codes::POLICY_PACK_OVERRIDE_UNKNOWN);
     }
 

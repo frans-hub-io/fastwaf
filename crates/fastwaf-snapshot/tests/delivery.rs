@@ -567,3 +567,177 @@ async fn observer_sees_every_offer_outcome() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hello_epochs_far_above_the_highest_seen_are_refused() {
+    let pod = start_pod("pod-a").await;
+    let mut c = raw(pod.addr, 5).await;
+    assert!(c.push(&snapshot(5, 1, 0)).await.1.ok);
+    let far = 5 + fastwaf_snapshot::MAX_EPOCH_STEP + 1;
+    let refused = raw_with(pod.addr, files("controller", "ca.crt"), far)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("above epoch 5"), "{refused:?}");
+    assert_eq!(pod.service.stats().epoch_jumps, 1);
+    c.send(C::Ping(Ping {})).await;
+    assert!(
+        matches!(c.next().await.unwrap(), D::Pong(_)),
+        "a refused Hello leaves the open stream alone"
+    );
+    let mut next = raw(pod.addr, 5 + fastwaf_snapshot::MAX_EPOCH_STEP).await;
+    assert!(
+        next.push(&snapshot(5 + fastwaf_snapshot::MAX_EPOCH_STEP, 1, 1))
+            .await
+            .1
+            .ok
+    );
+    let restarted = start_pod("pod-b").await;
+    raw(restarted.addr, u64::MAX / 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_ca_change_closes_open_streams() {
+    let server_files = copy_files("client-ca-change", "server", "ca.crt");
+    let pod = start_pod_at(
+        "pod-a",
+        "127.0.0.1:0".parse().unwrap(),
+        server_files.clone(),
+        Duration::from_millis(100),
+    )
+    .await;
+    let mut c = raw(pod.addr, 1).await;
+    assert!(c.push(&snapshot(1, 1, 0)).await.1.ok);
+    replace_files(&server_files, "server", "ca2.crt");
+    eventually("reload", || pod.server.tls_generation() >= 1).await;
+    let status = c.next().await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+    assert_eq!(pod.service.stats().closed, 1);
+    eventually("no open stream", || pod.service.open_streams() == 0).await;
+    let again = raw_with(pod.addr, files("controller", "ca.crt"), 1)
+        .await
+        .err()
+        .unwrap();
+    assert_ne!(again.code(), Code::Ok);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_ends_when_the_client_certificate_expires() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("short-lived-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("openssl")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "openssl {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::write(dir.join("index.txt"), "").unwrap();
+    std::fs::write(dir.join("serial"), "01\n").unwrap();
+    std::fs::write(
+        dir.join("ca.cnf"),
+        format!(
+            "[ca]\ndefault_ca = d\n[d]\ndatabase = index.txt\nnew_certs_dir = .\nserial = serial\ndefault_md = sha256\npolicy = p\nunique_subject = no\n[p]\ncommonName = supplied\n[ext]\nbasicConstraints = critical,CA:FALSE\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = clientAuth\nsubjectAltName = DNS:{CONTROLLER_SAN}\n"
+        ),
+    )
+    .unwrap();
+    run(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=short-lived test CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign",
+    ]);
+    run(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        "client.key",
+        "-out",
+        "client.csr",
+        "-subj",
+        &format!("/CN={CONTROLLER_SAN}"),
+    ]);
+    let stamp = |offset: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        chrono::DateTime::from_timestamp(now + offset, 0)
+            .unwrap()
+            .format("%y%m%d%H%M%SZ")
+            .to_string()
+    };
+    run(&[
+        "ca",
+        "-batch",
+        "-config",
+        "ca.cnf",
+        "-cert",
+        "ca.crt",
+        "-keyfile",
+        "ca.key",
+        "-in",
+        "client.csr",
+        "-out",
+        "client.crt",
+        "-notext",
+        "-extensions",
+        "ext",
+        "-startdate",
+        &stamp(-60),
+        "-enddate",
+        &stamp(8),
+    ]);
+    let pod = start_pod_at(
+        "pod-a",
+        "127.0.0.1:0".parse().unwrap(),
+        fastwaf_snapshot::TlsFiles::new(
+            certs().join("server.crt"),
+            certs().join("server.key"),
+            dir.join("ca.crt"),
+        ),
+        Duration::from_secs(60),
+    )
+    .await;
+    let client = fastwaf_snapshot::TlsFiles::new(
+        dir.join("client.crt"),
+        dir.join("client.key"),
+        certs().join("ca.crt"),
+    );
+    let mut c = raw_with(pod.addr, client, 1).await.unwrap();
+    c.send(C::Ping(Ping {})).await;
+    assert!(matches!(c.next().await.unwrap(), D::Pong(_)));
+    let status = tokio::time::timeout(Duration::from_secs(30), c.next())
+        .await
+        .expect("the stream ends at the certificate's notAfter")
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+    assert_eq!(pod.service.stats().closed, 1);
+}

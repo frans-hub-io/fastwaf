@@ -227,6 +227,9 @@ pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
         Command::Version => {
             println!("fastwaf {}", env!("CARGO_PKG_VERSION"));
             println!("edition: {}", wiring.edition);
+            for note in &wiring.version_notes {
+                println!("{note}");
+            }
             ExitCode::SUCCESS
         }
         Command::Snapshot {

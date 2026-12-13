@@ -94,7 +94,9 @@ Traffic protection never stops. When a license expires (after the grace period):
 - a renewed license is picked up on the next reconcile and the pending changes are accepted.
 
 A broken, deleted or invalid license Secret after a valid license was seen is treated like an expiry: it freezes, it does
-not drop protection. A clock moved backwards is detected using a recorded high-water mark of observed time.
+not drop protection. The controller keeps a copy of the last valid license for that and checks its signature again on
+every evaluation. A clock moved backwards is detected using a recorded high-water mark of observed time; licensing
+time keeps advancing from that mark and never falls behind the API server's timestamps on the license objects.
 
 ## Getting a license
 

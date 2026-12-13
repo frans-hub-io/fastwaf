@@ -35,7 +35,7 @@ use crate::freeze::{EnterpriseSubset, decide};
 use crate::lower::{LowerInput, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
-use crate::packs::{ResolvedPack, pack_status, uses_defaults};
+use crate::packs::{ResolvedPack, needs_installed, pack_status};
 use crate::plugin::{
     ControllerPlugins, FetchedDocument, ReferenceGrantIndex, SourceCtx, SourceError, SourceKind,
     SourceLimits, SourceSpec,
@@ -151,6 +151,59 @@ pub struct Effective {
     pub chain: Vec<(Level, PolicyKey)>,
 }
 
+/// The policy a ConfigMap reference is read for. A reference is read for the policy whose
+/// spec names it, so ReferenceGrants of that policy's namespace decide.
+#[derive(Clone, Copy)]
+enum RefOwner<'a> {
+    /// One policy: every reference is its own.
+    Policy(&'a PolicyKey),
+    /// An effective policy: a reference belongs to the most specific chain member whose spec
+    /// names it (and that a grant permits, when several do).
+    Chain(&'a [(Level, &'a ResolvedPolicy)], &'a PolicyKey),
+}
+
+impl RefOwner<'_> {
+    fn key_for(&self, r: &ConfigMapKeyRef, grants: &ReferenceGrantIndex) -> PolicyKey {
+        match self {
+            RefOwner::Policy(p) => (*p).clone(),
+            RefOwner::Chain(chain, blame) => {
+                let ns = r.namespace.as_deref().unwrap_or_default();
+                let mut naming = chain
+                    .iter()
+                    .rev()
+                    .map(|(_, rp)| rp)
+                    .filter(|rp| spec_names_config_map(&rp.spec, ns, &r.name));
+                let first = naming.clone().next();
+                naming
+                    .find(|rp| grants.allows_config_map(&rp.key.namespace, ns, &r.name))
+                    .or(first)
+                    .map_or_else(|| (*blame).clone(), |rp| rp.key.clone())
+            }
+        }
+    }
+}
+
+/// True when a (normalized) policy spec names ConfigMap `ns/name` in a source, rule set or
+/// pack reference.
+fn spec_names_config_map(spec: &FastWafPolicySpec, ns: &str, name: &str) -> bool {
+    let is = |r: &ConfigMapKeyRef| r.name == name && r.namespace.as_deref() == Some(ns);
+    standalone_layers(spec).into_iter().any(|s| {
+        s.openapi
+            .iter()
+            .flat_map(|o| o.sources.iter().flatten())
+            .filter_map(|src| src.config_map_ref.as_ref())
+            .any(is)
+            || s.signatures
+                .iter()
+                .flat_map(|sig| sig.rule_set_refs.iter().flatten())
+                .any(|r| is(&r.config_map_ref))
+            || s.virtual_patch_refs
+                .iter()
+                .flatten()
+                .any(|r| is(&r.key_ref()))
+    })
+}
+
 #[derive(Clone)]
 struct CachedDoc {
     doc: FetchedDocument,
@@ -264,6 +317,41 @@ fn doc_key(spec: &SourceSpec) -> String {
             k.as_str(),
             serde_json::to_string(s).unwrap_or_default()
         ),
+    }
+}
+
+/// DNS-1123 label (namespace).
+fn dns_label(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+/// ConfigMap reference fields as the API server accepts them: DNS-1123 subdomain name,
+/// DNS-1123 label namespace, key of `[-._a-zA-Z0-9]`.
+fn valid_config_map_ref(ns: &str, name: &str, key: &str) -> bool {
+    dns_label(ns)
+        && name.len() <= 253
+        && name.split('.').all(dns_label)
+        && !key.is_empty()
+        && key.len() <= 253
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+}
+
+/// Checks the `sha256` pin of a source against a document, wherever the document came from.
+fn check_pin(spec: &SourceSpec, doc: &FetchedDocument) -> Result<(), SourceError> {
+    match &spec.source.sha256 {
+        Some(pin) if doc.digest.to_hex() != *pin => Err(SourceError::Invalid(format!(
+            "{}: sha256 does not match the pinned digest",
+            doc.origin
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -404,6 +492,22 @@ impl Resolver {
         policy: &PolicyKey,
         env: &FetchEnv,
     ) -> Result<FetchedDocument, SourceError> {
+        if spec.kind == SourceKind::ConfigMap
+            && let Some(r) = spec.source.config_map_ref.as_ref()
+        {
+            let ns = r.namespace.as_deref().unwrap_or(&policy.namespace);
+            if !valid_config_map_ref(ns, &r.name, &r.key) {
+                return Err(SourceError::Invalid(
+                    "configMapRef: invalid name, namespace or key".to_owned(),
+                ));
+            }
+            if !env.grants.allows_config_map(&policy.namespace, ns, &r.name) {
+                return Err(SourceError::NotPermitted(format!(
+                    "configmap:{ns}/{}#{}: no ReferenceGrant",
+                    r.name, r.key
+                )));
+            }
+        }
         let key = doc_key(spec);
         if let Some(c) = self.docs.get(&key) {
             let fresh = match spec.kind {
@@ -417,7 +521,9 @@ impl Resolver {
                 _ => c.refresh.is_some_and(|r| c.at.elapsed() < r),
             };
             if fresh {
-                return Ok(c.doc.clone());
+                let doc = c.doc.clone();
+                check_pin(spec, &doc)?;
+                return Ok(doc);
             }
         }
         let source = self
@@ -444,14 +550,6 @@ impl Resolver {
             grants: Arc::clone(&env.grants),
         };
         let doc = source.fetch(spec, &ctx).await?;
-        if let Some(pin) = &spec.source.sha256
-            && doc.digest.to_hex() != *pin
-        {
-            return Err(SourceError::Invalid(format!(
-                "{}: sha256 does not match the pinned digest",
-                doc.origin
-            )));
-        }
         self.docs.insert(
             key,
             CachedDoc {
@@ -460,6 +558,7 @@ impl Resolver {
                 refresh: source.refresh_interval(spec),
             },
         );
+        check_pin(spec, &doc)?;
         Ok(doc)
     }
 
@@ -726,12 +825,13 @@ impl Resolver {
     async fn resolve_packs(
         &mut self,
         settings: &PolicySettings,
-        policy: &PolicyKey,
+        owner: RefOwner<'_>,
         env: &FetchEnv,
     ) -> Result<Vec<(VirtualPatchRefSpec, ResolvedPack)>, Resolution> {
         let mut out = Vec::new();
         for r in settings.virtual_patch_refs.iter().flatten() {
             let key_ref = r.key_ref();
+            let policy = &owner.key_for(&key_ref, &env.grants);
             let ns = key_ref.namespace.as_deref().unwrap_or(&policy.namespace);
             if !env
                 .grants
@@ -827,10 +927,12 @@ impl Resolver {
         Ok(digest)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn api_and_rules(
         &mut self,
         settings: &PolicySettings,
         policy: &PolicyKey,
+        owner: RefOwner<'_>,
         env: &FetchEnv,
         strict: bool,
         openapi_status: Option<&mut Vec<OpenApiStatus>>,
@@ -849,7 +951,11 @@ impl Resolver {
             let Some(spec) = SourceSpec::from_openapi(src) else {
                 continue;
             };
-            let doc = match self.fetch(&spec, policy, env).await {
+            let reader = match &spec.source.config_map_ref {
+                Some(r) => owner.key_for(r, &env.grants),
+                None => policy.clone(),
+            };
+            let doc = match self.fetch(&spec, &reader, env).await {
                 Ok(d) => d,
                 Err(e) => {
                     fetch_failed = Some(Resolution::RefsFailed {
@@ -926,13 +1032,14 @@ impl Resolver {
                 &format!("rules:{}", r.config_map_ref.name),
                 &r.config_map_ref,
             );
-            let doc = self
-                .fetch(&spec, policy, env)
-                .await
-                .map_err(|e| Resolution::RefsFailed {
-                    reason: e.reason(),
-                    message: format!("ruleSetRef {}: {e}", r.config_map_ref.name),
-                })?;
+            let reader = owner.key_for(&r.config_map_ref, &env.grants);
+            let doc =
+                self.fetch(&spec, &reader, env)
+                    .await
+                    .map_err(|e| Resolution::RefsFailed {
+                        reason: e.reason(),
+                        message: format!("ruleSetRef {}: {e}", r.config_map_ref.name),
+                    })?;
             let rules = self.load_rules(&doc).map_err(|d| Resolution::RefsFailed {
                 reason: "SpecInvalid",
                 message: summarize(&format!("ruleSetRef {}", r.config_map_ref.name), &d),
@@ -1087,6 +1194,7 @@ impl Resolver {
             .api_and_rules(
                 &merged,
                 &p.key,
+                RefOwner::Policy(&p.key),
                 env,
                 strict,
                 Some(&mut openapi),
@@ -1097,13 +1205,16 @@ impl Resolver {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let resolved_packs = match self.resolve_packs(&merged, &p.key, env).await {
+        let resolved_packs = match self
+            .resolve_packs(&merged, RefOwner::Policy(&p.key), env)
+            .await
+        {
             Ok(v) => v,
             Err(r) => return r,
         };
         let packs: Vec<ResolvedPack> = resolved_packs.iter().map(|(_, p)| p.clone()).collect();
         let defaults = self.installed.applied.clone();
-        if uses_defaults(&merged) {
+        if needs_installed(&merged) {
             warnings.extend(self.installed.warnings.iter().cloned());
         }
         let mut lowered = match lower(&LowerInput {
@@ -1185,7 +1296,15 @@ impl Resolver {
             .unwrap_or_else(|| PolicyKey::new("", ""));
         let mut warnings = Vec::new();
         let (api, rule_set) = match self
-            .api_and_rules(&merged, &blame, env, strict, None, &mut warnings)
+            .api_and_rules(
+                &merged,
+                &blame,
+                RefOwner::Chain(chain, &blame),
+                env,
+                strict,
+                None,
+                &mut warnings,
+            )
             .await
         {
             Ok(v) => v,
@@ -1210,7 +1329,10 @@ impl Resolver {
                         virtual_patch_refs: Some(vec![r.clone()]),
                         ..PolicySettings::default()
                     };
-                    match self.resolve_packs(&single, &blame, env).await {
+                    match self
+                        .resolve_packs(&single, RefOwner::Chain(chain, &blame), env)
+                        .await
+                    {
                         Ok(v) => packs.extend(v.into_iter().map(|(_, p)| p)),
                         Err(Resolution::RefsFailed { message, .. }) => {
                             return Err(vec![Diagnostic::error(codes::POLICY_INVALID, message)]);
@@ -1403,6 +1525,214 @@ mod tests {
     }
 
     const SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
+
+    fn cm_spec(ns: &str, name: &str, pin: Option<&str>) -> SourceSpec {
+        let mut spec = SourceSpec::config_map(
+            "orders",
+            &ConfigMapKeyRef {
+                name: name.into(),
+                key: "openapi.json".into(),
+                namespace: Some(ns.into()),
+            },
+        );
+        spec.source.sha256 = pin.map(str::to_owned);
+        spec
+    }
+
+    /// A resolver whose document cache already holds `infra/shared` at resourceVersion 7,
+    /// and a fetch environment where that version is current.
+    fn cached_config_map() -> (Resolver, FetchEnv, Digest) {
+        let mut r = Resolver::new(
+            ControllerPlugins::community("/nonexistent"),
+            small_rules(),
+            SourceLimits::default(),
+        );
+        let bytes = bytes::Bytes::from_static(SPEC.as_bytes());
+        let digest = Digest::sha256(&bytes);
+        r.docs.insert(
+            doc_key(&cm_spec("infra", "shared", None)),
+            CachedDoc {
+                doc: FetchedDocument {
+                    bytes,
+                    media_type: Some("application/json".into()),
+                    digest,
+                    origin: "configmap:infra/shared#openapi.json".into(),
+                    fetched_at: crate::now(),
+                    version: Some("7".into()),
+                },
+                at: Instant::now(),
+                refresh: None,
+            },
+        );
+        let env = FetchEnv {
+            config_maps: Arc::new(HashMap::from([(
+                ("infra".to_owned(), "shared".to_owned()),
+                "7".to_owned(),
+            )])),
+            ..env()
+        };
+        (r, env, digest)
+    }
+
+    fn grant_from(ns: &str) -> Arc<crate::plugin::ReferenceGrantIndex> {
+        Arc::new(crate::plugin::ReferenceGrantIndex::new([
+            crate::plugin::GrantRule {
+                namespace: "infra".into(),
+                from_group: crate::crd::GROUP.into(),
+                from_kind: crate::crd::KIND.into(),
+                from_namespace: ns.into(),
+                to_group: String::new(),
+                to_kind: "ConfigMap".into(),
+                to_name: Some("shared".into()),
+            },
+        ]))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn grants_are_checked_on_every_fetch_including_cached_documents() {
+        let (mut r, env, _) = cached_config_map();
+        let spec = cm_spec("infra", "shared", None);
+        let owner = PolicyKey::new("infra", "edge");
+        assert!(r.fetch(&spec, &owner, &env).await.is_ok());
+        let other = PolicyKey::new("shop", "orders-api");
+        assert!(matches!(
+            r.fetch(&spec, &other, &env).await,
+            Err(SourceError::NotPermitted(_))
+        ));
+        let granted = FetchEnv {
+            grants: grant_from("shop"),
+            ..env.clone()
+        };
+        assert!(r.fetch(&spec, &other, &granted).await.is_ok());
+        assert!(matches!(
+            r.fetch(&spec, &other, &env).await,
+            Err(SourceError::NotPermitted(_))
+        ));
+    }
+
+    /// In an effective policy a reference is read for the policy that names it: a route policy
+    /// inherits the Gateway policy's own ConfigMap, but cannot name it itself without a grant.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn effective_policies_read_each_reference_for_the_policy_that_names_it() {
+        let (mut r, env, _) = cached_config_map();
+        r.begin(&HashSet::from(["uid-gw".to_owned(), "uid-rt".to_owned()]));
+        let shared = |ns: Option<&str>| PolicySettings {
+            openapi: Some(OpenApiSpec {
+                sources: Some(vec![OpenApiSourceSpec {
+                    name: "orders".into(),
+                    config_map_ref: Some(ConfigMapKeyRef {
+                        name: "shared".into(),
+                        key: "openapi.json".into(),
+                        namespace: ns.map(str::to_owned),
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ent = EntitlementState::community();
+        let mut gw = policy(
+            "infra",
+            "edge",
+            1,
+            vec![target("Gateway", "public", None)],
+            shared(None),
+        );
+        gw.uid = "uid-gw".into();
+        let gw = r.resolve_policy(&gw, &ent, None, &env, crate::now()).await;
+        let Resolution::Ok(gw) = gw.current else {
+            panic!("{:?}", gw.current)
+        };
+        let mut rt = policy(
+            "shop",
+            "orders-api",
+            1,
+            vec![target("HTTPRoute", "orders", None)],
+            PolicySettings::default(),
+        );
+        rt.uid = "uid-rt".into();
+        let rt = r.resolve_policy(&rt, &ent, None, &env, crate::now()).await;
+        let Resolution::Ok(rt) = rt.current else {
+            panic!("{:?}", rt.current)
+        };
+        let (_, ir, _) = r
+            .effective(
+                &[(Level::Gateway, &gw), (Level::Route, &rt)],
+                &env,
+                crate::now(),
+            )
+            .await
+            .expect("the inherited reference is the Gateway policy's own");
+        assert!(ir.api.is_some());
+
+        let mut named = (*rt).clone();
+        named.spec.defaults = Some(shared(Some("infra")));
+        let err = r
+            .effective(&[(Level::Route, &named)], &env, crate::now())
+            .await
+            .unwrap_err();
+        assert!(err[0].message.contains("no ReferenceGrant"), "{err:?}");
+        assert!(
+            r.effective(
+                &[(Level::Gateway, &gw), (Level::Route, &named)],
+                &env,
+                crate::now()
+            )
+            .await
+            .is_ok(),
+            "the Gateway policy names the same ConfigMap in its own namespace"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pins_are_checked_on_cached_documents() {
+        let (mut r, env, digest) = cached_config_map();
+        let owner = PolicyKey::new("infra", "edge");
+        assert!(
+            r.fetch(&cm_spec("infra", "shared", None), &owner, &env)
+                .await
+                .is_ok()
+        );
+        let wrong = "0".repeat(64);
+        assert!(matches!(
+            r.fetch(&cm_spec("infra", "shared", Some(&wrong)), &owner, &env)
+                .await,
+            Err(SourceError::Invalid(m)) if m.contains("pinned digest")
+        ));
+        let right = digest.to_hex();
+        assert!(
+            r.fetch(&cm_spec("infra", "shared", Some(&right)), &owner, &env)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_map_references_are_validated_before_use() {
+        let (mut r, env, _) = cached_config_map();
+        let owner = PolicyKey::new("infra", "edge");
+        for (ns, name) in [
+            ("infra", "../../other/configmaps/shared"),
+            ("infra", "shared?watch=1"),
+            ("in/fra", "shared"),
+            ("infra", "Shared"),
+        ] {
+            assert!(
+                matches!(
+                    r.fetch(&cm_spec(ns, name, None), &owner, &env).await,
+                    Err(SourceError::Invalid(_))
+                ),
+                "{ns}/{name}"
+            );
+        }
+        assert!(valid_config_map_ref(
+            "infra",
+            "orders.v1-spec",
+            "openapi_v1.json"
+        ));
+        assert!(!valid_config_map_ref("infra", "orders", "a/b"));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn inline_openapi_resolves_and_invalid_keeps_last_good() {

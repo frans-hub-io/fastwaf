@@ -9,7 +9,11 @@ capabilities drop ALL, read-only root filesystem, no host namespaces or hostPath
 requests and limits, liveness and readiness probes and no `latest` image; the data plane has
 automountServiceAccountToken false on its ServiceAccount and Pod and no RBAC binding; when a
 NetworkPolicy is rendered, both components have one with Ingress and Egress; a data-plane
-PodDisruptionBudget exists when the data plane runs two or more replicas.
+PodDisruptionBudget exists when the data plane runs two or more replicas. Internal mTLS: each
+component trusts only `ca.crt` of the other component's Secret; a chart-managed cert-manager setup
+issues the controller certificate from the dedicated `fastwaf-controller-ca` Issuer (client auth
+only) and the data-plane certificate for server auth only; rendered Secrets hold no CA key and
+the two leaf certificates have different CAs.
 
 Requires Python 3.9+ and PyYAML.
 """
@@ -70,6 +74,49 @@ def pod_errors(name, spec):
     return errors
 
 
+def tls_errors(kinds, deployments):
+    errors = []
+    own = {}
+    peer = {}
+    for name, d in deployments.items():
+        for vol in d["spec"]["template"]["spec"].get("volumes") or []:
+            sec = vol.get("secret") or {}
+            if vol.get("name") == "tls":
+                own[name] = sec.get("secretName")
+            if vol.get("name") == "peer-ca":
+                peer[name] = sec.get("secretName")
+                if [i.get("key") for i in sec.get("items") or []] != ["ca.crt"]:
+                    errors.append(f"{name}: peer-ca volume does not mount ca.crt only")
+    other = {"fastwaf-controller": "fastwaf-dataplane", "fastwaf-dataplane": "fastwaf-controller"}
+    for name, o in other.items():
+        if name in deployments and o in deployments and peer.get(name) != own.get(o):
+            errors.append(f"{name}: does not trust the CA in the {o} Secret")
+    certs = {c["spec"]["secretName"]: c for c in kinds.get("Certificate", [])}
+    ctl = certs.get("fastwaf-controller-tls")
+    if ctl:
+        ref = ctl["spec"].get("issuerRef") or {}
+        if (ref.get("name"), ref.get("kind")) != ("fastwaf-controller-ca", "Issuer"):
+            errors.append("Certificate fastwaf-controller: not issued by Issuer fastwaf-controller-ca")
+        if sorted(ctl["spec"].get("usages") or []) != ["client auth", "digital signature"]:
+            errors.append("Certificate fastwaf-controller: usages are not client auth only")
+        for secret, c in certs.items():
+            if secret not in ("fastwaf-controller-tls", "fastwaf-controller-ca") and \
+                    (c["spec"].get("issuerRef") or {}).get("name") == "fastwaf-controller-ca":
+                errors.append(f"Certificate {c['metadata']['name']}: issued by the controller CA")
+    dpc = certs.get("fastwaf-dataplane-tls")
+    if dpc and sorted(dpc["spec"].get("usages") or []) != ["digital signature", "server auth"]:
+        errors.append("Certificate fastwaf-dataplane: usages are not server auth only")
+    secrets = {s["metadata"]["name"]: s for s in kinds.get("Secret", [])}
+    for name, sec in secrets.items():
+        if name not in ("fastwaf-controller-tls", "fastwaf-dataplane-tls") and "tls.key" in (sec.get("data") or {}):
+            errors.append(f"Secret {name}: holds a private key")
+    a = (secrets.get("fastwaf-controller-tls") or {}).get("data") or {}
+    b = (secrets.get("fastwaf-dataplane-tls") or {}).get("data") or {}
+    if a and b and a.get("ca.crt") == b.get("ca.crt"):
+        errors.append("Secrets fastwaf-controller-tls and fastwaf-dataplane-tls share a CA")
+    return errors
+
+
 def check(path):
     with open(path, encoding="utf-8") as f:
         docs = [d for d in yaml.safe_load_all(f) if isinstance(d, dict)]
@@ -116,6 +163,7 @@ def check(path):
                 errors.append(f"NetworkPolicy {name} missing")
             elif sorted(n["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
                 errors.append(f"NetworkPolicy {name}: policyTypes are not Ingress and Egress")
+    errors += tls_errors(kinds, deployments)
     for s in kinds.get("Secret", []):
         if s.get("type") != "kubernetes.io/tls":
             errors.append(f"Secret {s['metadata']['name']}: unexpected type {s.get('type')}")
