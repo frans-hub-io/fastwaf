@@ -1,0 +1,26 @@
+{{- if eq (include "fastwaf.egBackend" .) "true" }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  type: KubernetesService
+  kubernetesService:
+    name: {{ include "fastwaf.dataplaneName" . }}
+    port: 9002
+  tls:
+    caCertificateRefs:
+      - group: ""
+        kind: Secret
+        name: {{ include "fastwaf.gatewayTlsSecret" . }}
+    sni: {{ include "fastwaf.dataplaneSan" . }}
+    {{- if ne .Values.tls.gateway.clientAuth "none" }}
+    clientCertificateRef:
+      name: {{ .Values.tls.gateway.clientSecretName }}
+    {{- end }}
+    alpnProtocols:
+      - h2
+{{- end }}

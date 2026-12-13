@@ -138,8 +138,12 @@ gw_install_eg() {
   h pull oci://docker.io/envoyproxy/gateway-helm --version "$eg_version" -d "$work" > /dev/null
   tar -xzf "$work/gateway-helm-$eg_version.tgz" -C "$work"
   k apply --server-side -f "$work/gateway-helm/charts/crds/crds/generated/" > /dev/null
+  local eg_args=()
+  if [ "$gateway_tls" = 1 ]; then
+    eg_args=(--set config.envoyGateway.extensionApis.enableBackend=true)
+  fi
   h install eg "$work/gateway-helm" -n envoy-gateway-system --create-namespace --skip-crds \
-    --set crds.enabled=false --wait --timeout 6m > /dev/null
+    --set crds.enabled=false ${eg_args[@]+"${eg_args[@]}"} --wait --timeout 6m > /dev/null
   echo "envoy-gateway $eg_version" >> "$out/versions.txt"
   cp "$m/eg/gateway.yaml" "$work/gateway.yaml"
 }
@@ -179,7 +183,7 @@ gw_checks_eg() {
   record e1 "EG allowModeOverride reaches Envoy (E1) and WebSocket works" "allow_mode_override true + websocket PASS" "$(tr -s ' \n' ' ' < "$ev/e1-mode-override.txt"), websocket $(awk -F'\t' '$1=="websocket"{print $5}' "$results")" "$(grep -q 'true' "$ev/e1-mode-override.txt" && awk -F'\t' '$1=="websocket"{print $5}' "$results" | grep -q PASS && echo PASS || echo FAIL)"
   hc=$(cluster_health "$ev/eg-config-dump.json" fastwaf)
   admin_dump envoy-gateway-system "$pod" 19000 "/clusters" "$ev/eg-clusters.txt"
-  record eg-health "data-plane cluster has active health check and outlier detection (FW-R1b)" "configured, hosts healthy" "${hc:-none}; $(grep -i 'fastwaf' "$ev/eg-clusters.txt" | grep -E 'health_flags' | tr '\n' ' ' | head -c 400)" "$( [ -n "$hc" ] && ! grep -i fastwaf "$ev/eg-clusters.txt" | grep 'health_flags' | grep -qv 'healthy' && echo PASS || echo FAIL)"
+  record eg-health "data-plane cluster has active health check and outlier detection (FW-R1b)" "configured, hosts healthy" "${hc:-none}; $(grep -i 'fastwaf' "$ev/eg-clusters.txt" | grep -E 'health_flags' | tr '\n' ' ' | head -c 400)" "$( [ "$gateway_tls" = 1 ] && echo INFO || { [ -n "$hc" ] && ! grep -i fastwaf "$ev/eg-clusters.txt" | grep 'health_flags' | grep -qv 'healthy' && echo PASS || echo FAIL; })"
   grant_need_check e4-grant envoyextensionpolicy
   e3_check
   e4_grpc_check

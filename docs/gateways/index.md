@@ -44,7 +44,24 @@ If you already have a policy object that the glue would otherwise create at Gate
 its own. It warns (`glue.userPolicyPresent`) and reports `BufferLimitTooSmall` if your buffer limit is lower than the
 largest body limit. Set the buffer yourself to at least `maxBodyBytes` + 1 MiB.
 
-## Turning a gateway off
+## Client IP and TLS to the data plane
+
+Two things depend on the gateway and are configured outside the policy:
+
+- **Client IP.** By default FastWAF uses the gateway's peer and never trusts client headers. Behind a load balancer or
+  CDN, set the gateway's own client IP detection or FastWAF's `clientIp` settings, in one place. See
+  [Client IP](../concepts/client-ip.md) and the "Client IP" section of each gateway page.
+- **TLS between the gateway and the data plane.** Mutual TLS on ports 9002 and 8081, with the support per gateway
+  described in [TLS between the gateway and the data plane](../operations/gateway-tls.md).
+
+| Gateway | Client IP | Mutual TLS to the data plane |
+|---|---|---|
+| Envoy Gateway | `ClientTrafficPolicy.clientIPDetection`, PROXY protocol | yes, through an Envoy Gateway `Backend` |
+| kgateway | `ListenerPolicy` `xffNumTrustedHops`, `xffTrustedCIDRs`, PROXY protocol | `BackendConfigPolicy`; not yet verified on kind |
+| Istio | `gatewayTopology` in `proxy.istio.io/config` | `mutual` or `istioMutual` |
+| Traefik | PROXY protocol on the entry point, or a trusted header set in FastWAF | `forwardAuth.tls` |
+| ExternalAuth | depends on the gateway | depends on the gateway |
+
 
 ```yaml
 controller:

@@ -23,6 +23,7 @@ FASTWAF_IMAGE=${FASTWAF_IMAGE:-fastwaf:kind}
 BUILD_IMAGE=${BUILD_IMAGE:-1}
 FASTWAF_BINARY=${FASTWAF_BINARY:-}
 KEEP_CLUSTER=${KEEP_CLUSTER:-0}
+gateway_tls=${GATEWAY_TLS:-0}
 LATENCY_QPS=${LATENCY_QPS:-200}
 LATENCY_DURATION=${LATENCY_DURATION:-30s}
 LATENCY_CONNECTIONS=${LATENCY_CONNECTIONS:-8}
@@ -300,6 +301,132 @@ kill_one_dataplane() {
   "$DOCKER" exec "$node" crictl stop --timeout 0 "$cid" > /dev/null
 }
 
+client_ip_check() {
+  local st brid line ip src
+  st=$(code client-ip-spoof -H "Host: $host" -H 'Accept: application/json' -H 'X-Forwarded-For: 198.51.100.77' "$sqli_q")
+  brid=$(body_rid client-ip-spoof)
+  audit_has "$brid" || true
+  line=$(audit_line "$brid")
+  printf '%s\n' "$line" > "$ev/client-ip-spoof.audit.json"
+  ip=$(printf '%s' "$line" | grep -o '"clientIp":"[^"]*"' | head -1 | sed 's/.*:"\(.*\)"/\1/')
+  src=$(printf '%s' "$line" | grep -o '"clientIpSource":"[^"]*"' | head -1 | sed 's/.*:"\(.*\)"/\1/')
+  record client-ip-spoof "spoofed X-Forwarded-For 198.51.100.77 is not the client address (default config)" \
+    "403, clientIp != 198.51.100.77, clientIpSource peer" "$st, clientIp ${ip:-none}, clientIpSource ${src:-none}" \
+    "$( [ "$st" = 403 ] && [ -n "$ip" ] && [ "$ip" != 198.51.100.77 ] && [ "$src" = peer ] && echo PASS || echo FAIL)"
+}
+
+gt_probe_ns() {
+  case "$gw" in
+    eg) echo envoy-gateway-system ;;
+    traefik) echo traefik ;;
+    *) echo shop ;;
+  esac
+}
+
+gt_probe_labels() {
+  case "$gw" in
+    eg) echo 'app.kubernetes.io/managed-by: envoy-gateway' ;;
+    traefik) echo 'app.kubernetes.io/name: traefik' ;;
+    *) echo 'gateway.networking.k8s.io/gateway-name: probe' ;;
+  esac
+}
+
+gt_probe() {
+  local name=$1
+  shift
+  k exec -n "$gt_ns" tlsprobe -- sh -c '
+    code=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" "$@" 2>/tmp/e)
+    rc=$?
+    echo "status: ${code:-000}"
+    echo "curl-exit: $rc"
+    cat /tmp/e' sh "$@" > "$ev/$name.txt" 2>&1 || true
+  sed -n 's/^status: //p' "$ev/$name.txt" | head -1
+}
+
+gt_counter() {
+  local result=$1 total=0 v f
+  for f in "$ev"/gt-metrics-*.txt; do
+    v=$(grep '^fastwaf_gateway_tls_handshakes_total{' "$f" | grep "result=\"$result\"" | awk '{s+=$NF} END{print s+0}')
+    total=$(( total + ${v%.*} ))
+  done
+  echo "$total"
+}
+
+gateway_tls_checks() {
+  local svc=fastwaf-dataplane.fastwaf-system.svc pods pod base st curl_exit
+  gt_ns=$(gt_probe_ns)
+  step "gateway TLS (mTLS gateway to data plane)"
+  for key in tls.crt tls.key ca.crt; do
+    k get secret -n fastwaf-system fastwaf-gateway-client -o jsonpath="{.data.${key//./\\.}}" | base64 -d > "$work/gt-$key"
+  done
+  k create secret generic tlsprobe -n "$gt_ns" --from-file=tls.crt="$work/gt-tls.crt" --from-file=tls.key="$work/gt-tls.key" \
+    --from-file=ca.crt="$work/gt-ca.crt" > /dev/null
+  k apply -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tlsprobe
+  namespace: $gt_ns
+  labels:
+    $(gt_probe_labels)
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: curl
+      image: $curl_image
+      command: ["sleep", "infinity"]
+      volumeMounts:
+        - name: client
+          mountPath: /client
+          readOnly: true
+  volumes:
+    - name: client
+      secret:
+        secretName: tlsprobe
+EOF
+  k wait -n "$gt_ns" pod/tlsprobe --for=condition=Ready --timeout=120s > /dev/null || true
+
+  base=https://$svc:8081/healthz
+  st=$(gt_probe gt-mtls-ok --cacert /client/ca.crt --cert /client/tls.crt --key /client/tls.key "$base")
+  record gt-mtls-ok "client with the gateway client certificate completes the handshake on 8081" "any HTTP status" "$st" "$( [ -n "$st" ] && [ "$st" != 000 ] && echo PASS || echo FAIL)"
+
+  st=$(gt_probe gt-no-client-cert --cacert /client/ca.crt "$base")
+  curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-no-client-cert.txt" | head -1)
+  record gt-no-client-cert "client without a client certificate is refused on 8081 (TLS error)" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+
+  st=$(gt_probe gt-plaintext-8081 "http://$svc:8081/healthz")
+  curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-plaintext-8081.txt" | head -1)
+  record gt-plaintext-8081 "plain-text request to 8081 is refused" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+
+  st=$(gt_probe gt-plaintext-9002 --http2-prior-knowledge "http://$svc:9002/")
+  curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-plaintext-9002.txt" | head -1)
+  record gt-plaintext-9002 "plain-text HTTP/2 connection to 9002 is refused" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+
+  st=$(gt_probe gt-no-client-cert-9002 --cacert /client/ca.crt --http2 "https://$svc:9002/")
+  curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-no-client-cert-9002.txt" | head -1)
+  record gt-no-client-cert-9002 "client without a client certificate is refused on 9002" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+
+  rm -f "$ev"/gt-metrics-*.txt
+  pods=$(k get pods -n fastwaf-system -l app.kubernetes.io/component=dataplane -o jsonpath='{.items[*].metadata.name}')
+  for pod in $pods; do
+    admin_dump fastwaf-system "$pod" 9090 /metrics "$ev/gt-metrics-$pod.txt"
+  done
+  record gt-metrics-ok "handshakes with the gateway client certificate counted (the gateway reaches the data plane over TLS)" "result=ok > 0" \
+    "ok $(gt_counter ok)" "$( [ "$(gt_counter ok)" -gt 0 ] && echo PASS || echo FAIL)"
+  record gt-metrics-refused "refused connections counted by reason" "no_client_cert > 0 and plaintext > 0" \
+    "no_client_cert $(gt_counter no_client_cert), plaintext $(gt_counter plaintext)" \
+    "$( [ "$(gt_counter no_client_cert)" -gt 0 ] && [ "$(gt_counter plaintext)" -gt 0 ] && echo PASS || echo FAIL)"
+  record gt-inspected "traffic is still inspected over TLS (clean allowed, SQLi blocked)" "allow PASS, sqli-query PASS" \
+    "allow $(awk -F'\t' '$1=="allow"{print $5}' "$results"), sqli-query $(awk -F'\t' '$1=="sqli-query"{print $5}' "$results")" \
+    "$( [ "$(awk -F'\t' '$1=="allow"{print $5}' "$results")" = PASS ] && [ "$(awk -F'\t' '$1=="sqli-query"{print $5}' "$results")" = PASS ] && echo PASS || echo FAIL)"
+  k delete pod -n "$gt_ns" tlsprobe --wait=false > /dev/null || true
+  k delete secret -n "$gt_ns" tlsprobe > /dev/null || true
+}
+
 source "$here/gateways.sh"
 "gw_vars_$gw"
 sqli_q_path="/search?q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
@@ -348,10 +475,18 @@ echo "gateway address: $gw_addr" | tee -a "$out/versions.txt"
 wait_code 200 90 warmup -H "Host: $host" "$(url_for /get)" > /dev/null
 
 step "FastWAF chart (Community)"
+gt_args=()
+if [ "$gateway_tls" = 1 ]; then
+  gt_args=(--set tls.gateway.enabled=true --set tls.gateway.mode=helm)
+  case "$gw" in
+    eg) gt_args+=(--set tls.gateway.envoyGateway.backend=true) ;;
+    istio|traefik) gt_args+=(--set 'tls.gateway.clientSecretNamespaces={shop}') ;;
+  esac
+fi
 h install fastwaf "$repo/deploy/helm/fastwaf" -n fastwaf-system --create-namespace \
   -f "$m/fastwaf-values.yaml" --set "image.repository=${FASTWAF_IMAGE%:*}" --set "image.tag=${FASTWAF_IMAGE##*:}" \
   --set-json "networkPolicy.gatewaySelectors=$(gw_selectors_$gw)" \
-  ${FASTWAF_HELM_ARGS:-} --wait --timeout 5m > "$ev/helm-install.txt"
+  ${gt_args[@]+"${gt_args[@]}"} ${FASTWAF_HELM_ARGS:-} --wait --timeout 5m > "$ev/helm-install.txt"
 k get pods -n fastwaf-system -o wide | tee "$ev/fastwaf-pods.txt"
 
 latency without-policy
@@ -430,6 +565,11 @@ if grep -q ' 101 ' "$ev/websocket.txt" && grep -q 'hello ws' "$ev/websocket.txt"
 record websocket "WebSocket upgrade and one echoed frame through the WAF (mode override)" "101 + echo" "$(head -1 "$ev/websocket.txt" | tr -d '\r'), echo $(grep -c 'hello ws' "$ev/websocket.txt" || true)" "$wsv"
 ws_check websocket-attack "/ws?q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 record websocket-attack "WebSocket handshake carrying SQLi blocked by FastWAF" "403 problem+json" "$(head -1 "$ev/websocket-attack.txt" | tr -d '\r') $(grep -io 'content-type: [a-z/+]*' "$ev/websocket-attack.txt" | head -1)" "$(grep -q ' 403 ' "$ev/websocket-attack.txt" && grep -qi 'problem+json' "$ev/websocket-attack.txt" && echo PASS || echo FAIL)"
+
+client_ip_check
+if [ "$gateway_tls" = 1 ]; then
+  gateway_tls_checks
+fi
 
 step "gateway-specific checks ($gw)"
 "gw_checks_$gw"

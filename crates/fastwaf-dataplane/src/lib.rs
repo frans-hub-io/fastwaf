@@ -20,11 +20,13 @@
 
 pub mod admin;
 pub mod audit;
+pub mod client_ip;
 pub mod config;
 pub mod exchange;
 pub mod ext_authz;
 pub mod ext_proc;
 pub mod forward_auth;
+pub mod gateway_tls;
 pub mod limiter;
 pub mod mapping;
 pub mod metrics;
@@ -49,6 +51,9 @@ pub use sink::{PodIdentity, SinkSnapshotSource};
 pub use source::{DirSource, SnapshotApplier, SnapshotBuilder, SnapshotSource, load_snapshot_dir};
 
 use crate::audit::AuditSink;
+use crate::client_ip::{ClientIpResolver, ClientIpStats};
+use crate::config::TlsListener;
+use crate::gateway_tls::{GatewayTls, TlsIncoming, spawn_acceptor};
 use crate::limiter::EvalLimiter;
 use crate::metrics::Metrics;
 use crate::state::{Readiness, Shared};
@@ -68,6 +73,7 @@ pub struct DataPlane {
     grpc: TcpListener,
     http: TcpListener,
     admin: TcpListener,
+    gateway_tls: Option<Arc<GatewayTls>>,
 }
 
 fn edition(registry: &PluginRegistry) -> &'static str {
@@ -138,6 +144,17 @@ impl DataPlane {
             .iter()
             .filter_map(|k| mapping::ext_proc_adapter(*k))
             .collect();
+        let gateway_tls = if cfg.tls.gateway.enabled {
+            Some(GatewayTls::load(&cfg.tls.gateway, Arc::clone(&metrics))?)
+        } else {
+            None
+        };
+        let client_ip_stats = Arc::new(ClientIpStats::default());
+        let pong_stats = Arc::clone(&client_ip_stats);
+        let pong: fastwaf_snapshot::sink::PongSource =
+            Arc::new(move || fastwaf_snapshot::proto::Pong {
+                client_ip: pong_stats.report(),
+            });
         let grpc = TcpListener::bind(cfg.listen.grpc).await?;
         let http = TcpListener::bind(cfg.listen.http).await?;
         let admin = TcpListener::bind(cfg.listen.admin).await?;
@@ -193,7 +210,8 @@ impl DataPlane {
                         peer_extras(&pod),
                         Some(Arc::clone(&metrics)),
                     )
-                    .await?;
+                    .await?
+                    .with_pong(Arc::clone(&pong));
                     snapshot_addr = Some(peer.local_addr()?);
                     sources.push(Box::new(peer));
                 }
@@ -211,15 +229,19 @@ impl DataPlane {
                     peer_extras(&pod),
                     Some(Arc::clone(&metrics)),
                 )
-                .await?;
+                .await?
+                .with_pong(Arc::clone(&pong));
                 snapshot_addr = Some(sink.local_addr()?);
                 sources.push(Box::new(sink));
             }
         }
         let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
+        let client_ip = ClientIpResolver::from_config(&cfg.client_ip);
         let shared = Arc::new(Shared {
             streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
             limiter: EvalLimiter::from_config(&cfg.evaluation),
+            client_ip,
+            client_ip_stats,
             cfg,
             store,
             metrics,
@@ -244,6 +266,7 @@ impl DataPlane {
             grpc,
             http,
             admin,
+            gateway_tls,
         })
     }
 
@@ -293,6 +316,7 @@ impl DataPlane {
             grpc,
             http,
             admin,
+            gateway_tls,
         } = self;
         let cfg = &shared.cfg;
         let stop = CancellationToken::new();
@@ -309,25 +333,57 @@ impl DataPlane {
         }
         let per_conn = cfg.grpc.max_concurrent_streams_per_connection;
         let grpc_stop = stop.clone();
-        let grpc_server = tonic::transport::Server::builder()
+        let tls_stop = CancellationToken::new();
+        if let Some(tls) = &gateway_tls {
+            tls.spawn_reloader(tls_stop.clone());
+        }
+        let grpc_router = tonic::transport::Server::builder()
             .http2_keepalive_interval(Some(Duration::from_secs(cfg.grpc.keepalive_seconds.max(1))))
             .max_concurrent_streams(per_conn)
             .concurrency_limit_per_connection(usize::try_from(per_conn).unwrap_or(usize::MAX))
             .tcp_nodelay(true)
             .add_service(ext_proc::ExtProcService::server(Arc::clone(&shared)))
-            .add_service(ext_authz::ExtAuthzService::server(Arc::clone(&shared)))
-            .serve_with_incoming_shutdown(
+            .add_service(ext_authz::ExtAuthzService::server(Arc::clone(&shared)));
+        let grpc_signal = async move { grpc_stop.cancelled().await };
+        let mut grpc_task = match gateway_tls
+            .as_ref()
+            .filter(|_| cfg.tls.gateway.serves(TlsListener::Grpc))
+        {
+            Some(tls) => {
+                let rx = spawn_acceptor(grpc, Arc::clone(tls), TlsListener::Grpc, stop.clone());
+                let incoming = tokio_stream::StreamExt::map(
+                    tokio_stream::wrappers::ReceiverStream::new(rx),
+                    |(s, _)| Ok::<_, std::io::Error>(s),
+                );
+                tokio::spawn(grpc_router.serve_with_incoming_shutdown(incoming, grpc_signal))
+            }
+            None => tokio::spawn(grpc_router.serve_with_incoming_shutdown(
                 tonic::transport::server::TcpIncoming::from(grpc).with_nodelay(Some(true)),
-                async move { grpc_stop.cancelled().await },
-            );
+                grpc_signal,
+            )),
+        };
         let http_stop = stop.clone();
-        let http_server = axum::serve(http, forward_auth::router(Arc::clone(&shared)))
-            .with_graceful_shutdown(async move { http_stop.cancelled().await });
+        let http_signal = async move { http_stop.cancelled().await };
+        let fa_router = forward_auth::router(Arc::clone(&shared));
+        let mut http_task = match gateway_tls
+            .as_ref()
+            .filter(|_| cfg.tls.gateway.serves(TlsListener::Http))
+        {
+            Some(tls) => {
+                let local = http.local_addr()?;
+                let rx = spawn_acceptor(http, Arc::clone(tls), TlsListener::Http, stop.clone());
+                tokio::spawn(std::future::IntoFuture::into_future(
+                    axum::serve(TlsIncoming::new(rx, local), fa_router)
+                        .with_graceful_shutdown(http_signal),
+                ))
+            }
+            None => tokio::spawn(std::future::IntoFuture::into_future(
+                axum::serve(http, fa_router).with_graceful_shutdown(http_signal),
+            )),
+        };
         let admin_stop2 = admin_stop.clone();
         let admin_server = axum::serve(admin, admin::router(Arc::clone(&shared)))
             .with_graceful_shutdown(async move { admin_stop2.cancelled().await });
-        let mut grpc_task = tokio::spawn(grpc_server);
-        let mut http_task = tokio::spawn(std::future::IntoFuture::into_future(http_server));
         let mut admin_task = tokio::spawn(std::future::IntoFuture::into_future(admin_server));
         shared.readiness.set_listeners_up();
         tracing::info!("data plane serving");
@@ -360,6 +416,7 @@ impl DataPlane {
             .drain(std::time::Instant::now() + EXPORTER_DRAIN)
             .await;
         sources_stop.cancel();
+        tls_stop.cancel();
         admin_stop.cancel();
         let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
         admin_task.abort();

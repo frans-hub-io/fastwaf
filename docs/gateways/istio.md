@@ -25,6 +25,46 @@ never one `EnvoyFilter` per policy.
 
 Per installation, a `DestinationRule` for the data-plane host with passive outlier detection.
 
+## Client IP
+
+By default FastWAF uses the address of the connection that the gateway proxy accepted. Behind a load balancer, tell
+Istio how many proxies are in front of the gateway, or that it receives PROXY protocol. FastWAF reads the result from
+`source.address` ([Client IP](../concepts/client-ip.md)). Set `proxy.istio.io/config` on the gateway pods. For Gateway
+API deployments use the Gateway's `spec.infrastructure.annotations`, which Istio copies to the generated pods:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: edge, namespace: infra}
+spec:
+  gatewayClassName: istio
+  infrastructure:
+    annotations:
+      proxy.istio.io/config: |
+        gatewayTopology:
+          numTrustedProxies: 1
+  listeners:
+    - {name: https, port: 443, protocol: HTTPS}
+```
+
+With PROXY protocol on the load balancer:
+
+```yaml
+  infrastructure:
+    annotations:
+      proxy.istio.io/config: |
+        gatewayTopology:
+          proxyProtocol: {}
+```
+
+Changing the annotation restarts the gateway pods. Leave `clientIp` in the FastWAF configuration empty for this
+gateway; do not trust hops by count in both places.
+
+## TLS to the data plane
+
+Istio supports two modes, `mutual` (a client Secret in every gateway namespace) and `istioMutual` (the data plane in
+the mesh). See [TLS between the gateway and the data plane](../operations/gateway-tls.md#istio).
+
 ## Limitations
 
 - **Route-level policies are not supported yet.** A policy that targets an `HTTPRoute` or `GRPCRoute` on Istio reports

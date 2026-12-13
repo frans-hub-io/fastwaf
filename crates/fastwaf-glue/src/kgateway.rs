@@ -8,7 +8,13 @@
 //! Per Gateway: a `ListenerPolicy` sizing the per-connection buffer (default 1 MiB) and making
 //! the listener generate request ids. Per installation: a `BackendConfigPolicy` with passive
 //! outlier detection on the data-plane Service (kgateway's active HTTP health check has no port
-//! override, so `/readyz` on the admin port cannot be probed).
+//! override, so `/readyz` on the admin port cannot be probed). With gateway TLS
+//! (`DataPlaneEndpoint::tls`) the same `BackendConfigPolicy` carries `tls`: the client Secret
+//! in the data-plane namespace (`secretRef`; `simpleTLS: true` when gateways present no client
+//! certificate, so only its `ca.crt` is used), SNI and the verified SAN = the server name, ALPN
+//! `h2`. Not verified on a cluster yet: that kgateway applies `BackendConfigPolicy` TLS to the
+//! cluster it builds for a `GatewayExtension`'s `grpcService.backendRef` (it does for route
+//! backends).
 //!
 //! §12: K2 (cross-namespace `backendRef`: `GatewayUnsupported` unless
 //! [`KgatewayGlue::cross_namespace_backend`] is enabled, which adds a ReferenceGrant entry), K3
@@ -88,8 +94,32 @@ fn body_mode_name(mode: BodyMode) -> &'static str {
     }
 }
 
-/// Installation-level `BackendConfigPolicy`: passive outlier detection on the data-plane Service.
+/// Installation-level `BackendConfigPolicy`: passive outlier detection on the data-plane
+/// Service, and the upstream TLS settings with gateway TLS.
 pub fn backend_config_policy(dp: &DataPlaneEndpoint) -> kube::core::DynamicObject {
+    let mut spec = json!({
+        "targetRefs": [{"group": "", "kind": "Service", "name": dp.service}],
+        "outlierDetection": {
+            "splitExternalLocalOriginErrors": true,
+            "consecutiveLocalOriginFailure": 5,
+            "consecutiveGatewayFailure": 5,
+            "interval": "5s",
+            "baseEjectionTime": "30s",
+            "maxEjectionPercent": 50,
+        },
+    });
+    if let Some(tls) = &dp.tls {
+        let mut t = json!({
+            "secretRef": {"name": tls.client_secret},
+            "sni": tls.server_name,
+            "verifySubjectAltNames": [tls.server_name],
+            "alpnProtocols": ["h2"],
+        });
+        if !tls.client_certificate {
+            t["simpleTLS"] = json!(true);
+        }
+        spec["tls"] = t;
+    }
     object(
         API_VERSION,
         "BackendConfigPolicy",
@@ -97,17 +127,7 @@ pub fn backend_config_policy(dp: &DataPlaneEndpoint) -> kube::core::DynamicObjec
         BACKEND_CONFIG_NAME,
         managed_labels(),
         None,
-        json!({"spec": {
-            "targetRefs": [{"group": "", "kind": "Service", "name": dp.service}],
-            "outlierDetection": {
-                "splitExternalLocalOriginErrors": true,
-                "consecutiveLocalOriginFailure": 5,
-                "consecutiveGatewayFailure": 5,
-                "interval": "5s",
-                "baseEjectionTime": "30s",
-                "maxEjectionPercent": 50,
-            },
-        }}),
+        json!({ "spec": spec }),
     )
 }
 

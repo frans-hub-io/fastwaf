@@ -10,7 +10,7 @@ use fastwaf_glue::kgateway::KgatewayGlue;
 use fastwaf_glue::traefik::{TraefikGlue, attachment_patch};
 use fastwaf_glue::{
     DataPlaneEndpoint, GatewayGlueInput, GlueGenerator, GlueInput, GlueOutput, GlueSettings,
-    GlueTarget, TargetRef, codes, reference_grants,
+    GlueTarget, IstioTlsMode, TargetRef, codes, reference_grants,
 };
 use kube::core::DynamicObject;
 use serde_json::json;
@@ -292,6 +292,176 @@ fn traefik() {
             .is_none()
     );
     check_golden("traefik/httproute-patch.yaml", &[patch]);
+}
+
+#[test]
+fn envoy_gateway_tls() {
+    let g = EnvoyGatewayGlue::default();
+
+    let dp = tls_data_plane(true, true, IstioTlsMode::Mutual);
+    let out = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), dp.clone()),
+    );
+    assert!(has_warning(&out, codes::TLS_ACTIVE_HEALTH_DROPPED));
+    assert!(!has_warning(&out, codes::TLS_SERVICE_BACKEND));
+    let entry = &out.objects[0].data["spec"]["extProc"][0];
+    assert_eq!(
+        entry["backendRefs"][0],
+        json!({"group": "gateway.envoyproxy.io", "kind": "Backend", "name": "fastwaf-dataplane", "namespace": "fastwaf-system"})
+    );
+    let hc = &entry["backendSettings"]["healthCheck"];
+    assert!(hc.get("active").is_none() && hc.get("passive").is_some());
+    let objects = objects_with_grants(&dp, &out);
+    let grant = objects.last().unwrap();
+    assert_eq!(
+        grant.data["spec"]["to"],
+        json!([
+            {"group": "", "kind": "Service", "name": "fastwaf-dataplane"},
+            {"group": "gateway.envoyproxy.io", "kind": "Backend", "name": "fastwaf-dataplane"}
+        ])
+    );
+    check_golden("envoy-gateway/tls-backend.yaml", &objects);
+
+    let dp = tls_data_plane(false, true, IstioTlsMode::Mutual);
+    let out = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), dp.clone()),
+    );
+    assert!(has_warning(&out, codes::TLS_SERVICE_BACKEND));
+    assert!(has_warning(&out, codes::TLS_ACTIVE_HEALTH_DROPPED));
+    assert_eq!(
+        out.objects[0].data["spec"]["extProc"][0]["backendRefs"][0]["port"],
+        9002
+    );
+    check_golden(
+        "envoy-gateway/tls-service.yaml",
+        &objects_with_grants(&dp, &out),
+    );
+
+    let no_health = EnvoyGatewayGlue {
+        health_checks: false,
+        ..EnvoyGatewayGlue::default()
+    };
+    let out = generate(
+        &no_health,
+        &with_data_plane(route_level_input(settings_2mi()), dp),
+    );
+    assert!(!has_warning(&out, codes::TLS_ACTIVE_HEALTH_DROPPED));
+}
+
+#[test]
+fn kgateway_tls() {
+    let g = KgatewayGlue {
+        cross_namespace_backend: true,
+    };
+    let dp = tls_data_plane(true, true, IstioTlsMode::Mutual);
+    let plain = generate(&g, &route_level_input(settings_2mi()));
+    let tls = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), dp.clone()),
+    );
+    assert_eq!(
+        plain.objects, tls.objects,
+        "per-policy glue does not change"
+    );
+    assert!(tls.warnings.is_empty());
+
+    let out = g.generate_data_plane(&dp);
+    let t = &out.objects[0].data["spec"]["tls"];
+    assert_eq!(t["secretRef"]["name"], "fastwaf-gateway-client");
+    assert_eq!(t["sni"], "fastwaf-dataplane.fastwaf-system.svc");
+    assert!(t.get("simpleTLS").is_none());
+    check_golden("kgateway/tls-data-plane.yaml", &out.objects);
+
+    let out = g.generate_data_plane(&tls_data_plane(true, false, IstioTlsMode::Mutual));
+    assert_eq!(out.objects[0].data["spec"]["tls"]["simpleTLS"], true);
+    check_golden("kgateway/tls-simple-data-plane.yaml", &out.objects);
+}
+
+#[test]
+fn istio_tls() {
+    let g = IstioGlue;
+    let dp = tls_data_plane(true, true, IstioTlsMode::Mutual);
+    let plain = generate(&g, &gateway_level_input(settings_2mi()));
+    let tls = generate(
+        &g,
+        &with_data_plane(gateway_level_input(settings_2mi()), dp.clone()),
+    );
+    assert_eq!(
+        plain.objects, tls.objects,
+        "the EnvoyFilter does not change"
+    );
+
+    let tls_of = |dp: &DataPlaneEndpoint| {
+        g.generate_data_plane(dp).objects[0].data["spec"]["trafficPolicy"]["tls"].clone()
+    };
+    assert_eq!(tls_of(&dp)["mode"], "MUTUAL");
+    assert_eq!(tls_of(&dp)["credentialName"], "fastwaf-gateway-client");
+    check_golden(
+        "istio/tls-mutual-data-plane.yaml",
+        &g.generate_data_plane(&dp).objects,
+    );
+
+    let simple = tls_data_plane(true, false, IstioTlsMode::Mutual);
+    assert_eq!(tls_of(&simple)["mode"], "SIMPLE");
+    check_golden(
+        "istio/tls-simple-data-plane.yaml",
+        &g.generate_data_plane(&simple).objects,
+    );
+
+    let mesh = tls_data_plane(true, true, IstioTlsMode::IstioMutual);
+    assert_eq!(tls_of(&mesh), json!({"mode": "ISTIO_MUTUAL"}));
+    check_golden(
+        "istio/tls-istio-mutual-data-plane.yaml",
+        &g.generate_data_plane(&mesh).objects,
+    );
+}
+
+#[test]
+fn traefik_tls() {
+    let g = TraefikGlue::default();
+    let dp = tls_data_plane(true, true, IstioTlsMode::Mutual);
+    let out = generate(
+        &g,
+        &with_data_plane(gateway_level_input(settings_2mi()), dp.clone()),
+    );
+    assert!(out.warnings.is_empty());
+    for o in &out.objects {
+        let fa = &o.data["spec"]["forwardAuth"];
+        let ns = o.metadata.namespace.as_deref().unwrap();
+        assert_eq!(
+            fa["address"],
+            format!(
+                "https://fastwaf-dataplane.fastwaf-system.svc:8081/v1/check/{ns}/fastwaf-edge-policy"
+            )
+        );
+        assert_eq!(
+            fa["tls"],
+            json!({"caSecret": "fastwaf-gateway-client", "certSecret": "fastwaf-gateway-client"})
+        );
+    }
+    check_golden("traefik/tls-gateway-level.yaml", &out.objects);
+
+    let mut no_cert = tls_data_plane(true, false, IstioTlsMode::Mutual);
+    let out = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), no_cert.clone()),
+    );
+    assert_eq!(
+        out.objects[0].data["spec"]["forwardAuth"]["tls"],
+        json!({"caSecret": "fastwaf-gateway-client"})
+    );
+    check_golden("traefik/tls-no-client-certificate.yaml", &out.objects);
+
+    if let Some(t) = no_cert.tls.as_mut() {
+        t.server_name = "waf.example.com".into();
+    }
+    let out = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), no_cert),
+    );
+    assert!(has_warning(&out, codes::TLS_SERVER_NAME_IGNORED));
 }
 
 #[test]

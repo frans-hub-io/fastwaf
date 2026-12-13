@@ -1,0 +1,20 @@
+edition: community
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+controller:
+  replicas: 1
+dataplane:
+  replicas: 1
+tls:
+  internal:
+    mode: helm
+  gateway:
+    enabled: true
+    mode: existingSecret
+    existingSecret: org-fastwaf-gateway-server
+    clientAuth: none
+    istio:
+      mode: istioMutual

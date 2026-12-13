@@ -223,9 +223,37 @@ pub struct ApplyError {
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct Ping {}
 
-/// Keepalive answer.
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct Pong {}
+/// Keepalive answer. Carries the pod's client-address observations (contract §5.2, §7.9);
+/// empty when nothing was observed or the pod does not report them.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Pong {
+    /// One entry per gateway binding with traffic in the pod's observation window.
+    #[prost(message, repeated, tag = "1")]
+    pub client_ip: ::prost::alloc::vec::Vec<ClientIpObservation>,
+}
+
+/// Client-address resolution counts of one binding over the pod's observation window (about
+/// the last ten minutes).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClientIpObservation {
+    /// Gateway kind (`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`,
+    /// `unknown`).
+    #[prost(string, tag = "1")]
+    pub gateway: ::prost::alloc::string::String,
+    /// The binding as the audit event names it (`httproute/shop/orders/rule/0`,
+    /// `middleware/shop/fastwaf-orders`); empty for unmapped traffic and for the overflow
+    /// entry beyond the pod's binding limit.
+    #[prost(string, tag = "2")]
+    pub binding: ::prost::alloc::string::String,
+    /// Requests seen.
+    #[prost(uint64, tag = "3")]
+    pub requests: u64,
+    /// Requests whose client address is a private peer while the request carries forwarding
+    /// headers that no trusted-proxy setting let FastWAF use (every client may share the
+    /// address of a load balancer).
+    #[prost(uint64, tag = "4")]
+    pub shared_peer: u64,
+}
 
 impl ControllerMessage {
     /// Wraps a oneof value.
@@ -546,7 +574,26 @@ mod tests {
             })),
             "2200"
         );
-        assert_eq!(d(D::Pong(Pong {})), "2a00");
+        assert_eq!(d(D::Pong(Pong::default())), "2a00");
+        assert_eq!(
+            d(D::Pong(Pong {
+                client_ip: vec![ClientIpObservation {
+                    gateway: "traefik".into(),
+                    binding: "m".into(),
+                    requests: 3,
+                    shared_peer: 2,
+                }],
+            })),
+            concat!(
+                "2a12",
+                "0a10",
+                "0a07",
+                "7472616566696b",
+                "12016d",
+                "1803",
+                "2002"
+            )
+        );
         assert_eq!(hex(&DataPlaneMessage { msg: None }.encode_to_vec()), "");
     }
 

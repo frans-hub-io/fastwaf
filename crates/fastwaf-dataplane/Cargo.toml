@@ -15,18 +15,22 @@ fastwaf-ir.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-snapshot.workspace = true
 anyhow.workspace = true
+arc-swap.workspace = true
 axum = { workspace = true, features = ["http1", "http2", "tokio"] }
 bytes.workspace = true
 chrono.workspace = true
 envoy-types.workspace = true
 http.workspace = true
+ipnet.workspace = true
 prometheus-client.workspace = true
 prost.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-rustls.workspace = true
 tokio-stream.workspace = true
 tokio-util.workspace = true
 tonic.workspace = true

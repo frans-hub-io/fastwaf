@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use fastwaf_core::RouteKind;
 use fastwaf_glue::{
-    DataPlaneEndpoint, GlueInput, GlueSettings, GlueTarget, PolicyRef, RouteRef, TargetKind,
-    TargetRef,
+    DataPlaneEndpoint, DataPlaneTls, GlueInput, GlueSettings, GlueTarget, IstioTlsMode, PolicyRef,
+    RouteRef, TargetKind, TargetRef,
 };
 use kube::core::DynamicObject;
 use serde_json::Value;
@@ -40,6 +40,15 @@ pub const GOLDEN_CASES: &[&str] = &[
     "traefik/gateway-level.yaml",
     "traefik/large-body.yaml",
     "traefik/httproute-patch.yaml",
+    "envoy-gateway/tls-backend.yaml",
+    "envoy-gateway/tls-service.yaml",
+    "kgateway/tls-data-plane.yaml",
+    "kgateway/tls-simple-data-plane.yaml",
+    "istio/tls-mutual-data-plane.yaml",
+    "istio/tls-simple-data-plane.yaml",
+    "istio/tls-istio-mutual-data-plane.yaml",
+    "traefik/tls-gateway-level.yaml",
+    "traefik/tls-no-client-certificate.yaml",
 ];
 
 pub fn golden_dir() -> PathBuf {
@@ -147,6 +156,33 @@ pub fn same_namespace_input() -> GlueInput {
         GlueSettings::default(),
         DataPlaneEndpoint::default(),
     )
+}
+
+/// The default data-plane endpoint with gateway TLS: chart Secret names, the default server
+/// name, an Envoy Gateway `Backend` when `backend` is set.
+pub fn tls_data_plane(
+    backend: bool,
+    client_certificate: bool,
+    istio_mode: IstioTlsMode,
+) -> DataPlaneEndpoint {
+    let dp = DataPlaneEndpoint::default();
+    DataPlaneEndpoint {
+        tls: Some(DataPlaneTls {
+            server_name: dp.service_host(),
+            ca_secret: "fastwaf-gateway-ca".into(),
+            client_secret: "fastwaf-gateway-client".into(),
+            client_certificate,
+            envoy_gateway_backend: backend.then(|| dp.service.clone()),
+            istio_mode,
+        }),
+        ..dp
+    }
+}
+
+/// `input` pointed at `data_plane`.
+pub fn with_data_plane(mut input: GlueInput, data_plane: DataPlaneEndpoint) -> GlueInput {
+    input.data_plane = data_plane;
+    input
 }
 
 pub fn settings_2mi() -> GlueSettings {

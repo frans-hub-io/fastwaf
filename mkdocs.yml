@@ -50,6 +50,7 @@ nav:
       - Scoring: concepts/scoring.md
       - Fail open and fail closed: concepts/failure-modes.md
       - Request id: concepts/request-id.md
+      - Client IP: concepts/client-ip.md
       - WebSocket, HTTP/2 and HTTP/3: concepts/protocols.md
       - Policy merging: concepts/merging.md
   - Gateways:
@@ -75,5 +76,6 @@ nav:
       - Tuning false positives: operations/tuning-exclusions.md
       - Migrating from ingress-nginx: operations/migrate-ingress-nginx.md
       - CRS conformance harness: operations/crs-ftw.md
+      - Gateway TLS: operations/gateway-tls.md
       - Security notes for operators: operations/security.md
   - Editions: editions.md

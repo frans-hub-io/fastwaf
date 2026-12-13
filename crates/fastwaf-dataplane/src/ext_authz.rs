@@ -30,11 +30,12 @@ use envoy_types::pb::envoy::r#type::v3::HttpStatus;
 use envoy_types::pb::google::rpc;
 use fastwaf_core::names::{REQUEST_ID_HEADER, RESERVED_HEADER_PREFIX, TAGS_HEADER};
 use fastwaf_core::{
-    Action, AdapterKind, HeaderList, Reason, RequestHead, RequestId, RequestIdSource, Step,
-    StreamEnd, Verdict,
+    Action, AdapterKind, GatewayKind, HeaderList, Reason, RequestHead, RequestId, RequestIdSource,
+    Step, StreamEnd, Verdict,
 };
 use tonic::{Request, Response, Status};
 
+use crate::client_ip::PeerKind;
 use crate::exchange::{Exchange, Facts, no_snapshot_status};
 use crate::ext_proc::{acquire, dynamic_metadata, note_resolution};
 use crate::mapping::{ExtAuthzAdapter, MappingInput, resolve};
@@ -183,7 +184,7 @@ impl Authorization for ExtAuthzService {
         let partial = headers
             .first(b"x-envoy-auth-partial-body")
             .is_some_and(|v| v.eq_ignore_ascii_case(b"true"));
-        let client_ip = attrs
+        let peer = attrs
             .source
             .as_ref()
             .and_then(|p| p.address.as_ref())
@@ -205,6 +206,14 @@ impl Authorization for ExtAuthzService {
         if let Some(r) = &resolved {
             note_resolution(&shared, r);
         }
+        let client = shared.client_ip.resolve(
+            resolved
+                .as_ref()
+                .map_or(GatewayKind::Unknown, |r| r.gateway),
+            PeerKind::Envoy,
+            peer,
+            &headers,
+        );
         let gateway_id = headers
             .first(REQUEST_ID_HEADER.as_bytes())
             .map(<[u8]>::to_vec);
@@ -215,14 +224,16 @@ impl Authorization for ExtAuthzService {
             authority: http.host.as_bytes(),
             scheme: http.scheme.as_bytes(),
             headers: &headers,
-            client_ip,
+            client_ip: client.ip,
             gateway_request_id: gateway_id
                 .as_deref()
                 .filter(|v| v.len() <= RequestHead::MAX_GATEWAY_REQUEST_ID_LEN),
             trace_parent: headers.first(b"traceparent"),
             end_of_stream: body.is_empty() && !partial,
         };
-        let facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+        let mut facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+        facts.client_ip_source = client.source;
+        facts.client_ip_shared_peer = client.shared_peer;
         let mut ex = Exchange::begin(
             Arc::clone(&shared),
             AdapterKind::ExtAuthz,

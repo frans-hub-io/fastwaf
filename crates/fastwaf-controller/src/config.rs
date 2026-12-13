@@ -3,7 +3,7 @@
 //! Keys beyond §10.2 (documented here, all optional): `leaderElection.retrySeconds`,
 //! `reconcile.debounceMillis`, `reconcile.resyncSeconds`, `reconcile.statusMillis`,
 //! `glueNamespaces`, `istio.rootNamespace`, `installationId`, `maxTenantBodyBytes`,
-//! `sources.fileSourcesSharedDirs`.
+//! `sources.fileSourcesSharedDirs`, `dataPlane.tls` (gateway TLS to the data plane).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -129,6 +129,43 @@ pub struct DataPlaneSettings {
     pub admin_port: u16,
     /// Cluster DNS domain.
     pub cluster_domain: String,
+    /// TLS from gateways to the data plane.
+    pub tls: DataPlaneTlsSettings,
+}
+
+/// `dataPlane.tls`: TLS from gateways to the data-plane gRPC and HTTP listeners. The chart
+/// writes it together with the data plane's `tls.gateway`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct DataPlaneTlsSettings {
+    /// Glue configures gateways for TLS to the data plane.
+    pub enabled: bool,
+    /// SNI and verified SAN; empty = `<service>.<namespace>.svc`.
+    pub server_name: String,
+    /// Secret in the data-plane namespace with `ca.crt` (verifies the data-plane certificate).
+    pub ca_secret: String,
+    /// Secret with `tls.crt`, `tls.key` and `ca.crt` (gateway client certificate).
+    pub client_secret: String,
+    /// Gateways present the client certificate.
+    pub client_certificate: bool,
+    /// Envoy Gateway `Backend` in the data-plane namespace; empty = reference the Service.
+    pub envoy_gateway_backend: String,
+    /// `mutual` or `istioMutual`.
+    pub istio_mode: fastwaf_glue::IstioTlsMode,
+}
+
+impl Default for DataPlaneTlsSettings {
+    fn default() -> Self {
+        DataPlaneTlsSettings {
+            enabled: false,
+            server_name: String::new(),
+            ca_secret: String::new(),
+            client_secret: String::new(),
+            client_certificate: true,
+            envoy_gateway_backend: String::new(),
+            istio_mode: fastwaf_glue::IstioTlsMode::Mutual,
+        }
+    }
 }
 
 impl Default for DataPlaneSettings {
@@ -144,6 +181,7 @@ impl Default for DataPlaneSettings {
             snapshot_port: 9444,
             admin_port: 9090,
             cluster_domain: "cluster.local".to_owned(),
+            tls: DataPlaneTlsSettings::default(),
         }
     }
 }
@@ -500,6 +538,26 @@ impl ControllerConfig {
         if !BODY_BYTES_RANGE.contains(&self.max_tenant_body_bytes) {
             return Err(err("maxTenantBodyBytes", "must be between 1Ki and 16Mi"));
         }
+        let tls = &self.data_plane.tls;
+        if tls.enabled {
+            for (key, v) in [
+                ("dataPlane.tls.caSecret", &tls.ca_secret),
+                ("dataPlane.tls.clientSecret", &tls.client_secret),
+            ] {
+                if !is_dns_subdomain(v) {
+                    return Err(err(key, "required with enabled: true (a Secret name)"));
+                }
+            }
+        }
+        if !tls.server_name.is_empty() && !is_dns_subdomain(&tls.server_name) {
+            return Err(err("dataPlane.tls.serverName", "must be a DNS name"));
+        }
+        if !tls.envoy_gateway_backend.is_empty() && !is_dns_subdomain(&tls.envoy_gateway_backend) {
+            return Err(err(
+                "dataPlane.tls.envoyGatewayBackend",
+                "must be an object name",
+            ));
+        }
         for d in &self.sources.file_sources_shared_dirs {
             if d.is_empty() || d == "." || d == ".." || d.contains(['/', '\\']) {
                 return Err(err(
@@ -547,7 +605,26 @@ impl ControllerConfig {
             http_port: self.data_plane.http_port,
             admin_port: self.data_plane.admin_port,
             cluster_domain: self.data_plane.cluster_domain.clone(),
+            tls: self.data_plane_tls(),
         }
+    }
+
+    /// The gateway TLS settings the glue writes (`None` unless `dataPlane.tls.enabled`).
+    pub fn data_plane_tls(&self) -> Option<fastwaf_glue::DataPlaneTls> {
+        let t = &self.data_plane.tls;
+        t.enabled.then(|| fastwaf_glue::DataPlaneTls {
+            server_name: if t.server_name.is_empty() {
+                self.data_plane_server_name()
+            } else {
+                t.server_name.clone()
+            },
+            ca_secret: t.ca_secret.clone(),
+            client_secret: t.client_secret.clone(),
+            client_certificate: t.client_certificate,
+            envoy_gateway_backend: (!t.envoy_gateway_backend.is_empty())
+                .then(|| t.envoy_gateway_backend.clone()),
+            istio_mode: t.istio_mode,
+        })
     }
 
     /// The name the data-plane certificate must carry (`<service>.<namespace>.svc`).
@@ -574,6 +651,10 @@ fn is_dns_label(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
         && b[0] != b'-'
         && b[b.len() - 1] != b'-'
+}
+
+fn is_dns_subdomain(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 253 && s.split('.').all(is_dns_label)
 }
 
 fn is_label_value(s: &str) -> bool {
@@ -637,6 +718,58 @@ logFormat: json
         assert_eq!(cfg.cve_packs.default, OnOff::Off);
         assert_eq!(cfg.cve_packs.config_map, "fastwaf-cve-packs");
         assert!(ControllerConfig::from_yaml(b"cvePacks: {default: maybe}").is_err());
+    }
+
+    #[test]
+    fn data_plane_tls_defaults_validation_and_endpoint() {
+        let mut cfg = ControllerConfig::default();
+        cfg.pod.namespace = "fastwaf-system".into();
+        assert!(!cfg.data_plane.tls.enabled);
+        assert!(cfg.data_plane.tls.client_certificate);
+        assert_eq!(cfg.data_plane_endpoint().tls, None);
+        assert!(ControllerConfig::from_yaml(b"dataPlane: {tls: {enabled: true}}").is_err());
+        assert!(
+            ControllerConfig::from_yaml(
+                b"dataPlane: {tls: {enabled: true, caSecret: gw-ca, clientSecret: ''}}"
+            )
+            .is_err()
+        );
+        assert!(
+            ControllerConfig::from_yaml(
+                b"dataPlane: {tls: {enabled: true, caSecret: a, clientSecret: b, extra: 1}}"
+            )
+            .is_err()
+        );
+        assert!(ControllerConfig::from_yaml(b"dataPlane: {tls: {istioMode: strict}}").is_err());
+        assert!(ControllerConfig::from_yaml(b"dataPlane: {tls: {serverName: Bad_Name}}").is_err());
+        assert!(
+            ControllerConfig::from_yaml(b"dataPlane: {tls: {envoyGatewayBackend: a/b}}").is_err()
+        );
+        let mut cfg = ControllerConfig::from_yaml(
+            b"dataPlane: {tls: {enabled: true, caSecret: fastwaf-gateway-ca, clientSecret: fastwaf-gateway-client, envoyGatewayBackend: fastwaf-dataplane}}",
+        )
+        .unwrap();
+        cfg.pod.namespace = "waf".into();
+        let tls = cfg.data_plane_endpoint().tls.unwrap();
+        assert_eq!(tls.server_name, "fastwaf-dataplane.waf.svc");
+        assert_eq!(tls.client_secret, "fastwaf-gateway-client");
+        assert_eq!(tls.ca_secret, "fastwaf-gateway-ca");
+        assert_eq!(
+            tls.envoy_gateway_backend.as_deref(),
+            Some("fastwaf-dataplane")
+        );
+        assert_eq!(tls.istio_mode, fastwaf_glue::IstioTlsMode::Mutual);
+        assert!(tls.client_certificate);
+        let mut cfg = ControllerConfig::from_yaml(
+            b"dataPlane: {tls: {enabled: true, caSecret: a, clientSecret: b, serverName: waf.example.com, clientCertificate: false, istioMode: istioMutual}}",
+        )
+        .unwrap();
+        cfg.pod.namespace = "waf".into();
+        let tls = cfg.data_plane_tls().unwrap();
+        assert_eq!(tls.server_name, "waf.example.com");
+        assert_eq!(tls.envoy_gateway_backend, None);
+        assert_eq!(tls.istio_mode, fastwaf_glue::IstioTlsMode::IstioMutual);
+        assert!(!tls.client_certificate);
     }
 
     #[test]

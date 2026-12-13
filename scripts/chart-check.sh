@@ -24,6 +24,8 @@ crd_sources=(
   "monitoring-servicemonitors.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml|373fabaf6f5b68c5a155fa94486d4e8a2863c4aa6478b066a62d0767cd86ab1f"
   "monitoring-prometheusrules.yaml|https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml|76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb"
 )
+eg_crds_url="https://github.com/envoyproxy/gateway/releases/download/v1.10.0/envoy-gateway-crds.yaml"
+eg_crds_sum="c3cdee42c9224968d2d3174da16cdb3260711b15355be651fe7b25031e4006b5"
 capabilities=(--api-versions cert-manager.io/v1/Certificate --api-versions cert-manager.io/v1/Issuer --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule)
 render=(template fastwaf "$chart" --namespace "$namespace" --kube-version "$k8s_version")
 
@@ -104,6 +106,45 @@ grep -q '"default": "on"' "$packs_out/config-external.yaml" || fail "external pa
 grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-external.yaml" || fail "the controller does not read the external pack ConfigMap"
 echo "packs ok: default block, applied by default, count rewrite, ReferenceGrant, disabled, opt-out, external"
 
+echo "== gateway TLS"
+gw_out="$work/gateway-tls"
+mkdir -p "$gw_out"
+gw_render() {
+  local name="$1"
+  shift
+  "$helm" "${render[@]}" "$@" > "$gw_out/$name.yaml"
+}
+gw_check() {
+  local file="$1"
+  shift
+  "$python" "$root/scripts/chart-gateway-tls-check.py" "$file" "$@" || fail "gateway TLS assertions ($(basename "$file"))"
+}
+gw_render off -f "$chart/ci/default-values.yaml"
+gw_check "$gw_out/off.yaml" off
+gw_render helm -f "$chart/ci/gateway-tls-values.yaml"
+gw_check "$gw_out/helm.yaml" on --mode helm --client-namespaces fastwaf-system,istio-ingress,shop --backend yes --client-auth required --listeners grpc,http
+gw_render helm-auto -f "$chart/ci/gateway-tls-values.yaml" --set tls.gateway.mode=auto --set tls.gateway.envoyGateway.backend=auto
+gw_check "$gw_out/helm-auto.yaml" on --mode helm --client-namespaces fastwaf-system,istio-ingress,shop --backend no --client-auth required --listeners grpc,http
+gw_render helm-auto-eg -f "$chart/ci/gateway-tls-values.yaml" --set tls.gateway.mode=auto --set tls.gateway.envoyGateway.backend=auto \
+  --api-versions gateway.envoyproxy.io/v1alpha1/Backend
+gw_check "$gw_out/helm-auto-eg.yaml" on --mode helm --client-namespaces fastwaf-system,istio-ingress,shop --backend yes --client-auth required --listeners grpc,http
+gw_render helm-no-backend -f "$chart/ci/gateway-tls-values.yaml" --set tls.gateway.envoyGateway.backend=false \
+  --api-versions gateway.envoyproxy.io/v1alpha1/Backend
+gw_check "$gw_out/helm-no-backend.yaml" on --mode helm --client-namespaces fastwaf-system,istio-ingress,shop --backend no --client-auth required --listeners grpc,http
+gw_render auto-cert-manager -f "$chart/ci/gateway-tls-values.yaml" --set tls.gateway.mode=auto --set tls.gateway.clientSecretNamespaces=null \
+  "${capabilities[@]}"
+gw_check "$gw_out/auto-cert-manager.yaml" on --mode certManager --client-namespaces fastwaf-system --backend yes --client-auth required --listeners grpc,http --own-ca
+gw_render cert-manager -f "$chart/ci/gateway-tls-cert-manager-values.yaml"
+gw_check "$gw_out/cert-manager.yaml" on --mode certManager --client-namespaces fastwaf-system,shop --backend no --client-auth optional --listeners http --issuer ClusterIssuer/org-ca
+gw_render cert-manager-own-ca -f "$chart/ci/gateway-tls-cert-manager-values.yaml" --set tls.gateway.certManager.issuerRef=null \
+  --set tls.gateway.clientSecretNamespaces=null --set tls.gateway.clientAuth=required --set 'tls.gateway.listeners={grpc,http}'
+gw_check "$gw_out/cert-manager-own-ca.yaml" on --mode certManager --client-namespaces fastwaf-system --backend no --client-auth required --listeners grpc,http --own-ca
+gw_render existing -f "$chart/ci/gateway-tls-existing-values.yaml"
+gw_check "$gw_out/existing.yaml" on --mode existingSecret --existing org-fastwaf-gateway-server --backend no --client-auth none --listeners grpc,http --istio-mode istioMutual
+"$python" "$root/scripts/chart-gateway-tls-check.py" --same-kind NetworkPolicy "$gw_out/off.yaml" "$gw_out/helm.yaml" "$gw_out/existing.yaml" \
+  || fail "gateway TLS changed the NetworkPolicy"
+echo "gateway TLS ok: off, helm, auto, auto with the Backend API, certManager, own CA, existingSecret, NetworkPolicy unchanged"
+
 echo "== values that must be rejected"
 reject() {
   local why="$1"
@@ -114,7 +155,28 @@ reject() {
   echo "rejected: $why"
 }
 reject "unknown edition" --set edition=free
-reject "gateway TLS (not in 0.1)" --set tls.gateway.enabled=true
+reject "gateway TLS existingSecret mode without a Secret name" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set tls.gateway.mode=existingSecret
+reject "gateway TLS existingSecret mode with extra client namespaces" -f "$chart/ci/gateway-tls-existing-values.yaml" --set 'tls.gateway.clientSecretNamespaces={shop}'
+reject "gateway TLS certManager mode, extra namespace, no ClusterIssuer" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true \
+  --set tls.gateway.mode=certManager --set 'tls.gateway.clientSecretNamespaces={shop}'
+reject "gateway TLS certManager mode, extra namespace, namespaced Issuer" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true \
+  --set tls.gateway.mode=certManager --set 'tls.gateway.clientSecretNamespaces={shop}' --set tls.gateway.certManager.issuerRef.name=org-ca \
+  --set tls.gateway.certManager.issuerRef.kind=Issuer
+reject "gateway TLS unknown mode" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set tls.gateway.mode=manual
+reject "gateway TLS unknown clientAuth" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set tls.gateway.clientAuth=maybe
+reject "gateway TLS unknown listener" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set 'tls.gateway.listeners={grpc,admin}'
+reject "gateway TLS without listeners" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set 'tls.gateway.listeners={}'
+reject "gateway TLS invalid client namespace" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set 'tls.gateway.clientSecretNamespaces={Not_A_Namespace}'
+reject "gateway TLS unknown Istio mode" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set tls.gateway.istio.mode=permissive
+reject "gateway TLS Envoy Gateway Backend without the gRPC listener" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true \
+  --set 'tls.gateway.listeners={http}' --set tls.gateway.envoyGateway.backend=true
+reject "gateway TLS unknown key" -f "$chart/ci/default-values.yaml" --set tls.gateway.verifyClient=true
+reject "client IP trusted hops above 16" --set dataplane.config.clientIp.trustedHops=17
+reject "client IP unknown header mode" --set dataplane.config.clientIp.header=trueClientIp
+reject "client IP trusted proxy that is not a CIDR" --set 'dataplane.config.clientIp.trustedProxies={proxy.example.com}'
+reject "client IP unknown gateway kind" --set dataplane.config.clientIp.gateways.nginx.trustedHops=1
+reject "client IP per-gateway nested gateways" --set dataplane.config.clientIp.gateways.istio.gateways.istio.trustedHops=1
+reject "data-plane TLS override" --set dataplane.config.tls.gateway.enabled=false
 reject "unknown controller config key" --set controller.config.unknown=1
 reject "unknown top-level key" --set unknownKey=1
 reject "gRPC message limit below the body maximum" --set dataplane.config.grpc.maxMessageBytes=1048576
@@ -132,7 +194,7 @@ reject "tenant body ceiling above 16Mi" --set controller.config.maxTenantBodyByt
 reject "shared file directory with a slash" --set 'controller.config.sources.fileSourcesSharedDirs={a/b}'
 
 echo "== security defaults"
-"$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml
+"$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml "$gw_out"/*.yaml
 
 echo "== controller RBAC equals the generated deploy/rbac"
 rbac_values="$work/rbac-values"
@@ -194,6 +256,16 @@ if [ ! -d "$crd_schemas/cert-manager.io" ]; then
     echo "$sum  $src/$file" | sha256sum -c --quiet - || fail "$file checksum"
   done
   "$python" "$root/scripts/crd-schemas/crd2jsonschema.py" convert "$crd_schemas" "$src"/*.yaml "$chart"/files/crds/*.yaml >/dev/null
+fi
+
+if [ ! -f "$crd_schemas/gateway.envoyproxy.io/Backend_v1alpha1.json" ]; then
+  src="$work/crd-sources"
+  mkdir -p "$src" "$crd_schemas"
+  if [ ! -f "$src/envoy-gateway-crds.yaml" ]; then
+    curl -fsSL --retry 3 -o "$src/envoy-gateway-crds.yaml" "$eg_crds_url"
+  fi
+  echo "$eg_crds_sum  $src/envoy-gateway-crds.yaml" | sha256sum -c --quiet - || fail "envoy-gateway-crds.yaml checksum"
+  "$python" "$root/scripts/crd-schemas/crd2jsonschema.py" convert "$crd_schemas" "$src/envoy-gateway-crds.yaml" >/dev/null
 fi
 
 echo "== kubeconform (Kubernetes $k8s_version, strict)"

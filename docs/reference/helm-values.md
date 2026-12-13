@@ -37,7 +37,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
 | `dataplane.replicas` | `2` | ignored when autoscaling is on; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
-| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
+| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `logFormat` |
 | `dataplane.autoscaling` | disabled, 2 to 10, CPU 70 % | HorizontalPodAutoscaler; `targetMemoryUtilizationPercentage: 0` disables the memory metric |
 | `dataplane.service.annotations` | `{}` | |
 | `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
@@ -46,7 +46,18 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `tls.internal.certManager.caDuration` / `duration` / `renewBefore` | `87600h` / `2160h` / `720h` | |
 | `tls.internal.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | |
 | `tls.internal.existingSecrets.controller` / `dataplane` | `""` | Secret names for `existingSecrets` mode |
-| `tls.gateway.enabled` / `existingSecret` | `false` / `""` | reserved, not available in 0.1 |
+| `tls.gateway.enabled` | `false` | TLS (mTLS by default) on the data-plane listeners 9002 and 8081 |
+| `tls.gateway.mode` | `auto` | `auto` (cert-manager when its API is served, else `helm`), `certManager`, `helm`, `existingSecret` |
+| `tls.gateway.existingSecret` | `""` | `existingSecret` mode: server Secret in the release namespace with `tls.crt`, `tls.key`, `ca.crt` (the CA of the gateway client certificates and of the server certificate) |
+| `tls.gateway.clientAuth` | `required` | `required`, `optional` (connections without a client certificate are accepted, presented certificates are verified), `none` (server authentication only) |
+| `tls.gateway.listeners` | `[grpc, http]` | listeners served over TLS: `grpc` (9002, ext_proc and ext_authz), `http` (8081, forward auth) |
+| `tls.gateway.clientSecretName` | `fastwaf-gateway-client` | name of the client Secret (`tls.crt`, `tls.key`, `ca.crt`) |
+| `tls.gateway.clientSecretNamespaces` | `[]` | namespaces besides the release namespace that get the client Secret; not used with `existingSecret` |
+| `tls.gateway.certManager.issuerRef` | `{}` | your issuer for the server and client certificates; empty = chart-owned self-signed CA Issuer in the release namespace; a `ClusterIssuer` is required with `clientSecretNamespaces` |
+| `tls.gateway.certManager.caDuration` / `duration` / `renewBefore` | `87600h` / `2160h` / `720h` | |
+| `tls.gateway.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | |
+| `tls.gateway.envoyGateway.backend` | `false` | render the Envoy Gateway `Backend` the controller points `EnvoyExtensionPolicy` at: `true`, `false`, or `auto` (when the `gateway.envoyproxy.io/v1alpha1/Backend` CRD is served, which does not prove the API is enabled) |
+| `tls.gateway.istio.mode` | `mutual` | `mutual` (gateway client certificate) or `istioMutual` (mesh mTLS; set `listeners: [http]` or terminate in the mesh) |
 | `networkPolicy.enabled` | `true` | |
 | `networkPolicy.gatewaySelectors` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 9002/8081 |
 | `networkPolicy.metricsFrom` | `[]` | peers allowed on 9090 |
@@ -186,8 +197,52 @@ When the CA changes, both sides pick up the new files within about two minutes (
 sync plus the 60-second poll); snapshot delivery pauses for that window while data planes keep
 serving their last snapshot.
 
-`tls.gateway` (TLS on 9002/8081) is reserved: FastWAF 0.1 does not serve it and the chart refuses
-`tls.gateway.enabled: true`.
+### Gateway TLS
+
+`tls.gateway.enabled: true` serves the data-plane listeners 9002 (gRPC: ext_proc, ext_authz) and 8081
+(HTTP: forward auth) over TLS 1.2/1.3 and, with `clientAuth: required` (default), only accepts
+connections that present a certificate signed by the gateway CA. One gateway CA signs the data-plane
+server certificate and every client certificate; it is separate from the internal controller and
+data-plane CAs.
+
+| Mode | What the chart renders |
+|---|---|
+| `certManager` | chart-owned self-signed CA (`Issuer`, CA `Certificate`, CA `Issuer`) in the release namespace unless `certManager.issuerRef` is set; `Certificate` `fastwaf-dataplane-gateway` (Secret `fastwaf-dataplane-gateway-tls`) and one client `Certificate` (Secret `clientSecretName`) in the release namespace and in each `clientSecretNamespaces` entry. Namespaces outside the release namespace need `issuerRef.kind: ClusterIssuer` (the render fails otherwise); cert-manager issues `ca.crt` only for CA-type issuers |
+| `helm` | Secret `fastwaf-gateway-ca` (CA certificate and key, release namespace), the server Secret and the client Secrets in the release namespace and every `clientSecretNamespaces` entry, all signed by that CA. Existing Secrets are reused through `lookup` on `helm upgrade` while the CA is unchanged, the names match and more than `renewBeforeDays` remain; `helm template` and GitOps tools without cluster access issue new certificates on every render, as for `tls.internal` |
+| `existingSecret` | nothing; the server Secret is yours, and so are the client Secrets in every namespace that needs one |
+
+The server certificate covers `fastwaf-dataplane`, `.<namespace>`, `.<namespace>.svc` and
+`.<namespace>.svc.<clusterDomain>` (`controller.config.dataPlane.clusterDomain`, default
+`cluster.local`) and is mounted on the data plane at `/etc/fastwaf/gateway-tls`; the chart forces the
+data-plane `tls.gateway` settings and the controller `dataPlane.tls` settings, so neither can be set
+through `dataplane.config` or `controller.config`. The data plane reloads the files when they change.
+`networkPolicy.gatewaySelectors` still limits who can connect to 9002 and 8081.
+
+Where the client Secret has to be, per gateway:
+
+| Gateway | Client Secret |
+|---|---|
+| Envoy Gateway | release namespace (referenced by the `Backend` or by `EnvoyProxy.spec.backendTLS.clientCertificateRef`) |
+| kgateway | release namespace (`BackendConfigPolicy` in the data-plane namespace) |
+| Istio | every namespace with an Istio gateway pod (`clientSecretNamespaces`) |
+| Traefik | every route namespace with a FastWAF Middleware (`clientSecretNamespaces`) |
+
+Envoy Gateway only serves the `Backend` API when it is enabled in its own Helm values:
+`config.envoyGateway.extensionApis.enableBackend: true`. Enable it first, then set
+`tls.gateway.envoyGateway.backend: true`: the chart renders the `Backend` (`type: KubernetesService`, CA, SNI,
+client certificate, ALPN `h2`) and the controller points the `EnvoyExtensionPolicy` at it. The Backend CRD is
+installed with Envoy Gateway even when the API is disabled, so `auto` cannot tell whether Envoy Gateway accepts a
+`Backend`; an `EnvoyExtensionPolicy` that references a disabled `Backend` is not programmed. With `false` the
+controller references the Service and warns that TLS must come from a `BackendTLSPolicy` and
+`EnvoyProxy.spec.backendTLS.clientCertificateRef`.
+
+### Client IP
+
+`dataplane.config.clientIp` decides which address FastWAF treats as the client: `trustedProxies`
+(CIDRs, at most 64), `trustedHops` (0 to 16), `header` (`xForwardedFor`, `forwarded`, `xRealIp`,
+`custom` with `customHeader`), `proxyProtocol` and per-gateway overrides under `gateways`
+(`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`). By default no client-supplied header is
+trusted. See [client IP](../concepts/client-ip.md).
 
 ## NetworkPolicy
 

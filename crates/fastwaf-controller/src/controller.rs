@@ -419,7 +419,14 @@ struct Ctl {
     lost: BTreeSet<PolicyKey>,
     entitlement: Option<EntitlementState>,
     license_time_floor: Option<DateTime<Utc>>,
+    /// Client-address counts summed over the pods, and when they were summed (refreshed at most
+    /// every [`CLIENT_IP_REFRESH`], so the counts in status warnings do not rewrite status on
+    /// every tick).
+    client_ip: Option<(Instant, crate::clientip::Totals)>,
 }
+
+/// How often the client-address counts of the data-plane pods are summed again.
+const CLIENT_IP_REFRESH: Duration = Duration::from_secs(30);
 
 /// The latest API server timestamp on an object: `creationTimestamp` and the
 /// `managedFields[].time` of its writes (set by the API server, not by the writer's clock).
@@ -1601,6 +1608,10 @@ impl Ctl {
             }
         }
         let installed_packs = !self.resolver.installed_packs().is_empty();
+        let client_ip = self.client_ip_report(&last.plan);
+        self.metrics
+            .client_ip_suspect_bindings
+            .set(i64::try_from(client_ip.suspect_bindings).unwrap_or(i64::MAX));
         for p in &world.policies {
             let status = {
                 let delivery = |c: &BTreeSet<Digest>| self.delivery(c);
@@ -1612,6 +1623,7 @@ impl Ctl {
                     delivery: &delivery,
                     now: now.clone(),
                     installed_packs,
+                    client_ip: &client_ip,
                 };
                 policy_status(p, &input)
             };
@@ -1662,6 +1674,28 @@ impl Ctl {
         self.last = Some(last);
     }
 
+    /// The client-address hint for `plan`, from the pods' reports summed at most
+    /// [`CLIENT_IP_REFRESH`] ago (none when not leading).
+    fn client_ip_report(&mut self, plan: &Plan) -> crate::clientip::ClientIpReport {
+        let Some(run) = &self.run else {
+            self.client_ip = None;
+            return crate::clientip::ClientIpReport::default();
+        };
+        let now = Instant::now();
+        if self
+            .client_ip
+            .as_ref()
+            .is_none_or(|(at, _)| now.saturating_duration_since(*at) >= CLIENT_IP_REFRESH)
+        {
+            let totals = crate::clientip::aggregate(&run.pusher.pods(), now);
+            self.client_ip = Some((now, totals));
+        }
+        let totals = self.client_ip.as_ref().map(|(_, t)| t);
+        totals.map_or_else(Default::default, |t| {
+            crate::clientip::report(t, &plan.bindings, &plan.contributions)
+        })
+    }
+
     async fn events_for(&mut self, p: &PolicyView, status: &FastWafPolicyStatus) {
         let mut current: BTreeMap<String, String> = BTreeMap::new();
         for a in &status.ancestors {
@@ -1669,6 +1703,7 @@ impl Ctl {
                 if c.r#type == crate::status::ACCEPTED
                     || c.r#type == crate::status::PROGRAMMED
                     || c.r#type == crate::status::GATEWAY_FAIL_MODE
+                    || c.r#type == crate::status::CLIENT_IP
                 {
                     let k = format!("{}|{}", c.r#type, a.ancestor_ref.name);
                     current.insert(k, format!("{}|{}|{}", c.status, c.reason, c.message));
@@ -1707,7 +1742,9 @@ impl Ctl {
                 note: Some(message.chars().take(1000).collect()),
                 action: if k.starts_with("Accepted") {
                     "Accept".into()
-                } else if k.starts_with(crate::status::GATEWAY_FAIL_MODE) {
+                } else if k.starts_with(crate::status::GATEWAY_FAIL_MODE)
+                    || k.starts_with(crate::status::CLIENT_IP)
+                {
                     "Check".into()
                 } else {
                     "Program".into()
@@ -2131,6 +2168,7 @@ pub async fn run_controller_with(
         lost: BTreeSet::new(),
         entitlement: None,
         license_time_floor: None,
+        client_ip: None,
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));

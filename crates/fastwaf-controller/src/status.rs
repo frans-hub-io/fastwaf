@@ -28,6 +28,20 @@ pub const VIRTUAL_PATCH_PACKS: &str = "fastwaf.franshub.io/VirtualPatchPacks";
 /// `GatewayExtension` that FastWAF did not write sends the policy's traffic to the data plane
 /// fail-open): always `False`, reason [`crate::failopen::REASON`].
 pub const GATEWAY_FAIL_MODE: &str = "fastwaf.franshub.io/GatewayFailMode";
+/// `fastwaf.franshub.io/ClientIP` (only on ancestors whose traffic data-plane pods report as
+/// arriving from a shared private peer with forwarding headers FastWAF does not use): always
+/// `False`, reason [`crate::clientip::REASON`]; absent otherwise.
+pub const CLIENT_IP: &str = "fastwaf.franshub.io/ClientIP";
+/// Every policy condition type the controller writes.
+pub const CONDITION_TYPES: [&str; 7] = [
+    ACCEPTED,
+    RESOLVED_REFS,
+    PROGRAMMED,
+    LICENSED,
+    VIRTUAL_PATCH_PACKS,
+    GATEWAY_FAIL_MODE,
+    CLIENT_IP,
+];
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
 /// Largest number of ancestors reported.
@@ -109,6 +123,8 @@ pub struct StatusInput<'a> {
     /// Packs installed with FastWAF apply by default (the pack condition then shows on every
     /// policy).
     pub installed_packs: bool,
+    /// Client-address hint from the data-plane reports ([`crate::clientip::report`]).
+    pub client_ip: &'a crate::clientip::ClientIpReport,
 }
 
 /// Computes a policy's status. `lastTransitionTime` is kept from the current status when the
@@ -344,6 +360,20 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
                     prog_gen,
                 )
             });
+        let client_ip = input
+            .client_ip
+            .conditions
+            .get(&p.key)
+            .and_then(|m| m.get(anc))
+            .map(|m| {
+                cond(
+                    CLIENT_IP,
+                    false,
+                    crate::clientip::REASON,
+                    m.clone(),
+                    prog_gen,
+                )
+            });
         let conditions = [
             Some(accepted),
             Some(resolved),
@@ -351,6 +381,7 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             licensed,
             packs_cond.clone(),
             fail_mode,
+            client_ip,
         ]
         .into_iter()
         .flatten()
@@ -378,6 +409,14 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
         }
     }
     warnings.extend(input.plan.warnings.get(&p.key).cloned().unwrap_or_default());
+    warnings.extend(
+        input
+            .client_ip
+            .warnings
+            .get(&p.key)
+            .cloned()
+            .unwrap_or_default(),
+    );
     let mut seen = BTreeSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
     let warnings: Vec<String> = warnings
@@ -557,6 +596,7 @@ mod tests {
             delivery: &delivery,
             now: "2026-12-12T00:00:00Z".into(),
             installed_packs: false,
+            client_ip: &crate::clientip::ClientIpReport::default(),
         };
         let s = policy_status(&w.policies[1], &input);
         let gw = crate::plan::gateway_ref(&("infra".into(), "public".into()), None);
@@ -575,6 +615,39 @@ mod tests {
         assert_eq!(condition(&old, &gw, ACCEPTED).unwrap().reason, "Accepted");
         assert_eq!(condition(&old, &gw, PROGRAMMED).unwrap().reason, "Pending");
         assert!(!status_changed(Some(&old), &old));
+        assert!(condition(&old, &gw, CLIENT_IP).is_none());
+
+        let mut report = crate::clientip::ClientIpReport::default();
+        report
+            .conditions
+            .entry(w.policies[0].key.clone())
+            .or_default()
+            .insert(
+                gw.clone(),
+                "requests through httproute/shop/orders ...".into(),
+            );
+        report.warnings.insert(
+            w.policies[0].key.clone(),
+            vec!["clientIp.sharedPeer: binding httproute/shop/orders".into()],
+        );
+        let with_hint = StatusInput {
+            client_ip: &report,
+            ..input
+        };
+        let hinted = policy_status(&w.policies[0], &with_hint);
+        let c = condition(&hinted, &gw, CLIENT_IP).expect("ClientIP condition");
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("False", crate::clientip::REASON)
+        );
+        assert!(
+            hinted
+                .warnings
+                .iter()
+                .any(|w| w.starts_with(crate::clientip::WARNING_CODE))
+        );
+        assert!(CONDITION_TYPES.contains(&CLIENT_IP));
+        assert!(condition(&policy_status(&w.policies[1], &with_hint), &gw, CLIENT_IP).is_none());
     }
 
     fn test_plan() -> crate::plan::Plan {

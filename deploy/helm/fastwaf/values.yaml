@@ -77,7 +77,27 @@ tls:
       dataplane: ""
   gateway:
     enabled: false
+    mode: auto
     existingSecret: ""
+    clientAuth: required
+    listeners:
+      - grpc
+      - http
+    clientSecretName: fastwaf-gateway-client
+    clientSecretNamespaces: []
+    certManager:
+      issuerRef: {}
+      caDuration: 87600h
+      duration: 2160h
+      renewBefore: 720h
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 730
+      renewBeforeDays: 180
+    envoyGateway:
+      backend: false
+    istio:
+      mode: mutual
 
 networkPolicy:
   enabled: true

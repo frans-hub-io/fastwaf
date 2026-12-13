@@ -108,7 +108,7 @@ def tls_errors(kinds, deployments):
         errors.append("Certificate fastwaf-dataplane: usages are not server auth only")
     secrets = {s["metadata"]["name"]: s for s in kinds.get("Secret", [])}
     for name, sec in secrets.items():
-        if name not in ("fastwaf-controller-tls", "fastwaf-dataplane-tls") and "tls.key" in (sec.get("data") or {}):
+        if name not in ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-dataplane-gateway-tls", "fastwaf-gateway-client", "fastwaf-gateway-ca") and "tls.key" in (sec.get("data") or {}):
             errors.append(f"Secret {name}: holds a private key")
     a = (secrets.get("fastwaf-controller-tls") or {}).get("data") or {}
     b = (secrets.get("fastwaf-dataplane-tls") or {}).get("data") or {}

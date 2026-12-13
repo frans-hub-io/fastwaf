@@ -1,0 +1,64 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+    fastwaf.franshub.io/policy: orders-api
+    fastwaf.franshub.io/policy-uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+  name: fastwaf-orders-api
+  namespace: shop
+  ownerReferences:
+  - apiVersion: fastwaf.franshub.io/v1alpha1
+    controller: true
+    kind: FastWafPolicy
+    name: orders-api
+    uid: 6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f
+spec:
+  extProc:
+  - backendRefs:
+    - name: fastwaf-dataplane
+      namespace: fastwaf-system
+      port: 9002
+    backendSettings:
+      healthCheck:
+        passive:
+          baseEjectionTime: 30s
+          consecutiveGatewayErrors: 5
+          consecutiveLocalOriginFailures: 5
+          interval: 5s
+          maxEjectionPercent: 50
+          splitExternalLocalOriginErrors: true
+    failOpen: false
+    messageTimeout: 200ms
+    processingMode:
+      allowModeOverride: true
+      request:
+        attributes:
+        - xds.route_name
+        - source.address
+        body: BufferedPartial
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: orders
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: orders-admin
+    sectionName: bulk-import
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+  name: fastwaf-glue
+  namespace: fastwaf-system
+spec:
+  from:
+  - group: gateway.envoyproxy.io
+    kind: EnvoyExtensionPolicy
+    namespace: shop
+  to:
+  - group: ""
+    kind: Service
+    name: fastwaf-dataplane

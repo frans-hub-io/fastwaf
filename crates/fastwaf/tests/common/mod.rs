@@ -174,6 +174,15 @@ pub async fn start_dataplane(snapshot: &Path) -> RunningDataPlane {
 /// A data plane on `snapshot` (which may not exist yet) with `noSnapshotAction`, without
 /// waiting for a snapshot.
 pub async fn start_dataplane_with(snapshot: &Path, action: NoSnapshotAction) -> RunningDataPlane {
+    start_dataplane_configured(snapshot, |cfg| cfg.snapshot.no_snapshot_action = action).await
+}
+
+/// A data plane on `snapshot` with the test defaults changed by `edit`, without waiting for a
+/// snapshot.
+pub async fn start_dataplane_configured(
+    snapshot: &Path,
+    edit: impl FnOnce(&mut DataPlaneConfig),
+) -> RunningDataPlane {
     let capture = Arc::new(Capture::default());
     let mut registry = PluginRegistry::new();
     registry
@@ -187,7 +196,7 @@ pub async fn start_dataplane_with(snapshot: &Path, action: NoSnapshotAction) -> 
     cfg.snapshot.poll_millis = 50;
     cfg.shutdown.drain_seconds = 0;
     cfg.audit.stdout = false;
-    cfg.snapshot.no_snapshot_action = action;
+    edit(&mut cfg);
     let dp = DataPlane::bind(registry, cfg).await.expect("bind");
     let grpc = dp.grpc_addr().expect("grpc");
     let http = dp.http_addr().expect("http");

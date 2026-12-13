@@ -10,6 +10,15 @@ First public release, planned as 0.1.0.
 
 ### Added
 
+- Mutual TLS between the gateway and the data plane (FW-R93): the data plane serves ports 9002 and 8081 over TLS and
+  verifies gateway client certificates against a gateway CA (`tls.gateway.*`, `clientAuth: required|optional`), with
+  certificates from cert-manager or Helm, reload without restart, handshake metrics, and glue for Envoy Gateway,
+  kgateway, Istio and Traefik. Gateways that cannot present a client certificate are reported as a warning.
+- Correct client address behind proxies: the gateway's peer by default, and `clientIp` settings (trusted proxies,
+  trusted hops, `X-Forwarded-For`, `Forwarded`, a custom header, PROXY protocol) per gateway; the audit field
+  `request.clientIpSource`, the metrics `fastwaf_client_ip_source_total` and `fastwaf_client_ip_shared_peer_total`,
+  and a controller warning and condition (`ClientIP`, `ProxyHeadersIgnored`) for bindings that share one peer address.
+
 - Per-call authorization on the internal listener by identity: each method is declared for one identity, and a call
   passes only when the client chain verifies against that identity's own CA and the certificate carries its exact SAN.
   A second, optional identity for the Enterprise console (`tls.snapshot.console.caFile`, `tls.snapshot.console.san`)

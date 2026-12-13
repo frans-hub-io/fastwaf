@@ -11,6 +11,10 @@
 //! | Istio ([`istio`]) | `EnvoyFilter` (Gateway and listener targets) | — (buffer in the EnvoyFilter) | `DestinationRule` (outlier detection) | `Glue{ns, EnvoyFilter}` |
 //! | Traefik ([`traefik`]) | `Middleware` per namespace (+ HTTPRoute filter patch in patch mode) | — | — | `Glue{ns, Middleware}` |
 //!
+//! With gateway TLS ([`DataPlaneEndpoint::tls`]) Envoy Gateway references a data-plane
+//! `Backend`, kgateway's `BackendConfigPolicy` and Istio's `DestinationRule` carry the upstream
+//! TLS settings, and Traefik calls an `https` address with `forwardAuth.tls`; see each module.
+//!
 //! Cross-namespace references to the data-plane Service are collected in
 //! [`GlueOutput::reference_grants`] and merged by the controller with [`reference_grants`].
 //!
@@ -40,9 +44,9 @@ use serde_json::json;
 
 pub use names::{glue_name, truncate_name};
 pub use types::{
-    ApiResourceRef, DataPlaneEndpoint, GATEWAY_API_GROUP, GatewayGlueInput, GlueError, GlueInput,
-    GlueOutput, GlueSettings, GlueTarget, GrantFrom, PolicyRef, RouteRef, TargetKind, TargetRef,
-    UserListenerPolicy,
+    ApiResourceRef, DataPlaneEndpoint, DataPlaneTls, GATEWAY_API_GROUP, GatewayGlueInput,
+    GlueError, GlueInput, GlueOutput, GlueSettings, GlueTarget, GrantFrom, IstioTlsMode, PolicyRef,
+    RouteRef, TargetKind, TargetRef, UserListenerPolicy,
 };
 
 /// Generates gateway glue for one gateway kind (contract §2.3).
@@ -110,6 +114,17 @@ pub mod codes {
     pub const BODY_MODE_UNSUPPORTED: &str = "glue.bodyModeUnsupported";
     /// The gateway has no active health check on the data-plane admin port: passive only.
     pub const ACTIVE_HEALTH_UNSUPPORTED: &str = "glue.activeHealthUnsupported";
+    /// Gateway TLS to the data plane: the active health check on the plaintext admin port is
+    /// not written (the gateway would run it over the cluster's TLS connection); passive
+    /// outlier detection stays.
+    pub const TLS_ACTIVE_HEALTH_DROPPED: &str = "glue.tlsActiveHealthDropped";
+    /// Gateway TLS on Envoy Gateway without a `Backend`: the glue references the Service, so TLS
+    /// comes from a user `BackendTLSPolicy` and the client certificate from
+    /// `EnvoyProxy.spec.backendTLS.clientCertificateRef`.
+    pub const TLS_SERVICE_BACKEND: &str = "glue.tlsServiceBackend";
+    /// Gateway TLS on a gateway that verifies the address host only: a configured server name
+    /// other than `<service>.<namespace>.svc` is not used.
+    pub const TLS_SERVER_NAME_IGNORED: &str = "glue.tlsServerNameIgnored";
 }
 
 /// Name of the controller-managed ReferenceGrant (§7.3).
@@ -137,8 +152,9 @@ pub fn reference_grant_names() -> Vec<String> {
         .collect()
 }
 
-/// The ReferenceGrants that let glue in other namespaces reference the data-plane Service.
-/// Entries from the data plane's own namespace are dropped, duplicates merged, and the list is
+/// The ReferenceGrants that let glue in other namespaces reference the data-plane Service (and,
+/// with gateway TLS on Envoy Gateway, the data-plane `Backend` named in
+/// [`DataPlaneTls::envoy_gateway_backend`]). Entries from the data plane's own namespace are dropped, duplicates merged, and the list is
 /// split into objects of at most [`REFERENCE_GRANT_MAX_FROM`] entries: `fastwaf-glue`,
 /// `fastwaf-glue-2`, ... Empty when nothing crosses namespaces. Entries beyond
 /// [`MAX_REFERENCE_GRANTS`] objects are dropped (the controller logs a warning).
@@ -151,6 +167,14 @@ where
         .filter(|f| f.namespace != data_plane.namespace)
         .collect();
     let all: Vec<GrantFrom> = set.into_iter().collect();
+    let mut to = vec![json!({"group": "", "kind": "Service", "name": data_plane.service})];
+    if let Some(backend) = data_plane
+        .tls
+        .as_ref()
+        .and_then(|t| t.envoy_gateway_backend.as_ref())
+    {
+        to.push(json!({"group": envoy_gateway::GROUP, "kind": "Backend", "name": backend}));
+    }
     all.chunks(REFERENCE_GRANT_MAX_FROM)
         .take(MAX_REFERENCE_GRANTS)
         .enumerate()
@@ -169,7 +193,7 @@ where
                 None,
                 json!({"spec": {
                     "from": from,
-                    "to": [{"group": "", "kind": "Service", "name": data_plane.service}],
+                    "to": to,
                 }}),
             )
         })
@@ -271,6 +295,45 @@ mod tests {
         assert_eq!(grants[0].data["spec"]["from"].as_array().unwrap().len(), 16);
         assert_eq!(grants[1].data["spec"]["from"].as_array().unwrap().len(), 4);
         assert!(reference_grants(&dp, Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn reference_grants_allow_the_envoy_gateway_backend_with_tls() {
+        let from = || {
+            vec![GrantFrom {
+                group: "gateway.envoyproxy.io".into(),
+                kind: "EnvoyExtensionPolicy".into(),
+                namespace: "shop".into(),
+            }]
+        };
+        let tls = DataPlaneTls {
+            server_name: "fastwaf-dataplane.fastwaf-system.svc".into(),
+            ca_secret: "ca".into(),
+            client_secret: "client".into(),
+            client_certificate: true,
+            envoy_gateway_backend: Some("waf-backend".into()),
+            istio_mode: IstioTlsMode::Mutual,
+        };
+        let mut dp = DataPlaneEndpoint {
+            tls: Some(tls),
+            ..DataPlaneEndpoint::default()
+        };
+        let to =
+            |dp: &DataPlaneEndpoint| reference_grants(dp, from())[0].data["spec"]["to"].clone();
+        assert_eq!(
+            to(&dp),
+            json!([
+                {"group": "", "kind": "Service", "name": "fastwaf-dataplane"},
+                {"group": "gateway.envoyproxy.io", "kind": "Backend", "name": "waf-backend"},
+            ])
+        );
+        if let Some(t) = dp.tls.as_mut() {
+            t.envoy_gateway_backend = None;
+        }
+        assert_eq!(
+            to(&dp),
+            json!([{"group": "", "kind": "Service", "name": "fastwaf-dataplane"}])
+        );
     }
 
     #[test]

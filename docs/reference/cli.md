@@ -45,7 +45,20 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | Key | Default | Meaning |
 |---|---|---|
 | `listen.grpc`, `listen.http`, `listen.snapshot`, `listen.admin` | `0.0.0.0:9002`, `:8081`, `:9444`, `:9090` | listen addresses (use `[::]` on IPv6-only clusters) |
-| `tls.gateway.*` | disabled | reserved; `enabled: true` is refused in 0.1 |
+| `tls.gateway.enabled` | `false` | serve the gateway-facing listeners over TLS, see [gateway TLS](../operations/gateway-tls.md) |
+| `tls.gateway.certFile`, `keyFile` | null | server certificate and key; required when enabled |
+| `tls.gateway.clientCaFile` | null | when set, client certificates are requested and verified against this CA |
+| `tls.gateway.clientAuth` | `required` | `required` or `optional` (only with `clientCaFile`; `optional` accepts a connection without a certificate, a presented certificate is still verified) |
+| `tls.gateway.clientSans` | `[]` | exact DNS SANs accepted on client certificates; empty means any certificate from the CA |
+| `tls.gateway.listeners` | `[grpc, http]` | listeners served over TLS: `grpc` (9002) and `http` (8081) |
+| `tls.gateway.reloadSeconds` | 10 | poll interval of the three files (1 to 3600); new connections use new files, open connections keep theirs |
+| `tls.gateway.handshakeTimeoutSeconds` | 10 | 1 to 60 |
+| `clientIp.trustedProxies` | `[]` | CIDRs of the proxies in front of the gateway; at most 64; `0.0.0.0/0` and `::/0` are refused; see [Client IP](../concepts/client-ip.md) |
+| `clientIp.trustedHops` | 0 | 0 to 16, hops trusted by position, counting the gateway's peer as the first |
+| `clientIp.header` | `xForwardedFor` | `xForwardedFor`, `forwarded`, `xRealIp` or `custom` |
+| `clientIp.customHeader` | empty | with `header: custom`, a lowercase header name such as `cf-connecting-ip` |
+| `clientIp.proxyProtocol` | `false` | the gateway listener receives PROXY protocol (labels the source only) |
+| `clientIp.gateways` | `{}` | per gateway kind (`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`): the same keys without `gateways`, replacing the defaults for that kind |
 | `tls.snapshot.certFile`, `keyFile`, `caFile` | `/etc/fastwaf/tls/tls.crt`, `tls.key`, `ca.crt` | internal mTLS material (reloaded every 60 s) |
 | `tls.snapshot.controllerSan` | `fastwaf-controller.fastwaf-system.svc` | the exact SAN of the controller identity (with the CA in `caFile`) |
 | `tls.snapshot.console.caFile`, `tls.snapshot.console.san` | empty (disabled) | the console identity on the internal listener: the CA that issues the console collector certificate (the previous CA too during rotation, at most two certificates) and the collector certificate's exact SAN; both or neither; see [internal listener identities](../operations/security.md#internal-listener-identities) |

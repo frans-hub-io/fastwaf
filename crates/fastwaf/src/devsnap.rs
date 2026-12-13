@@ -119,6 +119,12 @@ pub struct DevPolicy {
     /// OpenAPI specs.
     #[serde(default)]
     pub openapi: Vec<PathBuf>,
+    /// Static rules, in IR form (`staticRules` of the policy IR).
+    #[serde(default)]
+    pub static_rules: Vec<fastwaf_ir::StaticRuleIr>,
+    /// Rate limits, in IR form (`rateLimits` of the policy IR).
+    #[serde(default)]
+    pub rate_limits: Vec<fastwaf_core::RateLimitIr>,
 }
 
 /// Embedded rule sets.
@@ -364,6 +370,8 @@ pub fn build_snapshot(
         ir.timeouts.request_cpu_budget_ms = ms;
     }
     ir.body.allowed_content_types = p.allowed_content_types.clone();
+    ir.static_rules = p.static_rules.clone();
+    ir.rate_limits = p.rate_limits.clone();
     ir.limits.json.case_variant_keys = p.case_variant_keys;
     if let Some(s) = p.allow_sample_permille {
         ir.audit.allow_sample_permille = s;

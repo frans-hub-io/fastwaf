@@ -79,6 +79,72 @@ fastwaf-dataplane-tls
 {{- end -}}
 {{- end -}}
 
+{{- define "fastwaf.gatewayTlsMode" -}}
+{{- $mode := .Values.tls.gateway.mode -}}
+{{- if eq $mode "auto" -}}
+{{- if .Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate" -}}
+certManager
+{{- else -}}
+helm
+{{- end -}}
+{{- else -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayTlsSecret" -}}
+{{- if eq (include "fastwaf.gatewayTlsMode" .) "existingSecret" -}}
+{{- .Values.tls.gateway.existingSecret -}}
+{{- else -}}
+fastwaf-dataplane-gateway-tls
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.clusterDomain" -}}
+{{- dig "dataPlane" "clusterDomain" "cluster.local" (.Values.controller.config | default dict) -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayTlsDnsNames" -}}
+{{- $n := include "fastwaf.dataplaneName" . -}}
+{{- toJson (list $n (printf "%s.%s" $n .Release.Namespace) (printf "%s.%s.svc" $n .Release.Namespace) (printf "%s.%s.svc.%s" $n .Release.Namespace (include "fastwaf.clusterDomain" .))) -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayClientNamespaces" -}}
+{{- $out := list -}}
+{{- range .Values.tls.gateway.clientSecretNamespaces -}}
+{{- if ne . $.Release.Namespace -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- define "fastwaf.egBackend" -}}
+{{- $g := .Values.tls.gateway -}}
+{{- if $g.enabled -}}
+{{- $b := toString $g.envoyGateway.backend -}}
+{{- if and (has "grpc" $g.listeners) (or (eq $b "true") (and (eq $b "auto") (.Capabilities.APIVersions.Has "gateway.envoyproxy.io/v1alpha1/Backend"))) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayTlsDataplane" -}}
+{{- $g := .Values.tls.gateway -}}
+{{- $d := dict "enabled" true "certFile" "/etc/fastwaf/gateway-tls/tls.crt" "keyFile" "/etc/fastwaf/gateway-tls/tls.key" "listeners" $g.listeners -}}
+{{- if ne $g.clientAuth "none" -}}
+{{- $_ := set $d "clientCaFile" "/etc/fastwaf/gateway-tls/ca.crt" -}}
+{{- $_ := set $d "clientAuth" $g.clientAuth -}}
+{{- end -}}
+{{- toJson $d -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayTlsController" -}}
+{{- $g := .Values.tls.gateway -}}
+{{- $d := dict "enabled" true "serverName" (include "fastwaf.dataplaneSan" .) "caSecret" (include "fastwaf.gatewayTlsSecret" .) "clientSecret" $g.clientSecretName "clientCertificate" (ne $g.clientAuth "none") "envoyGatewayBackend" (ternary (include "fastwaf.dataplaneName" .) "" (eq (include "fastwaf.egBackend" .) "true")) "istioMode" $g.istio.mode -}}
+{{- toJson $d -}}
+{{- end -}}
+
 {{- define "fastwaf.leaseName" -}}
 {{- dig "leaderElection" "leaseName" "fastwaf-controller" .Values.controller.config -}}
 {{- end -}}
@@ -117,6 +183,9 @@ fastwaf-dataplane-tls
   "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt"))
 -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
+{{- if .Values.tls.gateway.enabled -}}
+{{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
+{{- end -}}
 {{- $_ := set $forced "cvePacks" (dict "configMap" .Values.cvePacks.configMapName "default" (ternary "on" "off" $packsOn)) -}}
 {{- if eq .Values.edition "enterprise" -}}
 {{- $_ := set $forced "license" (dict "secretName" (include "fastwaf.licenseSecretName" .) "key" .Values.license.key) -}}
@@ -130,7 +199,7 @@ fastwaf-dataplane-tls
 {{- $forced := dict
   "listen" (dict "grpc" "0.0.0.0:9002" "http" "0.0.0.0:8081" "snapshot" "0.0.0.0:9444" "admin" "0.0.0.0:9090")
   "tls" (dict
-    "gateway" (dict "enabled" false)
+    "gateway" (ternary (include "fastwaf.gatewayTlsDataplane" . | fromJson) (dict "enabled" false) .Values.tls.gateway.enabled)
     "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt" "controllerSan" (include "fastwaf.controllerSan" .)))
   "snapshot" (dict "source" "sink")
 -}}
@@ -202,8 +271,24 @@ seccompProfile:
 {{- end -}}
 
 {{- define "fastwaf.validate" -}}
-{{- if .Values.tls.gateway.enabled -}}
-{{- fail "tls.gateway.enabled: gateway TLS on 9002/8081 is not available in FastWAF 0.1" -}}
+{{- $gw := .Values.tls.gateway -}}
+{{- if $gw.enabled -}}
+{{- $gwMode := include "fastwaf.gatewayTlsMode" . -}}
+{{- $extra := include "fastwaf.gatewayClientNamespaces" . | fromJsonArray -}}
+{{- if eq $gwMode "existingSecret" -}}
+{{- if not $gw.existingSecret -}}
+{{- fail "tls.gateway.mode existingSecret needs tls.gateway.existingSecret" -}}
+{{- end -}}
+{{- if $extra -}}
+{{- fail "tls.gateway.clientSecretNamespaces is not used with mode existingSecret: create the client Secret in each namespace yourself" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $gwMode "certManager") $extra (ne (dig "kind" "" $gw.certManager.issuerRef) "ClusterIssuer") -}}
+{{- fail "tls.gateway.clientSecretNamespaces outside the release namespace need tls.gateway.certManager.issuerRef with kind ClusterIssuer (namespaced issuers cannot sign in other namespaces), or use mode helm" -}}
+{{- end -}}
+{{- if and (eq (toString $gw.envoyGateway.backend) "true") (not (has "grpc" $gw.listeners)) -}}
+{{- fail "tls.gateway.envoyGateway.backend needs the grpc listener in tls.gateway.listeners" -}}
+{{- end -}}
 {{- end -}}
 {{- if eq .Values.tls.internal.mode "existingSecrets" -}}
 {{- if not (and .Values.tls.internal.existingSecrets.controller .Values.tls.internal.existingSecrets.dataplane) -}}

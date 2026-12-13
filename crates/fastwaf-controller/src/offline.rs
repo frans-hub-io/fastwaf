@@ -1089,6 +1089,7 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
         delivery: &delivery,
         now: now.to_rfc3339_opts(SecondsFormat::Secs, true),
         installed_packs: !resolver.installed_packs().is_empty(),
+        client_ip: &crate::clientip::ClientIpReport::default(),
     };
     let mut statuses = Vec::new();
     for p in &inputs.policies {
