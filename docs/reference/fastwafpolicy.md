@@ -250,18 +250,18 @@ Validation rules (CEL, evaluated by the API server):
 
 ### rateLimits
 
-Local rate limits.
+Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `rateLimits` | []object |  |  | maxItems 16 |  |
-| `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Burst (default = requests). |
+| `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
 | `rateLimits[].distributed` | boolean |  |  |  | Distributed counting (Enterprise). |
 | `rateLimits[].identity` | string |  |  | minLength 1; maxLength 256 | JWT claim or API key header for identity keys (Enterprise). |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
+| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
-| `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period. |
+| `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
 
 Validation rules (CEL, evaluated by the API server):
 

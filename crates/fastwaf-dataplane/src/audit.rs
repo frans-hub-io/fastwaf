@@ -224,6 +224,7 @@ mod tests {
                 threshold: 5,
                 mode: None,
             },
+            hard: None,
             findings: Vec::new(),
             duration_micros: 12,
             ftw_marker: None,

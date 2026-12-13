@@ -4,10 +4,12 @@
 //! Headers: 0 parse and normalize; 1 static rules (deny → `static_deny`, allow → skip steps 4–7,
 //! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`; patches
 //! whose scope the method and path do not match are left out of this request's selection, for
-//! step 7 too); 3 protocol checks and header limits; 4 route match, parameters, security presence; 5
-//! signatures on head fields (type-aware: constrained parameter values are not scanned; the raw
-//! targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed as received; a
-//! request without a `host` header has its `:authority` fed as `host`); 5a early blocking.
+//! step 7 too); 3 protocol checks, header limits and local rate limits (`rate_limited`, 429 with
+//! `Retry-After`; before any route matching or signature work); 4 route match, parameters,
+//! security presence; 5 signatures on head fields (type-aware: constrained parameter values are
+//! not scanned; the raw targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed
+//! as received; a request without a `host` header has its `:authority` fed as `host`); 5a early
+//! blocking.
 //! Body: 6 body limits, decompression (`gzip`, `deflate`, `br` with output and ratio limits, or
 //! pass-through / block by policy), content type, parse (JSON, form, multipart, XML) with schema
 //! validation and free-text extraction; 7 virtual patches and signatures on body fields (free
@@ -57,8 +59,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use fastwaf_core::{
     Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, Enforcement, EngineHandle,
-    Finding, FindingKind, Findings, HeaderList, Location, Mode, PendingOutcome, Phases, Reason,
-    RequestHead, ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
+    Finding, FindingKind, Findings, HardContext, HeaderList, LimitCheck, LimitKey, LimitOutcome,
+    Location, Mode, PendingOutcome, Phases, RateLimitContext, RateLimitKey, Reason, RequestHead,
+    ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
 };
 use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
@@ -84,6 +87,7 @@ use crate::normalize::{
     parse_cookies, split_path_query,
 };
 use crate::policy::CompiledPolicy;
+use crate::ratelimit::retry_after_seconds;
 use crate::schema::{
     CompiledSchemas, FreeTextField, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation,
     emit_pval,
@@ -140,6 +144,15 @@ enum TxPhase {
 struct Hard {
     reason: Reason,
     status: u16,
+}
+
+/// The rate limit that refused the request (step 3).
+#[derive(Clone, Copy, Debug)]
+struct RateLimitHit {
+    /// Index into `ir.rate_limits`.
+    index: usize,
+    retry_after: Duration,
+    observed: u32,
 }
 
 enum BodyParser {
@@ -508,6 +521,9 @@ pub struct Transaction {
     patch_state: ScanState,
     /// Virtual-patch selection narrowed by patch scopes at step 2 (`None`: every patch).
     patch_selection: Option<RuleSelection>,
+    /// The binding reference: the route part of rate-limit keys.
+    route_key: Option<Arc<str>>,
+    rate_limit: Option<RateLimitHit>,
     verdict: Option<Verdict>,
 }
 
@@ -556,6 +572,8 @@ impl Transaction {
             sig_state: ScanState::new(),
             patch_state: ScanState::new(),
             patch_selection: None,
+            route_key: None,
+            rate_limit: None,
             verdict: None,
         }
     }
@@ -589,6 +607,37 @@ impl Transaction {
         if self.policy.is_some() {
             self.wall_ceiling = ceiling.max(self.cpu_budget);
         }
+    }
+
+    /// Sets the reference of the binding the request resolved to (`httproute/<ns>/<name>/rule/0`,
+    /// `middleware/<ns>/<name>`): the route that `route` and `clientIPAndRoute` rate limits
+    /// count per. Without it every request of the policy counts as one route.
+    pub fn set_route_key(&mut self, key: Arc<str>) {
+        self.route_key = Some(key);
+    }
+
+    /// The context of the hard reason for the audit event (`hard`, contract §15.12): set when a
+    /// rate limit refused the request, also when monitor or shadow mode let it through.
+    pub fn hard_context(&self) -> Option<HardContext> {
+        let hit = self.rate_limit?;
+        let rule = self.policy.as_ref()?.ir.rate_limits.get(hit.index)?;
+        let key_value = match rule.key {
+            RateLimitKey::ClientIp => None,
+            RateLimitKey::Route | RateLimitKey::ClientIpAndRoute => {
+                Some(self.route_key.as_deref().unwrap_or("").to_owned())
+            }
+        };
+        Some(HardContext::RateLimit(RateLimitContext {
+            name: rule.name.clone(),
+            limit: rule.requests,
+            window_millis: rule.period_ms,
+            burst: rule.burst,
+            key: rule.key,
+            key_value,
+            observed: hit.observed,
+            retry_after_seconds: retry_after_seconds(hit.retry_after),
+            scope: RateLimitContext::SCOPE_POD,
+        }))
     }
 
     /// CPU time charged to the request budget so far (thread CPU time of every phase call).
@@ -933,9 +982,15 @@ impl Transaction {
                 if self.enforcement != Enforcement::Enforced {
                     return Verdict::suppressed_block(reason, score, threshold);
                 }
-                let response = self
+                let mut response = self
                     .block_response(status)
                     .or_else(|| self.block_response(400));
+                if reason == Reason::RateLimited
+                    && let Some(hit) = self.rate_limit
+                {
+                    response =
+                        response.map(|r| r.with_retry_after(retry_after_seconds(hit.retry_after)));
+                }
                 match response.map(|r| Verdict::block(reason, r, score, threshold)) {
                     Some(Ok(v)) => v,
                     _ => Verdict::suppressed_block(reason, score, threshold),
@@ -989,6 +1044,64 @@ impl Transaction {
                 false
             }
         }
+    }
+
+    /// Step 3 (after protocol checks and header limits): the policy's local rate limits. Limits
+    /// keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits,
+    /// each group in policy order; the first that refuses the request decides it
+    /// (`rate_limited`, 429), and the limits after it do not count the request, so a client over
+    /// its own limit does not use up a route's shared budget. A client-keyed limit does not apply
+    /// to a request without a client address. Returns true when the request is decided.
+    fn step3_rate_limits(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
+        if policy.limiters.is_empty() {
+            return false;
+        }
+        let route = self.route_key.as_deref().unwrap_or("");
+        let limits = || {
+            policy
+                .ir
+                .rate_limits
+                .iter()
+                .zip(&policy.limiters)
+                .enumerate()
+        };
+        let client_first = limits()
+            .filter(|(_, (r, _))| r.key != RateLimitKey::Route)
+            .chain(limits().filter(|(_, (r, _))| r.key == RateLimitKey::Route));
+        for (index, (rule, limiter)) in client_first {
+            let key = match (rule.key, head.client_ip) {
+                (RateLimitKey::Route, _) => LimitKey::route(route),
+                (RateLimitKey::ClientIp, Some(ip)) => LimitKey::client_ip(ip),
+                (RateLimitKey::ClientIpAndRoute, Some(ip)) => {
+                    LimitKey::client_ip_and_route(ip, route)
+                }
+                (_, None) => continue,
+            };
+            let outcome = match limiter.check(&key) {
+                LimitCheck::Ready(o) => o,
+                LimitCheck::Pending(_) => LimitOutcome::BackendError,
+            };
+            match outcome {
+                LimitOutcome::Allowed => {}
+                LimitOutcome::Limited {
+                    retry_after,
+                    observed,
+                } => {
+                    self.rate_limit = Some(RateLimitHit {
+                        index,
+                        retry_after,
+                        observed,
+                    });
+                    self.set_hard(Reason::RateLimited, 429, "rateLimit.exceeded");
+                    return true;
+                }
+                LimitOutcome::BackendError => {
+                    self.set_failure(Reason::InternalError, "rateLimit.backend");
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Takes virtual patch findings: `block` stage patches set the hard reason, `count` stage
@@ -1380,6 +1493,9 @@ impl Transaction {
         };
         if let Err(issue) = check_header_limits(head, &ir.limits) {
             self.set_hard(Reason::HeaderLimit, 431, issue.code());
+            return self.done();
+        }
+        if self.step3_rate_limits(&policy, head) {
             return self.done();
         }
 

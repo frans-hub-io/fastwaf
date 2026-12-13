@@ -19,7 +19,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`); the same rules in both editions, released in signed rule packs | yes | yes |
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
 | Specification sources: ConfigMap, inline, file | yes | yes |
-| Local rate limiting (per client address, route) | yes | yes |
+| Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
 | Prometheus metrics, JSON audit log, OpenTelemetry, Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
 | Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | | yes |

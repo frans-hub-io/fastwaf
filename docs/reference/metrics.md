@@ -27,7 +27,9 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode (`failClosed`, `failOpen`, or `gateway` when the gateway applied its own fail mode: no snapshot with `noSnapshotAction: gateway`), reason |
 | `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (the message deadline passed during an evaluation and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
-| `fastwaf_rate_limited_total` | counter | policy, limit |
+| `fastwaf_rate_limited_total` | counter | policy, limit, binding (the audit `binding.ref`, `unmapped` without one); requests a local rate limit refused, also when monitor or shadow mode let them through |
+| `fastwaf_rate_limit_keys` | gauge | keys held in the pod's local rate-limit key tables |
+| `fastwaf_rate_limit_evictions_total` | counter | keys dropped from a full rate-limit key table while still counting (they start again with a full burst) |
 | `fastwaf_shed_total` | counter | adapter; requests shed over the data plane's own limits: no evaluation slot in time or the message deadline passed while the evaluation waited for CPU (reason `overloaded`), and gRPC streams over `grpc.maxStreams` (refused with `RESOURCE_EXHAUSTED`, the gateway applies its fail mode) |
 | `fastwaf_eval_slots` | gauge | concurrent evaluations allowed (`evaluation.maxConcurrent` or the detected CPUs) |
 | `fastwaf_eval_in_flight` | gauge | evaluations running |

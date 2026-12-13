@@ -8,6 +8,8 @@
 //! or `json-1m`), `FASTWAF_LATENCY_SCALE=<n>` multiplies the iteration counts and
 //! `FASTWAF_LATENCY_DISABLE=<id>,<id>` switches rules off (for differential measurements). The
 //! `none` rows run with signatures off: parsing, validation and the verdict only.
+//! `FASTWAF_LATENCY_RATE_LIMITS=1` adds three local rate limits (`clientIP`, `route`,
+//! `clientIPAndRoute`) set high enough never to refuse, to measure their per-request cost.
 //!
 //! With `--features profile` each row is followed by the most expensive evaluation sections
 //! (transform chains, Aho-Corasick scans, regex sets, single rules, detectors) of the timed
@@ -199,6 +201,24 @@ fn policy(rules: Rules, pl: u8) -> Arc<CompiledPolicy> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
+    if std::env::var_os("FASTWAF_LATENCY_RATE_LIMITS").is_some() {
+        for (name, key) in [
+            ("per-client", fastwaf_core::RateLimitKey::ClientIp),
+            ("per-route", fastwaf_core::RateLimitKey::Route),
+            (
+                "per-client-route",
+                fastwaf_core::RateLimitKey::ClientIpAndRoute,
+            ),
+        ] {
+            ir.rate_limits.push(fastwaf_core::RateLimitIr {
+                name: name.into(),
+                key,
+                requests: 1_000_000_000,
+                period_ms: 1,
+                burst: 1_000_000_000,
+            });
+        }
+    }
     Arc::new(
         compile_policy(
             &ir,
@@ -268,6 +288,7 @@ fn run(p: &Arc<CompiledPolicy>, input: &Input) -> (Verdict, Transaction) {
             started: Instant::now(),
         },
     );
+    tx.set_route_key(Arc::from("httproute/shop/catalog/rule/0"));
     let mut step = tx.on_request_headers(&head);
     if matches!(step, Step::NeedBody) {
         step = tx.on_request_body(BodyChunk {

@@ -10,6 +10,15 @@ First public release, planned as 0.1.0.
 
 ### Added
 
+- Local rate limits are enforced (FW-R28): `rateLimits` with the keys `clientIP` (the resolved client address; IPv6 by
+  /64 prefix), `route` (the binding) and `clientIPAndRoute` are checked at step 3, after protocol checks and header
+  limits and before route matching and signatures, and answer 429 with `Retry-After` (`rate_limited`); monitor and
+  shadow mode log them as `wouldBe: block`. Each data-plane pod counts on its own in a bounded key table (65,536 keys
+  per limit). The audit event gains `hard` (kind `rateLimit`: limit, window, burst, key, observed count,
+  `Retry-After`, scope `pod`); `fastwaf_rate_limited_total` gains a `binding` label, with the new
+  `fastwaf_rate_limit_keys` and `fastwaf_rate_limit_evictions_total`. The controller warns
+  (`policy.rateLimitIgnored`) when `identity` or `distributed` cannot apply. Before this, `rateLimits` was accepted
+  but not enforced.
 - Mutual TLS between the gateway and the data plane (FW-R93): the data plane serves ports 9002 and 8081 over TLS and
   verifies gateway client certificates against a gateway CA (`tls.gateway.*`, `clientAuth: required|optional`), with
   certificates from cert-manager or Helm, reload without restart, handshake metrics, and glue for Envoy Gateway,

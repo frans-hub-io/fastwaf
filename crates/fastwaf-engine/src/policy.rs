@@ -3,8 +3,9 @@
 //! Compiles limits, normalization and body settings, static rules ([`StaticMatcher`]), virtual
 //! patches ([`CompiledRules`]), the signature rule set shared by `RULESET` digest with the
 //! policy's filtered view ([`CompiledRuleSet`]), the positive model ([`CompiledApi`]),
-//! exclusions ([`ExclusionIndex`]) and body-level detector plugins from `extensions`.
-//! Limiters and response processors stay empty (later steps / Enterprise 0.2).
+//! exclusions ([`ExclusionIndex`]), body-level detector plugins from `extensions` and the rate
+//! limiters of `rateLimits` ([`crate::ratelimit`]). Response processors stay empty (Enterprise
+//! 0.2).
 //!
 //! Detectors for `match: {detect: <id>}` rules are the registry's detectors plus the built-in
 //! `sqli` and `xss` ([`fastwaf_rules::builtin_detectors`]) for ids the registry does not
@@ -20,7 +21,7 @@ use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
     CompiledDetector, CompiledLimiter, CompiledResponseProcessor, Detector, Diagnostic, Digest,
-    MediaRange, PluginRegistry, Severity,
+    LimiterBackend, MediaRange, PluginRegistry, Severity,
 };
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, RuleSet};
 use fastwaf_rules::{
@@ -29,6 +30,7 @@ use fastwaf_rules::{
 
 use crate::api::CompiledApi;
 pub use crate::exclusions::ExclusionIndex;
+use crate::ratelimit::LocalLimiterBackend;
 use crate::schema::PatternLimits;
 pub use crate::statics::StaticMatcher;
 
@@ -51,6 +53,8 @@ pub struct CompileLimits {
     pub unique_items_bytes: usize,
     /// Violations recorded with a pointer per request (all are counted).
     pub max_violations: u32,
+    /// Keys one local rate limit tracks before it evicts the least recently seen (65 536).
+    pub rate_limit_max_keys: usize,
 }
 
 impl Default for CompileLimits {
@@ -64,6 +68,7 @@ impl Default for CompileLimits {
             max_number_bytes: 256,
             unique_items_bytes: 1024 * 1024,
             max_violations: 32,
+            rate_limit_max_keys: crate::ratelimit::DEFAULT_MAX_KEYS,
         }
     }
 }
@@ -381,7 +386,7 @@ pub struct CompiledPolicy {
     /// Body-level detector plugins compiled from `extensions` (called at step 7 for bodies of
     /// the media types they claim).
     pub detectors: Vec<Box<dyn CompiledDetector>>,
-    /// Limiters (not compiled yet).
+    /// Rate limiters, one per `ir.rate_limits` entry and in the same order (step 3).
     pub limiters: Vec<Box<dyn CompiledLimiter>>,
     /// Response processors (Enterprise 0.2).
     pub response: Vec<Box<dyn CompiledResponseProcessor>>,
@@ -573,6 +578,36 @@ fn compile_extensions(
     out
 }
 
+/// Compiles `rateLimits` with the registry's `local` backend, or the built-in
+/// [`LocalLimiterBackend`] when the registry has none.
+fn compile_limiters(
+    ir: &PolicyIr,
+    registry: &PluginRegistry,
+    limits: &CompileLimits,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Box<dyn CompiledLimiter>> {
+    if ir.rate_limits.is_empty() {
+        return Vec::new();
+    }
+    let builtin: Arc<dyn LimiterBackend> =
+        Arc::new(LocalLimiterBackend::new(limits.rate_limit_max_keys));
+    let backend = registry
+        .limiter_backend(LocalLimiterBackend::ID)
+        .cloned()
+        .unwrap_or(builtin);
+    let mut out = Vec::with_capacity(ir.rate_limits.len());
+    for (i, rule) in ir.rate_limits.iter().enumerate() {
+        match backend.compile(rule) {
+            Ok(l) => out.push(l),
+            Err(e) => diags.extend(e.diagnostics.into_iter().map(|d| {
+                d.with_source("policy")
+                    .with_pointer(format!("/rateLimits/{i}"))
+            })),
+        }
+    }
+    out
+}
+
 /// Compiles an effective policy. Errors fail the compile and return every diagnostic;
 /// warnings are kept in [`CompiledPolicy::warnings`].
 pub fn compile_policy(
@@ -660,6 +695,7 @@ pub fn compile_policy(
     };
     let exclusions = ExclusionIndex::compile(&ir.exclusions, &known, &mut diags);
     let body_detectors = compile_extensions(ir, objects, registry, &mut diags);
+    let limiters = compile_limiters(ir, registry, limits, &mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
@@ -673,7 +709,7 @@ pub fn compile_policy(
         signatures: Arc::new(signatures),
         exclusions,
         detectors: body_detectors,
-        limiters: Vec::new(),
+        limiters,
         response: Vec::new(),
         needs: PhaseNeeds {
             request_body: true,

@@ -790,12 +790,16 @@ spec:
                         type: object
                     type: object
                   rateLimits:
-                    description: Local rate limits.
+                    description: >-
+                      Local rate limits, checked before route matching and signatures (429 with
+                      `Retry-After`). Each data-plane pod counts on its own.
                     items:
                       description: "`rateLimits[]`."
                       properties:
                         burst:
-                          description: Burst (default = requests).
+                          description: >-
+                            Requests a key may send at once (default = requests); the bucket refills at
+                            requests per period.
                           format: int64
                           maximum: 1000000000.0
                           minimum: 1.0
@@ -812,7 +816,7 @@ spec:
                           nullable: true
                           type: string
                         key:
-                          description: "`clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -833,7 +837,7 @@ spec:
                           - message: period must be at least 1ms
                             rule: duration(self) >= duration('1ms')
                         requests:
-                          description: Requests per period.
+                          description: Requests per period per key, in each data-plane pod.
                           format: int64
                           maximum: 1000000000.0
                           minimum: 1.0
@@ -2042,12 +2046,16 @@ spec:
                         type: object
                     type: object
                   rateLimits:
-                    description: Local rate limits.
+                    description: >-
+                      Local rate limits, checked before route matching and signatures (429 with
+                      `Retry-After`). Each data-plane pod counts on its own.
                     items:
                       description: "`rateLimits[]`."
                       properties:
                         burst:
-                          description: Burst (default = requests).
+                          description: >-
+                            Requests a key may send at once (default = requests); the bucket refills at
+                            requests per period.
                           format: int64
                           maximum: 1000000000.0
                           minimum: 1.0
@@ -2064,7 +2072,7 @@ spec:
                           nullable: true
                           type: string
                         key:
-                          description: "`clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -2085,7 +2093,7 @@ spec:
                           - message: period must be at least 1ms
                             rule: duration(self) >= duration('1ms')
                         requests:
-                          description: Requests per period.
+                          description: Requests per period per key, in each data-plane pod.
                           format: int64
                           maximum: 1000000000.0
                           minimum: 1.0
