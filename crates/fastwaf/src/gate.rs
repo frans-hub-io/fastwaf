@@ -12,13 +12,17 @@
 //!    (cross-corpus: every rule of every pack against every corpus);
 //! 4. with [`GateOptions::crs_baseline`], no corpus request is blocked by the embedded OWASP
 //!    CRS v4.31.0 alone at the chosen paranoia level and the default threshold (a block there
-//!    is a corpus problem, not a rule problem); attack samples, variants and legitimate
-//!    samples are replayed too and counted for information;
+//!    is a corpus problem, not a rule problem), except blocks where every scoring rule is in
+//!    the corpus file's `crsExpected` (known CRS false positives on that product, counted per
+//!    rule); attack samples, variants and legitimate samples are replayed too and counted for
+//!    information;
 //! 5. with [`GateOptions::budget_us`], the mean extra evaluation time each rule adds to a
 //!    request stays within the budget (p99 and the slowest request are reported).
 //!
 //! Rules in the `count` stage are evaluated as `block`: the gate decides what a rule matches,
-//! not how it is deployed.
+//! not how it is deployed. A corpus file's `contentTypes` are added to the policy's allowed
+//! request content types (`bodyLimits.allowedContentTypes`, on top of the built-in list) for
+//! that file's requests only, as an operator protecting that product would configure them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -27,9 +31,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, Phases, PluginRegistry, Reason,
-    RequestHead, RequestId, Step, TxMeta,
+    Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, MediaRange, Phases, PluginRegistry,
+    Reason, RequestHead, RequestId, Step, TxMeta,
 };
+use fastwaf_engine::normalize::DEFAULT_ALLOWED_CONTENT_TYPES;
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{PatchStage, PolicyIr, RuleSet, VirtualPatchIr};
 use fastwaf_rules::{LoadLimits, VirtualPatchPack, load_virtual_patch_pack_yaml};
@@ -55,6 +60,9 @@ pub const DEFAULT_HEADERS: [(&str, &str); 2] = [
 ];
 /// Per-request CPU budget of the gate's policies: timing limits must not decide verdicts.
 const GATE_CPU_BUDGET_MS: u64 = 60_000;
+/// Most media ranges a policy may allow (`bodyLimits.allowedContentTypes`); a corpus file's
+/// `contentTypes` come on top of the built-in list, so it may add the difference.
+const MAX_ALLOWED_CONTENT_TYPES: usize = 32;
 
 /// What to check.
 #[derive(Clone, Debug, Default)]
@@ -225,6 +233,21 @@ pub struct SampleFile {
     pub legitimate: Vec<LegitCase>,
 }
 
+/// One corpus file: its product settings and requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorpusFile {
+    /// The file.
+    pub path: PathBuf,
+    /// `crsExpected`: CRS rule id to the reason it is a false positive on this product. A
+    /// request the CRS baseline blocks only through these rules does not fail the gate.
+    pub crs_expected: BTreeMap<String, String>,
+    /// `contentTypes`: media ranges allowed for request bodies on top of the built-in list
+    /// (lowercase), applied to this file's requests only.
+    pub content_types: Vec<String>,
+    /// Requests.
+    pub requests: Vec<LegitCase>,
+}
+
 /// One corpus directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Corpus {
@@ -232,10 +255,15 @@ pub struct Corpus {
     pub dir: PathBuf,
     /// `product` of its files (else the directory name).
     pub product: String,
-    /// Files read.
-    pub files: usize,
-    /// Requests.
-    pub requests: Vec<LegitCase>,
+    /// Files read, sorted by name.
+    pub files: Vec<CorpusFile>,
+}
+
+impl Corpus {
+    /// Every request of every file, in file order.
+    pub fn requests(&self) -> impl Iterator<Item = &LegitCase> {
+        self.files.iter().flat_map(|f| f.requests.iter())
+    }
 }
 
 fn read_doc(path: &Path) -> Result<Value, String> {
@@ -323,7 +351,7 @@ pub fn load_corpus(dir: &Path) -> Result<Corpus, String> {
         .collect();
     files.sort();
     let mut product = None;
-    let mut requests = Vec::new();
+    let mut out = Vec::new();
     for f in &files {
         let doc = read_doc(f)?;
         let root = doc
@@ -339,13 +367,21 @@ pub fn load_corpus(dir: &Path) -> Result<Corpus, String> {
             Some(Value::Array(a)) => a,
             _ => return Err(format!("{}: requests must be a list", f.display())),
         };
+        let mut requests = Vec::new();
         for (i, r) in items.iter().enumerate() {
             let origin = format!("{}#requests/{i}", f.display());
             let request = GateRequest::from_value(r).map_err(|e| format!("{origin}: {e}"))?;
             requests.push(LegitCase { request, origin });
         }
+        let name = f.display().to_string();
+        out.push(CorpusFile {
+            path: f.clone(),
+            crs_expected: crs_expected(&name, root.get("crsExpected"))?,
+            content_types: content_types(&name, root.get("contentTypes"))?,
+            requests,
+        });
     }
-    if requests.is_empty() {
+    if out.iter().all(|f| f.requests.is_empty()) {
         return Err(format!("{}: corpus has no requests", dir.display()));
     }
     let product = product.unwrap_or_else(|| {
@@ -356,9 +392,69 @@ pub fn load_corpus(dir: &Path) -> Result<Corpus, String> {
     Ok(Corpus {
         dir: dir.to_owned(),
         product,
-        files: files.len(),
-        requests,
+        files: out,
     })
+}
+
+/// `crsExpected`: a list of `{rule, reason}`; the reason is one non-empty line.
+fn crs_expected(file: &str, v: Option<&Value>) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    let items = match v {
+        None | Some(Value::Null) => return Ok(out),
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(format!("{file}: crsExpected must be a list")),
+    };
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{file}#crsExpected/{i}");
+        let rule = item
+            .get("rule")
+            .and_then(scalar)
+            .filter(|r| !r.trim().is_empty())
+            .ok_or_else(|| format!("{at}: rule (a CRS rule id) is required"))?;
+        let reason = item
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && !r.contains('\n'))
+            .ok_or_else(|| format!("{at}: reason (one line) is required"))?;
+        if out
+            .insert(rule.trim().to_owned(), reason.to_owned())
+            .is_some()
+        {
+            return Err(format!("{at}: rule {rule} is listed twice"));
+        }
+    }
+    Ok(out)
+}
+
+/// `contentTypes`: a list of media ranges, lowercased, without repeats.
+fn content_types(file: &str, v: Option<&Value>) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    let items = match v {
+        None | Some(Value::Null) => return Ok(out),
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(format!("{file}: contentTypes must be a list")),
+    };
+    for (i, item) in items.iter().enumerate() {
+        let t = item
+            .as_str()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.contains(';') && MediaRange::parse(t).is_ok())
+            .ok_or_else(|| {
+                format!("{file}#contentTypes/{i}: not a media range (type/subtype, type/*, type/*+suffix)")
+            })?;
+        if !out.contains(&t) && !DEFAULT_ALLOWED_CONTENT_TYPES.contains(&t.as_str()) {
+            out.push(t);
+        }
+    }
+    if out.len() + DEFAULT_ALLOWED_CONTENT_TYPES.len() > MAX_ALLOWED_CONTENT_TYPES {
+        return Err(format!(
+            "{file}: contentTypes adds {} media ranges; with the {} built-in ones a policy allows at most {MAX_ALLOWED_CONTENT_TYPES}",
+            out.len(),
+            DEFAULT_ALLOWED_CONTENT_TYPES.len()
+        ));
+    }
+    Ok(out)
 }
 
 /// What one request produced.
@@ -374,6 +470,10 @@ pub struct Outcome {
     pub score: u32,
     /// Rule ids among the findings, in order, without repeats.
     pub rules: Vec<String>,
+    /// Rule ids of the findings that added to the score (counted, score above 0), in order,
+    /// without repeats.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scored: Vec<String>,
 }
 
 impl Outcome {
@@ -431,11 +531,15 @@ pub fn drive(policy: &Arc<CompiledPolicy>, r: &GateRequest) -> Outcome {
         _ => tx.verdict().cloned(),
     };
     let mut rules: Vec<String> = Vec::new();
+    let mut scored: Vec<String> = Vec::new();
     for f in tx.findings().iter() {
-        if let Some(id) = &f.rule
-            && !rules.contains(id)
-        {
-            rules.push(id.clone());
+        if let Some(id) = &f.rule {
+            if !rules.contains(id) {
+                rules.push(id.clone());
+            }
+            if f.counted && f.score > 0 && !scored.contains(id) {
+                scored.push(id.clone());
+            }
         }
     }
     match verdict {
@@ -445,6 +549,7 @@ pub fn drive(policy: &Arc<CompiledPolicy>, r: &GateRequest) -> Outcome {
             status: v.status,
             score: v.score,
             rules,
+            scored,
         },
         None => Outcome {
             action: Action::Allow.as_str(),
@@ -452,6 +557,7 @@ pub fn drive(policy: &Arc<CompiledPolicy>, r: &GateRequest) -> Outcome {
             status: 0,
             score: 0,
             rules,
+            scored,
         },
     }
 }
@@ -490,23 +596,81 @@ fn empty_rule_set() -> RuleSet {
     }
 }
 
+/// `bodyLimits.allowedContentTypes` for extra media ranges: empty (the built-in list) when
+/// there are none, else the built-in list followed by the extra ranges.
+pub fn allowed_content_types(extra: &[String]) -> Vec<String> {
+    if extra.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<String> = DEFAULT_ALLOWED_CONTENT_TYPES
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect();
+    for t in extra {
+        if !all.contains(t) {
+            all.push(t.clone());
+        }
+    }
+    all
+}
+
 /// A policy with the given patches only (signatures off).
 pub fn patch_policy(patches: Vec<VirtualPatchIr>) -> Result<Arc<CompiledPolicy>, String> {
+    patch_policy_with(patches, &[])
+}
+
+/// [`patch_policy`] that also allows the `content_types` request bodies.
+pub fn patch_policy_with(
+    patches: Vec<VirtualPatchIr>,
+    content_types: &[String],
+) -> Result<Arc<CompiledPolicy>, String> {
     compile(empty_rule_set(), patches, |ir| {
-        ir.signatures.enabled = false
+        ir.signatures.enabled = false;
+        ir.body.allowed_content_types = allowed_content_types(content_types);
     })
+}
+
+/// The embedded CRS v4.31.0 rule set.
+pub fn crs_rule_set() -> Result<RuleSet, String> {
+    fastwaf_rules::load_crs_v4_31_0()
+        .map(|l| l.rule_set)
+        .map_err(|e| format!("embedded CRS: {e}"))
 }
 
 /// A policy with the embedded CRS v4.31.0 at `paranoia` (detection and blocking) and the
 /// default threshold, no patches.
 pub fn crs_policy(paranoia: u8) -> Result<Arc<CompiledPolicy>, String> {
-    let set = fastwaf_rules::load_crs_v4_31_0()
-        .map_err(|e| format!("embedded CRS: {e}"))?
-        .rule_set;
+    crs_policy_with(crs_rule_set()?, paranoia, &[])
+}
+
+/// [`crs_policy`] from a loaded rule set that also allows the `content_types` request bodies.
+pub fn crs_policy_with(
+    set: RuleSet,
+    paranoia: u8,
+    content_types: &[String],
+) -> Result<Arc<CompiledPolicy>, String> {
     compile(set, Vec::new(), |ir| {
         ir.signatures.detection_pl = paranoia;
         ir.signatures.blocking_pl = paranoia;
+        ir.body.allowed_content_types = allowed_content_types(content_types);
     })
+}
+
+/// One policy per distinct `contentTypes` list among the corpus files (the empty list
+/// included), built by `make`.
+fn policies_by_types(
+    corpora: &[Corpus],
+    mut make: impl FnMut(&[String]) -> Result<Arc<CompiledPolicy>, String>,
+) -> Result<BTreeMap<Vec<String>, Arc<CompiledPolicy>>, String> {
+    let mut out = BTreeMap::new();
+    out.insert(Vec::new(), make(&[])?);
+    for f in corpora.iter().flat_map(|c| c.files.iter()) {
+        if !out.contains_key(&f.content_types) {
+            let p = make(&f.content_types)?;
+            out.insert(f.content_types.clone(), p);
+        }
+    }
+    Ok(out)
 }
 
 fn block_stage(mut patches: Vec<VirtualPatchIr>) -> Vec<VirtualPatchIr> {
@@ -617,10 +781,18 @@ pub struct CrsCount {
 pub struct CrsCorpus {
     /// Requests.
     pub total: usize,
-    /// Blocked.
+    /// Blocked (expected false positives included).
     pub blocked: usize,
-    /// Blocked requests per rule id among their findings.
+    /// Blocked only through rules in the file's `crsExpected` (not gating).
+    pub expected: usize,
+    /// Failing blocks (not expected) per rule id among their findings.
     pub rules: BTreeMap<String, usize>,
+    /// Expected false positives per scoring rule id.
+    pub expected_rules: BTreeMap<String, usize>,
+    /// `crsExpected` entries that no blocked request needed, as `rule (file)` (information:
+    /// stale entries to remove).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unused_expected: Vec<String>,
 }
 
 /// CRS baseline.
@@ -632,10 +804,16 @@ pub struct CrsReport {
     pub paranoia: u8,
     /// Inbound threshold.
     pub threshold: u32,
-    /// Corpus requests (gating: any block is a corpus problem).
+    /// Corpus requests (`blocked` counts expected false positives too).
     pub corpus: CrsCount,
-    /// Corpus requests blocked, with the CRS rules that scored.
+    /// Corpus requests blocked only through rules in their file's `crsExpected`.
+    pub corpus_expected: usize,
+    /// Expected false positives per scoring rule id, over every corpus.
+    pub expected_by_rule: BTreeMap<String, usize>,
+    /// Corpus requests blocked otherwise (gating: a corpus problem), with the CRS rules.
     pub corpus_failures: Vec<CaseFailure>,
+    /// Corpus requests blocked as expected false positives (not gating).
+    pub corpus_expected_blocks: Vec<CaseFailure>,
     /// Per corpus product: requests, blocks and blocks per CRS rule id.
     pub by_corpus: BTreeMap<String, CrsCorpus>,
     /// Legitimate samples (information).
@@ -798,6 +976,26 @@ pub fn run_gate(opts: &GateOptions) -> Result<GateReport, String> {
         .iter()
         .map(|d| load_corpus(d))
         .collect::<Result<_, _>>()?;
+    let crs_set = if opts.crs_baseline {
+        let set = crs_rule_set()?;
+        let known: BTreeSet<&str> = set.rules.iter().map(|r| r.id.as_str()).collect();
+        for f in corpora.iter().flat_map(|c| c.files.iter()) {
+            if let Some(id) = f
+                .crs_expected
+                .keys()
+                .find(|id| !known.contains(id.as_str()))
+            {
+                return Err(format!(
+                    "{}: crsExpected rule {id} is not a rule of CRS {}",
+                    f.path.display(),
+                    fastwaf_rules::CRS_V4_31_0_VERSION
+                ));
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
 
     let rules_without_samples: Vec<String> = rule_ids
         .iter()
@@ -833,16 +1031,29 @@ pub fn run_gate(opts: &GateOptions) -> Result<GateReport, String> {
             legitimate.total
         ));
     }
+    let patch_policies = policies_by_types(&corpora, |types| {
+        patch_policy_with(block_stage(patches.clone()), types)
+    })?;
     let mut corpus_reports = Vec::new();
     for c in &corpora {
-        let r = check_legit(
-            &policy,
-            &c.requests,
-            &rule_ids,
-            &c.product,
-            Some(c.dir.display().to_string()),
-            Some(c.files),
-        );
+        let mut r = LegitReport {
+            product: c.product.clone(),
+            dir: Some(c.dir.display().to_string()),
+            files: Some(c.files.len()),
+            hits_by_rule: rule_ids.iter().map(|id| (id.clone(), 0)).collect(),
+            ..LegitReport::default()
+        };
+        for f in &c.files {
+            let one = check_legit(
+                &patch_policies[&f.content_types],
+                &f.requests,
+                &rule_ids,
+                &c.product,
+                None,
+                None,
+            );
+            r.merge(one);
+        }
         if r.clean != r.total {
             problems.push(format!(
                 "corpus {}: {} of {} requests matched by pack rules",
@@ -854,25 +1065,30 @@ pub fn run_gate(opts: &GateOptions) -> Result<GateReport, String> {
         corpus_reports.push(r);
     }
 
-    let crs_baseline = if opts.crs_baseline {
-        let crs = crs_policy(opts.crs_paranoia)?;
-        let r = check_crs(
-            &crs,
-            opts.crs_paranoia,
-            &corpora,
-            &legit,
-            &attacks,
-            &variants,
-        );
-        if r.corpus.blocked > 0 {
-            problems.push(format!(
-                "CRS baseline at paranoia {}: {} of {} corpus requests blocked (corpus problem)",
-                r.paranoia, r.corpus.blocked, r.corpus.total
-            ));
+    let crs_baseline = match crs_set {
+        Some(set) => {
+            let crs = policies_by_types(&corpora, |types| {
+                crs_policy_with(set.clone(), opts.crs_paranoia, types)
+            })?;
+            let r = check_crs(
+                &crs,
+                opts.crs_paranoia,
+                &corpora,
+                &legit,
+                &attacks,
+                &variants,
+            );
+            if !r.corpus_failures.is_empty() {
+                problems.push(format!(
+                    "CRS baseline at paranoia {}: {} of {} corpus requests blocked outside crsExpected (corpus problem)",
+                    r.paranoia,
+                    r.corpus_failures.len(),
+                    r.corpus.total
+                ));
+            }
+            Some(r)
         }
-        Some(r)
-    } else {
-        None
+        None => None,
     };
 
     let budget = match opts.budget_us {
@@ -882,7 +1098,7 @@ pub fn run_gate(opts: &GateOptions) -> Result<GateReport, String> {
             all.extend(variants.iter().map(|a| a.request.clone()));
             all.extend(legit.iter().map(|l| l.request.clone()));
             for c in &corpora {
-                all.extend(c.requests.iter().map(|l| l.request.clone()));
+                all.extend(c.requests().map(|l| l.request.clone()));
             }
             let r = measure(&patches, &all, b, opts.budget_iterations.max(1))?;
             for t in &r.rules {
@@ -954,6 +1170,19 @@ fn check_attacks(
     r
 }
 
+impl LegitReport {
+    /// Adds another report of the same product (one more corpus file).
+    fn merge(&mut self, other: LegitReport) {
+        self.total += other.total;
+        self.clean += other.clean;
+        for (id, n) in other.hits_by_rule {
+            *self.hits_by_rule.entry(id).or_default() += n;
+        }
+        self.failures.extend(other.failures);
+        self.blocked_other.extend(other.blocked_other);
+    }
+}
+
 fn check_legit(
     policy: &Arc<CompiledPolicy>,
     cases: &[LegitCase],
@@ -1006,14 +1235,25 @@ fn check_legit(
     r
 }
 
+/// The scoring rules of a CRS block when all of them are expected (`crsExpected`), else
+/// `None`. Blocks for any reason other than the signature score are never expected.
+fn expected_block<'a>(o: &'a Outcome, expected: &BTreeMap<String, String>) -> Option<&'a [String]> {
+    (o.blocked()
+        && o.reason == Reason::SignatureScore.as_str()
+        && !o.scored.is_empty()
+        && o.scored.iter().all(|id| expected.contains_key(id)))
+    .then_some(o.scored.as_slice())
+}
+
 fn check_crs(
-    crs: &Arc<CompiledPolicy>,
+    policies: &BTreeMap<Vec<String>, Arc<CompiledPolicy>>,
     paranoia: u8,
     corpora: &[Corpus],
     legit: &[LegitCase],
     attacks: &[AttackCase],
     variants: &[AttackCase],
 ) -> CrsReport {
+    let crs = &policies[&Vec::new()];
     let threshold = crs.ir.signatures.threshold;
     let mut r = CrsReport {
         version: fastwaf_rules::CRS_V4_31_0_VERSION.to_owned(),
@@ -1040,16 +1280,56 @@ fn check_crs(
         }
     };
     for corpus in corpora {
-        let before = r.corpus_failures.len();
-        for c in &corpus.requests {
-            legit_block(c, &mut r.corpus, &mut r.corpus_failures);
-        }
         let entry = r.by_corpus.entry(corpus.product.clone()).or_default();
-        entry.total += corpus.requests.len();
-        for f in &r.corpus_failures[before..] {
-            entry.blocked += 1;
-            for id in &f.outcome.rules {
-                *entry.rules.entry(id.clone()).or_default() += 1;
+        for file in &corpus.files {
+            let policy = &policies[&file.content_types];
+            let mut used = BTreeSet::new();
+            for c in &file.requests {
+                r.corpus.total += 1;
+                entry.total += 1;
+                let o = drive(policy, &c.request);
+                if !o.blocked() {
+                    continue;
+                }
+                r.corpus.blocked += 1;
+                entry.blocked += 1;
+                let failure = |problem: String, outcome: Outcome| CaseFailure {
+                    origin: c.origin.clone(),
+                    rule: None,
+                    variant: None,
+                    request: c.request.clone(),
+                    problem,
+                    outcome,
+                };
+                if let Some(ids) = expected_block(&o, &file.crs_expected) {
+                    r.corpus_expected += 1;
+                    entry.expected += 1;
+                    for id in ids {
+                        used.insert(id.clone());
+                        *entry.expected_rules.entry(id.clone()).or_default() += 1;
+                        *r.expected_by_rule.entry(id.clone()).or_default() += 1;
+                    }
+                    let problem = format!(
+                        "expected CRS false positive ({}), score {}",
+                        ids.join(", "),
+                        o.score
+                    );
+                    r.corpus_expected_blocks.push(failure(problem, o));
+                } else {
+                    for id in &o.rules {
+                        *entry.rules.entry(id.clone()).or_default() += 1;
+                    }
+                    let problem = format!(
+                        "blocked by CRS ({}, score {}, threshold {threshold})",
+                        o.reason, o.score
+                    );
+                    r.corpus_failures.push(failure(problem, o));
+                }
+            }
+            for id in file.crs_expected.keys().filter(|id| !used.contains(*id)) {
+                entry
+                    .unused_expected
+                    .push(format!("{id} ({})", file.path.display()));
             }
         }
     }
@@ -1323,12 +1603,14 @@ impl GateReport {
         if let Some(c) = &self.crs_baseline {
             let _ = writeln!(
                 s,
-                "CRS {} baseline (paranoia {}, threshold {}): corpus {}/{} blocked; legitimate samples {}/{} blocked; attack samples {}/{} blocked; variants {}/{} blocked",
+                "CRS {} baseline (paranoia {}, threshold {}): corpus {}/{} blocked ({} expected CRS false positives, {} failing); legitimate samples {}/{} blocked; attack samples {}/{} blocked; variants {}/{} blocked",
                 c.version,
                 c.paranoia,
                 c.threshold,
                 c.corpus.blocked,
                 c.corpus.total,
+                c.corpus_expected,
+                c.corpus_failures.len(),
                 c.legitimate.blocked,
                 c.legitimate.total,
                 c.attack.blocked,
@@ -1344,17 +1626,32 @@ impl GateReport {
                     .take(5)
                     .map(|(id, n)| format!("{id} {n}"))
                     .collect();
+                let expected: Vec<String> = b
+                    .expected_rules
+                    .iter()
+                    .map(|(id, n)| format!("{id} {n}"))
+                    .collect();
                 let _ = writeln!(
                     s,
-                    "    - corpus {product}: {}/{} blocked{}",
+                    "    - corpus {product}: {}/{} blocked; expected CRS false positives {}{}; failing {}{}",
                     b.blocked,
                     b.total,
+                    b.expected,
+                    if expected.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (per rule: {})", expected.join(", "))
+                    },
+                    b.blocked - b.expected,
                     if top.is_empty() {
                         String::new()
                     } else {
                         format!(" (top rules: {})", top.join(", "))
                     }
                 );
+                for u in &b.unused_expected {
+                    let _ = writeln!(s, "        crsExpected entry not needed: {u}");
+                }
             }
             failures_text(&mut s, &c.corpus_failures);
         }

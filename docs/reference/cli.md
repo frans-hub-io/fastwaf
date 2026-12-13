@@ -127,11 +127,11 @@ pipeline as the data plane (path normalization, query, cookies, JSON, form and m
 | `--samples` | match-sample file, the format of `rules/cve/samples/` (repeatable): every `attack` entry must block with reason `virtual_patch` and its `rule` among the findings; every `legitimate` entry must pass |
 | `--variants` | generated equivalent spellings, same format (`.json` or YAML; entries may add `variant` and `of`); checked like attack samples and counted per `variant` |
 | `--corpus` | directory of legitimate traffic for one product (repeatable; format below): no request may be blocked or matched by any rule of any pack |
-| `--crs-baseline` | also replay every corpus against the embedded OWASP CRS v4.31.0 alone (no packs, default threshold 5); any block fails the gate as a corpus problem. Attack samples, variants and legitimate samples are replayed too and counted for information |
+| `--crs-baseline` | also replay every corpus against the embedded OWASP CRS v4.31.0 alone (no packs, default threshold 5); a block fails the gate as a corpus problem unless every rule that scored is in the file's `crsExpected` (an expected CRS false positive, counted per rule). Attack samples, variants and legitimate samples are replayed too and counted for information |
 | `--crs-paranoia` | paranoia level of the baseline (detection and blocking), default 1 |
 | `--budget-us` | per-rule budget: the mean extra time one rule adds to a request, in microseconds, over every request given. The report adds p99, the slowest request and a few synthetic long inputs |
 | `--budget-iterations` | timing repetitions per request, the minimum is kept (default 20) |
-| `--report` | write the full JSON report: every failing request with its verdict and rule ids, hits per rule per corpus, CRS counts, timings |
+| `--report` | write the full JSON report: every failing request with its verdict and rule ids, hits per rule per corpus, CRS counts (expected false positives per rule and the blocks behind them), timings |
 
 A request is a string `METHOD target` or a mapping:
 
@@ -146,7 +146,25 @@ A request is a string `METHOD target` or a mapping:
 
 A corpus directory holds YAML or JSON files with `product` and a `requests` list of such entries. Requests that
 do not set them get a browser `user-agent` and an `accept` header, a `content-length` for a body, the authority
-`app.example.com` and the client address `198.51.100.7`.
+`app.example.com` and the client address `198.51.100.7`. A corpus file may also carry the settings of the product
+it describes; they apply to that file's requests only:
+
+```yaml
+product: gitlab
+contentTypes:
+  - application/x-git-upload-pack-request
+  - application/x-git-receive-pack-request
+crsExpected:
+  - rule: "930130"
+    reason: "Git smart HTTP paths end in .git/info/refs, .git/git-upload-pack and .git/git-receive-pack"
+requests:
+  - "GET /example-group/example-project.git/info/refs?service=git-upload-pack"
+```
+
+| Key | Meaning |
+|---|---|
+| `contentTypes` | media ranges (`type/subtype`, `type/*`, `type/*+suffix`) allowed for request bodies in addition to the built-in list, as an operator protecting the product sets them in `bodyLimits.allowedContentTypes`. The gate uses the built-in list plus these for the file's requests, both for the packs and for the CRS baseline; at most 21 extra ranges (32 in all) |
+| `crsExpected` | CRS rules that are known false positives on this product's legitimate traffic, each with a one-line `reason`. A request the CRS baseline blocks only through these rules is reported as an expected CRS false positive and does not fail the gate; a block where any other rule scores, or a block for another reason (protocol, content type), still fails. Ids must be rules of the embedded CRS; entries no request needed are listed in the summary |
 
 A short summary goes to stdout. Exit code 0 when every check passes, 1 when one fails, 2 for an input error
 (unreadable or malformed samples, variants or corpora, invalid flags).

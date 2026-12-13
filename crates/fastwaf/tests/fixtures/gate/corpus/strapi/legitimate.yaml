@@ -2,8 +2,8 @@ product: strapi
 version: "5.x"
 source: >-
   Written from the Strapi REST API reference (filters, populate, fields, sort, pagination, locale, status) for the
-  rules gate tests. Operators named like MongoDB operators ($eq, $in, $or, ...) are left out because the CRS
-  baseline at paranoia 1 blocks them (rule 942290).
+  rules gate tests. Operators named like MongoDB operators ($eq, $in, $or, ...) are in operators.yaml, which lists
+  the CRS rule that flags them in crsExpected.
 requests:
   - "GET /api/articles"
   - "GET /api/articles?filters[title][$contains]=hello"

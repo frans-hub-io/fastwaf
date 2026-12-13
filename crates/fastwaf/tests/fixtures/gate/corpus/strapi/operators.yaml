@@ -1,0 +1,14 @@
+product: strapi
+version: "5.x"
+source: >-
+  Written from the Strapi REST API reference (filters and logical operators) for the rules gate tests. Strapi
+  names its filter operators like MongoDB operators, which CRS rule 942290 flags at paranoia level 1.
+crsExpected:
+  - rule: "942290"
+    reason: "Strapi filter operators ($eq, $in, $or, ...) carry MongoDB operator names; this is the documented query syntax"
+requests:
+  - "GET /api/articles?filters[title][$eq]=hello"
+  - "GET /api/articles?filters[id][$in][0]=1&filters[id][$in][1]=2"
+  - "GET /api/articles?filters[$or][0][title][$eq]=a&filters[$or][1][slug][$eq]=b"
+  - "GET /api/articles?filters[createdBy][firstname][$eq]=Ada"
+  - "GET /api/articles?filters[rating][$gte]=3&filters[rating][$lte]=5"

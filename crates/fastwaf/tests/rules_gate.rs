@@ -1,5 +1,6 @@
 //! `fastwaf rules gate`: the shipped packs pass; a broad rule, a missed variant, a broken pack,
-//! a corpus that CRS blocks and a missed time budget each fail the gate.
+//! a corpus that CRS blocks outside its `crsExpected` and a missed time budget each fail the
+//! gate; a corpus file's `contentTypes` apply to that file only.
 
 mod common;
 
@@ -251,8 +252,27 @@ fn crs_baseline_flags_corpus_requests_and_counts_attacks() {
     let r = run_gate(&opts).expect("inputs load");
     let c = r.crs_baseline.as_ref().expect("baseline ran");
     assert_eq!((c.paranoia, c.threshold), (1, 5));
-    assert_eq!(c.corpus.blocked, 1, "{:?}", c.corpus_failures);
+    assert_eq!(c.corpus_failures.len(), 1, "{:?}", c.corpus_failures);
     assert!(c.corpus_failures[0].request.target.contains("$eq"));
+    assert!(
+        c.corpus_failures[0].origin.contains("noisy"),
+        "the same request is expected only in the file that lists 942290"
+    );
+    assert_eq!(c.corpus_expected, 5, "{:?}", c.corpus_expected_blocks);
+    assert_eq!(c.corpus.blocked, 6);
+    assert_eq!(c.expected_by_rule["942290"], 5);
+    assert_eq!(c.by_corpus["strapi"].expected, 5);
+    assert_eq!(c.by_corpus["strapi"].expected_rules["942290"], 5);
+    assert_eq!(c.by_corpus["noisy"].expected, 0);
+    assert_eq!(c.by_corpus["noisy"].rules["942290"], 1);
+    assert!(c.corpus_expected_blocks.iter().all(|f| {
+        f.problem
+            .starts_with("expected CRS false positive (942290)")
+    }));
+    assert!(
+        r.summary()
+            .contains("expected CRS false positives 5 (per rule: 942290 5)")
+    );
     assert!(
         c.corpus_failures[0]
             .outcome
@@ -270,6 +290,169 @@ fn crs_baseline_flags_corpus_requests_and_counts_attacks() {
         r.corpora.iter().map(|c| c.total).sum::<usize>(),
         "the pack itself is clean"
     );
+}
+
+fn git_corpus(dir: &Path, name: &str, settings: &str) {
+    std::fs::create_dir_all(dir).expect("dir");
+    write(
+        dir,
+        name,
+        &format!(
+            r#"product: gitlab
+{settings}
+requests:
+  - "GET /example-group/example-project.git/info/refs?service=git-upload-pack"
+  - method: POST
+    target: /example-group/example-project.git/git-upload-pack
+    headers:
+      - [content-type, application/x-git-upload-pack-request]
+      - [git-protocol, version=2]
+    body: "0014command=ls-refs\n0000"
+  - "GET /api/v4/projects/42"
+"#
+        ),
+    );
+}
+
+const GIT_EXPECTED: &str = r#"crsExpected:
+  - rule: 930130
+    reason: "Git smart HTTP paths end in .git/info/refs and .git/git-upload-pack"
+  - rule: "942290"
+    reason: "not needed by any request here"
+"#;
+
+#[test]
+fn crs_expected_and_content_types_apply_per_file() {
+    let dir = common::scratch("gate-crs-expected");
+    let git = dir.join("git");
+    git_corpus(
+        &git,
+        "a-configured.yaml",
+        &format!(
+            "contentTypes: [application/x-git-upload-pack-request]
+{GIT_EXPECTED}"
+        ),
+    );
+    git_corpus(&git, "b-default-types.yaml", GIT_EXPECTED);
+    let mut opts = strapi();
+    opts.crs_baseline = true;
+    opts.corpora = vec![fixtures().join("corpus/strapi"), git.clone()];
+    let r = run_gate(&opts).expect("inputs load");
+    let c = r.crs_baseline.as_ref().expect("baseline ran");
+    let g = &c.by_corpus["gitlab"];
+    assert_eq!((g.total, g.blocked, g.expected), (6, 4, 3), "{g:?}");
+    assert_eq!(g.expected_rules["930130"], 3);
+    assert_eq!(c.corpus_failures.len(), 1, "{:?}", c.corpus_failures);
+    let f = &c.corpus_failures[0];
+    assert!(f.origin.contains("b-default-types.yaml"), "{}", f.origin);
+    assert_eq!(f.request.method, "POST");
+    assert!(
+        f.outcome
+            .scored
+            .contains(&"body.contentTypeNotAllowed".to_owned()),
+        "without contentTypes the git body type scores: {:?}",
+        f.outcome
+    );
+    assert_eq!(
+        g.unused_expected.len(),
+        2,
+        "942290 is listed in both files and needed by neither: {:?}",
+        g.unused_expected
+    );
+    assert!(g.unused_expected.iter().all(|u| u.starts_with("942290 (")));
+    assert_failed(
+        &r,
+        "paranoia 1: 1 of 42 corpus requests blocked outside crsExpected",
+    );
+    let gitlab = r
+        .corpora
+        .iter()
+        .find(|c| c.product == "gitlab")
+        .expect("gitlab");
+    assert_eq!((gitlab.files, gitlab.total), (Some(2), 6));
+
+    let ok = dir.join("git-ok");
+    git_corpus(
+        &ok,
+        "git.yaml",
+        &format!(
+            "contentTypes: [Application/X-Git-Upload-Pack-Request]
+{GIT_EXPECTED}"
+        ),
+    );
+    opts.corpora = vec![fixtures().join("corpus/strapi"), ok];
+    let r = run_gate(&opts).expect("inputs load");
+    assert!(r.passed, "{}", r.summary());
+    assert_eq!(
+        r.crs_baseline.as_ref().expect("baseline").corpus_expected,
+        7
+    );
+}
+
+#[test]
+fn malformed_crs_expected_and_content_types_are_input_errors() {
+    let dir = common::scratch("gate-crs-expected-bad");
+    let cases = [
+        (
+            "unknown-rule",
+            "crsExpected:\n  - {rule: \"999999\", reason: \"no such rule\"}\n",
+            "crsExpected rule 999999 is not a rule of CRS",
+        ),
+        (
+            "engine-finding",
+            "crsExpected:\n  - {rule: body.contentTypeNotAllowed, reason: \"use contentTypes\"}\n",
+            "is not a rule of CRS",
+        ),
+        (
+            "no-reason",
+            "crsExpected:\n  - {rule: \"930130\"}\n",
+            "reason (one line) is required",
+        ),
+        (
+            "two-lines",
+            "crsExpected:\n  - {rule: \"930130\", reason: \"a\\nb\"}\n",
+            "reason (one line) is required",
+        ),
+        (
+            "twice",
+            "crsExpected:\n  - {rule: \"930130\", reason: a}\n  - {rule: 930130, reason: b}\n",
+            "listed twice",
+        ),
+        (
+            "bad-type",
+            "contentTypes: [git-upload-pack]\n",
+            "not a media range",
+        ),
+        (
+            "type-with-parameters",
+            "contentTypes: [\"text/plain; charset=utf-8\"]\n",
+            "not a media range",
+        ),
+    ];
+    for (name, settings, needle) in cases {
+        let d = dir.join(name);
+        git_corpus(&d, "c.yaml", settings);
+        let mut opts = strapi();
+        opts.crs_baseline = true;
+        opts.corpora = vec![d];
+        let e = run_gate(&opts).expect_err(name);
+        assert!(e.contains(needle), "{name}: {e}");
+    }
+    let many: Vec<String> = (0..22).map(|i| format!("application/x-t{i}")).collect();
+    let d = dir.join("too-many");
+    git_corpus(
+        &d,
+        "c.yaml",
+        &format!(
+            "contentTypes: [{}]
+",
+            many.join(", ")
+        ),
+    );
+    let mut opts = strapi();
+    opts.corpora = vec![d];
+    let e = run_gate(&opts).expect_err("too many");
+    assert!(e.contains("at most 32"), "{e}");
 }
 
 #[test]
