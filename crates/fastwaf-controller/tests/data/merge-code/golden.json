@@ -1,0 +1,811 @@
+{
+  "corpusDigest": "sha256:5ee469478d98bda5bc0fd3e97faf943bf5a4860138f2ad06eb1d17221cd00f39",
+  "digest": "sha256:a9131bccf8603864961a7a499506da026f703721a275ad097d2e49e2531f9f6b",
+  "mergeCodeVersion": "1",
+  "output": {
+    "bindings": {
+      "glue": [
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
+          "name": "fastwaf-admin-listener",
+          "namespace": "infra",
+          "policy": "sha256:43ab5024662b2a8d35dadc568b540ccefa1000e61ca51cdd7bbe51f6df2bf687"
+        },
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
+          "name": "fastwaf-gateway-baseline",
+          "namespace": "infra",
+          "policy": "sha256:127869dcb06f5020dad84cd72fb362174c4e0caacfece7e74459a06579a40547"
+        },
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
+          "name": "fastwaf-orders",
+          "namespace": "shop",
+          "policy": "sha256:dd16cc79beba5be7258d7059dcaedd9bd6413dae2f177cb33cbf5fdb2d1fbc7c"
+        },
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
+          "name": "fastwaf-orders-upload",
+          "namespace": "shop",
+          "policy": "sha256:83db3935dc660875a9a7bf00563a50137e14f1ab27027744a03ae94f4daeebb1"
+        }
+      ],
+      "routes": [
+        {
+          "kind": "HTTPRoute",
+          "name": "back-office",
+          "namespace": "shop",
+          "policy": "sha256:43ab5024662b2a8d35dadc568b540ccefa1000e61ca51cdd7bbe51f6df2bf687",
+          "rule": null
+        },
+        {
+          "kind": "HTTPRoute",
+          "name": "orders",
+          "namespace": "shop",
+          "policy": "sha256:dd16cc79beba5be7258d7059dcaedd9bd6413dae2f177cb33cbf5fdb2d1fbc7c",
+          "rule": null
+        },
+        {
+          "kind": "HTTPRoute",
+          "name": "orders",
+          "namespace": "shop",
+          "policy": "sha256:83db3935dc660875a9a7bf00563a50137e14f1ab27027744a03ae94f4daeebb1",
+          "rule": 1
+        }
+      ],
+      "unmapped": {
+        "action": "baseline",
+        "policy": "sha256:cf5e4e9f2721d990ef6448e297de07d9060428e2ded39c9a9e61cae2899c0ff0"
+      }
+    },
+    "effective": [
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 1048576,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 8192,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "monitor",
+          "normalization": {
+            "strict": false
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 100,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 60000,
+              "requests": 100
+            }
+          ],
+          "shadow": false,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 7,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "known scanner",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*sqlmap.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 200,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": []
+        }
+      },
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ],
+          [
+            "listener",
+            "infra/admin-listener"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 1048576,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 8192,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "enforce-known",
+          "normalization": {
+            "strict": true
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "admin-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-admin-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 100,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 60000,
+              "requests": 100
+            }
+          ],
+          "shadow": false,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 7,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "known scanner",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*sqlmap.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 250,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": []
+        }
+      },
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ],
+          [
+            "route",
+            "shop/orders"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "allowedContentTypes": [
+              "application/json",
+              "multipart/form-data"
+            ],
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 4194304,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            },
+            {
+              "comment": "free-text notes",
+              "fields": [
+                "/body/notes"
+              ],
+              "operations": [],
+              "paths": [
+                "/orders"
+              ],
+              "ruleIds": [
+                "942190"
+              ],
+              "tags": []
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 8192,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "enforce-known",
+          "normalization": {
+            "strict": false
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "orders",
+                "namespace": "shop"
+              },
+              "level": "route",
+              "uid": "offline-fastwafpolicy-shop-orders"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 40,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 1000,
+              "requests": 20
+            }
+          ],
+          "shadow": false,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350",
+              "942100"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "java": false,
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 5,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "replaced by the route's own rule of the same name",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*nikto.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            },
+            {
+              "action": "allow",
+              "comment": "synthetic monitoring",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "Exact",
+                    "value": "/orders/probe"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "allow-probe"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 200,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": [
+            {
+              "comment": "block a known bad parameter",
+              "expires": null,
+              "id": "vp-orders-1",
+              "owner": null,
+              "rule": {
+                "engine": "linear",
+                "family": "custom",
+                "id": "vp-orders-1",
+                "match": {
+                  "contains": "true"
+                },
+                "paranoia": 1,
+                "severity": "critical",
+                "tags": [
+                  "virtual-patch"
+                ],
+                "targets": [
+                  "query.values"
+                ],
+                "transforms": [
+                  "lowercase"
+                ]
+              },
+              "stage": "block"
+            }
+          ]
+        }
+      },
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ],
+          [
+            "route",
+            "shop/orders"
+          ],
+          [
+            "routeRule",
+            "shop/orders-upload"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "allowedContentTypes": [
+              "application/json",
+              "multipart/form-data"
+            ],
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 16777216,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            },
+            {
+              "comment": "free-text notes",
+              "fields": [
+                "/body/notes"
+              ],
+              "operations": [],
+              "paths": [
+                "/orders"
+              ],
+              "ruleIds": [
+                "942190"
+              ],
+              "tags": []
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 8192,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "monitor",
+          "normalization": {
+            "strict": false
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "orders-upload",
+                "namespace": "shop"
+              },
+              "level": "routeRule",
+              "uid": "offline-fastwafpolicy-shop-orders-upload"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "orders",
+                "namespace": "shop"
+              },
+              "level": "route",
+              "uid": "offline-fastwafpolicy-shop-orders"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 40,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 1000,
+              "requests": 20
+            }
+          ],
+          "shadow": true,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350",
+              "942100"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "java": false,
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 5,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "replaced by the route's own rule of the same name",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*nikto.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            },
+            {
+              "action": "allow",
+              "comment": "synthetic monitoring",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "Exact",
+                    "value": "/orders/probe"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "allow-probe"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 200,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": [
+            {
+              "comment": "block a known bad parameter",
+              "expires": null,
+              "id": "vp-orders-1",
+              "owner": null,
+              "rule": {
+                "engine": "linear",
+                "family": "custom",
+                "id": "vp-orders-1",
+                "match": {
+                  "contains": "true"
+                },
+                "paranoia": 1,
+                "severity": "critical",
+                "tags": [
+                  "virtual-patch"
+                ],
+                "targets": [
+                  "query.values"
+                ],
+                "transforms": [
+                  "lowercase"
+                ]
+              },
+              "stage": "block"
+            }
+          ]
+        }
+      }
+    ],
+    "failures": [
+      {
+        "failures": [
+          [
+            "Accepted",
+            "Invalid",
+            "spec: policy.invalid: policy /body/maxBodyBytes maxBodyBytes must be 1Ki-16Mi"
+          ]
+        ],
+        "policy": "shop/broken"
+      }
+    ],
+    "mergeErrors": {}
+  }
+}

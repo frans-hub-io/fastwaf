@@ -1,0 +1,156 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: public, namespace: infra}
+spec:
+  gatewayClassName: eg
+  listeners:
+    - {name: http, port: 80, protocol: HTTP, allowedRoutes: {namespaces: {from: All}}}
+    - {name: admin, port: 8080, protocol: HTTP, allowedRoutes: {namespaces: {from: All}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: orders, namespace: shop}
+spec:
+  parentRefs: [{name: public, namespace: infra, sectionName: http}]
+  hostnames: [shop.example.com]
+  rules:
+    - name: main
+      matches: [{path: {type: PathPrefix, value: /orders}}]
+      backendRefs: [{name: orders, port: 8080}]
+    - name: upload
+      matches: [{path: {type: PathPrefix, value: /upload}}]
+      backendRefs: [{name: orders, port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: back-office, namespace: shop}
+spec:
+  parentRefs: [{name: public, namespace: infra, sectionName: admin}]
+  rules:
+    - backendRefs: [{name: back-office, port: 8080}]
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: gateway-baseline, namespace: infra}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: public}
+  defaults:
+    mode: monitor
+    failureMode: failClosed
+    blockResponse: {status: 403}
+    bodyLimits:
+      maxBodyBytes: 1Mi
+      oversizeAction: block
+      decompression: {maxRatio: 50}
+    limits:
+      maxHeaders: 80
+      json: {maxDepth: 20}
+    signatures:
+      detectionParanoia: 2
+      blockingParanoia: 1
+      inboundThreshold: 7
+      families: {php: false}
+      disabledRules: ["920350"]
+    staticRules:
+      - name: deny-scanner
+        action: deny
+        comment: known scanner
+        match:
+          headers:
+            - {name: user-agent, value: ".*sqlmap.*", type: RegularExpression}
+    rateLimits:
+      - {name: per-client, key: clientIP, requests: 100, period: 1m}
+    exclusions:
+      - comment: gateway-wide health checks
+        families: [scanner]
+        paths: [/healthz]
+  overrides:
+    failureMode: failClosed
+    signatures:
+      disabledRules: ["913100"]
+    exclusions:
+      - comment: gateway override replaces gateway default exclusion 0
+        families: [protocol]
+        paths: [/healthz, /readyz]
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: admin-listener, namespace: infra}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: public, sectionName: admin}
+  defaults:
+    mode: enforce-known
+    normalization: {strict: true}
+    timeouts: {messageTimeout: 250ms}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: orders, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
+  defaults:
+    mode: enforce-known
+    bodyLimits:
+      maxBodyBytes: 4Mi
+      allowedContentTypes: [application/json, multipart/form-data]
+      decompression: {maxBytes: 8Mi}
+    signatures:
+      inboundThreshold: 5
+      disabledRules: ["942100"]
+      families: {java: false}
+    staticRules:
+      - name: deny-scanner
+        action: deny
+        comment: replaced by the route's own rule of the same name
+        match:
+          headers:
+            - {name: user-agent, value: ".*nikto.*", type: RegularExpression}
+      - name: allow-probe
+        action: allow
+        comment: synthetic monitoring
+        match:
+          paths:
+            - {type: Exact, value: /orders/probe}
+    virtualPatches:
+      - id: vp-orders-1
+        comment: block a known bad parameter
+        stage: block
+        rule:
+          targets: [query.values]
+          transforms: [lowercase]
+          match: {contains: "true"}
+          severity: critical
+    rateLimits:
+      - {name: per-client, key: clientIP, requests: 20, period: 1s, burst: 40}
+    exclusions:
+      - comment: free-text notes
+        ruleIds: ["942190"]
+        fields: [/body/notes]
+        paths: [/orders]
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: orders-upload, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders, sectionName: upload}
+  defaults:
+    bodyLimits:
+      maxBodyBytes: 16Mi
+      bodyMode: bufferedPartial
+  overrides:
+    mode: monitor
+    shadow: true
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: broken, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: back-office}
+  defaults:
+    bodyLimits:
+      maxBodyBytes: 3Gi

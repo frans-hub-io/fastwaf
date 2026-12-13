@@ -21,6 +21,26 @@
 //! | `signatures.disabledRules` | union |
 //! | `signatures.families`, `openapi.violationActions` | key-wise replace |
 
+//!
+//! # Merge-code version
+//!
+//! [`MERGE_CODE_VERSION`] names the behaviour of the code that turns policies into effective
+//! policies: attachment and chain building ([`crate::plan`], [`crate::analyze`]), this merge,
+//! lowering ([`crate::lower`]) and the IR defaults it fills in. A reader that recomputes
+//! effective settings with its own copy of this code (the Enterprise console) compares its
+//! version with the one the controller publishes in the entitlement summary
+//! ([`crate::summary`]) and refuses to show effective settings when they differ.
+//!
+//! It is a decimal counter, not the crate version: a controller release that leaves the
+//! behaviour alone keeps it, so a console built on an earlier patch release still matches.
+//! The test `merge_code_version` (`crates/fastwaf-controller/tests/merge_code_version.rs`)
+//! runs a fixed corpus through the offline reconcile and compares a digest of the effective
+//! policies with `tests/data/merge-code/golden.json`. When the output changes, the test fails
+//! until the counter is incremented here and the golden file is regenerated with
+//! `FASTWAF_UPDATE_MERGE_CODE=1 cargo test -p fastwaf-controller --test merge_code_version`;
+//! regeneration refuses to record a changed output under an unchanged counter unless the corpus
+//! itself changed.
+
 use std::collections::BTreeMap;
 
 use fastwaf_ir::Level;
@@ -30,6 +50,10 @@ use crate::crd::{
     LimitsSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PolicySettings,
     SignaturesSpec, TimeoutsSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
 };
+
+/// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
+/// effective policies computed from the same input change.
+pub const MERGE_CODE_VERSION: &str = "1";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]

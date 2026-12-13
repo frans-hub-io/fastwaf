@@ -413,6 +413,7 @@ rules:
   resourceNames:
   - fastwaf-controller-state
   - fastwaf-license-state
+  - fastwaf-entitlements
   resources:
   - configmaps
   verbs:

@@ -217,6 +217,39 @@ async fn config_map(e: &Env, name: &str) -> Option<ConfigMap> {
         .flatten()
 }
 
+/// Keys the entitlement summary may carry (no license document, signature or reason text).
+const SUMMARY_KEYS: [&str; 16] = [
+    "edition",
+    "state",
+    "licenseId",
+    "licensee",
+    "notBefore",
+    "expiresAt",
+    "graceDays",
+    "graceEndsAt",
+    "features",
+    "freeze",
+    "frozenSince",
+    "clusterBinding",
+    "productionClusters",
+    "controllerVersion",
+    "mergeCodeVersion",
+    "updatedAt",
+];
+
+/// The parsed `summary.json` of ConfigMap `fastwaf-entitlements`.
+async fn entitlement_summary(e: &Env) -> Option<Value> {
+    let cm = config_map(e, "fastwaf-entitlements").await?;
+    let v: Value = serde_json::from_str(cm.data?.get("summary.json")?).ok()?;
+    for k in v.as_object()?.keys() {
+        assert!(
+            SUMMARY_KEYS.contains(&k.as_str()),
+            "unexpected key {k}: {v}"
+        );
+    }
+    Some(v)
+}
+
 async fn policy_uid(e: &Env, ns: &str, name: &str) -> String {
     policy(&e.cluster.client, ns, name)
         .await
@@ -447,6 +480,40 @@ async fn envtest_suite() {
             .flatten()
             .any(|x| x["type"] == "fastwaf.franshub.io/FastWafPolicyAffected");
         assert!(affected, "Gateway carries FastWafPolicyAffected");
+    });
+
+    step!("the leader writes the Community entitlement summary", {
+        let s = eventually("ConfigMap fastwaf-entitlements", || entitlement_summary(&e)).await;
+        assert_eq!(s["edition"], "community");
+        assert_eq!(s["state"], "Absent");
+        assert_eq!(s["features"], json!([]));
+        assert_eq!(s["freeze"], false);
+        assert_eq!(s["licenseId"], "");
+        assert_eq!(
+            s["mergeCodeVersion"],
+            fastwaf_controller::merge::MERGE_CODE_VERSION
+        );
+        assert_eq!(s["controllerVersion"], env!("CARGO_PKG_VERSION"));
+        assert!(s["updatedAt"].is_string(), "{s}");
+        let cm = config_map(&e, "fastwaf-entitlements").await.unwrap();
+        assert_eq!(
+            cm.metadata.labels.as_ref().unwrap()["app.kubernetes.io/managed-by"],
+            "fastwaf"
+        );
+        let rv = cm.metadata.resource_version.clone();
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(
+            config_map(&e, "fastwaf-entitlements")
+                .await
+                .unwrap()
+                .metadata
+                .resource_version,
+            rv,
+            "unchanged content is not rewritten"
+        );
+        delete(&c, "v1", "ConfigMap", CONTROLLER_NS, "fastwaf-entitlements").await;
+        let again = eventually("a deleted summary is restored", || entitlement_summary(&e)).await;
+        assert_eq!(again["edition"], "community");
     });
 
     step!("Gateway-level and route-level policies merge", {
@@ -1944,6 +2011,19 @@ async fn envtest_suite() {
                     .then_some(())
             })
             .await;
+            let valid_summary = eventually("the Enterprise entitlement summary", || async {
+                let s = entitlement_summary(&e).await?;
+                (s["edition"] == "enterprise" && s["state"] == "Valid").then_some(s)
+            })
+            .await;
+            assert_eq!(
+                valid_summary["features"],
+                json!(["openapi.remoteSources", "response.validation"])
+            );
+            assert_eq!(valid_summary["licenseId"], "lic-test-1");
+            assert_eq!(valid_summary["expiresAt"], "2027-01-01T00:00:00Z");
+            assert_eq!(valid_summary["freeze"], false);
+            assert!(valid_summary.get("frozenSince").is_none());
 
             clock.set("2027-02-01T00:00:00Z");
             wait_condition(
@@ -1963,6 +2043,17 @@ async fn envtest_suite() {
                 accepted.1, "Accepted",
                 "unchanged Enterprise subset applies"
             );
+            let frozen = eventually("the summary reports the freeze", || async {
+                let s = entitlement_summary(&e).await?;
+                (s["state"] == "Frozen").then_some(s)
+            })
+            .await;
+            assert_eq!(frozen["edition"], "enterprise");
+            assert_eq!(frozen["freeze"], true);
+            assert_eq!(frozen["features"], json!([]));
+            assert_eq!(frozen["frozenSince"], "2027-01-01T00:00:00Z");
+            assert_eq!(frozen["graceEndsAt"], "2027-01-01T00:00:00Z");
+            assert_ne!(frozen["updatedAt"], Value::Null);
             let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders").unwrap();
             assert_eq!(ir.extensions[0].digest, ext1);
             assert_eq!(ir.api, Some(api1));

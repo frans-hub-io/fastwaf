@@ -8,7 +8,7 @@
 //! | ClusterRole `fastwaf-controller` | cluster | GatewayClasses, ReferenceGrants (read), the `kube-system` Namespace (cluster UID), events; with an empty `watchNamespaces` also glue kinds (write), FastWafPolicies, Gateways, routes and ConfigMaps |
 //! | Role `fastwaf-controller-watch` | each of `watchNamespaces` | FastWafPolicies (and status), Gateways (and status), routes, ConfigMaps (spec sources) |
 //! | Role `fastwaf-controller-glue` | each glue namespace ([`GlueScope::namespaces`]) | policy and Gateway glue kinds (write); `EnvoyFilter` not in the Istio root namespace unless `glueNamespaces` lists it |
-//! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, ConfigMaps (read, create; update and delete only `fastwaf-controller-state` and `fastwaf-license-state`), ReferenceGrants (create; update, patch and delete only `fastwaf-glue`, `fastwaf-glue-2`, ...), with `watchNamespaces` also the data-plane glue kinds |
+//! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, ConfigMaps (read, create; update and delete only `fastwaf-controller-state`, `fastwaf-license-state` and `fastwaf-entitlements`), ReferenceGrants (create; update, patch and delete only `fastwaf-glue`, `fastwaf-glue-2`, ...), with `watchNamespaces` also the data-plane glue kinds |
 //! | Role `fastwaf-controller-license` | controller namespace | the license Secret by name and ConfigMap update and delete for the accepted Enterprise subsets (only for an edition that evaluates licenses) |
 //!
 //! The accepted Enterprise subsets (`fastwaf-ee-accepted-<policy uid>`) cannot be named in
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::entitlements::LICENSE_STATE_CONFIG_MAP;
 use crate::leader::STATE_CONFIG_MAP;
+use crate::summary::ENTITLEMENTS_CONFIG_MAP;
 
 /// Name of the controller's ClusterRole, Roles and ServiceAccount.
 pub const NAME: &str = "fastwaf-controller";
@@ -330,6 +331,7 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
             &[
                 STATE_CONFIG_MAP.to_owned(),
                 LICENSE_STATE_CONFIG_MAP.to_owned(),
+                ENTITLEMENTS_CONFIG_MAP.to_owned(),
             ],
             &["update", "delete"],
         ),
@@ -548,7 +550,11 @@ mod tests {
             .unwrap()["resourceNames"];
         assert_eq!(
             cm_names,
-            &json!(["fastwaf-controller-state", "fastwaf-license-state"])
+            &json!([
+                "fastwaf-controller-state",
+                "fastwaf-license-state",
+                "fastwaf-entitlements"
+            ])
         );
         let rg_names = rules
             .iter()

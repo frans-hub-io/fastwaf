@@ -145,6 +145,67 @@ pub trait Entitlements: Send + Sync + 'static {
     fn accepts_dev_keys(&self) -> bool {
         false
     }
+
+    /// Non-secret details of the license for the entitlement summary the controller writes to
+    /// ConfigMap `fastwaf-entitlements` ([`crate::summary`]), called with the same arguments
+    /// as the [`Entitlements::evaluate`] it accompanies. Never signatures, keys or the license
+    /// document itself. The default reports nothing (Community).
+    fn license_details(
+        &self,
+        license: Option<&[u8]>,
+        cluster_uid: &str,
+        now: DateTime<Utc>,
+    ) -> LicenseDetails {
+        let _ = (license, cluster_uid, now);
+        LicenseDetails::default()
+    }
+}
+
+/// Non-secret license details for the entitlement summary ([`Entitlements::license_details`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LicenseDetails {
+    /// Licensee name.
+    pub licensee: Option<String>,
+    /// Start of validity.
+    pub not_before: Option<DateTime<Utc>>,
+    /// Grace period after expiry, in days.
+    pub grace_days: Option<u32>,
+    /// Whether the license is bound to this cluster.
+    pub cluster_binding: Option<ClusterBinding>,
+    /// Production clusters counted against the license.
+    pub production_clusters: Option<ProductionClusters>,
+}
+
+/// Cluster binding of a license.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClusterBinding {
+    /// The license names this cluster.
+    Matches,
+    /// The license names other clusters only.
+    Mismatch,
+    /// The license names no cluster.
+    Unbound,
+}
+
+impl ClusterBinding {
+    /// Lowercase name (`matches`, `mismatch`, `unbound`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClusterBinding::Matches => "matches",
+            ClusterBinding::Mismatch => "mismatch",
+            ClusterBinding::Unbound => "unbound",
+        }
+    }
+}
+
+/// Production clusters used and allowed by a license.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductionClusters {
+    /// Used.
+    pub used: u32,
+    /// Allowed.
+    pub limit: u32,
 }
 
 /// ConfigMap (controller namespace) holding the persisted license state (§8.2 step 7).
