@@ -34,6 +34,8 @@ filters:
   `maxSize` bytes of a body (Gateway API truncates larger bodies), so FastWAF cannot inspect the rest: keep the
   policy's `maxBodyBytes` at or below `maxSize`, or use the gateway-specific glue when larger bodies must be
   inspected.
+- Without `forwardBody` the gateway sends no body, and FastWAF decides on the request line and headers alone: the
+  body is not inspected. Headers the filter does not forward are not inspected either.
 - A cross-namespace `backendRef` needs a `ReferenceGrant` in `fastwaf-system`.
 
 ## Forward-auth contract

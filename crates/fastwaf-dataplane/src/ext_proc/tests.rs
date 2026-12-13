@@ -311,6 +311,36 @@ async fn websocket_upgrade_overrides_the_body_mode() {
 }
 
 #[tokio::test]
+async fn upgrade_request_with_a_body_is_inspected() {
+    let (shared, _) = snapshot_shared();
+    let addr = serve(shared).await;
+    let body = br#"{"comment":"1' union select password from users--"}"#;
+    let len = body.len().to_string();
+    let mut h = get("/api/orders");
+    h[0] = (":method", "POST");
+    h.push(("content-type", "application/json"));
+    h.push(("content-length", &len));
+    h.push(("upgrade", "websocket"));
+    h.push(("connection", "upgrade"));
+    let (resps, _) = run(
+        addr,
+        vec![headers_msg(&h, false, Some(ROUTE)), body_msg(body, true)],
+        None,
+    )
+    .await;
+    assert!(
+        resps[0]
+            .mode_override
+            .as_ref()
+            .is_none_or(|m| m.request_body_mode != BodySendMode::None as i32)
+    );
+    let Some(Resp::ImmediateResponse(ir)) = &resps[1].response else {
+        panic!("block expected");
+    };
+    assert_eq!(ir.status.as_ref().map(|s| s.code), Some(403));
+}
+
+#[tokio::test]
 async fn protocol_errors_and_no_snapshot() {
     let (shared_ok, _) = snapshot_shared();
     let addr = serve(shared_ok).await;

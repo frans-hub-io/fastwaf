@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
     CompiledDetector, CompiledLimiter, CompiledResponseProcessor, Detector, Diagnostic, Digest,
-    PluginRegistry, Severity,
+    MediaRange, PluginRegistry, Severity,
 };
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, RuleSet};
 use fastwaf_rules::{CompiledRuleSet as RulesSet, RuleFilter, RuleSelection, builtin_detectors};
@@ -343,6 +343,9 @@ pub struct CompiledPolicy {
     pub ir: Arc<PolicyIr>,
     /// Static rules.
     pub statics: StaticMatcher,
+    /// Body `Content-Type` ranges accepted when no OpenAPI operation declares the body's types
+    /// (`body.allowedContentTypes`, or the built-in list when that is empty).
+    pub allowed_content_types: Vec<MediaRange>,
     /// Virtual patches.
     pub patches: Arc<CompiledRules>,
     /// Positive model, shared by `ApiModel` digest.
@@ -602,6 +605,8 @@ pub fn compile_policy(
         }
     };
     let statics = StaticMatcher::compile(&ir.static_rules, limits.pattern_limits(), &mut diags);
+    let allowed_content_types =
+        compile_allowed_content_types(&ir.body.allowed_content_types, &mut diags);
     let patches = compile_patches(
         ir,
         &detectors,
@@ -621,6 +626,7 @@ pub fn compile_policy(
         digest,
         ir: Arc::new(ir.clone()),
         statics,
+        allowed_content_types,
         patches: Arc::new(patches),
         api,
         signatures: Arc::new(signatures),
@@ -636,4 +642,30 @@ pub fn compile_policy(
         limits: limits.clone(),
         warnings: diags,
     })
+}
+
+/// Parses `body.allowedContentTypes` (the built-in list when empty). A value that is not a media
+/// range is an error diagnostic.
+fn compile_allowed_content_types(
+    values: &[String],
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<MediaRange> {
+    if values.is_empty() {
+        return crate::normalize::DEFAULT_ALLOWED_CONTENT_TYPES
+            .iter()
+            .filter_map(|v| MediaRange::parse(v).ok())
+            .collect();
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (i, v) in values.iter().enumerate() {
+        match MediaRange::parse(&v.to_ascii_lowercase()) {
+            Ok(r) => out.push(r),
+            Err(_) => diags.push(
+                Diagnostic::error(codes::POLICY_INVALID, format!("{v:?} is not a media range"))
+                    .with_source("policy")
+                    .with_pointer(format!("/body/allowedContentTypes/{i}")),
+            ),
+        }
+    }
+    out
 }

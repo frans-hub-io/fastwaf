@@ -3,7 +3,7 @@
 //! The media type is compared case-insensitively after parsing, and the body parser is the one
 //! the declared type selects; bodies are never sniffed. JSON and form bodies must be UTF-8: a
 //! `charset` other than `utf-8`/`us-ascii` is refused (`parse_error`), which closes the UTF-7
-//! and UTF-16 re-interpretation bypasses.
+//! and UTF-16 re-interpretation differences.
 
 use fastwaf_core::MediaRange;
 
@@ -139,6 +139,58 @@ impl MediaType {
         })
     }
 
+    /// Reads a `Content-Type` that [`MediaType::parse`] refuses the way lenient frameworks do:
+    /// the type is the `type/subtype` token pair at the start (up to white space, `;` or `,`),
+    /// and `charset` and `boundary` are the first well-formed occurrence of each among the
+    /// `;`- or `,`-separated pieces that follow (quotes removed). `None` when there is no
+    /// `type/subtype` at the start. The pipeline uses this only to keep inspecting a body whose
+    /// `Content-Type` is invalid; the invalid header is a finding of its own.
+    pub fn parse_lenient(raw: &[u8]) -> Option<Self> {
+        let s = raw.trim_ascii();
+        let end = s
+            .iter()
+            .position(|b| matches!(b, b';' | b',' | b' ' | b'\t'))
+            .unwrap_or(s.len());
+        let (head, rest) = s.split_at(end);
+        let slash = head.iter().position(|b| *b == b'/')?;
+        let (main, sub) = (&head[..slash], &head[slash + 1..]);
+        let ok = |t: &[u8]| !t.is_empty() && t.len() <= 127 && t.iter().all(|b| is_tchar(*b));
+        if !ok(main) || !ok(sub) {
+            return None;
+        }
+        let mut charset = None;
+        let mut boundary = None;
+        for piece in rest.split(|b| matches!(b, b';' | b',')) {
+            let piece = piece.trim_ascii();
+            let Some(eq) = piece.iter().position(|b| *b == b'=') else {
+                continue;
+            };
+            let name = piece[..eq].trim_ascii();
+            let mut value = piece[eq + 1..].trim_ascii();
+            if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
+                value = &value[1..value.len() - 1];
+            }
+            let Ok(value) = std::str::from_utf8(value) else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+            if name.eq_ignore_ascii_case(b"charset") && charset.is_none() {
+                charset = Some(value.to_ascii_lowercase());
+            } else if name.eq_ignore_ascii_case(b"boundary") && boundary.is_none() {
+                boundary = Some(value.to_owned());
+            }
+        }
+        let lower = |b: &[u8]| String::from_utf8_lossy(b).to_ascii_lowercase();
+        Some(MediaType {
+            main: lower(main),
+            sub: lower(sub),
+            charset,
+            boundary,
+        })
+    }
+
     /// The parser this type selects.
     pub fn kind(&self) -> BodyKind {
         if self.sub == "json" || self.sub.ends_with("+json") {
@@ -165,6 +217,23 @@ impl MediaType {
         MediaRange::parse(&format!("{}/{}", self.main, self.sub)).ok()
     }
 }
+
+/// The `Content-Type` ranges accepted with a body when a policy lists none
+/// (`body.allowedContentTypes`): the types the body parsers handle, as in the CRS default
+/// `allowed_request_content_type` plus every `+json` and `+xml` subtype and gRPC.
+pub const DEFAULT_ALLOWED_CONTENT_TYPES: [&str; 11] = [
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+    "application/json",
+    "application/*+json",
+    "application/xml",
+    "text/xml",
+    "application/*+xml",
+    "application/soap+xml",
+    "application/grpc",
+    "application/grpc+proto",
+    "application/grpc-web",
+];
 
 /// Specificity of a declared range when it matches: exact > `type/*+suffix` > `type/*` > `*/*`.
 pub fn range_specificity(range: &MediaRange) -> u8 {

@@ -8,6 +8,12 @@
 //! `%` (as `%25`), a decoded `/` (as `%2F`), control bytes and bytes of invalid UTF-8 sequences
 //! stay percent-encoded, so it can be decoded again without ambiguity. [`NormalizedPath::decoded`]
 //! is the fully decoded byte form for signatures (night 2).
+//!
+//! Some servers read a path differently: they strip `;` path parameters from each segment
+//! before resolving dot segments, or treat `\` as a separator. A path with a `;` in a
+//! segment, a backslash or an encoded slash is flagged ([`PathIssues::AMBIGUOUS`]), and
+//! [`alternate_path`] gives the path as such a server would resolve it; static rules use both
+//! (see [`crate::statics`]).
 
 /// Problems found while normalizing. Bit set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -32,9 +38,16 @@ impl PathIssues {
     pub const DOT_SEGMENTS: PathIssues = PathIssues(1 << 7);
     /// Repeated slashes were merged (informational).
     pub const MERGED_SLASHES: PathIssues = PathIssues(1 << 8);
+    /// A segment that is `.` or `..` followed by `;` path parameters (raw or `%3B`).
+    pub const DOT_PARAMETER: PathIssues = PathIssues(1 << 9);
+    /// A segment with a `;` (raw or `%3B`; informational, see [`PathIssues::AMBIGUOUS`]).
+    pub const PATH_PARAMETER: PathIssues = PathIssues(1 << 10);
 
     /// Issues that are findings in every normalization mode (hard in strict mode).
-    pub const ALWAYS: PathIssues = PathIssues(0b1_1111);
+    pub const ALWAYS: PathIssues = PathIssues(0b10_0001_1111);
+    /// Issues that make the path resolve differently on some servers (`;` path parameters,
+    /// backslash, encoded slash): a static `allow` rule never applies to such a path.
+    pub const AMBIGUOUS: PathIssues = PathIssues(0b110_0110_0000);
     /// Issues that only count in strict normalization.
     pub const STRICT_ONLY: PathIssues = PathIssues(0b110_0000);
 
@@ -69,7 +82,7 @@ impl PathIssues {
 
     /// Each set issue with its stable code, in bit order.
     pub fn codes(self) -> impl Iterator<Item = (PathIssues, &'static str)> {
-        const ALL: [(PathIssues, &str); 9] = [
+        const ALL: [(PathIssues, &str); 11] = [
             (PathIssues::INVALID_ESCAPE, "path.invalidEscape"),
             (PathIssues::DOUBLE_ENCODING, "path.doubleEncoding"),
             (PathIssues::OVERLONG_UTF8, "path.overlongUtf8"),
@@ -79,6 +92,8 @@ impl PathIssues {
             (PathIssues::ENCODED_SLASH, "path.encodedSlash"),
             (PathIssues::DOT_SEGMENTS, "path.dotSegments"),
             (PathIssues::MERGED_SLASHES, "path.mergedSlashes"),
+            (PathIssues::DOT_PARAMETER, "path.dotSegmentParameter"),
+            (PathIssues::PATH_PARAMETER, "path.parameter"),
         ];
         ALL.into_iter().filter(move |(f, _)| self.contains(*f))
     }
@@ -174,6 +189,14 @@ pub fn normalize_path(raw: &[u8]) -> NormalizedPath {
     }
     let is_dot = |s: &[Unit]| s.len() == 1 && s[0].byte == b'.';
     let is_dotdot = |s: &[Unit]| s.len() == 2 && s[0].byte == b'.' && s[1].byte == b'.';
+    for seg in &input {
+        if let Some(semi) = seg.iter().position(|u| u.byte == b';') {
+            issues.insert(PathIssues::PATH_PARAMETER);
+            if is_dot(&seg[..semi]) || is_dotdot(&seg[..semi]) {
+                issues.insert(PathIssues::DOT_PARAMETER);
+            }
+        }
+    }
     let mut out: Vec<&[Unit]> = Vec::with_capacity(input.len());
     let n = input.len();
     for (idx, seg) in input.iter().enumerate() {
@@ -269,6 +292,48 @@ pub fn normalize_path(raw: &[u8]) -> NormalizedPath {
         decoded,
         issues,
     }
+}
+
+/// The path as a server resolves it that splits at `\` and at decoded `/` and strips `;` path
+/// parameters from every segment before removing dot segments (in the routing form of
+/// [`NormalizedPath::canonical`], merged slashes, case kept). `None` when the path has no
+/// [`PathIssues::AMBIGUOUS`] issue.
+pub fn alternate_path(path: &NormalizedPath) -> Option<String> {
+    if !path.issues.intersects(PathIssues::AMBIGUOUS) {
+        return None;
+    }
+    let mut out: Vec<&[u8]> = Vec::new();
+    for seg in path.decoded.split(|b| *b == b'/' || *b == b'\\') {
+        let seg = match seg.iter().position(|b| *b == b';') {
+            Some(i) => &seg[..i],
+            None => seg,
+        };
+        match seg {
+            b"" | b"." => {}
+            b".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    let mut bytes: Vec<u8> = Vec::with_capacity(path.decoded.len() + 1);
+    for seg in &out {
+        bytes.push(b'/');
+        bytes.extend_from_slice(seg);
+    }
+    if bytes.is_empty() || path.decoded.ends_with(b"/") {
+        bytes.push(b'/');
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut canonical = Vec::with_capacity(text.len() + 8);
+    for b in text.bytes() {
+        if b == b'%' || b < 0x20 || b == 0x7f {
+            push_pct(&mut canonical, b);
+        } else {
+            canonical.push(b);
+        }
+    }
+    Some(String::from_utf8_lossy(&canonical).into_owned())
 }
 
 fn push_pct(out: &mut Vec<u8>, b: u8) {

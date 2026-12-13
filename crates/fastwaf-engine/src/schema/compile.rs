@@ -220,6 +220,13 @@ impl CompiledSchemas {
             .is_some_and(|n| n.string_constrained)
     }
 
+    /// True when the node declares an opaque binary string (`format: binary`).
+    pub(crate) fn is_binary(&self, id: u32) -> bool {
+        self.nodes
+            .get(id as usize)
+            .is_some_and(|n| n.format == Some(Format::Binary))
+    }
+
     /// Effective type bits of a node for parameter coercion: its own `type`, or the union of
     /// the types of its `allOf`/`anyOf`/`oneOf` members (one level) when it has none.
     pub(crate) fn coercion_types(&self, id: u32) -> u8 {

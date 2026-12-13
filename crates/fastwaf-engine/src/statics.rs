@@ -7,6 +7,10 @@
 //! request `skip_inspection` (route validation and signatures are skipped, protocol checks and
 //! limits never are). A rule with source CIDRs never matches a request whose client IP is
 //! unknown. IPv4-mapped IPv6 client addresses are matched as IPv4.
+//!
+//! Paths are matched on the canonical form. When the path resolves differently on some servers
+//! ([`crate::normalize::PathIssues::AMBIGUOUS`]), a `deny` rule also matches on the alternate
+//! form ([`crate::normalize::path::alternate_path`]), and no `allow` rule applies.
 
 use std::net::IpAddr;
 
@@ -55,6 +59,9 @@ pub struct StaticRequest<'a> {
     pub method: &'a [u8],
     /// Normalized (canonical) path.
     pub path: &'a str,
+    /// The alternate resolution of an ambiguous path
+    /// ([`crate::normalize::path::alternate_path`]); `Some` disables `allow` rules.
+    pub alternate_path: Option<&'a str>,
     /// Request headers.
     pub headers: &'a HeaderList,
 }
@@ -194,13 +201,17 @@ impl StaticMatcher {
     pub fn evaluate(&self, req: &StaticRequest<'_>) -> StaticOutcome<'_> {
         let mut allow: Option<&str> = None;
         for r in &self.rules {
-            if !r.matches(req) {
-                continue;
-            }
             match r.action {
-                StaticAction::Deny => return StaticOutcome::Deny(&r.name),
+                StaticAction::Deny => {
+                    let alt = req.alternate_path.is_some_and(|p| r.matches(req, p));
+                    if alt || r.matches(req, req.path) {
+                        return StaticOutcome::Deny(&r.name);
+                    }
+                }
                 StaticAction::Allow => {
-                    allow.get_or_insert(&r.name);
+                    if req.alternate_path.is_none() && r.matches(req, req.path) {
+                        allow.get_or_insert(&r.name);
+                    }
                 }
             }
         }
@@ -209,7 +220,7 @@ impl StaticMatcher {
 }
 
 impl StaticRule {
-    fn matches(&self, req: &StaticRequest<'_>) -> bool {
+    fn matches(&self, req: &StaticRequest<'_>, path: &str) -> bool {
         if !self.cidrs.is_empty() {
             let Some(ip) = req.client_ip.map(unmap) else {
                 return false;
@@ -223,9 +234,9 @@ impl StaticRule {
         }
         if !self.paths.is_empty()
             && !self.paths.iter().any(|p| match p {
-                PathCond::Exact(v) => req.path == v,
-                PathCond::Prefix(v) => segment_prefix(req.path, v),
-                PathCond::Regex(re) => re.is_match(req.path),
+                PathCond::Exact(v) => path == v,
+                PathCond::Prefix(v) => segment_prefix(path, v),
+                PathCond::Regex(re) => re.is_match(path),
             })
         {
             return false;

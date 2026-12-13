@@ -179,6 +179,19 @@ pub fn is_websocket(p: &ParsedHead) -> bool {
     p.headers.get_all(b"upgrade").any(token) || p.protocol.as_deref().is_some_and(token)
 }
 
+/// A WebSocket handshake whose body is skipped: [`is_websocket`], method `GET` (HTTP/1.1
+/// upgrade) or `CONNECT` (RFC 8441), and no request body announced (no `transfer-encoding`,
+/// no `content-length` other than `0`). Any other request with an upgrade header has its body
+/// inspected as usual.
+pub fn is_bodyless_websocket(p: &ParsedHead) -> bool {
+    let method_ok = matches!(p.method.as_slice(), b"GET" | b"CONNECT");
+    let no_body = p.headers.first(b"transfer-encoding").is_none()
+        && p.headers
+            .get_all(b"content-length")
+            .all(|v| v.trim_ascii() == b"0");
+    is_websocket(p) && method_ok && no_body
+}
+
 /// Parses `source.address` (`ip:port`, `[v6]:port` or a bare IP).
 pub fn parse_source_address(s: &str) -> Option<IpAddr> {
     s.parse::<SocketAddr>()
@@ -459,7 +472,7 @@ async fn on_headers(
     }
     let gateway_id = parsed.headers.first(REQUEST_ID_HEADER.as_bytes());
     let (rid, source) = RequestId::adopt_or_generate(gateway_id);
-    let websocket = is_websocket(&parsed);
+    let websocket = is_bodyless_websocket(&parsed);
     let client_ip = attribute_str(ctx.attributes, "source.address")
         .ok()
         .flatten()

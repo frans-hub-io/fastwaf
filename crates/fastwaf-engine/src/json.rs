@@ -8,6 +8,11 @@
 //! keys per object, array length, string bytes, number bytes and total bytes. Work is linear in
 //! the input; memory is bounded by the limits (open objects keep their keys for the duplicate
 //! check: at most depth × keys-per-object keys).
+//!
+//! With [`JsonTokenizer::with_case_variant_keys`], keys of one object that are equal under
+//! simple case folding (`role`, `Role`, `ROLE`; also `ſ` and `s`, `K` (Kelvin sign) and `k`, as
+//! decoders with case-insensitive field matching fold them) are recorded without failing the
+//! document ([`JsonTokenizer::case_variant_key`]); the caller decides what that means.
 
 use std::collections::HashSet;
 
@@ -190,6 +195,22 @@ struct Frame {
     object: bool,
     count: u32,
     keys: HashSet<Box<[u8]>>,
+    folded: HashSet<Box<str>>,
+}
+
+/// Simple case folding of a key: each character mapped to the lowercase of its single-character
+/// uppercase form (so `ſ` folds to `s` and the Kelvin sign to `k`), or to its lowercase form when
+/// the uppercase form is not one character.
+fn fold_key(key: &str) -> Box<str> {
+    let mut out = String::with_capacity(key.len());
+    for c in key.chars() {
+        let mut up = c.to_uppercase();
+        match (up.next(), up.next()) {
+            (Some(u), None) => out.extend(u.to_lowercase()),
+            _ => out.extend(c.to_lowercase()),
+        }
+    }
+    out.into_boxed_str()
 }
 
 /// Incremental tokenizer for one document.
@@ -200,6 +221,8 @@ pub struct JsonTokenizer {
     buf: Vec<u8>,
     str_is_key: bool,
     offset: u64,
+    case_fold: bool,
+    case_variant: Option<u64>,
 }
 
 fn is_ws(b: u8) -> bool {
@@ -220,7 +243,22 @@ impl JsonTokenizer {
             buf: Vec::new(),
             str_is_key: false,
             offset: 0,
+            case_fold: false,
+            case_variant: None,
         }
+    }
+
+    /// Also records keys of one object that are equal under case folding (see the module
+    /// docs); read the result with [`JsonTokenizer::case_variant_key`].
+    pub fn with_case_variant_keys(mut self, on: bool) -> Self {
+        self.case_fold = on;
+        self
+    }
+
+    /// Offset of the first key that equals an earlier key of the same object under case
+    /// folding (only with [`JsonTokenizer::with_case_variant_keys`]).
+    pub fn case_variant_key(&self) -> Option<u64> {
+        self.case_variant
     }
 
     /// Bytes consumed so far.
@@ -315,6 +353,7 @@ impl JsonTokenizer {
                     object,
                     count: 0,
                     keys: HashSet::new(),
+                    folded: HashSet::new(),
                 });
                 if object {
                     self.emit(sink, Event::StartObject, at)?;
@@ -384,6 +423,13 @@ impl JsonTokenizer {
             }
             if !top.keys.insert(self.buf.clone().into_boxed_slice()) {
                 return Err(self.fail(JsonErrorKind::DuplicateKey, at));
+            }
+            if self.case_fold
+                && let Ok(k) = std::str::from_utf8(&self.buf)
+                && !top.folded.insert(fold_key(k))
+                && self.case_variant.is_none()
+            {
+                self.case_variant = Some(at);
             }
             top.count += 1;
             let r = match std::str::from_utf8(&self.buf) {

@@ -12,6 +12,8 @@
 //!   blockingParanoia: 1
 //!   failureMode: failClosed
 //!   maxBodyBytes: 1048576
+//!   allowedContentTypes: [application/json, text/plain]
+//!   caseVariantKeys: score
 //!   openapi: [orders.yaml]
 //! bindings:
 //!   routes: [{kind: HTTPRoute, namespace: shop, name: orders, rule: null}]
@@ -29,8 +31,8 @@ use anyhow::{Context, bail};
 use fastwaf_core::{Digest, GatewayKind, Mode, PluginRegistry, PolicyKey, RouteKind, Severity};
 use fastwaf_dataplane::SnapshotBuilder;
 use fastwaf_ir::{
-    ApiModel, BindingTableIr, FailureMode, ForwardSource, GlueBindingIr, Level, OversizeAction,
-    PolicyIr, PolicyOrigin, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
+    ApiModel, BindingTableIr, CaseVariantKeys, FailureMode, ForwardSource, GlueBindingIr, Level,
+    OversizeAction, PolicyIr, PolicyOrigin, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
     UnmappedBindingIr,
 };
 use fastwaf_openapi::{ImportOptions, import};
@@ -93,6 +95,12 @@ pub struct DevPolicy {
     /// Strict path normalization.
     #[serde(default)]
     pub strict_normalization: Option<bool>,
+    /// Body `Content-Type` ranges accepted without an OpenAPI declaration (empty: built-in list).
+    #[serde(default)]
+    pub allowed_content_types: Vec<String>,
+    /// JSON keys equal under case folding: `ignore`, `score` or `reject` (default by mode).
+    #[serde(default)]
+    pub case_variant_keys: Option<CaseVariantKeys>,
     /// ext_proc message timeout (ms).
     #[serde(default)]
     pub message_timeout_ms: Option<u64>,
@@ -355,6 +363,8 @@ pub fn build_snapshot(
     if let Some(ms) = p.request_cpu_budget_ms {
         ir.timeouts.request_cpu_budget_ms = ms;
     }
+    ir.body.allowed_content_types = p.allowed_content_types.clone();
+    ir.limits.json.case_variant_keys = p.case_variant_keys;
     if let Some(s) = p.allow_sample_permille {
         ir.audit.allow_sample_permille = s;
     }

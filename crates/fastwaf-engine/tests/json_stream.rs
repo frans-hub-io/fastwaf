@@ -698,3 +698,21 @@ fn free_text_rule_follows_section_4_5() {
     fastwaf_engine::json::tokenize(doc, JsonLimits::default(), &mut v.sink(&s)).unwrap();
     assert_eq!(v.free_text().len(), 6, "type_aware off scans every string");
 }
+
+#[test]
+fn case_variant_keys_are_recorded_when_enabled() {
+    let check = |doc: &str, on: bool| {
+        let mut t = JsonTokenizer::new(JsonLimits::default()).with_case_variant_keys(on);
+        let mut rec = Rec(Vec::new());
+        t.feed(doc.as_bytes(), &mut rec).unwrap();
+        t.finish(&mut rec).unwrap();
+        t.case_variant_key()
+    };
+    assert_eq!(check(r#"{"role":"user","Role":"admin"}"#, false), None);
+    assert_eq!(check(r#"{"role":"user","Role":"admin"}"#, true), Some(20));
+    assert!(check("{\"key\":1,\"\u{212a}EY\":2}", true).is_some());
+    assert!(check("{\"s\":1,\"\u{17f}\":2}", true).is_some());
+    assert!(check(r#"[{"a":1},{"A":2}]"#, true).is_none());
+    assert!(check(r#"{"a":{"A":1}}"#, true).is_none());
+    assert!(check(r#"{"stra\u00dfe":1,"STRASSE":2}"#, true).is_none());
+}
