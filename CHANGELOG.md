@@ -15,9 +15,10 @@ First public release, planned as 0.1.0.
   pod) and an admission delay (`fastwaf_admission_delay_seconds`, sampled by a probe: the wait a request arriving now
   would have before its evaluation starts, which also shows overload on one-CPU pods, where nothing queues for an
   evaluation slot), plus `fastwaf_runtime_workers` and `process_cpu_seconds_total`. The chart's
-  `dataplane.autoscaling.mode` selects `cpu` (HorizontalPodAutoscaler on CPU), `keda` (a KEDA `ScaledObject` on
-  saturation 0.7 and admission delay p95 10 ms from Prometheus, with fallback, optional WAF-time, request-rate and CPU
-  triggers) or `prometheusAdapter` (HorizontalPodAutoscaler on `Pods` metrics, adapter rules in the sizing guide);
+  `dataplane.autoscaling.mode` selects `cpu` (HorizontalPodAutoscaler on CPU), `keda` (a KEDA `ScaledObject` on the
+  saturation ratio, target 0.7, counted up to twice while the admission delay p95 is above 10 ms, from Prometheus,
+  with fallback and optional WAF-time, request-rate and CPU triggers) or `prometheusAdapter` (HorizontalPodAutoscaler
+  on a `Pods` metric, adapter rule in the sizing guide);
   scale-up is fast and scale-down slow by default (`dataplane.autoscaling.behavior`).
 - Per-call authorization on the internal listener by identity: each method is declared for one identity, and a call
   passes only when the client chain verifies against that identity's own CA and the certificate carries its exact SAN.

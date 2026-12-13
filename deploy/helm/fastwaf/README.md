@@ -328,7 +328,7 @@ starts keeps no label and is not removed automatically; find it with
 | `dataplane.autoscaling.targetMemoryUtilizationPercentage` | `0` | `0` disables the memory metric (every mode) |
 | `dataplane.autoscaling.cpuBackstop` | `false` | adds the CPU metric to `keda` and `prometheusAdapter`; it also scales up, so set the target near the CPU limit (for example 360 with a 500m request and a 2 CPU limit) |
 | `dataplane.autoscaling.saturation.target` | `0.7` | saturation ratio per pod (`fastwaf_busy_seconds_total` / `fastwaf_cpus`) |
-| `dataplane.autoscaling.admissionDelay` | on, p95 ≤ 0.01 s | `enabled`, `quantile`, `targetSeconds` of `fastwaf_admission_delay_seconds` |
+| `dataplane.autoscaling.admissionDelay` | on, p95 0.01 s, boost up to 2 | `enabled`, `quantile`, `targetSeconds`, `maxBoost`: while that quantile of `fastwaf_admission_delay_seconds` is above `targetSeconds`, the saturation counts up to `maxBoost` times (mode `keda`; for `prometheusAdapter` the same lives in the adapter rule) |
 | `dataplane.autoscaling.wafTime` | off, p99 ≤ 0.025 s | `keda` only: a trigger on `fastwaf_request_duration_seconds` |
 | `dataplane.autoscaling.requestsPerPod` | off, 1000 | `keda` only: a trigger on requests per second per pod |
 | `dataplane.autoscaling.window` | `1m` | rate window of the queries; at least four scrape intervals |
@@ -338,7 +338,7 @@ starts keeps no label and is not removed automatically; find it with
 | `dataplane.autoscaling.keda.authModes` / `authenticationRef` | `""` | KEDA authentication for Prometheus (a `TriggerAuthentication` name) |
 | `dataplane.autoscaling.keda.pollingInterval` | `15` | seconds |
 | `dataplane.autoscaling.keda.fallback` | 3 failures, `currentReplicasIfHigher` | while Prometheus cannot be read, keep the current replicas (at least `minReplicas`); `failureThreshold: 0` disables the fallback |
-| `dataplane.autoscaling.prometheusAdapter.saturationMetric` / `admissionDelayMetric` | `fastwaf_saturation` / `fastwaf_admission_delay_seconds_p95` | custom-metric names your adapter rules expose |
+| `dataplane.autoscaling.prometheusAdapter.saturationMetric` | `fastwaf_saturation` | custom-metric name your adapter rule exposes (the rule is in the sizing guide) |
 | `dataplane.service.annotations` | `{}` | |
 | `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
 | `tls.internal.mode` | `auto` | `auto`, `certManager`, `helm`, `existingSecrets` |

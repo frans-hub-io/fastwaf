@@ -122,8 +122,9 @@ grep -q '^kind: ScaledObject$' "$as_out/keda.yaml" || fail "mode keda did not re
 if grep -q '^kind: HorizontalPodAutoscaler$' "$as_out/keda.yaml"; then fail "mode keda also rendered an HPA"; fi
 grep -q 'sum(rate(fastwaf_busy_seconds_total{namespace=\\"fastwaf-system\\",pod=~\\"fastwaf-dataplane-.+\\"}\[30s\])) / avg(fastwaf_cpus' "$as_out/keda.yaml" \
   || fail "mode keda does not scale on the saturation ratio of the data-plane pods"
-grep -q 'histogram_quantile(0.95, sum by (le) (rate(fastwaf_admission_delay_seconds_bucket' "$as_out/keda.yaml" \
-  || fail "mode keda has no admission-delay trigger"
+grep -q '\* clamp(histogram_quantile(0.95, sum by (le) (rate(fastwaf_admission_delay_seconds_bucket{[^}]*}\[30s\]))) / 0.01, 1, 2)' "$as_out/keda.yaml" \
+  || fail "mode keda does not boost the saturation by the admission delay above its target"
+[ "$(grep -c 'type: prometheus$' "$as_out/keda.yaml")" -eq 2 ] || fail "mode keda renders other than the saturation and the enabled WAF-time triggers"
 grep -q 'fastwaf_request_duration_seconds_bucket' "$as_out/keda.yaml" || fail "the WAF-time trigger is not rendered when enabled"
 grep -q 'behavior: currentReplicasIfHigher' "$as_out/keda.yaml" || fail "mode keda has no fallback"
 grep -q 'type: cpu$' "$as_out/keda.yaml" || fail "cpuBackstop did not add a CPU trigger"
@@ -135,7 +136,7 @@ fi
 as_render -f "$chart/ci/prometheus-adapter-values.yaml" > "$as_out/adapter.yaml"
 grep -q 'name: fastwaf_saturation$' "$as_out/adapter.yaml" || fail "mode prometheusAdapter does not use the saturation metric"
 grep -q 'averageValue: 700m$' "$as_out/adapter.yaml" || fail "mode prometheusAdapter does not target saturation 0.7"
-grep -q 'averageValue: 10m$' "$as_out/adapter.yaml" || fail "mode prometheusAdapter does not target 10 ms admission delay"
+[ "$(grep -c '^    - type: Pods$' "$as_out/adapter.yaml")" -eq 1 ] || fail "mode prometheusAdapter renders other than one Pods metric"
 if grep -q 'name: cpu$' "$as_out/adapter.yaml"; then fail "mode prometheusAdapter scales on CPU without cpuBackstop"; fi
 "$helm" "${render[@]}" -f "$chart/ci/minimal-values.yaml" --show-only templates/dataplane-deployment.yaml | grep -q '^  replicas: 1$' \
   || fail "autoscaling.enabled=false does not restore dataplane.replicas"

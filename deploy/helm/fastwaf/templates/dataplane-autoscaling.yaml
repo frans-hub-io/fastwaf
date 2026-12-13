@@ -49,22 +49,6 @@ spec:
       authenticationRef:
         name: {{ . }}
       {{- end }}
-    {{- if $as.admissionDelay.enabled }}
-    - type: prometheus
-      name: admission-delay
-      metricType: Value
-      metadata:
-        serverAddress: {{ $as.keda.serverAddress | quote }}
-        query: {{ include "fastwaf.autoscaling.admissionDelayQuery" . | quote }}
-        threshold: {{ $as.admissionDelay.targetSeconds | toString | quote }}
-        {{- with $as.keda.authModes }}
-        authModes: {{ . | quote }}
-        {{- end }}
-      {{- with $as.keda.authenticationRef }}
-      authenticationRef:
-        name: {{ . }}
-      {{- end }}
-    {{- end }}
     {{- if $as.wafTime.enabled }}
     - type: prometheus
       name: waf-time
@@ -135,15 +119,6 @@ spec:
         target:
           type: AverageValue
           averageValue: {{ include "fastwaf.autoscaling.milli" $as.saturation.target }}
-    {{- if $as.admissionDelay.enabled }}
-    - type: Pods
-      pods:
-        metric:
-          name: {{ $as.prometheusAdapter.admissionDelayMetric }}
-        target:
-          type: AverageValue
-          averageValue: {{ include "fastwaf.autoscaling.milli" $as.admissionDelay.targetSeconds }}
-    {{- end }}
     {{- end }}
     {{- if or (eq $as.mode "cpu") $as.cpuBackstop }}
     - type: Resource

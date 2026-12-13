@@ -55,6 +55,7 @@ dataplane:
       enabled: true
       quantile: 0.95
       targetSeconds: 0.01
+      maxBoost: 2
     wafTime:
       enabled: false
       quantile: 0.99
@@ -96,7 +97,6 @@ dataplane:
       annotations: {}
     prometheusAdapter:
       saturationMetric: fastwaf_saturation
-      admissionDelayMetric: fastwaf_admission_delay_seconds_p95
   service:
     annotations: {}
   extraEnv: []

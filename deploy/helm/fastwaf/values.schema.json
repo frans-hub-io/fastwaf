@@ -357,11 +357,12 @@
             "admissionDelay": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["enabled", "quantile", "targetSeconds"],
+              "required": ["enabled", "quantile", "targetSeconds", "maxBoost"],
               "properties": {
                 "enabled": {"type": "boolean"},
                 "quantile": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
-                "targetSeconds": {"type": "number", "minimum": 0.001, "maximum": 1}
+                "targetSeconds": {"type": "number", "minimum": 0.001, "maximum": 1},
+                "maxBoost": {"type": "number", "exclusiveMinimum": 1, "maximum": 10}
               }
             },
             "wafTime": {
@@ -417,10 +418,9 @@
             "prometheusAdapter": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["saturationMetric", "admissionDelayMetric"],
+              "required": ["saturationMetric"],
               "properties": {
-                "saturationMetric": {"type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"},
-                "admissionDelayMetric": {"type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"}
+                "saturationMetric": {"type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"}
               }
             }
           }

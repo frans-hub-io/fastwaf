@@ -8,14 +8,13 @@
 {{- end -}}
 
 {{- define "fastwaf.autoscaling.saturationQuery" -}}
-{{- $s := include "fastwaf.autoscaling.selector" . -}}
-{{- $w := .Values.dataplane.autoscaling.window -}}
-{{- printf "sum(rate(fastwaf_busy_seconds_total{%s}[%s])) / avg(fastwaf_cpus{%s})" $s $w $s -}}
-{{- end -}}
-
-{{- define "fastwaf.autoscaling.admissionDelayQuery" -}}
 {{- $as := .Values.dataplane.autoscaling -}}
-{{- printf "histogram_quantile(%v, sum by (le) (rate(fastwaf_admission_delay_seconds_bucket{%s}[%s])))" $as.admissionDelay.quantile (include "fastwaf.autoscaling.selector" .) $as.window -}}
+{{- $s := include "fastwaf.autoscaling.selector" . -}}
+{{- $q := printf "sum(rate(fastwaf_busy_seconds_total{%s}[%s])) / avg(fastwaf_cpus{%s})" $s $as.window $s -}}
+{{- if $as.admissionDelay.enabled -}}
+{{- $q = printf "%s * clamp(histogram_quantile(%v, sum by (le) (rate(fastwaf_admission_delay_seconds_bucket{%s}[%s]))) / %v, 1, %v)" $q $as.admissionDelay.quantile $s $as.window $as.admissionDelay.targetSeconds $as.admissionDelay.maxBoost -}}
+{{- end -}}
+{{- $q -}}
 {{- end -}}
 
 {{- define "fastwaf.autoscaling.wafTimeQuery" -}}
