@@ -37,7 +37,30 @@ WAF time histogram, so under overload its p50 drops while the shed rate rises: r
 | `FastWafSnapshotApplyFailed` | a data-plane pod failed to apply a snapshot in the last 10 minutes |
 | `FastWafDataPlanesOutOfSync` | data planes are out of sync, failed or disconnected for 15 minutes |
 | `FastWafInternalPanics` | a request panic was caught in the last 10 minutes |
+| `FastWafShedding` | a data-plane pod has shed requests (`fastwaf_shed_total`: `overloaded` or the stream limit) without pause for `metrics.prometheusRule.sheddingFor` (default 5 minutes) |
 | `FastWafPoliciesInvalid` | policies are invalid, conflicted, without target or without license for 15 minutes |
+
+Without the chart's PrometheusRule, the shedding alert as a plain Prometheus rule:
+
+```yaml
+groups:
+  - name: fastwaf
+    rules:
+      - alert: FastWafShedding
+        expr: sum by (pod) (rate(fastwaf_shed_total{namespace="fastwaf-system"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: FastWAF data plane is shedding requests
+          description: >-
+            {{ $labels.pod }} sheds {{ $value | humanize }} requests per second. Shed requests follow the failure
+            mode: failClosed routes answer 503, failOpen routes pass uninspected. Add CPU or replicas.
+```
+
+`fastwaf_eval_rejected_total` by `cause` tells why: `queue_full` and `queue_timeout` (no evaluation slot in time),
+`deadline` (the message deadline passed while the evaluation waited for CPU, typical under a tight CPU limit).
+A shorter, noisier variant fires on any shed request: `sum(increase(fastwaf_shed_total[5m])) > 0` without `for`.
 
 Add your own alerts for what is specific to you, for example a rise in
 `sum(rate(fastwaf_requests_total{action="block"}[5m]))`, and for `fastwaf_failure_mode_applied_total` (any value means requests

@@ -111,6 +111,7 @@ metrics:
     enabled: false
     labels: {}
     disconnectedFor: 10m
+    sheddingFor: 5m
   dashboard:
     configMap: false
     labels:

@@ -553,3 +553,23 @@ fn dashboard_shows_overload_and_the_evaluation_queue() {
         );
     }
 }
+
+#[test]
+fn chart_alerts_on_shedding_and_the_docs_list_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rules = std::fs::read_to_string(root.join("deploy/helm/fastwaf/templates/monitoring.yaml"))
+        .unwrap();
+    let alert = rules
+        .split("- alert: ")
+        .find(|r| r.starts_with("FastWafShedding"))
+        .expect("the chart ships FastWafShedding");
+    assert!(alert.contains("fastwaf_shed_total{namespace="), "{alert}");
+    assert!(alert.contains("$m.prometheusRule.sheddingFor"), "{alert}");
+    let values = std::fs::read_to_string(root.join("deploy/helm/fastwaf/values.yaml")).unwrap();
+    assert!(values.contains("sheddingFor: 5m"));
+    let docs = std::fs::read_to_string(root.join("docs/operations/observability.md")).unwrap();
+    assert!(
+        docs.contains("| `FastWafShedding` |"),
+        "the alert table lists it"
+    );
+}

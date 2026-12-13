@@ -444,7 +444,8 @@
           "properties": {
             "enabled": {"type": "boolean"},
             "labels": {"$ref": "#/definitions/stringMap"},
-            "disconnectedFor": {"$ref": "#/definitions/duration"}
+            "disconnectedFor": {"$ref": "#/definitions/duration"},
+            "sheddingFor": {"$ref": "#/definitions/duration"}
           }
         },
         "dashboard": {

@@ -106,6 +106,7 @@ First public release, planned as 0.1.0.
   CPU under the pod's limit, which is overload, not an expensive request.
 - `fastwaf check-config --no-files` also skips the pod's downward-API variables (`POD_NAME`, `POD_NAMESPACE`,
   `POD_UID`) and the controller's spec root, so it checks a rendered configuration away from the pod as documented.
+- The chart's PrometheusRule has a `FastWafShedding` alert (`metrics.prometheusRule.sheddingFor`, default 5 minutes).
 
 ### Rule updates
 

@@ -37,8 +37,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
 | `dataplane.replicas` | `2` | ignored when autoscaling is on; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
-| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `evaluation.{maxConcurrent,maxQueued,queueTimeoutMillis,wallCeilingMillis}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
-| `dataplane.config.evaluation` | `{}` (`maxConcurrent: 0`, `maxQueued: 256`, `queueTimeoutMillis: 100`, `wallCeilingMillis: 1000`) | concurrent evaluations per pod (`0`: the pod's CPU limit, read from cgroup v2 `cpu.max`), the FIFO queue for the rest, and the wall-clock safety net behind the CPU budget; see the [data-plane configuration](cli.md#data-plane-configuration) |
+| `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
 | `dataplane.autoscaling` | disabled, 2 to 10, CPU 70 % | HorizontalPodAutoscaler; `targetMemoryUtilizationPercentage: 0` disables the memory metric |
 | `dataplane.service.annotations` | `{}` | |
 | `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
@@ -59,7 +58,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
-| `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` | `false` / `{}` / `10m` | |
+| `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` / `sheddingFor` | `false` / `{}` / `10m` / `5m` | `sheddingFor`: how long a data-plane pod must shed requests before `FastWafShedding` fires |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
 | `otel.endpoint` | `""` | reserved: only sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components; 0.1 binaries do not export traces or logs over OTLP yet, so it has no effect |
 | `crds.install` / `crds.keep` | `true` / `true` | |
@@ -261,7 +260,8 @@ leftover glue only when the label carries its own id.
 
 `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services;
 `metrics.prometheusRule.enabled` adds alerts (no leader, data plane without controller stream,
-snapshot apply failures, data planes out of sync, caught panics, policies not accepted);
+snapshot apply failures, data planes out of sync, caught panics, shedding for
+`metrics.prometheusRule.sheddingFor`, policies not accepted);
 `metrics.dashboard.configMap` ships a Grafana dashboard ConfigMap labelled for the Grafana
 sidecar (`grafana_dashboard: "1"`). Allow Prometheus in `networkPolicy.metricsFrom`.
 

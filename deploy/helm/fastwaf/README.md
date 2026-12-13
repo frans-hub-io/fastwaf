@@ -273,7 +273,8 @@ leftover glue only when the label carries its own id.
 
 `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services;
 `metrics.prometheusRule.enabled` adds alerts (no leader, data plane without controller stream,
-snapshot apply failures, data planes out of sync, caught panics, policies not accepted);
+snapshot apply failures, data planes out of sync, caught panics, shedding for
+`metrics.prometheusRule.sheddingFor`, policies not accepted);
 `metrics.dashboard.configMap` ships a Grafana dashboard ConfigMap labelled for the Grafana
 sidecar (`grafana_dashboard: "1"`). Allow Prometheus in `networkPolicy.metricsFrom`.
 
@@ -340,7 +341,7 @@ starts keeps no label and is not removed automatically; find it with
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
-| `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` | `false` / `{}` / `10m` | |
+| `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` / `sheddingFor` | `false` / `{}` / `10m` / `5m` | `sheddingFor`: how long a data-plane pod must shed requests before `FastWafShedding` fires |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
 | `otel.endpoint` | `""` | reserved: only sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components; 0.1 binaries do not export traces or logs over OTLP yet, so it has no effect |
 | `crds.install` / `crds.keep` | `true` / `true` | |

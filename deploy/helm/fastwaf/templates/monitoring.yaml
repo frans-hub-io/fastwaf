@@ -86,6 +86,14 @@ spec:
           annotations:
             summary: FastWAF caught panics while handling requests
             description: Requests in {{ $ns }} hit a caught panic and followed the failure mode.
+        - alert: FastWafShedding
+          expr: sum by (pod) (rate(fastwaf_shed_total{namespace="{{ $ns }}"}[5m])) > 0
+          for: {{ $m.prometheusRule.sheddingFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF data plane is shedding requests
+            description: Data-plane pod {{ "{{ $labels.pod }}" }} sheds {{ "{{ $value | humanize }}" }} requests per second (reason overloaded or the stream limit); they follow the failure mode, so failClosed routes answer 503 and failOpen routes pass uninspected. Add CPU or replicas.
         - alert: FastWafPoliciesInvalid
           expr: max(fastwaf_policies{namespace="{{ $ns }}", state=~"invalid|conflicted|target_not_found|license_required"}) > 0
           for: 15m
