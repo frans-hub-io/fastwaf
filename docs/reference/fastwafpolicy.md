@@ -177,9 +177,9 @@ Positive model from OpenAPI specs.
 | `openapi.sources` | []object |  |  | maxItems 16 | Specs (replace the whole list when merged). |
 | `openapi.sources[].basePath` | string |  |  | minLength 1; maxLength 1024; pattern `^/` | Base path override. |
 | `openapi.sources[].configMapRef` | object |  |  |  | ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253 | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253 | ConfigMap name. |
-| `openapi.sources[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63 | Namespace; default the policy's namespace. |
+| `openapi.sources[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `openapi.sources[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `openapi.sources[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].file` | object |  |  |  | File under the controller's spec root. |
 | `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. |
 | `openapi.sources[].git` | object |  |  |  | Git source (Enterprise). |
@@ -265,9 +265,9 @@ Signature (rule set) settings.
 | `signatures.ruleSet` | string |  |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Embedded rule set (default `crs-v4`). |
 | `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | User rule sets. |
 | `signatures.ruleSetRefs[].configMapRef` | object | yes |  |  | ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`). |
-| `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253 | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253 | ConfigMap name. |
-| `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63 | Namespace; default the policy's namespace. |
+| `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `signatures.typeAware` | boolean |  |  |  | Type-aware scanning (default true). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -342,6 +342,7 @@ Turns off whole packs or single pack rules (the only way to skip a pack rule).
 | `virtualPatchOverrides` | object |  |  |  |  |
 | `virtualPatchOverrides.disabledPacks` | []string |  |  | maxItems 16 | Pack ids whose rules do not apply. |
 | `virtualPatchOverrides.disabledRules` | []string |  |  | maxItems 1000 | Pack rule ids that do not apply. |
+| `virtualPatchOverrides.enforcedPacks` | []string |  |  | maxItems 16 | Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules` and `virtualPatchDefaults: false` do not turn them off. Set it in Gateway `overrides` to keep packs on for every route of the Gateway. |
 
 ### virtualPatchRefs
 
@@ -353,9 +354,9 @@ unique by `pack`).
 |---|---|---|---|---|---|
 | `virtualPatchRefs` | []object |  |  | maxItems 16 |  |
 | `virtualPatchRefs[].configMapRef` | object | yes |  |  | ConfigMap holding the pack; cross-namespace only with a ReferenceGrant. |
-| `virtualPatchRefs[].configMapRef.key` | string |  |  | minLength 1; maxLength 253 | Key in `data` or `binaryData`; default `<pack>.yaml`. |
-| `virtualPatchRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253 | ConfigMap name. |
-| `virtualPatchRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63 | Namespace; default the policy's namespace. |
+| `virtualPatchRefs[].configMapRef.key` | string |  |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData`; default `<pack>.yaml`. |
+| `virtualPatchRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `virtualPatchRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `virtualPatchRefs[].pack` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Pack id; must equal the pack document's `metadata.name` (merge key). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -423,7 +424,7 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi[].operations` | integer (int64) | yes |  |  | Imported operations. |
 | `openapi[].version` | string | yes |  |  | Spec version (`2.0`, `3.0.3`, `3.1.0`). |
 | `openapi[].warnings` | integer (int64) | yes |  |  | Import warnings. |
-| `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus `virtualPatchOverrides.disabledPacks`. |
+| `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus `virtualPatchOverrides.disabledPacks`; packs in `virtualPatchOverrides.enforcedPacks` always apply. |
 | `virtualPatchPacks[].digest` | string | yes |  |  | Digest of the pack document. |
 | `virtualPatchPacks[].disabledRules` | integer (int64) | yes |  |  | Rules turned off by `virtualPatchOverrides.disabledRules`. |
 | `virtualPatchPacks[].pack` | string | yes |  |  | Pack id. |

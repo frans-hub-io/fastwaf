@@ -114,6 +114,8 @@ pub mod metrics {
     pub const LICENSE_EXPIRY_TIMESTAMP_SECONDS: &str = "fastwaf_license_expiry_timestamp_seconds";
     /// gauge 1 for the current state: state.
     pub const LICENSE_STATE: &str = "fastwaf_license_state";
+    /// gauge 1 when the build accepts development license keys (Enterprise).
+    pub const LICENSE_DEV_KEYS: &str = "fastwaf_license_dev_keys";
     /// gauge = 1: version, edition, role.
     pub const BUILD_INFO: &str = "fastwaf_build_info";
 }

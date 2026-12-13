@@ -144,6 +144,9 @@ pub mod codes {
     pub const POLICY_PACK_REVIEW_DUE: &str = "policy.packReviewDue";
     /// A `virtualPatchOverrides` entry names no referenced pack or pack rule.
     pub const POLICY_PACK_OVERRIDE_UNKNOWN: &str = "policy.packOverrideUnknown";
+    /// A `disabledPacks`, `disabledRules` or `virtualPatchDefaults: false` setting names a pack
+    /// or pack rule that `enforcedPacks` keeps on (it keeps applying).
+    pub const POLICY_PACK_ENFORCED: &str = "policy.packEnforced";
     /// The installed CVE rule packs could not be read in full (ConfigMap missing or
     /// unreadable, or a pack document invalid); the last good packs keep applying.
     pub const POLICY_PACK_DEFAULTS_UNAVAILABLE: &str = "policy.packDefaultsUnavailable";

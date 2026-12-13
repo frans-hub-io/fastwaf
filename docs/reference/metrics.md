@@ -60,6 +60,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_build_info` | gauge = 1 | version, edition, role |
 | `fastwaf_license_state` | gauge 1 for the current state (Enterprise) | state |
 | `fastwaf_license_expiry_timestamp_seconds` | gauge (Enterprise) | |
+| `fastwaf_license_dev_keys` | gauge, 1 when the build accepts development license keys (Enterprise; never in a release image) | |
 
 The exact label sets above are the contract; the chart dashboard and alerts use them. See
 [Observability](../operations/observability.md).

@@ -1574,6 +1574,11 @@ async fn envtest_suite() {
         cleanup(&e).await;
     });
 
+    step!(
+        "ConfigMap references are re-checked on every pass and glue edits are reverted",
+        Box::pin(refs_rechecked_and_glue_restored(&e)).await
+    );
+
     step!("leader failover between two controllers", {
         let b = Controller::start(&cc, "ctl-b", RouteAttachment::Manual).await;
         gateway(&e, "public-eg", "eg").await;
@@ -2144,6 +2149,207 @@ async fn envtest_suite() {
 
     x.stop().await;
     ee_sink.stop(&c).await;
+}
+
+/// Grants and pins are checked on cached documents, revoking a grant takes effect, edited glue
+/// is restored, and the CRD rejects ConfigMap names that are not DNS subdomains.
+async fn refs_rechecked_and_glue_restored(e: &Env) {
+    let c = e.cluster.client.clone();
+    let eep_api = "gateway.envoyproxy.io/v1alpha1";
+    gateway(e, "public-eg", "eg").await;
+    route(e, "orders", "public-eg", EG, &["main"], None).await;
+    apply(&c, json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "orders-shared", "namespace": "infra"}, "data": {"openapi.json": ORDERS_SPEC}})).await;
+    let shared = json!({"name": "orders", "configMapRef": {"namespace": "infra", "name": "orders-shared", "key": "openapi.json"}});
+    fwp(
+        e,
+        "infra",
+        "edge",
+        gw_target("public-eg"),
+        json!({"openapi": {"sources": [shared.clone()]}}),
+    )
+    .await;
+    wait_condition(
+        &c,
+        "infra",
+        "edge",
+        "public-eg",
+        RESOLVED,
+        "True",
+        "ResolvedRefs",
+    )
+    .await;
+    fwp(
+        e,
+        "shop",
+        "orders-api",
+        route_target("orders"),
+        json!({"openapi": {"sources": [shared.clone()]}}),
+    )
+    .await;
+    let (_, _, _, msg) = wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        RESOLVED,
+        "False",
+        "RefNotPermitted",
+    )
+    .await;
+    assert!(msg.contains("no ReferenceGrant"), "{msg}");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let still = condition(&c, "shop", "orders-api", "public-eg", RESOLVED)
+        .await
+        .unwrap();
+    assert_eq!(
+        still.1, "RefNotPermitted",
+        "a cached document does not skip the grant check"
+    );
+
+    let grant = json!({"apiVersion": "gateway.networking.k8s.io/v1beta1", "kind": "ReferenceGrant",
+            "metadata": {"name": "orders-shared", "namespace": "infra"},
+            "spec": {"from": [{"group": "fastwaf.franshub.io", "kind": "FastWafPolicy", "namespace": "shop"}],
+                     "to": [{"group": "", "kind": "ConfigMap", "name": "orders-shared"}]}});
+    apply(&c, grant).await;
+    wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        RESOLVED,
+        "True",
+        "ResolvedRefs",
+    )
+    .await;
+
+    let eep = eventually("EnvoyExtensionPolicy", || {
+        get(
+            &c,
+            eep_api,
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-orders-api",
+        )
+    })
+    .await;
+    assert_eq!(eep.data["spec"]["extProc"][0]["failOpen"], false);
+    let mut ext = eep.data["spec"]["extProc"].clone();
+    ext[0]["failOpen"] = json!(true);
+    let api: kube::Api<kube::core::DynamicObject> = kube::Api::namespaced_with(
+        c.clone(),
+        "shop",
+        &resource(eep_api, "EnvoyExtensionPolicy"),
+    );
+    api.patch(
+        "fastwaf-orders-api",
+        &kube::api::PatchParams::default(),
+        &kube::api::Patch::Merge(json!({"spec": {"extProc": ext}})),
+    )
+    .await
+    .unwrap();
+    eventually("the edited glue is restored", || async {
+        let o = get(
+            &c,
+            eep_api,
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-orders-api",
+        )
+        .await?;
+        (o.data["spec"]["extProc"][0]["failOpen"] == false).then_some(())
+    })
+    .await;
+
+    delete(
+        &c,
+        "gateway.networking.k8s.io/v1beta1",
+        "ReferenceGrant",
+        "infra",
+        "orders-shared",
+    )
+    .await;
+    wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        RESOLVED,
+        "False",
+        "RefNotPermitted",
+    )
+    .await;
+
+    fwp(
+        e,
+        "shop",
+        "orders-api",
+        route_target("orders"),
+        json!({"mode": "monitor"}),
+    )
+    .await;
+    wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        RESOLVED,
+        "True",
+        "ResolvedRefs",
+    )
+    .await;
+    wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        PROGRAMMED,
+        "True",
+        "Programmed",
+    )
+    .await;
+
+    let mut pinned = shared.clone();
+    pinned["sha256"] = json!("0".repeat(64));
+    fwp(
+        e,
+        "infra",
+        "edge",
+        gw_target("public-eg"),
+        json!({"openapi": {"sources": [pinned]}}),
+    )
+    .await;
+    let (_, _, _, msg) = wait_condition(
+        &c,
+        "infra",
+        "edge",
+        "public-eg",
+        RESOLVED,
+        "False",
+        "SpecInvalid",
+    )
+    .await;
+    assert!(msg.contains("pinned digest"), "{msg}");
+
+    let traversal = json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "orders-api", "namespace": "shop"},
+            "spec": {"targetRefs": route_target("orders"), "defaults": {"openapi": {"sources": [
+                {"name": "orders", "configMapRef": {"name": "../../infra/configmaps/orders-shared", "key": "openapi.json"}}]}}}});
+    let rejected = kube::Api::<kube::core::DynamicObject>::namespaced_with(
+        c.clone(),
+        "shop",
+        &resource(FWP, "FastWafPolicy"),
+    )
+    .patch(
+        "orders-api",
+        &kube::api::PatchParams::apply("fastwaf-envtest").force(),
+        &kube::api::Patch::Apply(&traversal),
+    )
+    .await;
+    assert!(
+        rejected.is_err(),
+        "the CRD rejects ConfigMap names that are not DNS subdomains"
+    );
+    delete(&c, "v1", "ConfigMap", "infra", "orders-shared").await;
+    cleanup(e).await;
 }
 
 fn base64_encode(data: &[u8]) -> String {

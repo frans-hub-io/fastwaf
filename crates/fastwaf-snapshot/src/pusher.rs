@@ -710,10 +710,15 @@ async fn session(
                 let Some(f) = in_flight.as_mut().filter(|f| f.awaiting_need) else {
                     return err("unexpected Need");
                 };
-                let mut digests = Vec::with_capacity(need.digests.len());
+                let mut digests = Vec::new();
+                let mut seen = std::collections::HashSet::new();
                 for text in &need.digests {
                     match text.parse::<Digest>() {
-                        Ok(d) if f.published.compressed.contains_key(&d) => digests.push(d),
+                        Ok(d) if f.published.compressed.contains_key(&d) => {
+                            if seen.insert(d) {
+                                digests.push(d);
+                            }
+                        }
                         _ => return err(format!("pod needs unknown object {text:?}")),
                     }
                 }

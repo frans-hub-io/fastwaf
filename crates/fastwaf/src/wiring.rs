@@ -42,6 +42,8 @@ pub struct Wiring {
     pub controller_plugins: ControllerPluginsFn,
     /// Controller licensing.
     pub licensing: LicensingFn,
+    /// Extra lines `fastwaf version` prints after the edition.
+    pub version_notes: Vec<String>,
 }
 
 impl Wiring {
@@ -57,6 +59,7 @@ impl Wiring {
                 entitlements: Arc::new(CommunityEntitlements::new()),
                 state: None,
             }),
+            version_notes: Vec::new(),
         }
     }
 }

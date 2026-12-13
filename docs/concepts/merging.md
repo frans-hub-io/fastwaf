@@ -27,9 +27,9 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 | objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
 | `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
-| `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules` | each list replaced as a whole; Gateway `overrides` win |
+| `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say |
 | `exclusions` | concatenated; keyed by attachment level and position |
-| `signatures.disabledRules`, `signatures.families` | union, and key by key |
+| `signatures.disabledRules`, `signatures.families` | union, and key by key (a Gateway policy cannot turn back on a signature rule that a route policy turned off) |
 
 ## Conflicts
 
@@ -44,7 +44,9 @@ ancestors report `Programmed=False` with reason `AmbiguousRoute`.
 
 A policy targets objects in its own namespace. A policy in a route's namespace controls that route; a Gateway-level
 policy normally lives next to the Gateway and is managed by the platform team. Use `overrides` for settings the
-platform team must be able to enforce.
+platform team must be able to enforce. Each field is merged on its own: to keep a CVE rule pack on for every route,
+name it in `overrides.virtualPatchOverrides.enforcedPacks` and set `overrides.mode` as well (see [CVE rule
+packs](cve-packs.md#keep-packs-on-for-every-route)).
 
 ## Re-validation
 

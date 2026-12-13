@@ -1,8 +1,6 @@
 {{- if eq (include "fastwaf.tlsMode" .) "certManager" }}
 {{- $cm := .Values.tls.internal.certManager -}}
 {{- $issuerRef := $cm.issuerRef -}}
-{{- if not $issuerRef }}
-{{- $issuerRef = dict "name" "fastwaf-internal-ca" "kind" "Issuer" "group" "cert-manager.io" -}}
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -12,6 +10,40 @@ metadata:
     {{- include "fastwaf.labels" . | nindent 4 }}
 spec:
   selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fastwaf-controller-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: fastwaf-controller-ca
+  secretName: fastwaf-controller-ca
+  duration: {{ $cm.caDuration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: fastwaf-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-controller-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: fastwaf-controller-ca
+{{- if not $issuerRef }}
+{{- $issuerRef = dict "name" "fastwaf-internal-ca" "kind" "Issuer" "group" "cert-manager.io" }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -44,8 +76,8 @@ metadata:
 spec:
   ca:
     secretName: fastwaf-internal-ca
----
 {{- end }}
+---
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -68,7 +100,9 @@ spec:
     size: 256
     rotationPolicy: Always
   issuerRef:
-    {{- toYaml $issuerRef | nindent 4 }}
+    name: fastwaf-controller-ca
+    kind: Issuer
+    group: cert-manager.io
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate

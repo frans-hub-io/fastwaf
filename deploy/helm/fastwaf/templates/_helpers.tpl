@@ -114,7 +114,7 @@ fastwaf-dataplane-tls
 {{- $forced := dict
   "dataPlane" (dict "service" (include "fastwaf.dataplaneName" .) "podSelector" $selector "grpcPort" 9002 "httpPort" 8081 "snapshotPort" 9444 "adminPort" 9090)
   "listen" (dict "admin" "0.0.0.0:9090")
-  "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/tls/ca.crt"))
+  "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt"))
 -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
 {{- $_ := set $forced "cvePacks" (dict "configMap" .Values.cvePacks.configMapName "default" (ternary "on" "off" $packsOn)) -}}
@@ -131,7 +131,7 @@ fastwaf-dataplane-tls
   "listen" (dict "grpc" "0.0.0.0:9002" "http" "0.0.0.0:8081" "snapshot" "0.0.0.0:9444" "admin" "0.0.0.0:9090")
   "tls" (dict
     "gateway" (dict "enabled" false)
-    "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/tls/ca.crt" "controllerSan" (include "fastwaf.controllerSan" .)))
+    "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt" "controllerSan" (include "fastwaf.controllerSan" .)))
   "snapshot" (dict "source" "sink")
 -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}

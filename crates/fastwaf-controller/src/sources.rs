@@ -81,7 +81,7 @@ impl PolicySource for ConfigMapSource {
             let cm = api
                 .get_opt(&r.name)
                 .await
-                .map_err(|e| SourceError::Fetch(format!("{shown}: {e}")))?
+                .map_err(|e| SourceError::Fetch(format!("{shown}: {}", short_error(&e))))?
                 .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
             let bytes: Vec<u8> = if let Some(v) = cm.data.as_ref().and_then(|d| d.get(&r.key)) {
                 v.as_bytes().to_vec()
@@ -109,6 +109,16 @@ impl PolicySource for ConfigMapSource {
 
     fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
         None
+    }
+}
+
+/// A short description of an API error for policy status: the HTTP code and reason only (the
+/// full error goes to the controller log).
+fn short_error(e: &kube::Error) -> String {
+    tracing::debug!(error = %e, "ConfigMap read failed");
+    match e {
+        kube::Error::Api(s) => format!("read failed: {} {}", s.code, s.reason),
+        _ => "read failed".to_owned(),
     }
 }
 

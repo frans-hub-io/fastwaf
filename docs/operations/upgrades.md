@@ -28,7 +28,11 @@ changes before upgrading across minors.
 | `existingSecrets` | you rotate them |
 
 When the CA changes, both sides pick it up within about two minutes; snapshot delivery pauses for that window while
-data planes keep serving the last snapshot.
+data planes keep serving the last snapshot. Each side trusts the CA in the other side's Secret (`ca.crt`): the
+controller certificate has its own CA (`fastwaf-controller-ca` with cert-manager, a per-certificate CA in `helm`
+mode). Upgrading from a chart that used one CA for both certificates reissues them once in `helm` mode and reissues
+the controller certificate with cert-manager; data-plane pods close their snapshot streams when the controller CA
+changes and the controller reconnects.
 
 `helm template` and GitOps tools that render without cluster access cannot read existing Secrets, so `helm` mode would
 issue new certificates on every render; use cert-manager or `existingSecrets` there.

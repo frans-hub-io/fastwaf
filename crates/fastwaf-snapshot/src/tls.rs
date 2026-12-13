@@ -9,7 +9,8 @@
 //!   [`crate::sink::SnapshotSinkService`]: the client certificate must carry a `dNSName`
 //!   subject alternative name exactly equal to the configured controller SAN (no wildcard
 //!   match, see [`dns_sans`]). On a material change new connections use the new certificate
-//!   and CA; established streams continue.
+//!   and CA; when the CA changed, open streams are closed and the controller reconnects with
+//!   the new trust. A stream also ends when the client certificate reaches its `notAfter`.
 //! - [`ClientTls`] builds the controller's endpoints: the server certificate is verified
 //!   against the CA for the configured server name, and the client presents its certificate.
 //!   Each connection attempt uses the latest material.
@@ -218,35 +219,94 @@ pub fn watch_tls(
     Ok((rx, task))
 }
 
+fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first < 0x80 {
+        usize::from(first)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let (bytes, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        bytes
+            .iter()
+            .fold(0_usize, |acc, b| (acc << 8) | usize::from(*b))
+    };
+    let (value, tail) = rest.split_at_checked(len)?;
+    Some((tag, value, tail))
+}
+
+fn elements(mut input: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let (tag, value, rest) = tlv(input)?;
+        input = rest;
+        Some((tag, value))
+    })
+}
+
+/// `notAfter` of a DER certificate as seconds since the Unix epoch (`UTCTime` or
+/// `GeneralizedTime`, `Z` form). `None` for anything that does not parse; never panics.
+pub fn not_after(der: &[u8]) -> Option<i64> {
+    let (0x30, cert, _) = tlv(der)? else {
+        return None;
+    };
+    let (0x30, tbs, _) = tlv(cert)? else {
+        return None;
+    };
+    let mut fields = elements(tbs).skip_while(|(tag, _)| *tag == 0xa0);
+    let (0x02, _) = fields.next()? else {
+        return None;
+    };
+    let mut fields = fields.skip(2);
+    let (0x30, validity) = fields.next()? else {
+        return None;
+    };
+    let mut times = elements(validity);
+    times.next()?;
+    let (tag, value) = times.next()?;
+    asn1_time(tag, value)
+}
+
+fn asn1_time(tag: u8, value: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(value).ok()?;
+    let digits = text.strip_suffix('Z')?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (year, rest) = match (tag, digits.len()) {
+        (0x17, 12) => {
+            let yy: i64 = digits[..2].parse().ok()?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &digits[2..])
+        }
+        (0x18, 14) => (digits[..4].parse().ok()?, &digits[4..]),
+        _ => return None,
+    };
+    let n = |i: usize| rest[i..i + 2].parse::<i64>().ok();
+    let (month, day, hour, minute, second) = (n(0)?, n(2)?, n(4)?, n(6)?, n(8)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 /// `dNSName` subject alternative names of a DER certificate. Returns an empty list for
 /// anything that does not parse; never panics.
 pub fn dns_sans(der: &[u8]) -> Vec<String> {
-    fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-        let (&tag, rest) = input.split_first()?;
-        let (&first, mut rest) = rest.split_first()?;
-        let len = if first < 0x80 {
-            usize::from(first)
-        } else {
-            let n = usize::from(first & 0x7f);
-            if n == 0 || n > 4 {
-                return None;
-            }
-            let (bytes, tail) = rest.split_at_checked(n)?;
-            rest = tail;
-            bytes
-                .iter()
-                .fold(0_usize, |acc, b| (acc << 8) | usize::from(*b))
-        };
-        let (value, tail) = rest.split_at_checked(len)?;
-        Some((tag, value, tail))
-    }
-    fn elements(mut input: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-        std::iter::from_fn(move || {
-            let (tag, value, rest) = tlv(input)?;
-            input = rest;
-            Some((tag, value))
-        })
-    }
     const SAN_OID: &[u8] = &[0x55, 0x1d, 0x11];
     let mut out = Vec::new();
     let Some((0x30, cert, _)) = tlv(der) else {
@@ -389,7 +449,9 @@ pub async fn serve_sink(
         .map_err(|e| TlsError::Transport(e.to_string()))?;
     let (mut material, _poller) = watch_tls(config.files.clone(), config.reload_interval)?;
     let shutdown = CancellationToken::new();
-    let mut current = generation(&material.borrow_and_update(), &service, &shutdown)?;
+    let first = Arc::clone(&material.borrow_and_update());
+    let mut current = generation(&first, &service, &shutdown)?;
+    let mut trusted = first.ca_pem.clone();
     let observed = material.clone();
     let stop = shutdown.clone();
     let task = tokio::spawn(async move {
@@ -402,7 +464,14 @@ pub async fn serve_sink(
                     }
                     let next = Arc::clone(&material.borrow_and_update());
                     match generation(&next, &service, &stop) {
-                        Ok(tx) => current = tx,
+                        Ok(tx) => {
+                            current = tx;
+                            if next.ca_pem != trusted {
+                                trusted.clone_from(&next.ca_pem);
+                                let closed = service.close_streams();
+                                tracing::info!(closed, "client CA changed; open snapshot streams closed");
+                            }
+                        }
                         Err(e) => tracing::warn!(error = %e, "new TLS material rejected; keeping the previous one"),
                     }
                 }
@@ -535,6 +604,28 @@ mod tests {
         }
         assert!(dns_sans(&[]).is_empty());
         assert!(dns_sans(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]).is_empty());
+    }
+
+    #[test]
+    fn not_after_parsing() {
+        assert_eq!(not_after(&cert_der("controller.crt")), Some(4_950_699_903));
+        assert_eq!(asn1_time(0x17, b"261212182503Z"), Some(1_797_099_903));
+        assert_eq!(asn1_time(0x17, b"700101000000Z"), Some(0));
+        assert_eq!(asn1_time(0x18, b"20000301000000Z"), Some(951_868_800));
+        for bad in [
+            &b"2612121825Z"[..],
+            b"261312182503Z",
+            b"26121218250xZ",
+            b"261212182503",
+        ] {
+            assert_eq!(asn1_time(0x17, bad), None);
+        }
+        assert_eq!(asn1_time(0x18, b"261212182503Z"), None);
+        let controller = cert_der("controller.crt");
+        for cut in 0..controller.len() {
+            let _ = not_after(&controller[..cut]);
+        }
+        assert_eq!(not_after(&[]), None);
     }
 
     #[test]

@@ -32,6 +32,9 @@ pub use manifest::{
     SUPPORTED_MANIFEST_FORMATS, SUPPORTED_OBJECT_FORMATS,
 };
 pub use pusher::{PodEndpoint, PodStatus, Programmed, PublishError, PusherConfig, SnapshotPusher};
-pub use sink::{ApplyEvent, ApplyObserver, SinkConfig, SinkSource, SinkStats, SnapshotSinkService};
+pub use sink::{
+    ApplyEvent, ApplyObserver, MAX_EPOCH_STEP, SinkConfig, SinkSource, SinkStats,
+    SnapshotSinkService,
+};
 pub use store::{Admission, Bindings, Snapshot, Store, StoreStats};
 pub use tls::{ClientTls, SinkServer, SinkServerConfig, TlsError, TlsFiles, serve_sink};

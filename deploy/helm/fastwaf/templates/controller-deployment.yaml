@@ -92,6 +92,9 @@ spec:
             - name: tls
               mountPath: /etc/fastwaf/tls
               readOnly: true
+            - name: peer-ca
+              mountPath: /etc/fastwaf/peer-ca
+              readOnly: true
             {{- range $c.specVolumes }}
             - name: spec-{{ .name }}
               mountPath: {{ printf "%s/%s" (trimSuffix "/" $fileRoot) (.path | default .name) }}
@@ -105,6 +108,13 @@ spec:
           secret:
             secretName: {{ include "fastwaf.controllerTlsSecret" . }}
             defaultMode: 0440
+        - name: peer-ca
+          secret:
+            secretName: {{ include "fastwaf.dataplaneTlsSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
         {{- range $c.specVolumes }}
         - name: spec-{{ .name }}
           {{- toYaml .source | nindent 10 }}

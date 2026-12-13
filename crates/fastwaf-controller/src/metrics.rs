@@ -69,6 +69,8 @@ pub struct ControllerMetrics {
     pub license_state: Family<StateLabels, Gauge>,
     /// `fastwaf_license_expiry_timestamp_seconds`.
     pub license_expiry: Gauge<f64, AtomicU64>,
+    /// `fastwaf_license_dev_keys`.
+    pub license_dev_keys: Gauge,
     /// `fastwaf_build_info`.
     pub build_info: Family<BuildLabels, Gauge>,
 }
@@ -88,6 +90,7 @@ impl ControllerMetrics {
         let leader = Gauge::default();
         let license_state = Family::default();
         let license_expiry = Gauge::<f64, AtomicU64>::default();
+        let license_dev_keys = Gauge::default();
         let build_info: Family<BuildLabels, Gauge> = Family::default();
         registry.register(
             base(m::CONTROLLER_RECONCILE_TOTAL),
@@ -144,6 +147,11 @@ impl ControllerMetrics {
             "License expiry",
             license_expiry.clone(),
         );
+        registry.register(
+            base(m::LICENSE_DEV_KEYS),
+            "1 when the build accepts development license keys",
+            license_dev_keys.clone(),
+        );
         registry.register(base(m::BUILD_INFO), "Build information", build_info.clone());
         build_info
             .get_or_create(&BuildLabels {
@@ -165,6 +173,7 @@ impl ControllerMetrics {
             leader,
             license_state,
             license_expiry,
+            license_dev_keys,
             build_info,
         }
     }
