@@ -20,6 +20,7 @@ use envoy_types::pb::envoy::service::ext_proc::v3::{
 };
 use envoy_types::pb::google::protobuf::{Struct, Value, value::Kind};
 use fastwaf_core::{Digest, Mode, PluginRegistry, PolicyKey, RouteKind};
+use fastwaf_dataplane::config::NoSnapshotAction;
 use fastwaf_dataplane::{DataPlane, DataPlaneConfig, PodIdentity, SnapshotBuilder, SourceKind};
 use fastwaf_ir::{
     BindingTableIr, Level, PolicyIr, PolicyOrigin, RouteBindingIr, SettingsIr, TestModeIr,
@@ -113,6 +114,7 @@ async fn start_dataplane() -> Running {
     cfg.listen.admin = "127.0.0.1:0".parse().expect("addr");
     cfg.listen.snapshot = "127.0.0.1:0".parse().expect("addr");
     cfg.snapshot.source_kind = Some(SourceKind::Sink);
+    cfg.snapshot.no_snapshot_action = NoSnapshotAction::FailClosed;
     cfg.tls.snapshot.cert_file = c.join("server.crt");
     cfg.tls.snapshot.key_file = c.join("server.key");
     cfg.tls.snapshot.ca_file = c.join("ca.crt");

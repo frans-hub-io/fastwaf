@@ -69,6 +69,17 @@ pub struct AuditNote {
 impl AuditNote {
     /// An `engine: backtrack` rule hit its backtrack limit; it counted as not matching.
     pub const RULE_BACKTRACK_LIMIT: &'static str = "rule.backtrackLimit";
+    /// The data plane gave no verdict (no snapshot, `noSnapshotAction: gateway`): the gateway
+    /// applied its own fail mode for the route, so the outcome is in the gateway's logs.
+    pub const GATEWAY_FAIL_MODE: &'static str = "failureMode.gateway";
+
+    /// The note for a decision left to the gateway's fail mode.
+    pub fn gateway_fail_mode() -> Self {
+        AuditNote {
+            code: Self::GATEWAY_FAIL_MODE,
+            rule_id: None,
+        }
+    }
 
     /// The note for a rule that hit its backtrack limit.
     pub fn backtrack_limit(rule: &str) -> Self {

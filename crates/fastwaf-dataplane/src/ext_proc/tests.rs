@@ -358,7 +358,9 @@ async fn protocol_errors_and_no_snapshot() {
     .await;
     assert_eq!(err.map(|s| s.code()), Some(tonic::Code::InvalidArgument));
 
-    let (empty, _) = shared(DataPlaneConfig::default(), None);
+    let mut cfg = DataPlaneConfig::default();
+    cfg.snapshot.no_snapshot_action = crate::config::NoSnapshotAction::FailClosed;
+    let (empty, _) = shared(cfg, None);
     let addr = serve(empty).await;
     let (resps, _) = run(addr, vec![headers_msg(&get("/"), true, Some(ROUTE))], None).await;
     let Some(Resp::ImmediateResponse(ir)) = &resps[0].response else {
@@ -366,6 +368,34 @@ async fn protocol_errors_and_no_snapshot() {
     };
     assert_eq!(ir.status.as_ref().map(|s| s.code), Some(503));
     assert_eq!(ir.details, "fastwaf_no_snapshot");
+}
+
+#[tokio::test]
+async fn no_snapshot_leaves_the_decision_to_the_gateway_by_default() {
+    let (empty, capture) = shared(DataPlaneConfig::default(), None);
+    let addr = serve(Arc::clone(&empty)).await;
+    let mut h = get("/api/orders/1?q=1%27%20or%201%3D1--");
+    h.push(("x-request-id", "gw-req-1"));
+    let (resps, err) = run(addr, vec![headers_msg(&h, true, Some(ROUTE))], None).await;
+    assert!(resps.is_empty(), "no verdict: {resps:?}");
+    let err = err.expect("the stream fails");
+    assert_eq!(err.code(), tonic::Code::Unavailable);
+    assert_eq!(err.message(), "fastwaf_no_snapshot;request_id=gw-req-1");
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.request_id.as_str(), "gw-req-1");
+    assert_eq!(ev.decision.reason, fastwaf_core::Reason::NoSnapshot);
+    assert_eq!(ev.decision.action, Action::Log);
+    assert_eq!(ev.decision.status, None);
+    assert_eq!(ev.notes, vec![fastwaf_core::AuditNote::gateway_fail_mode()]);
+    assert_eq!(ev.request.path, "/api/orders/1");
+    let text = empty.metrics.encode();
+    for line in [
+        "fastwaf_internal_errors_total{kind=\"no_snapshot\"} 1",
+        "fastwaf_failure_mode_applied_total{policy=\"unmapped\",failure_mode=\"gateway\",reason=\"no_snapshot\"} 1",
+        "fastwaf_streams_total{adapter=\"ext_proc\",result=\"completed\"} 1",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
 }
 
 #[tokio::test]

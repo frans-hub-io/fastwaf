@@ -219,7 +219,7 @@
           "properties": {
             "objectCacheBytes": {"type": "integer", "minimum": 1},
             "maxObjectBytes": {"type": "integer", "minimum": 1},
-            "noSnapshotAction": {"type": "string", "enum": ["failClosed", "allow"]}
+            "noSnapshotAction": {"type": "string", "enum": ["gateway", "failClosed", "allow"]}
           }
         },
         "evaluation": {

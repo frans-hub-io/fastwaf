@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use common::*;
 use fastwaf_core::{Action, AuditBindingKind, Reason};
+use fastwaf_dataplane::config::NoSnapshotAction;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -450,5 +451,360 @@ async fn envoy_gateway_shape_end_to_end() {
     let _ = tokio::time::timeout(Duration::from_secs(10), dp.task).await;
     let r = http(eg, "GET", "/api/orders/7", &[], b"").await;
     assert_eq!(r.status, 500, "data plane stopped fails closed");
+    drop(envoy);
+}
+
+const FILTER_CLOSED: &str =
+    "envoy.filters.http.ext_proc/envoyextensionpolicy/demo/closed/extproc/0";
+const FILTER_OPEN: &str = "envoy.filters.http.ext_proc/envoyextensionpolicy/demo/open/extproc/0";
+const ACCESS_LOG_FORMAT: &str = "%RESPONSE_CODE% %RESPONSE_CODE_DETAILS% %REQ(X-REQUEST-ID)%\n";
+
+fn ext_proc_filter(name: &str, fail_open: bool) -> String {
+    format!(
+        r#"
+                  - name: "{name}"
+                    disabled: true
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: {{cluster_name: dp-grpc, authority: "fastwaf-dataplane.fastwaf-system:9002"}}
+                        timeout: 10s
+                      failure_mode_allow: {fail_open}
+                      message_timeout: 1s
+                      allow_mode_override: true
+                      request_attributes: [xds.route_name, source.address]
+                      processing_mode:
+                        request_header_mode: SEND
+                        response_header_mode: SKIP
+                        request_body_mode: BUFFERED_PARTIAL
+                        response_body_mode: NONE
+                        request_trailer_mode: SKIP
+                        response_trailer_mode: SKIP"#
+    )
+}
+
+fn ext_authz_grpc_filter(fail_open: bool) -> String {
+    format!(
+        r#"
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      transport_api_version: V3
+                      grpc_service:
+                        envoy_grpc: {{cluster_name: dp-grpc}}
+                        timeout: 1s
+                      failure_mode_allow: {fail_open}
+                      with_request_body: {{max_request_bytes: 65536, allow_partial_message: true}}"#
+    )
+}
+
+fn ext_authz_http_filter(http: SocketAddr, fail_open: bool) -> String {
+    format!(
+        r#"
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      transport_api_version: V3
+                      http_service:
+                        server_uri: {{uri: "http://{http}", cluster: dp-http, timeout: 1s}}
+                        path_prefix: /v1/check/demo/fastwaf-ea
+                      allowed_headers: {{patterns: [{{exact: x-request-id}}]}}
+                      failure_mode_allow: {fail_open}"#
+    )
+}
+
+fn plain_route(name: &str, prefix: &str, enable: Option<&str>) -> String {
+    let per_filter = enable
+        .map(|f| {
+            format!(
+                r#"
+                          typed_per_filter_config:
+                            "{f}":
+                              "@type": type.googleapis.com/envoy.config.route.v3.FilterConfig
+                              config: {{}}"#
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"
+                        - name: "{name}"
+                          match: {{prefix: "{prefix}"}}
+                          route: {{cluster: backend}}{per_filter}"#
+    )
+}
+
+fn gateway_listener(name: &str, port: u16, routes: &str, filters: &str) -> String {
+    format!(
+        r#"
+    - name: {name}
+      address:
+        socket_address: {{address: 127.0.0.1, port_value: {port}}}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: {name}
+                use_remote_address: true
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format: {{text_format_source: {{inline_string: "access {name} {ACCESS_LOG_FORMAT}"}}}}
+                route_config:
+                  name: {name}
+                  virtual_hosts:
+                    - name: {name}
+                      domains: ["*"]
+                      routes:{routes}
+                http_filters:{filters}
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                      suppress_envoy_headers: true"#,
+        ACCESS_LOG_FORMAT = ACCESS_LOG_FORMAT.replace('\n', "\\n"),
+    )
+}
+
+struct NoSnapPorts {
+    admin: u16,
+    gw: u16,
+    authz_open: u16,
+    authz_closed: u16,
+    http_open: u16,
+    http_closed: u16,
+}
+
+fn no_snapshot_config(p: &NoSnapPorts, dp: &RunningDataPlane, backend: SocketAddr) -> String {
+    let gw_routes = [
+        plain_route(
+            "httproute/demo/closed/rule/0/match/0/www_example_com",
+            "/c/",
+            Some(FILTER_CLOSED),
+        ),
+        plain_route(
+            "httproute/demo/open/rule/0/match/0/www_example_com",
+            "/o/",
+            Some(FILTER_OPEN),
+        ),
+    ]
+    .concat();
+    let gw_filters = [
+        ext_proc_filter(FILTER_CLOSED, false),
+        ext_proc_filter(FILTER_OPEN, true),
+    ]
+    .concat();
+    let any = plain_route("any", "/", None);
+    format!(
+        r#"admin:
+  address:
+    socket_address: {{address: 127.0.0.1, port_value: {admin}}}
+static_resources:
+  listeners:{l1}{l2}{l3}{l4}{l5}
+  clusters:{c1}{c2}{c3}
+"#,
+        admin = p.admin,
+        l1 = gateway_listener("gw", p.gw, &gw_routes, &gw_filters),
+        l2 = gateway_listener(
+            "authz_open",
+            p.authz_open,
+            &any,
+            &ext_authz_grpc_filter(true),
+        ),
+        l3 = gateway_listener(
+            "authz_closed",
+            p.authz_closed,
+            &any,
+            &ext_authz_grpc_filter(false),
+        ),
+        l4 = gateway_listener(
+            "http_open",
+            p.http_open,
+            &any,
+            &ext_authz_http_filter(dp.http, true),
+        ),
+        l5 = gateway_listener(
+            "http_closed",
+            p.http_closed,
+            &any,
+            &ext_authz_http_filter(dp.http, false),
+        ),
+        c1 = cluster("backend", backend.port(), false),
+        c2 = cluster("dp-grpc", dp.grpc.port(), true),
+        c3 = cluster("dp-http", dp.http.port(), false),
+    )
+}
+
+/// `noSnapshotAction: gateway` through a real Envoy: while the data plane has no snapshot, a
+/// fail-open route passes and a fail-closed route gets the gateway's error, for ext_proc (two
+/// filters on one listener, one per policy, as Envoy Gateway generates them), gRPC ext_authz
+/// and HTTP ext_authz to the forward-auth port (the Gateway API `ExternalAuth` shape). Each
+/// request is still audited under the gateway's request id. Once the snapshot arrives,
+/// inspection resumes on the same routes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_snapshot_follows_each_route_fail_mode_in_envoy() {
+    let Ok(envoy_bin) = std::env::var("FASTWAF_ENVOY_BIN") else {
+        eprintln!("skipped: FASTWAF_ENVOY_BIN is not set");
+        return;
+    };
+    let dir = scratch("envoy-nosnap");
+    let snapshot_dir = dir.join("snapshot");
+    let dp = start_dataplane_with(&snapshot_dir, NoSnapshotAction::Gateway).await;
+    let backend = start_backend().await;
+    let ports = NoSnapPorts {
+        admin: free_port(),
+        gw: free_port(),
+        authz_open: free_port(),
+        authz_closed: free_port(),
+        http_open: free_port(),
+        http_closed: free_port(),
+    };
+    let cfg_path = dir.join("envoy.yaml");
+    std::fs::write(&cfg_path, no_snapshot_config(&ports, &dp, backend)).expect("config");
+    let envoy = ChildGuard::spawn(
+        "envoy",
+        Command::new(&envoy_bin)
+            .arg("-c")
+            .arg(&cfg_path)
+            .arg("--disable-hot-restart")
+            .arg("--file-flush-interval-msec")
+            .arg("50")
+            .arg("--concurrency")
+            .arg("2")
+            .arg("-l")
+            .arg("warning"),
+        dir.join("envoy.log"),
+    );
+    let at = |port: u16| -> SocketAddr { ([127, 0, 0, 1], port).into() };
+    wait_http_ok(at(ports.admin), "/ready", "envoy").await;
+    assert!(
+        !dp.store.has_snapshot(),
+        "the data plane starts without a snapshot"
+    );
+    let access_log = || {
+        envoy
+            .log_text()
+            .lines()
+            .filter_map(|l| l.strip_prefix("access "))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    };
+    let sqli = "/o/x?q=1%27%20or%201%3D1--";
+
+    let mut audited = 0;
+    let mut passes = Vec::new();
+    for (name, port, path) in [
+        ("ext_proc failOpen", ports.gw, sqli),
+        ("ext_authz failOpen", ports.authz_open, sqli),
+        ("http ext_authz failOpen", ports.http_open, sqli),
+    ] {
+        let r = http(at(port), "GET", path, &[], b"").await;
+        assert_eq!(
+            r.status,
+            200,
+            "{name}: the gateway's fail-open lets it pass: {} {}",
+            r.body_text(),
+            access_log()
+        );
+        assert_eq!(r.body_text(), "backend ok");
+        let rid = r.header("x-echo-request-id").unwrap_or_default().to_owned();
+        assert_eq!(
+            rid.len(),
+            36,
+            "{name}: Envoy's request id reaches the backend"
+        );
+        let ev = dp
+            .capture
+            .wait_for(&rid)
+            .await
+            .unwrap_or_else(|| panic!("{name}: audited under the gateway's request id"));
+        assert_eq!(ev.decision.reason, Reason::NoSnapshot, "{name}");
+        assert_eq!(
+            ev.notes,
+            vec![fastwaf_core::AuditNote::gateway_fail_mode()],
+            "{name}"
+        );
+        audited += 1;
+        passes.push(ev);
+    }
+    assert_eq!(passes[0].decision.action, Action::Log);
+    assert_eq!(passes[0].request.path, "/o/x");
+    assert_eq!(passes[1].decision.action, Action::Log);
+    assert_eq!(
+        passes[2].decision.action,
+        Action::Block,
+        "forward-auth answered 503; Envoy's HTTP ext_authz treated it as an error"
+    );
+
+    for (name, port, path, want) in [
+        ("ext_proc failClosed", ports.gw, "/c/x", 500),
+        ("ext_authz failClosed", ports.authz_closed, "/x", 403),
+        ("http ext_authz failClosed", ports.http_closed, "/x", 403),
+    ] {
+        let r = http(at(port), "GET", path, &[], b"").await;
+        assert_eq!(
+            r.status,
+            want,
+            "{name}: the gateway's own error status: {} {}",
+            r.body_text(),
+            access_log()
+        );
+        assert_ne!(r.body_text(), "backend ok", "{name}");
+        audited += 1;
+        let events = dp.capture.wait_count(audited).await;
+        assert_eq!(events.len(), audited, "{name}: audited");
+        assert!(
+            events
+                .iter()
+                .all(|e| e.decision.reason == Reason::NoSnapshot),
+            "{name}"
+        );
+    }
+
+    let metrics = http(dp.admin, "GET", "/metrics", &[], b"")
+        .await
+        .body_text();
+    assert!(
+        metrics.contains(
+            "fastwaf_failure_mode_applied_total{policy=\"unmapped\",failure_mode=\"gateway\",reason=\"no_snapshot\"} 6"
+        ),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("fastwaf_internal_errors_total{kind=\"no_snapshot\"} 6"),
+        "{metrics}"
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let logged = loop {
+        let logged = access_log();
+        if logged.lines().count() >= 6 || std::time::Instant::now() > until {
+            break logged;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    eprintln!("access log:\n{logged}");
+    assert!(
+        logged
+            .lines()
+            .any(|l| l.starts_with("gw 500 ") && l.contains("ext_proc_error_gRPC_error_14")),
+        "Envoy records the processor failure: {logged}"
+    );
+
+    build_snapshot_into(&dir, &snapshot_dir);
+    wait_snapshot(&dp).await;
+    let r = http(
+        at(ports.gw),
+        "GET",
+        sqli,
+        &[("accept", "application/json")],
+        b"",
+    )
+    .await;
+    assert_eq!(r.status, 403, "inspection resumes: {}", r.body_text());
+    assert_eq!(r.header("content-type"), Some("application/problem+json"));
+    let r = http(at(ports.gw), "GET", "/o/x?q=hello", &[], b"").await;
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    let r = http(at(ports.authz_open), "GET", sqli, &[], b"").await;
+    assert_eq!(r.status, 403, "ext_authz inspects again: {}", r.body_text());
     drop(envoy);
 }

@@ -58,7 +58,8 @@ the objects a data-plane pod does not already have, so changing one exclusion do
 - With the controller unreachable the data plane keeps serving its last snapshot indefinitely. The metric
   `fastwaf_snapshot_age_seconds` grows and a chart alert fires.
 - A data-plane pod is Ready only after its first successful apply. Before the first snapshot, requests get the
-  `noSnapshotAction` (default fail closed, 503).
+  `noSnapshotAction`; the default `gateway` leaves them to the gateway's fail mode for each route, see
+  [failure modes](failure-modes.md#before-the-first-snapshot).
 
 ## No egress for the data plane
 

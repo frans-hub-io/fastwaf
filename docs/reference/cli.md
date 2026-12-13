@@ -59,7 +59,7 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `snapshot.source` | `sink` | `sink` (controller push) or `dir` |
 | `snapshot.objectCacheBytes` | 536870912 | object cache (512 MiB) |
 | `snapshot.maxObjectBytes` | 67108864 | |
-| `snapshot.noSnapshotAction` | `failClosed` | `failClosed` or `allow` before the first snapshot |
+| `snapshot.noSnapshotAction` | `gateway` | before the first snapshot: `gateway` (ext_proc and ext_authz calls fail with gRPC `UNAVAILABLE` so the gateway applies each route's fail mode; forward-auth answers 503), `failClosed` (503 on every route) or `allow` (every route passes); see [failure modes](../concepts/failure-modes.md#before-the-first-snapshot) |
 | `snapshot.dir`, `snapshot.pollMillis` | | for `source: dir` |
 | `evaluation.maxConcurrent` | `0` (auto) | requests evaluated at once; `0` uses the CPUs available to the pod (the cgroup v2 `cpu.max` quota rounded up, else the host's available parallelism), at most 4096 |
 | `evaluation.maxQueued` | 256 | evaluations waiting for a slot (FIFO); beyond it a request gets `overloaded` at once; `0` disables the queue |

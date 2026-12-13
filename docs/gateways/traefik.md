@@ -9,8 +9,9 @@ Tested with Traefik 3.7 and its Gateway API provider. Traefik has no `ext_proc`;
       request as `ext_proc` on the other gateways. Size the data plane accordingly.
     - Traefik answers **401** (not 413) when the body is larger than the middleware's `maxBodySize`. The generated
       middleware sets `maxBodySize` to the policy's `maxBodyBytes`.
-    - Traefik cannot fail open when the data plane is unreachable (it answers 500). `failOpen` only applies to
-      failures inside the data plane.
+    - Traefik cannot fail open when the data plane is unreachable (it answers 500), and it returns the 503 of a
+      data-plane pod that has no snapshot yet. `failOpen` only applies to budget, overload and internal failures
+      in a pod that has its snapshot.
     - No shadow mode: `shadow: true` runs inline in monitor mode. Tags (`x-fastwaf-tags`) are not forwarded to the backend in 0.1.
 
 ## Prerequisites

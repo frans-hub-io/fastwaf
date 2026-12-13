@@ -194,13 +194,19 @@ impl Default for AdaptersConfig {
     }
 }
 
-/// `noSnapshotAction`.
+/// `snapshot.noSnapshotAction`: what a pod that has no snapshot yet does with a request. It does
+/// not know the route's policy, so it cannot apply the policy's failure mode itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoSnapshotAction {
-    /// 503.
+    /// The gateway applies the fail mode it has for the route (the glue writes it from the
+    /// policy's `failureMode`): ext_proc and ext_authz calls fail with gRPC `UNAVAILABLE`, as if
+    /// the data plane were unreachable; forward-auth answers 503, which Traefik returns to the
+    /// client and Envoy's HTTP ext_authz treats as an authorization-server error.
+    Gateway,
+    /// 503 on every route.
     FailClosed,
-    /// Allow.
+    /// Allow every route, uninspected.
     Allow,
 }
 
@@ -240,7 +246,7 @@ impl Default for SnapshotConfig {
             source_kind: None,
             object_cache_bytes: 536_870_912,
             max_object_bytes: 67_108_864,
-            no_snapshot_action: NoSnapshotAction::FailClosed,
+            no_snapshot_action: NoSnapshotAction::Gateway,
             dir: None,
             poll_millis: 1000,
         }
@@ -472,7 +478,7 @@ tls:
 grpc: {maxMessageBytes: 17825792, maxConcurrentStreamsPerConnection: 1024, maxStreams: 10000, keepaliveSeconds: 30}
 http: {maxBodyBytes: 16777216, maxHeaderBytes: 65536, requestTimeoutSeconds: 10}
 adapters: {order: [envoy-gateway, kgateway, istio]}
-snapshot: {objectCacheBytes: 536870912, maxObjectBytes: 67108864, noSnapshotAction: failClosed}
+snapshot: {objectCacheBytes: 536870912, maxObjectBytes: 67108864, noSnapshotAction: gateway}
 evaluation: {maxConcurrent: 0, maxQueued: 256, queueTimeoutMillis: 100, wallCeilingMillis: 1000}
 audit: {stdout: true}
 testMode: {enabled: false, ftwMarkers: false}
@@ -486,6 +492,15 @@ logFormat: json
             DataPlaneConfig::default()
         );
         assert_eq!(cfg.snapshot.source(), SourceKind::Sink);
+        for (text, want) in [
+            ("gateway", NoSnapshotAction::Gateway),
+            ("failClosed", NoSnapshotAction::FailClosed),
+            ("allow", NoSnapshotAction::Allow),
+        ] {
+            let yaml = format!("snapshot: {{noSnapshotAction: {text}}}");
+            let cfg = DataPlaneConfig::from_yaml(yaml.as_bytes()).unwrap();
+            assert_eq!(cfg.snapshot.no_snapshot_action, want);
+        }
     }
 
     #[test]

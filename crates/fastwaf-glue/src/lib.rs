@@ -97,7 +97,8 @@ pub mod codes {
     pub const BUFFER_LIMIT_TOO_SMALL: &str = "glue.bufferLimitTooSmall";
     /// A user-owned policy occupies the slot of a gateway-level glue object; it is not generated.
     pub const USER_POLICY_PRESENT: &str = "glue.userPolicyPresent";
-    /// `failureMode: failOpen` cannot be expressed: the gateway fails closed when the data plane is unreachable.
+    /// `failureMode: failOpen` cannot be expressed: the gateway fails closed when the data plane is
+    /// unreachable or has no snapshot yet.
     pub const FAIL_OPEN_UNSUPPORTED: &str = "glue.failOpenUnsupported";
     /// Response processing cannot be expressed on this gateway.
     pub const RESPONSE_UNSUPPORTED: &str = "glue.responseUnsupported";

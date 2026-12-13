@@ -84,7 +84,7 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `rate_limited` | hard | 429 with `Retry-After` |
 | `unmapped` | baseline policy decides; set only for the `failClosed` unmapped action | 503 |
 | `budget_exceeded`, `overloaded`, `internal_error` | failure mode | 503 (closed) or allow (open) |
-| `no_snapshot` | data-plane `snapshot.noSnapshotAction` (no policy is known yet) | 503 (`failClosed`) or allow |
+| `no_snapshot` | data-plane `snapshot.noSnapshotAction` (no policy is known yet) | `gateway` (default): the gateway's own fail mode for the route; 503 (`failClosed`) or allow |
 | `allowed` | | |
 
 ## Budgets

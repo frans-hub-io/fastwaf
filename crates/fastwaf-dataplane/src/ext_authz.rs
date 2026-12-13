@@ -7,6 +7,11 @@
 //! policy's oversize action. Allow answers `OK` with `x-request-id` (when generated) and
 //! `x-fastwaf-tags` (Tag), and removes inbound `x-fastwaf-*` headers; block answers
 //! `PERMISSION_DENIED` with the block status, headers and body.
+//!
+//! Without a snapshot and with `noSnapshotAction: gateway` the call itself fails with gRPC
+//! `UNAVAILABLE` ([`no_snapshot_status`]). Envoy treats a failed call as an authorization
+//! error and applies `failure_mode_allow` (or answers `status_on_error`, 403 by default); a
+//! `CheckResponse` carrying a non-OK code would be a deny regardless of the fail mode.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,7 +35,7 @@ use fastwaf_core::{
 };
 use tonic::{Request, Response, Status};
 
-use crate::exchange::{Exchange, Facts};
+use crate::exchange::{Exchange, Facts, no_snapshot_status};
 use crate::ext_proc::{acquire, dynamic_metadata, note_resolution};
 use crate::mapping::{ExtAuthzAdapter, MappingInput, resolve};
 use crate::metrics::ActiveGuard;
@@ -226,6 +231,10 @@ impl Authorization for ExtAuthzService {
             rid.clone(),
             facts,
         );
+        if ex.gateway_decides() {
+            ex.finish(StreamEnd::Completed);
+            return Err(no_snapshot_status(&rid));
+        }
         let at = Instant::now();
         let deadline = ex.message_deadline(at).max(at + Duration::from_millis(1));
         let mut step = ex.headers(&head, deadline).await;

@@ -45,7 +45,7 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 | `decision.status`, `reason`, `score`, `threshold`, `mode` | the verdict |
 | `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment) |
 | `durationMicros` | WAF time for the request |
-| `notes[]` | only when present: conditions that did not change the decision, `code` and `ruleId`; `rule.backtrackLimit` means a backtracking rule hit its backtrack limit and counted as no match. The rule id is `ruleId`, not `rule`, so log scrapers that read fired rules from `"rule":"<id>"` do not count notes |
+| `notes[]` | only when present: conditions that did not change the decision, `code` and `ruleId`; `rule.backtrackLimit` means a backtracking rule hit its backtrack limit and counted as no match; `failureMode.gateway` means the data plane had no snapshot and left the request to the gateway's own fail mode (`noSnapshotAction: gateway`), so the outcome is in the gateway's access log under the same request id. The rule id is `ruleId`, not `rule`, so log scrapers that read fired rules from `"rule":"<id>"` do not count notes |
 | `ftwMarker` | only in test mode, see [CRS conformance harness](../operations/crs-ftw.md) |
 
 ## What is never logged

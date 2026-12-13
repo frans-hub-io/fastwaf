@@ -9,7 +9,9 @@
 //! 401 above it, spike) only when the effective policy inspects the body; otherwise it is
 //! headers-only (§7.3). Traefik has no fail-open, timeout, shadow or response hook on
 //! ForwardAuth: failOpen, shadow and response processing produce warnings; the data plane
-//! enforces its own time budget. `X-Request-Id` and `X-Fastwaf-Tags` come back to the backend
+//! enforces its own time budget. Traefik returns any non-2xx answer to the client, so a
+//! data-plane pod without a snapshot (503 under `noSnapshotAction: gateway` or `failClosed`)
+//! fails closed on every route. `X-Request-Id` and `X-Fastwaf-Tags` come back to the backend
 //! through `authResponseHeaders`, and `authResponseHeadersRegex` ([`STRIP_REGEX`]) covers every
 //! other `X-Fastwaf-*` name: Traefik deletes listed and matching headers from the client request
 //! before copying the data plane's values (§12 T1, confirmed on kind), so a client-sent
@@ -182,7 +184,7 @@ impl GlueGenerator for TraefikGlue {
         if s.fail_open {
             out.warnings.push(Diagnostic::warning(
                 codes::FAIL_OPEN_UNSUPPORTED,
-                "failOpen: Traefik ForwardAuth answers 500 when the data plane is unreachable; only data-plane internal failures fail open",
+                "failOpen: Traefik ForwardAuth cannot fail open: it answers 500 when the data plane is unreachable and returns the 503 of a data-plane pod without a snapshot; only budget, overload and internal failures in a pod with a snapshot fail open",
             ));
         }
         if s.shadow {

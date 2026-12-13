@@ -154,6 +154,9 @@ pub mod labels {
     /// `cause` value of `fastwaf_eval_rejected_total`: the message deadline passed while an
     /// admitted evaluation was still waiting for CPU (it finishes in the background).
     pub const EVAL_DEADLINE: &str = "deadline";
+    /// `failure_mode` value of `fastwaf_failure_mode_applied_total` when the gateway applied its
+    /// own fail mode (`noSnapshotAction: gateway`).
+    pub const FAILURE_MODE_GATEWAY: &str = "gateway";
     /// `kind` value of `fastwaf_internal_errors_total` before the first snapshot.
     pub const INTERNAL_NO_SNAPSHOT: &str = "no_snapshot";
     /// `result` value for success.

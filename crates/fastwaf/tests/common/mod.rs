@@ -14,7 +14,9 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::any;
 use fastwaf_core::{AuditEvent, DecisionExporter, Feature, PluginRegistry};
+use fastwaf_dataplane::config::NoSnapshotAction;
 use fastwaf_dataplane::{DataPlane, DataPlaneConfig};
+use fastwaf_snapshot::EngineStore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -99,6 +101,18 @@ impl DecisionExporter for CaptureExporter {
 }
 
 impl Capture {
+    /// Waits until at least `n` events were captured and returns them.
+    pub async fn wait_count(&self, n: usize) -> Vec<AuditEvent> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let events = self.events.lock().map(|g| g.clone()).unwrap_or_default();
+            if events.len() >= n || Instant::now() >= until {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     pub async fn wait_for(&self, request_id: &str) -> Option<AuditEvent> {
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until {
@@ -120,19 +134,46 @@ pub struct RunningDataPlane {
     pub http: SocketAddr,
     pub admin: SocketAddr,
     pub capture: Arc<Capture>,
+    pub store: Arc<EngineStore>,
     pub token: CancellationToken,
     pub task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 pub fn build_snapshot(dir: &Path) -> PathBuf {
+    build_snapshot_into(dir, &dir.join("snapshot"))
+}
+
+/// Builds the demo snapshot next to `out` and renames it into place, so a data plane polling
+/// `out` never reads a half-written directory.
+pub fn build_snapshot_into(dir: &Path, out: &Path) -> PathBuf {
     std::fs::write(dir.join("orders.yaml"), OPENAPI).expect("spec");
     std::fs::write(dir.join("policy.yaml"), POLICY).expect("policy");
-    let out = dir.join("snapshot");
-    fastwaf::devsnap::build_snapshot(&dir.join("policy.yaml"), &[], &out).expect("snapshot build");
-    out
+    let staging = dir.join("snapshot-staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    fastwaf::devsnap::build_snapshot(&dir.join("policy.yaml"), &[], &staging)
+        .expect("snapshot build");
+    std::fs::rename(&staging, out).expect("snapshot into place");
+    out.to_path_buf()
+}
+
+/// Waits until the data plane has applied a snapshot.
+pub async fn wait_snapshot(dp: &RunningDataPlane) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !dp.store.has_snapshot() {
+        assert!(Instant::now() < until, "snapshot not applied");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 pub async fn start_dataplane(snapshot: &Path) -> RunningDataPlane {
+    let dp = start_dataplane_with(snapshot, NoSnapshotAction::Gateway).await;
+    wait_snapshot(&dp).await;
+    dp
+}
+
+/// A data plane on `snapshot` (which may not exist yet) with `noSnapshotAction`, without
+/// waiting for a snapshot.
+pub async fn start_dataplane_with(snapshot: &Path, action: NoSnapshotAction) -> RunningDataPlane {
     let capture = Arc::new(Capture::default());
     let mut registry = PluginRegistry::new();
     registry
@@ -146,6 +187,7 @@ pub async fn start_dataplane(snapshot: &Path) -> RunningDataPlane {
     cfg.snapshot.poll_millis = 50;
     cfg.shutdown.drain_seconds = 0;
     cfg.audit.stdout = false;
+    cfg.snapshot.no_snapshot_action = action;
     let dp = DataPlane::bind(registry, cfg).await.expect("bind");
     let grpc = dp.grpc_addr().expect("grpc");
     let http = dp.http_addr().expect("http");
@@ -153,16 +195,12 @@ pub async fn start_dataplane(snapshot: &Path) -> RunningDataPlane {
     let store = dp.store();
     let token = CancellationToken::new();
     let task = tokio::spawn(dp.serve(token.clone()));
-    let until = Instant::now() + Duration::from_secs(10);
-    while !store.has_snapshot() {
-        assert!(Instant::now() < until, "snapshot not applied");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     RunningDataPlane {
         grpc,
         http,
         admin,
         capture,
+        store,
         token,
         task,
     }

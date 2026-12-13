@@ -12,12 +12,51 @@ the gateway cannot reach the data plane at all.
 | Request exceeds its CPU budget or the wall-clock ceiling (`budget_exceeded`) | 503 | allowed |
 | No evaluation slot in time: queue full or wait timed out (`overloaded`) | 503 | allowed |
 | Internal error or panic while inspecting (`internal_error`) | 503 | allowed |
-| No snapshot loaded yet (`no_snapshot`) | data-plane setting `snapshot.noSnapshotAction`: 503 (`failClosed`, default) | the same: 503 unless `noSnapshotAction: allow` |
+| No snapshot loaded yet (`no_snapshot`), with `snapshot.noSnapshotAction: gateway` (default) | gateway answers with an error, as when it cannot reach the data plane | request passes without inspection (not on Traefik, see below) |
+| No snapshot loaded yet (`no_snapshot`), with `snapshot.noSnapshotAction: failClosed` or `allow` | 503 or allowed, on every route | the same |
 | Gateway cannot reach the data plane, or the message times out | gateway answers with an error (the generated glue sets the gateway's own fail mode) | request passes without inspection |
 
-Without a snapshot the data plane does not know which policy a route has, so `no_snapshot` cannot follow the
-policy's failure mode: the data-plane setting `snapshot.noSnapshotAction` decides for every route. Such a pod is not
-Ready, so normally it gets no traffic (see health checks below).
+## Before the first snapshot
+
+A data-plane pod that has just started has no snapshot yet, so it does not know which policy a route has and cannot
+apply the policy's failure mode itself. Such a pod is not Ready and normally gets no traffic (see health checks
+below), but a restart in a small data plane can still send it requests for a second or two. The data-plane setting
+`snapshot.noSnapshotAction` decides what happens to them:
+
+| `noSnapshotAction` | ext_proc (Envoy Gateway, kgateway, Istio) and ext_authz | forward-auth (Traefik, `ExternalAuth`) |
+|---|---|---|
+| `gateway` (default) | FastWAF gives no verdict: the call fails with gRPC `UNAVAILABLE`, so the gateway applies the fail mode it has for the route, exactly as when the data plane is unreachable. `failOpen` routes pass uninspected; `failClosed` routes get the gateway's error | 503 problem with a request id. Traefik returns it to the client (Traefik has no fail-open); a gateway built on Envoy treats a 5xx from the authorization service as an error and applies its own fail mode |
+| `failClosed` | 503 problem on every route | 503 problem on every route |
+| `allow` | every route passes uninspected | every route passes uninspected |
+
+With `gateway`, what the client sees on a `failClosed` route is the gateway's own error response, not FastWAF's
+problem page:
+
+| Gateway filter | `failClosed` route | `failOpen` route |
+|---|---|---|
+| ext_proc (`failure_mode_allow: false` / `true`) | Envoy answers 500; the access log's response details are `ext_proc_error_gRPC_error_14{fastwaf_no_snapshot;request_id=<id>}` | passes |
+| gRPC ext_authz (`failure_mode_allow`) | Envoy answers `status_on_error`, 403 unless you set it; details `ext_authz_error` | passes |
+| HTTP ext_authz (`ExternalAuth` on an Envoy-based gateway) | the same as gRPC ext_authz | passes |
+| Traefik ForwardAuth | FastWAF's 503 problem | FastWAF's 503 problem |
+
+The gateway applies the fail mode written in its configuration. The generated glue writes it from the policy's
+`failureMode`; where a gateway cannot express one fail mode per route rule, the glue writes the strictest union
+(`failClosed` if any rule of the target is closed), so such a route fails closed. A gateway object you wrote
+yourself (an ext_authz filter, a kgateway `GatewayExtension`) follows its own setting, and kgateway's default is
+open.
+
+No request passes silently. The data plane still counts and audits each one under its request id (the gateway's
+`x-request-id` when it sends one, as Envoy does by default): reason `no_snapshot`, `fastwaf_internal_errors_total{kind="no_snapshot"}`,
+`fastwaf_failure_mode_applied_total{failure_mode="gateway", reason="no_snapshot"}`, and an audit event with the note
+`failureMode.gateway`. FastWAF cannot know whether the gateway then let the request through, so for ext_proc and
+ext_authz the event's action is `log` without a status; the outcome is in the gateway's access log (by the same
+request id) and its counters (Envoy: `ext_proc.<prefix>.failure_mode_allowed` and `streams_failed`, ext_authz
+`failure_mode_allowed` and `error`). On forward-auth the event records the 503 that FastWAF answered.
+
+`gateway` is the default because it is the only setting that keeps each route's own failure mode while a pod starts:
+`failClosed` stops `failOpen` routes, `allow` opens `failClosed` routes. Set `failClosed` if every request must be
+refused before the first snapshot whatever the gateway's fail mode says, for example when gateway objects you wrote
+yourself fail open.
 
 Panics are caught per request; one bad request cannot take the data plane down. Each applied failure mode is
 counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`; shed requests (`overloaded`) also
@@ -45,8 +84,9 @@ while kgateway generates `failure_mode_allow: true` when the field is omitted. T
 the fail mode explicitly (`failOpen: false` unless the effective policy says otherwise), and the controller warns
 about any kgateway `GatewayExtension` that points at the FastWAF data plane without `failOpen`.
 
-Traefik forward-auth cannot express fail-open: when the data plane is unreachable Traefik answers 500. Only
-failures inside the data plane can fail open there. The controller reports this as a warning.
+Traefik forward-auth cannot express fail-open: when the data plane is unreachable Traefik answers 500, and it returns
+the 503 of a data-plane pod without a snapshot to the client. Only budget, overload and internal failures in a pod
+that has its snapshot can fail open there. The controller reports this as a warning.
 
 ## Health checks
 
@@ -58,9 +98,10 @@ Two exceptions come from Envoy's panic routing (on by default: when fewer than h
 healthy, Envoy balances across all of them):
 
 - A restart in a small data plane (one replica, or one of two while its replacement starts) can leave too few healthy
-  hosts for a second or two. Requests that reach the new pod before its first snapshot get `no_snapshot` (503 by
-  default) on every route, `failOpen` routes included. Run at least two replicas, with a PodDisruptionBudget, where
-  that matters.
+  hosts for a second or two. Requests that reach the new pod before its first snapshot get `no_snapshot`: with the
+  default `noSnapshotAction: gateway` the gateway applies each route's fail mode, so `failOpen` routes stay
+  available and `failClosed` routes get the gateway's error (see above). Run at least two replicas, with a
+  PodDisruptionBudget, where `failClosed` routes must not see these errors.
 - The active health check comes from the gateway proxy pods to port 9090. If a network policy blocks it, every
   data-plane host fails its health check, Envoy stays in panic mode, and the health check protects nothing: new
   pods get traffic before they are Ready. The chart's own NetworkPolicy allows the check from

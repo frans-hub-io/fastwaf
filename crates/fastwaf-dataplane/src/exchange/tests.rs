@@ -306,8 +306,35 @@ async fn large_body_within_deadline_continues() {
 }
 
 #[tokio::test]
+async fn no_snapshot_gateway_leaves_ext_proc_and_ext_authz_to_the_gateway() {
+    for adapter in [AdapterKind::ExtProc, AdapterKind::ExtAuthz] {
+        let (shared, capture) = shared(DataPlaneConfig::default(), None);
+        let ex = Exchange::begin(
+            Arc::clone(&shared),
+            adapter,
+            None,
+            None,
+            RequestId::generate(),
+            Facts::default(),
+        );
+        assert!(ex.gateway_decides());
+        let v = ex.verdict().cloned().expect("decided at once");
+        assert_eq!((v.action, v.reason), (Action::Log, Reason::NoSnapshot));
+        assert!(v.block.is_none());
+        ex.finish(StreamEnd::Completed);
+        let ev = capture.wait(1).await.remove(0);
+        assert_eq!(ev.notes, vec![AuditNote::gateway_fail_mode()]);
+        assert_eq!(ev.decision.status, None);
+        assert!(shared.metrics.encode().contains(
+            "fastwaf_failure_mode_applied_total{policy=\"unmapped\",failure_mode=\"gateway\",reason=\"no_snapshot\"} 1"
+        ));
+    }
+}
+
+#[tokio::test]
 async fn no_snapshot_action() {
     for (action, want) in [
+        (NoSnapshotAction::Gateway, Action::Block),
         (NoSnapshotAction::FailClosed, Action::Block),
         (NoSnapshotAction::Allow, Action::Log),
     ] {
@@ -331,13 +358,21 @@ async fn no_snapshot_action() {
         if want == Action::Block {
             assert_eq!(v.status, 503);
         }
+        assert_eq!(ex.gateway_decides(), action == NoSnapshotAction::Gateway);
         ex.finish(StreamEnd::Completed);
-        assert_eq!(capture.wait(1).await[0].decision.reason, Reason::NoSnapshot);
+        let ev = capture.wait(1).await.remove(0);
+        assert_eq!(ev.decision.reason, Reason::NoSnapshot);
+        let text = shared.metrics.encode();
+        assert!(text.contains("fastwaf_internal_errors_total{kind=\"no_snapshot\"} 1"));
+        let mode = match action {
+            NoSnapshotAction::Gateway => "gateway",
+            _ => "failClosed",
+        };
         assert!(
-            shared
-                .metrics
-                .encode()
-                .contains("fastwaf_internal_errors_total{kind=\"no_snapshot\"} 1")
+            text.contains(&format!(
+                "fastwaf_failure_mode_applied_total{{policy=\"unmapped\",failure_mode=\"{mode}\",reason=\"no_snapshot\"}} 1"
+            )),
+            "{text}"
         );
     }
 }

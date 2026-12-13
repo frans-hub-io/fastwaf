@@ -49,6 +49,18 @@ const DEFAULT_MESSAGE_TIMEOUT_MS: u64 = 200;
 const MAX_QUERY_NAMES: usize = 64;
 const MAX_QUERY_NAME_CHARS: usize = 128;
 
+/// The gRPC status ext_proc and ext_authz answer when the gateway decides
+/// ([`Exchange::gateway_decides`]): `UNAVAILABLE`, which Envoy handles like an unreachable
+/// processor, so the filter's `failure_mode_allow` applies (an ext_authz `CheckResponse` with a
+/// non-OK code would be a deny instead). The message names the reason and the request id for the
+/// gateway's logs.
+pub fn no_snapshot_status(request_id: &RequestId) -> tonic::Status {
+    tonic::Status::unavailable(format!(
+        "fastwaf_no_snapshot;request_id={}",
+        request_id.as_str()
+    ))
+}
+
 /// What the engine exposes for the audit event, besides [`Phases`].
 pub trait Inspect: Phases + Send + 'static {
     /// Findings so far.
@@ -203,6 +215,7 @@ pub struct Exchange {
     waf_time: Duration,
     body_bytes: u64,
     message_timeout: Duration,
+    gateway_decides: bool,
 }
 
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
@@ -357,6 +370,7 @@ impl Exchange {
             waf_time: Duration::ZERO,
             body_bytes: 0,
             message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
+            gateway_decides: false,
         };
         if ex.snapshot.is_none() {
             ex.shared
@@ -366,8 +380,9 @@ impl Exchange {
                     kind: labels::INTERNAL_NO_SNAPSHOT,
                 })
                 .inc();
-            let v = ex.no_snapshot_verdict();
+            let (v, gateway_decides) = ex.no_snapshot_verdict();
             ex.verdict = Some(v);
+            ex.gateway_decides = gateway_decides;
         }
         ex
     }
@@ -390,6 +405,14 @@ impl Exchange {
     /// The verdict, once decided.
     pub fn verdict(&self) -> Option<&Verdict> {
         self.verdict.as_ref()
+    }
+
+    /// True when the request is left to the gateway's own fail mode (no snapshot,
+    /// `noSnapshotAction: gateway`): ext_proc and ext_authz then fail the call with
+    /// [`no_snapshot_status`] instead of answering a verdict; forward-auth answers the 503 of
+    /// [`Self::verdict`], which the gateway interprets.
+    pub fn gateway_decides(&self) -> bool {
+        self.gateway_decides
     }
 
     /// Deadline for answering a message that arrived at `at` (75 % of the message timeout).
@@ -431,10 +454,20 @@ impl Exchange {
         }
     }
 
-    fn no_snapshot_verdict(&self) -> Verdict {
+    /// The verdict without a snapshot, and whether the gateway decides. Under `gateway` the
+    /// gRPC adapters record `log` (FastWAF itself neither allows nor blocks; the gateway's fail
+    /// mode does) and forward-auth answers 503, which Traefik passes on and Envoy's HTTP
+    /// ext_authz treats as a server error.
+    fn no_snapshot_verdict(&self) -> (Verdict, bool) {
         match self.shared.cfg.snapshot.no_snapshot_action {
-            NoSnapshotAction::FailClosed => self.closed_verdict(Reason::NoSnapshot),
-            NoSnapshotAction::Allow => Verdict::log(Reason::NoSnapshot, 0, 0),
+            NoSnapshotAction::Gateway => match self.adapter {
+                AdapterKind::ForwardAuth => (self.closed_verdict(Reason::NoSnapshot), true),
+                AdapterKind::ExtProc | AdapterKind::ExtAuthz => {
+                    (Verdict::log(Reason::NoSnapshot, 0, 0), true)
+                }
+            },
+            NoSnapshotAction::FailClosed => (self.closed_verdict(Reason::NoSnapshot), false),
+            NoSnapshotAction::Allow => (Verdict::log(Reason::NoSnapshot, 0, 0), false),
         }
     }
 
@@ -723,6 +756,7 @@ impl Exchange {
             facts,
             waf_time,
             body_bytes,
+            gateway_decides,
             ..
         } = self;
         let rec = Record {
@@ -747,6 +781,7 @@ impl Exchange {
             facts,
             waf_time,
             body_bytes,
+            gateway_decides,
         };
         match slot {
             Slot::Idle(tx) => finish_tx(&shared, rec, tx, end),
@@ -818,6 +853,7 @@ struct Record {
     facts: Facts,
     waf_time: Duration,
     body_bytes: u64,
+    gateway_decides: bool,
 }
 
 fn end_label(end: StreamEnd) -> &'static str {
@@ -921,6 +957,7 @@ impl Record {
         }
         if reason.is_failure_mode() {
             let mode = match self.policy.as_ref().map(|p| p.ir.failure_mode) {
+                _ if self.gateway_decides => labels::FAILURE_MODE_GATEWAY,
                 Some(FailureMode::FailOpen) => "failOpen",
                 _ => "failClosed",
             };
@@ -1086,9 +1123,11 @@ impl Record {
             } else {
                 None
             },
-            notes: limited
-                .iter()
-                .map(|r| AuditNote::backtrack_limit(r))
+            notes: self
+                .gateway_decides
+                .then(AuditNote::gateway_fail_mode)
+                .into_iter()
+                .chain(limited.iter().map(|r| AuditNote::backtrack_limit(r)))
                 .collect(),
         };
         shared.audit.emit(&event);

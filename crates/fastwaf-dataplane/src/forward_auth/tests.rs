@@ -141,6 +141,7 @@ async fn oversize_body_and_no_snapshot() {
     assert_eq!(status, 413);
 
     for (action, want) in [
+        (NoSnapshotAction::Gateway, 503),
         (NoSnapshotAction::FailClosed, 503),
         (NoSnapshotAction::Allow, 200),
     ] {

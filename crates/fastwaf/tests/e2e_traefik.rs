@@ -12,17 +12,16 @@ use std::time::Duration;
 
 use common::*;
 use fastwaf_core::{Action, AuditBindingKind, GatewayKind, Reason};
+use fastwaf_dataplane::config::NoSnapshotAction;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn traefik_forward_auth_end_to_end() {
-    let Ok(traefik_bin) = std::env::var("FASTWAF_TRAEFIK_BIN") else {
-        eprintln!("skipped: FASTWAF_TRAEFIK_BIN is not set");
-        return;
-    };
-    let dir = scratch("traefik");
-    let snapshot = build_snapshot(&dir);
-    let dp = start_dataplane(&snapshot).await;
-    let backend = start_backend().await;
+/// Starts Traefik with the generated ForwardAuth shape in front of `dp` and waits until its
+/// routes answer (anything but Traefik's own 404).
+async fn start_traefik(
+    traefik_bin: &str,
+    dir: &std::path::Path,
+    dp: &RunningDataPlane,
+    backend: SocketAddr,
+) -> (ChildGuard, SocketAddr) {
     let web = free_port();
     let ping = free_port();
     let dynamic = format!(
@@ -72,7 +71,7 @@ log:
     std::fs::write(&static_path, static_cfg).expect("static config");
     let traefik = ChildGuard::spawn(
         "traefik",
-        Command::new(&traefik_bin).arg(format!("--configFile={}", static_path.display())),
+        Command::new(traefik_bin).arg(format!("--configFile={}", static_path.display())),
         dir.join("traefik.log"),
     );
     let ping_addr: SocketAddr = ([127, 0, 0, 1], ping).into();
@@ -81,7 +80,7 @@ log:
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let r = http(web_addr, "GET", "/api/orders/1?q=warmup", &[], b"").await;
-        if r.status == 200 {
+        if r.status != 0 && r.status != 404 {
             break;
         }
         assert!(
@@ -92,6 +91,20 @@ log:
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    (traefik, web_addr)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn traefik_forward_auth_end_to_end() {
+    let Ok(traefik_bin) = std::env::var("FASTWAF_TRAEFIK_BIN") else {
+        eprintln!("skipped: FASTWAF_TRAEFIK_BIN is not set");
+        return;
+    };
+    let dir = scratch("traefik");
+    let snapshot = build_snapshot(&dir);
+    let dp = start_dataplane(&snapshot).await;
+    let backend = start_backend().await;
+    let (traefik, web_addr) = start_traefik(&traefik_bin, &dir, &dp, backend).await;
 
     let r = http(
         web_addr,
@@ -178,5 +191,58 @@ log:
         "data plane down fails closed: {}",
         r.status
     );
+    drop(traefik);
+}
+
+/// Traefik ForwardAuth has no fail-open: under `noSnapshotAction: gateway` a data plane without a
+/// snapshot answers the 503 problem with a request id (what Traefik passes to the client), on
+/// every route whatever its policy's failure mode; the request is audited. Once the snapshot
+/// arrives, inspection resumes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn traefik_without_a_snapshot_fails_closed_with_a_request_id() {
+    let Ok(traefik_bin) = std::env::var("FASTWAF_TRAEFIK_BIN") else {
+        eprintln!("skipped: FASTWAF_TRAEFIK_BIN is not set");
+        return;
+    };
+    let dir = scratch("traefik-nosnap");
+    let snapshot_dir = dir.join("snapshot");
+    let dp = start_dataplane_with(&snapshot_dir, NoSnapshotAction::Gateway).await;
+    let backend = start_backend().await;
+    let (traefik, web_addr) = start_traefik(&traefik_bin, &dir, &dp, backend).await;
+    assert!(!dp.store.has_snapshot());
+
+    let r = http(
+        web_addr,
+        "GET",
+        "/api/orders/1?q=hello",
+        &[("accept", "application/json")],
+        b"",
+    )
+    .await;
+    assert_eq!(r.status, 503, "{} {}", r.body_text(), traefik.log_text());
+    assert_eq!(r.header("content-type"), Some("application/problem+json"));
+    let rid = problem_request_id(&r);
+    assert_eq!(r.header("x-request-id"), Some(rid.as_str()));
+    let ev = dp.capture.wait_for(&rid).await.expect("audit event");
+    assert_eq!(ev.decision.reason, Reason::NoSnapshot);
+    assert_eq!(ev.decision.action, Action::Block);
+    assert_eq!(ev.decision.status, Some(503));
+    assert_eq!(ev.notes, vec![fastwaf_core::AuditNote::gateway_fail_mode()]);
+    assert_eq!(ev.request.path, "/api/orders/1");
+    assert_eq!(ev.request.method, "GET");
+
+    build_snapshot_into(&dir, &snapshot_dir);
+    wait_snapshot(&dp).await;
+    let r = http(web_addr, "GET", "/api/orders/1?q=hello", &[], b"").await;
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    let r = http(
+        web_addr,
+        "GET",
+        "/api/orders/1?q=1%27%20or%201%3D1--",
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body_text());
     drop(traefik);
 }

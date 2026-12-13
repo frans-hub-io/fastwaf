@@ -69,6 +69,41 @@ fn check(path: &str, body: &[u8], binding: Option<&str>, headers: &[(&str, &str)
 }
 
 #[tokio::test]
+async fn no_snapshot_fails_the_call_so_the_gateway_fail_mode_applies() {
+    let (empty, capture) = shared(DataPlaneConfig::default(), None);
+    let mut c = client(Arc::clone(&empty)).await;
+    let err = c
+        .check(check(
+            "/api/orders/1",
+            b"",
+            Some("demo/orders"),
+            &[("x-request-id", "gw-req-2")],
+        ))
+        .await
+        .expect_err("a failed call, not a CheckResponse");
+    assert_eq!(err.code(), tonic::Code::Unavailable);
+    assert_eq!(err.message(), "fastwaf_no_snapshot;request_id=gw-req-2");
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.request_id.as_str(), "gw-req-2");
+    assert_eq!(ev.decision.reason, Reason::NoSnapshot);
+    assert_eq!(ev.notes, vec![fastwaf_core::AuditNote::gateway_fail_mode()]);
+    assert!(empty.metrics.encode().contains(
+        "fastwaf_failure_mode_applied_total{policy=\"unmapped\",failure_mode=\"gateway\",reason=\"no_snapshot\"} 1"
+    ));
+
+    let mut cfg = DataPlaneConfig::default();
+    cfg.snapshot.no_snapshot_action = crate::config::NoSnapshotAction::FailClosed;
+    let (closed, _) = shared(cfg, None);
+    let r = client(closed)
+        .await
+        .check(check("/api/orders/1", b"", Some("demo/orders"), &[]))
+        .await
+        .expect("a CheckResponse")
+        .into_inner();
+    assert_eq!(r.status.map(|s| s.code), Some(RPC_PERMISSION_DENIED));
+}
+
+#[tokio::test]
 async fn ext_authz_allow_block_partial() {
     let (snap, _) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
     let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));

@@ -11,6 +11,11 @@
 //! `host`, no route cache clearing). A request decided at the headers (no body, WebSocket
 //! upgrade, policy without body inspection) gets `mode_override` with request body `NONE` and
 //! response headers `SKIP`, so the body and WebSocket frames never reach the data plane.
+//!
+//! Without a snapshot and with `noSnapshotAction: gateway` the stream ends at the request
+//! headers with gRPC `UNAVAILABLE` ([`no_snapshot_status`]): Envoy then applies the filter's
+//! `failure_mode_allow` (the route's fail mode written by the glue), exactly as for an
+//! unreachable data plane. The request is still counted and audited under its request id.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -46,7 +51,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
-use crate::exchange::{Exchange, Facts};
+use crate::exchange::{Exchange, Facts, no_snapshot_status};
 use crate::mapping::{ExtProcContext, MappingInput, Resolved, attribute_str, resolve};
 use crate::metrics::{ActiveGuard, AdapterLabels, ParserLabels, UnmappedLabels};
 use crate::state::Shared;
@@ -293,7 +298,10 @@ fn tags_value(v: &Verdict) -> Option<Vec<u8>> {
 enum Outcome {
     Reply(Box<ProcessingResponse>),
     ReplyAndClose(Box<ProcessingResponse>),
+    /// A protocol error from the gateway's side.
     Error(Status),
+    /// The data plane fails the call on purpose so the gateway applies its fail mode.
+    Fail(Status),
 }
 
 #[derive(Default)]
@@ -343,6 +351,10 @@ async fn run_stream(
             Outcome::Error(status) => {
                 let _ = out.send(Err(status)).await;
                 break StreamEnd::GatewayError;
+            }
+            Outcome::Fail(status) => {
+                let _ = out.send(Err(status)).await;
+                break StreamEnd::Completed;
             }
         }
     };
@@ -498,6 +510,10 @@ async fn on_headers(
         rid.clone(),
         facts,
     );
+    if ex.gateway_decides() {
+        st.ex = Some(ex);
+        return Outcome::Fail(no_snapshot_status(&rid));
+    }
     if !has_protocol_config {
         st.streamed = ex
             .policy()

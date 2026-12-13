@@ -24,7 +24,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_body_bytes_inspected_total` | counter | adapter |
 | `fastwaf_parse_errors_total` | counter | parser (`json`, `form`, `multipart`, `path`, `query`, `cookie`, `route_metadata`), reason |
 | `fastwaf_limit_exceeded_total` | counter | limit |
-| `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode, reason |
+| `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode (`failClosed`, `failOpen`, or `gateway` when the gateway applied its own fail mode: no snapshot with `noSnapshotAction: gateway`), reason |
 | `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (the message deadline passed during an evaluation and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
 | `fastwaf_rate_limited_total` | counter | policy, limit |

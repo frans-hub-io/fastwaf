@@ -13,7 +13,13 @@
 //! | Block | policy status + problem body |
 //! | Internal failure | `failClosed` → 503 problem; `failOpen` → 200 (also when the call exceeds `http.requestTimeoutSeconds`) |
 //!
-//! Without a snapshot the installation's `noSnapshotAction` applies (503 or 200).
+//! Without a snapshot the installation's `noSnapshotAction` applies: `gateway` and `failClosed`
+//! answer the 503 problem (under `gateway` the gateway decides what a 5xx means: Traefik returns
+//! it to the client, it has no fail-open; Envoy's HTTP ext_authz treats it as a server error and
+//! applies its `failure_mode_allow`), `allow` answers 200. The request line is read as far as
+//! the call carries it (the binding's forward source is unknown without a snapshot: a call with
+//! a path suffix is taken as `pathSuffix` and adopts the gateway's `x-request-id`, any other as
+//! `xForwardedHeaders`), so the audit event names the request.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -330,17 +336,56 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             Some(r)
         }
         None => {
-            let facts = Facts {
-                accept: accept.clone(),
-                method: parts.method.as_str().chars().take(32).collect(),
-                ..Facts::default()
+            let suffix_call = cp.suffix.is_some();
+            let gateway_id = parts
+                .headers
+                .get(REQUEST_ID_HEADER)
+                .map(HeaderValue::as_bytes);
+            let rid = if suffix_call {
+                RequestId::adopt_or_generate(gateway_id).0
+            } else {
+                RequestId::generate()
+            };
+            let line = if suffix_call {
+                Some(line_from_suffix(
+                    parts.method.as_str().as_bytes(),
+                    cp.suffix,
+                    parts.uri.query(),
+                    &parts.headers,
+                ))
+            } else {
+                line_from_forwarded(&parts.headers)
+            };
+            let headers = header_list(&parts.headers, !suffix_call);
+            let facts = match &line {
+                Some(l) => Facts::from_head(
+                    &RequestHead {
+                        method: &l.method,
+                        path_and_query: &l.path_and_query,
+                        authority: &l.authority,
+                        scheme: &l.scheme,
+                        headers: &headers,
+                        client_ip: l.client_ip,
+                        gateway_request_id: gateway_id.filter(|v| {
+                            suffix_call && v.len() <= RequestHead::MAX_GATEWAY_REQUEST_ID_LEN
+                        }),
+                        trace_parent: headers.first(b"traceparent"),
+                        end_of_stream: true,
+                    },
+                    shared.cfg.test_mode.ftw_markers,
+                ),
+                None => Facts {
+                    accept: accept.clone(),
+                    method: parts.method.as_str().chars().take(32).collect(),
+                    ..Facts::default()
+                },
             };
             let ex = Exchange::begin(
                 Arc::clone(&shared),
                 AdapterKind::ForwardAuth,
                 None,
                 None,
-                RequestId::generate(),
+                rid,
                 facts,
             );
             let rid = ex.request_id().clone();
