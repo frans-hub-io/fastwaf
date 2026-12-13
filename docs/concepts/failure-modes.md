@@ -12,8 +12,12 @@ the gateway cannot reach the data plane at all.
 | Request exceeds its CPU budget or the wall-clock ceiling (`budget_exceeded`) | 503 | allowed |
 | No evaluation slot in time: queue full or wait timed out (`overloaded`) | 503 | allowed |
 | Internal error or panic while inspecting (`internal_error`) | 503 | allowed |
-| No snapshot loaded yet (`no_snapshot`) | 503 | allowed |
+| No snapshot loaded yet (`no_snapshot`) | data-plane setting `snapshot.noSnapshotAction`: 503 (`failClosed`, default) | the same: 503 unless `noSnapshotAction: allow` |
 | Gateway cannot reach the data plane, or the message times out | gateway answers with an error (the generated glue sets the gateway's own fail mode) | request passes without inspection |
+
+Without a snapshot the data plane does not know which policy a route has, so `no_snapshot` cannot follow the
+policy's failure mode: the data-plane setting `snapshot.noSnapshotAction` decides for every route. Such a pod is not
+Ready, so normally it gets no traffic (see health checks below).
 
 Panics are caught per request; one bad request cannot take the data plane down. Each applied failure mode is
 counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`; shed requests (`overloaded`) also
@@ -43,6 +47,19 @@ failures inside the data plane can fail open there. The controller reports this 
 The glue configures active health checks on the data plane's `/readyz` (port 9090) and passive outlier detection
 where the gateway supports them (Envoy Gateway: both; kgateway and Istio: passive only; Traefik: relies on
 Service endpoints and readiness). A pod being drained or without a snapshot is not Ready and gets no traffic.
+
+Two exceptions come from Envoy's panic routing (on by default: when fewer than half of the data-plane hosts are
+healthy, Envoy balances across all of them):
+
+- A restart in a small data plane (one replica, or one of two while its replacement starts) can leave too few healthy
+  hosts for a second or two. Requests that reach the new pod before its first snapshot get `no_snapshot` (503 by
+  default) on every route, `failOpen` routes included. Run at least two replicas, with a PodDisruptionBudget, where
+  that matters.
+- The active health check comes from the gateway proxy pods to port 9090. If a network policy blocks it, every
+  data-plane host fails its health check, Envoy stays in panic mode, and the health check protects nothing: new
+  pods get traffic before they are Ready. The chart's own NetworkPolicy allows the check from
+  `networkPolicy.gatewaySelectors`; any other policy on the gateway pods (egress) or the data-plane pods must allow
+  it too.
 
 ## Unmapped requests
 

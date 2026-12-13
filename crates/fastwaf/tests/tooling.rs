@@ -1,6 +1,7 @@
 //! The offline subcommands run as a binary on small fixtures (`tests/fixtures/tooling`):
 //! `compile`, `snapshot inspect`, `test`, `conformance`, `glue`, `migrate ingress-nginx`,
-//! `check-config`, and the "Find request" panel of the chart's Grafana dashboard.
+//! `check-config`, the "Find request" panel of the chart's Grafana dashboard, and the
+//! failure-mode tables of the docs.
 
 mod common;
 
@@ -453,6 +454,28 @@ fn dashboard_has_a_find_request_panel_on_an_optional_loki() {
             assert_eq!(
                 p["datasource"]["uid"], "${datasource}",
                 "only the row needs Loki"
+            );
+        }
+    }
+}
+
+#[test]
+fn failure_mode_docs_give_no_snapshot_to_the_data_plane_setting() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for doc in [
+        "docs/concepts/failure-modes.md",
+        "docs/concepts/pipeline.md",
+    ] {
+        let body = std::fs::read_to_string(root.join(doc)).unwrap();
+        let rows: Vec<&str> = body
+            .lines()
+            .filter(|l| l.starts_with('|') && l.contains("`no_snapshot`"))
+            .collect();
+        assert!(!rows.is_empty(), "{doc}: no table row for no_snapshot");
+        for row in rows {
+            assert!(
+                row.contains("noSnapshotAction"),
+                "{doc}: without a snapshot the policy's failure mode is unknown; the row must name snapshot.noSnapshotAction: {row}"
             );
         }
     }
