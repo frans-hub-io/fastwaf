@@ -16,6 +16,17 @@
 //! `/root/child` and `/root/child/@attr`), body-level detectors. End: 8 exclusions; 9 scoring
 //! and the decision per mode.
 //!
+//! Content type (step 6): a `Content-Type` that does not parse is read leniently
+//! ([`MediaType::parse_lenient`]) to pick the parser, and is itself a finding
+//! (`body.contentTypeInvalid`, critical 5; hard `parse_error` in strict parsing). When no
+//! matched OpenAPI operation declares the body's types, a type outside
+//! `body.allowedContentTypes` is a finding (`body.contentTypeNotAllowed`, warning 3,
+//! `content_type_mismatch` when it dominates; hard in strict parsing). A body without a
+//! structured parser is still inspected: its text is one free-text field named `""` (the whole
+//! body for text types; for other types the leading part that reads as text, up to the first
+//! NUL, control byte or invalid UTF-8, so binary payloads are not scanned), except when the
+//! operation's schema for the type is `format: binary`.
+//!
 //! Lenient decoding (CRS parity): invalid percent escapes and invalid UTF-8 in the query string
 //! or a form body, and ill-formed XML, are scored `parse_error`-class findings outside strict
 //! parsing (`strict` mode or strict normalization), and the leniently decoded fields (invalid
@@ -42,7 +53,9 @@ use fastwaf_core::{
     Finding, FindingKind, Findings, HeaderList, Location, Mode, PendingOutcome, Phases, Reason,
     RequestHead, ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
 };
-use fastwaf_ir::{DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style};
+use fastwaf_ir::{
+    CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
+};
 use fastwaf_rules::{
     CompiledRuleSet as RulesSet, EvalError, Pair, RequestFields, RuleSelection, ScanBudget,
     ScanState,
@@ -57,15 +70,16 @@ use crate::exclusions::ExclusionContext;
 use crate::json::{Event, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer};
 use crate::multipart::{MultipartError, MultipartLimits, MultipartParser, Part, PartKind};
 use crate::normalize::{
-    Arg, BodyKind, Cookie, MediaType, NormalizedPath, PathIssues, check_header_limits,
-    check_protocol, decode_canonical, normalize_path, parse_args, parse_cookies, split_path_query,
+    Arg, BodyKind, Cookie, MediaType, NormalizedPath, PathIssues, alternate_path,
+    check_header_limits, check_protocol, decode_canonical, normalize_path, parse_args,
+    parse_cookies, split_path_query,
 };
 use crate::policy::CompiledPolicy;
 use crate::schema::{
     CompiledSchemas, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation, emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
-use crate::xml::{XmlLimits, is_xml_media, parse_xml};
+use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
@@ -166,6 +180,29 @@ fn is_text_media(m: &MediaType) -> bool {
             "javascript" | "x-javascript" | "ecmascript" | "graphql" | "yaml" | "x-yaml"
         )
 }
+
+/// The leading part of a body that reads as text: up to the first NUL, other C0 control byte
+/// (tab, LF, FF and CR excepted), DEL or invalid UTF-8 sequence.
+fn text_prefix(buf: &[u8]) -> &[u8] {
+    let valid = match std::str::from_utf8(buf) {
+        Ok(_) => buf.len(),
+        Err(e) => e.valid_up_to(),
+    };
+    let end = buf[..valid]
+        .iter()
+        .position(|b| (*b < 0x20 && !matches!(*b, b'\t' | b'\n' | 0x0c | b'\r')) || *b == 0x7f)
+        .unwrap_or(valid);
+    &buf[..end]
+}
+
+/// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
+const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
+/// Code of the finding for a `Content-Type` that does not parse.
+const CT_INVALID: &str = "body.contentTypeInvalid";
+/// Code of the finding for JSON keys equal under case folding.
+const JSON_CASE_VARIANT: &str = "json.caseVariantKey";
+/// Score of [`CT_INVALID`] outside strict parsing (critical).
+const CT_INVALID_SCORE: u32 = 5;
 
 /// Owned head facts kept for body-level detectors ([`TxView`]).
 struct ViewFacts {
@@ -405,6 +442,7 @@ pub struct Transaction {
     client_ip_text: Option<String>,
     multipart_filenames: Vec<(String, String)>,
     multipart_headers: Vec<(String, String)>,
+    body_text: Vec<(String, Vec<u8>)>,
     body_raw: Option<Vec<u8>>,
     body_copy: Option<Vec<u8>>,
     body_media: Option<MediaType>,
@@ -449,6 +487,7 @@ impl Transaction {
             client_ip_text: None,
             multipart_filenames: Vec::new(),
             multipart_headers: Vec::new(),
+            body_text: Vec::new(),
             body_raw: None,
             body_copy: None,
             body_media: None,
@@ -725,6 +764,9 @@ impl Transaction {
         }
         best.map(|f| match f.kind {
             FindingKind::Normalization if f.location == Location::Path => Reason::PathNormalization,
+            FindingKind::Normalization if f.rule.as_deref() == Some(CT_NOT_ALLOWED) => {
+                Reason::ContentTypeMismatch
+            }
             FindingKind::Normalization => Reason::ParseError,
             FindingKind::Openapi if f.class == Some(ViolationClass::ContentType) => {
                 Reason::ContentTypeMismatch
@@ -827,10 +869,12 @@ impl Transaction {
             return false;
         }
         let path = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
+        let alternate = self.path.as_ref().and_then(alternate_path);
         let outcome = policy.statics.evaluate(&StaticRequest {
             client_ip: head.client_ip,
             method: head.method,
             path,
+            alternate_path: alternate.as_deref(),
             headers: head.headers,
         });
         match outcome {
@@ -978,6 +1022,11 @@ impl Transaction {
         let free_pairs: Vec<Pair<'_>> = free
             .iter()
             .map(|(p, v)| Pair::new(p.as_bytes(), v.as_bytes()))
+            .chain(
+                self.body_text
+                    .iter()
+                    .map(|(n, v)| Pair::new(n.as_bytes(), v.as_slice())),
+            )
             .collect();
         let name_pairs: Vec<Pair<'_>> = names
             .iter()
@@ -1296,7 +1345,7 @@ impl Transaction {
         {
             return self.oversize("body.contentLength");
         }
-        let media = head.headers.first(b"content-type").map(MediaType::parse);
+        let media = head.headers.first(b"content-type");
         if let Some(step) = self.setup_body(&policy, op_ref, media, head, limit) {
             return step;
         }
@@ -1343,13 +1392,50 @@ impl Transaction {
         &mut self,
         policy: &Arc<CompiledPolicy>,
         op_ref: Option<(&CompiledApi, &CompiledOperation)>,
-        media: Option<Result<MediaType, crate::normalize::InvalidContentType>>,
+        raw_media: Option<&[u8]>,
         head: &RequestHead<'_>,
         limit: u64,
     ) -> Option<Step> {
         let ir = &policy.ir;
         let headers = head.headers;
-        let media = media.and_then(Result::ok);
+        let media = match raw_media.map(|raw| (raw, MediaType::parse(raw))) {
+            None => None,
+            Some((_, Ok(m))) => Some(m),
+            Some((raw, Err(_))) => {
+                if self.strict_parsing() {
+                    self.set_hard(Reason::ParseError, 400, CT_INVALID);
+                    return Some(self.done());
+                }
+                self.scored_finding(
+                    CT_INVALID,
+                    CT_INVALID_SCORE,
+                    Location::Header,
+                    String::new(),
+                );
+                MediaType::parse_lenient(raw)
+            }
+        };
+        let declares_types = op_ref
+            .and_then(|(_, op)| op.body.as_ref())
+            .is_some_and(|b| !b.content.is_empty());
+        if !declares_types
+            && let Some(range) = media.as_ref().and_then(MediaType::as_range)
+            && !policy
+                .allowed_content_types
+                .iter()
+                .any(|r| r.matches(&range))
+        {
+            if self.strict_parsing() {
+                self.set_hard(Reason::ContentTypeMismatch, 415, CT_NOT_ALLOWED);
+                return Some(self.done());
+            }
+            self.scored_finding(
+                CT_NOT_ALLOWED,
+                PARSE_ISSUE_SCORE,
+                Location::Header,
+                format!("{}/{}", range.main_type(), range.subtype()),
+            );
+        }
         let mut schema: Option<(usize, u32)> = None;
         if let Some((_, op)) = op_ref
             && let Some(body) = &op.body
@@ -1422,6 +1508,13 @@ impl Transaction {
         };
         let skip = op_ref.is_some_and(|(_, op)| op.skip_signatures);
         let collect = !skip || !policy.patches.is_empty();
+        let declared_binary = schema.is_some_and(|(spec, node)| {
+            policy
+                .api
+                .as_ref()
+                .and_then(|a| a.specs.get(spec))
+                .is_some_and(|s| s.is_binary(node))
+        });
         let cfg = ValidatorConfig {
             max_instances: policy.limits.max_schema_instances,
             max_violations: policy.limits.max_violations,
@@ -1442,7 +1535,9 @@ impl Transaction {
                     max_total_bytes: decoded_limit,
                 };
                 BodyParser::Json {
-                    tok: Box::new(JsonTokenizer::new(limits)),
+                    tok: Box::new(JsonTokenizer::new(limits).with_case_variant_keys(
+                        self.case_variant_keys() != CaseVariantKeys::Ignore,
+                    )),
                     val: Box::new(ValidatorState::new(schema.map(|(_, n)| n), cfg)),
                     spec: schema.map(|(s, _)| s),
                 }
@@ -1473,14 +1568,14 @@ impl Transaction {
             }
             BodyKind::Other => {
                 raw_text = media.as_ref().is_none_or(is_text_media);
-                if raw_text {
+                if declared_binary {
+                    BodyParser::Count
+                } else {
                     BodyParser::Buffer {
                         kind,
                         buf: Vec::new(),
                         schema: None,
                     }
-                } else {
-                    BodyParser::Count
                 }
             }
         };
@@ -1551,69 +1646,41 @@ impl Transaction {
                 ParamIn::Header => Location::Header,
                 ParamIn::Cookie => Location::Cookie,
             };
+            if p.location == ParamIn::Cookie {
+                let values: Vec<Vec<u8>> = self
+                    .cookies
+                    .iter()
+                    .filter(|c| c.name.as_slice() == p.name.as_bytes())
+                    .map(|c| c.value.clone())
+                    .collect();
+                if values.len() > 1 {
+                    self.push_violation(
+                        ViolationClass::TypeMismatch,
+                        "duplicateParameter",
+                        location,
+                        Some(p.name.clone()),
+                    );
+                    for v in &values {
+                        let value = cookie_text_value(schemas, p, v);
+                        self.check_param_value(schemas, op, p, location, Some(value));
+                        if !op.skip_signatures {
+                            self.head_free.push(HeadField {
+                                location,
+                                name: p.name.clone(),
+                                value: String::from_utf8_lossy(v).into_owned(),
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
             let value = match p.location {
                 ParamIn::Path => path_value(schemas, p, path_params),
                 ParamIn::Query => query_value(schemas, p, &self.query, &mut used_query),
                 ParamIn::Header => header_value(schemas, p, headers),
                 ParamIn::Cookie => cookie_value(schemas, p, &self.cookies),
             };
-            match value {
-                None => {
-                    if p.required {
-                        self.push_violation(
-                            ViolationClass::RequiredMissing,
-                            "required",
-                            location,
-                            Some(p.name.clone()),
-                        );
-                    }
-                }
-                Some(Err(keyword)) => self.push_violation(
-                    ViolationClass::TypeMismatch,
-                    keyword,
-                    location,
-                    Some(p.name.clone()),
-                ),
-                Some(Ok(v)) => {
-                    let skip = op.skip_signatures;
-                    let mut state = ValidatorState::new(Some(p.node), self.validator_cfg(!skip));
-                    let stopped = emit_pval(&v, &mut state.sink(schemas)).is_err();
-                    if stopped || state.limit().is_some() {
-                        self.set_hard(
-                            Reason::LimitExceeded,
-                            400,
-                            state.limit().map_or("schema.limit", |l| l.code()),
-                        );
-                        continue;
-                    }
-                    if state.result() == Some(false) {
-                        let vs: Vec<Violation> = state.violations().to_vec();
-                        if vs.is_empty() {
-                            self.push_violation(
-                                ViolationClass::TypeMismatch,
-                                "schema",
-                                location,
-                                Some(p.name.clone()),
-                            );
-                        }
-                        for viol in vs {
-                            self.push_violation(
-                                ViolationClass::TypeMismatch,
-                                viol.keyword,
-                                location,
-                                Some(format!("{}{}", p.name, viol.pointer)),
-                            );
-                        }
-                    }
-                    for f in state.free_text().iter() {
-                        self.head_free.push(HeadField {
-                            location,
-                            name: format!("{}{}", p.name, f.pointer()),
-                            value: f.value().to_owned(),
-                        });
-                    }
-                }
-            }
+            self.check_param_value(schemas, op, p, location, value);
         }
         let deep_prefixes: Vec<String> = op
             .params
@@ -1669,6 +1736,76 @@ impl Transaction {
                     Location::Header,
                     None,
                 );
+            }
+        }
+    }
+
+    /// Validates one parameter value against its schema: a missing required value, a value
+    /// that does not decode, or schema violations are violations; free-text parts of the value
+    /// become head fields for the signatures.
+    fn check_param_value(
+        &mut self,
+        schemas: &CompiledSchemas,
+        op: &CompiledOperation,
+        p: &CParam,
+        location: Location,
+        value: Option<Result<PVal, &'static str>>,
+    ) {
+        match value {
+            None => {
+                if p.required {
+                    self.push_violation(
+                        ViolationClass::RequiredMissing,
+                        "required",
+                        location,
+                        Some(p.name.clone()),
+                    );
+                }
+            }
+            Some(Err(keyword)) => self.push_violation(
+                ViolationClass::TypeMismatch,
+                keyword,
+                location,
+                Some(p.name.clone()),
+            ),
+            Some(Ok(v)) => {
+                let skip = op.skip_signatures;
+                let mut state = ValidatorState::new(Some(p.node), self.validator_cfg(!skip));
+                let stopped = emit_pval(&v, &mut state.sink(schemas)).is_err();
+                if stopped || state.limit().is_some() {
+                    self.set_hard(
+                        Reason::LimitExceeded,
+                        400,
+                        state.limit().map_or("schema.limit", |l| l.code()),
+                    );
+                    return;
+                }
+                if state.result() == Some(false) {
+                    let vs: Vec<Violation> = state.violations().to_vec();
+                    if vs.is_empty() {
+                        self.push_violation(
+                            ViolationClass::TypeMismatch,
+                            "schema",
+                            location,
+                            Some(p.name.clone()),
+                        );
+                    }
+                    for viol in vs {
+                        self.push_violation(
+                            ViolationClass::TypeMismatch,
+                            viol.keyword,
+                            location,
+                            Some(format!("{}{}", p.name, viol.pointer)),
+                        );
+                    }
+                }
+                for f in state.free_text().iter() {
+                    self.head_free.push(HeadField {
+                        location,
+                        name: format!("{}{}", p.name, f.pointer()),
+                        value: f.value().to_owned(),
+                    });
+                }
             }
         }
     }
@@ -1827,6 +1964,9 @@ impl Transaction {
                     self.body_error(e.kind, limit);
                     return;
                 }
+                if tok.case_variant_key().is_some() {
+                    self.case_variant_found();
+                }
                 self.collect_body_result(&mut val);
             }
             BodyParser::Buffer { kind, buf, schema } => {
@@ -1842,11 +1982,8 @@ impl Transaction {
                         .is_some_and(|m| is_xml_media(&m.main, &m.sub))
                 {
                     self.xml_body(&policy, buf);
-                } else if raw_text {
-                    let text = self.body_media.is_some() || std::str::from_utf8(&buf).is_ok();
-                    if text {
-                        self.body_raw = Some(buf);
-                    }
+                } else {
+                    self.other_body(buf, raw_text);
                 }
             }
             BodyParser::Multipart { mut parser, schema } => {
@@ -1907,23 +2044,42 @@ impl Transaction {
         self.body_free = val.take_free_text();
     }
 
+    /// A body without a structured parser: the raw body for `body.raw` (text types), and its
+    /// text as one free-text field `""` (the whole body for text types, otherwise
+    /// [`text_prefix`]).
+    fn other_body(&mut self, buf: Vec<u8>, text_type: bool) {
+        let declared_text = text_type && self.body_media.is_some();
+        let text: &[u8] = if declared_text {
+            &buf
+        } else {
+            text_prefix(&buf)
+        };
+        if !text.is_empty() {
+            self.body_text.push((String::new(), text.to_vec()));
+        }
+        if text_type && (declared_text || std::str::from_utf8(&buf).is_ok()) {
+            self.body_raw = Some(buf);
+        }
+    }
+
+    /// Inspects an XML body that did not parse as raw text: `body.raw` and one free-text
+    /// field `""`.
+    fn xml_as_text(&mut self, text: Vec<u8>) {
+        self.body_text.push((String::new(), text.clone()));
+        self.body_raw = Some(text);
+    }
+
     /// XML bodies: text and attribute values become free-text fields (`/root/child`,
     /// `/root/child/@attr`). Element and attribute names are kept in the free-text set
     /// ([`FreeTextSet::names`]) but not fed to `body.names`, because CRS engines never expose
-    /// XML names as `ARGS_NAMES` (the CRS regression tests assert it). Limits and entity
-    /// declarations are hard; an ill-formed body or a non-UTF-8 charset is a parse issue
-    /// ([`Transaction::parse_issues`]) after which the raw body is scanned instead.
+    /// XML names as `ARGS_NAMES` (the CRS regression tests assert it). The body is decoded
+    /// first ([`decode_xml_body`]: UTF-8, UTF-16 and ISO-8859-1). Limits, refused `DOCTYPE`s and
+    /// encodings that are neither decoded nor ASCII-compatible are hard `parse_error`s. An
+    /// ill-formed body, invalid sequences in its encoding, or an ASCII-compatible encoding that
+    /// is not decoded are parse issues ([`Transaction::parse_issues`]); outside strict parsing
+    /// an undecoded body is parsed with its bytes read as ISO-8859-1 (markup and ASCII text
+    /// intact), and a body that still does not parse is inspected as raw text.
     fn xml_body(&mut self, policy: &CompiledPolicy, buf: Vec<u8>) {
-        if !self
-            .body_media
-            .as_ref()
-            .is_none_or(MediaType::charset_is_utf8)
-        {
-            if !self.parse_issues(Location::Body, vec![("xml.charset", String::new())]) {
-                self.body_raw = Some(buf);
-            }
-            return;
-        }
         let j = &policy.ir.limits.json;
         let limits = XmlLimits {
             max_depth: j.max_depth,
@@ -1931,19 +2087,99 @@ impl Transaction {
             max_text_bytes: j.max_string_bytes,
             ..XmlLimits::default()
         };
-        match parse_xml(&buf, &limits) {
+        let charset = self.body_media.as_ref().and_then(|m| m.charset.clone());
+        let (text, clean, undecoded) = match decode_xml_body(&buf, charset.as_deref()) {
+            XmlBody::Unsupported => {
+                self.set_hard(Reason::ParseError, 400, XmlError::Encoding.code());
+                return;
+            }
+            XmlBody::Undecoded => {
+                if self.parse_issues(
+                    Location::Body,
+                    vec![(XmlError::Encoding.code(), String::new())],
+                ) {
+                    return;
+                }
+                let latin: String = buf.iter().map(|b| char::from(*b)).collect();
+                (latin.into_bytes(), true, true)
+            }
+            XmlBody::Utf8 { text, clean } => (text.into_owned(), clean, false),
+        };
+        if text.len() > buf.len() && !self.charge(text.len() - buf.len()) {
+            return;
+        }
+        if !clean {
+            if !self.parse_issues(Location::Body, vec![("xml.invalidEncoding", String::new())]) {
+                self.xml_as_text(text);
+            }
+            return;
+        }
+        match parse_xml(&text, &limits) {
             Ok(set) => {
                 self.body_free = set;
                 self.xml_body = true;
             }
             Err(e) if e.is_limit() => self.set_hard(Reason::LimitExceeded, 400, e.code()),
             Err(e) if e.is_ill_formed() => {
-                if !self.parse_issues(Location::Body, vec![(e.code(), String::new())]) {
-                    self.body_raw = Some(buf);
+                if undecoded || !self.parse_issues(Location::Body, vec![(e.code(), String::new())])
+                {
+                    self.xml_as_text(if undecoded { buf } else { text });
                 }
             }
             Err(e) => self.set_hard(Reason::ParseError, 400, e.code()),
         }
+    }
+
+    /// `limits.json.caseVariantKeys` in force: the policy's value, or `reject` in strict
+    /// parsing and `score` otherwise.
+    fn case_variant_keys(&self) -> CaseVariantKeys {
+        let set = self
+            .policy
+            .as_ref()
+            .and_then(|p| p.ir.limits.json.case_variant_keys);
+        set.unwrap_or(if self.strict_parsing() {
+            CaseVariantKeys::Reject
+        } else {
+            CaseVariantKeys::Score
+        })
+    }
+
+    /// A JSON object had keys equal under case folding.
+    fn case_variant_found(&mut self) {
+        match self.case_variant_keys() {
+            CaseVariantKeys::Ignore => {}
+            CaseVariantKeys::Score => self.scored_finding(
+                JSON_CASE_VARIANT,
+                PARSE_ISSUE_SCORE,
+                Location::Body,
+                String::new(),
+            ),
+            CaseVariantKeys::Reject => self.set_hard(Reason::ParseError, 400, JSON_CASE_VARIANT),
+        }
+    }
+
+    /// One scored normalization-class finding (`code`, `score`) outside a rule set.
+    fn scored_finding(
+        &mut self,
+        code: &'static str,
+        score: u32,
+        location: Location,
+        field: String,
+    ) {
+        self.findings.push(Finding {
+            kind: FindingKind::Normalization,
+            rule: Some(code.to_owned()),
+            family: Some("protocol".to_owned()),
+            paranoia: Some(1),
+            class: None,
+            keyword: None,
+            score,
+            counted: true,
+            location,
+            field: Some(field.chars().take(512).collect()),
+            transforms: Vec::new(),
+            excluded_by: None,
+        });
     }
 
     fn op_skips_signatures(&self) -> bool {
@@ -2077,7 +2313,9 @@ impl Transaction {
     /// Validates a parsed multipart body as one object keyed by part name: text fields are
     /// coerced like form fields, JSON parts are tokenized into the same validator (so their
     /// pointers are `/<part>/...`), file parts count as empty strings; repeated names form an
-    /// array. Exposes file names and part headers as rule targets.
+    /// array. Exposes file names and part headers as rule targets, and the leading text
+    /// ([`text_prefix`]) of field-like file parts ([`Part::field_like`]) as a free-text field
+    /// `/<part>`.
     fn multipart_body(
         &mut self,
         policy: &Arc<CompiledPolicy>,
@@ -2090,6 +2328,13 @@ impl Transaction {
             }
             for h in &p.headers {
                 self.multipart_headers.push((p.name.clone(), h.clone()));
+            }
+            if p.field_like {
+                let text = text_prefix(&p.data);
+                if !text.is_empty() {
+                    self.body_text
+                        .push((pointer_segment(&p.name), text.to_vec()));
+                }
             }
         }
         let empty = CompiledSchemas::default();
@@ -2134,9 +2379,11 @@ impl Transaction {
         let collect = self.collect_body(self.op_skips_signatures());
         let mut val = ValidatorState::new(root, self.validator_cfg(collect));
         let mut failure: Option<(JsonErrorKind, Option<&'static str>)> = None;
+        let case_fold = self.case_variant_keys() != CaseVariantKeys::Ignore;
+        let mut case_variant = false;
         {
             let mut sink = val.sink(schemas);
-            let emit = |sink: &mut dyn JsonSink| -> Result<(), JsonErrorKind> {
+            let mut emit = |sink: &mut dyn JsonSink| -> Result<(), JsonErrorKind> {
                 sink.event(Event::StartObject)
                     .map_err(|_| JsonErrorKind::Stopped)?;
                 for (name, ps) in &groups {
@@ -2159,9 +2406,11 @@ impl Transaction {
                     for p in ps {
                         match p.kind {
                             PartKind::Json => {
-                                let mut tok = JsonTokenizer::new(json_limits);
+                                let mut tok = JsonTokenizer::new(json_limits)
+                                    .with_case_variant_keys(case_fold);
                                 tok.feed(&p.data, sink).map_err(|e| e.kind)?;
                                 tok.finish(sink).map_err(|e| e.kind)?;
+                                case_variant |= tok.case_variant_key().is_some();
                             }
                             PartKind::Field => {
                                 let text = std::str::from_utf8(&p.data)
@@ -2191,6 +2440,9 @@ impl Transaction {
             let limit = val.limit().map(|l| l.code());
             self.body_error(kind, limit);
             return;
+        }
+        if case_variant {
+            self.case_variant_found();
         }
         self.collect_body_result(&mut val);
     }
@@ -2414,13 +2666,16 @@ fn cookie_value(
     let c = cookies
         .iter()
         .find(|c| c.name.as_slice() == p.name.as_bytes())?;
-    let text = match std::str::from_utf8(&c.value) {
-        Ok(t) => t,
-        Err(_) => return Some(Err("encoding")),
-    };
-    Some(Ok(build_delimited(
-        schemas, p.node, p.shape, text, ',', false,
-    )))
+    Some(cookie_text_value(schemas, p, &c.value))
+}
+
+fn cookie_text_value(
+    schemas: &CompiledSchemas,
+    p: &CParam,
+    raw: &[u8],
+) -> Result<PVal, &'static str> {
+    let text = std::str::from_utf8(raw).map_err(|_| "encoding")?;
+    Ok(build_delimited(schemas, p.node, p.shape, text, ',', false))
 }
 
 impl Transaction {

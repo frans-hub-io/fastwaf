@@ -713,15 +713,17 @@ fn end_label(end: StreamEnd) -> &'static str {
     }
 }
 
+/// Allow-event sampling: a keyed hash of the request id with a per-process random key, so a
+/// client that chooses its request id cannot choose whether its request is sampled.
 fn sampled(id: &RequestId, permille: u16) -> bool {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::hash::RandomState> = std::sync::OnceLock::new();
     if permille == 0 {
         return false;
     }
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in id.as_str().bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = KEY
+        .get_or_init(std::hash::RandomState::new)
+        .hash_one(id.as_str());
     h % 1000 < u64::from(permille)
 }
 

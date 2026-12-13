@@ -183,6 +183,11 @@ pub struct JsonLimitsIr {
     pub max_array_length: u32,
     /// One string in bytes.
     pub max_string_bytes: u64,
+    /// Objects with keys that are equal under case folding (`role` and `Role`). `None` (the
+    /// default, omitted from canonical JSON) follows the mode: `reject` in `strict`, `score`
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_variant_keys: Option<CaseVariantKeys>,
 }
 
 impl Default for JsonLimitsIr {
@@ -192,8 +197,21 @@ impl Default for JsonLimitsIr {
             max_keys_per_object: 1000,
             max_array_length: 10_000,
             max_string_bytes: 1024 * 1024,
+            case_variant_keys: None,
         }
     }
+}
+
+/// What a JSON object with keys equal under case folding gives (`limits.json.caseVariantKeys`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaseVariantKeys {
+    /// Not checked.
+    Ignore,
+    /// A scored `json.caseVariantKey` finding (warning, 3).
+    Score,
+    /// A hard `parse_error` (`json.caseVariantKey`).
+    Reject,
 }
 
 /// `limits.multipart`.
@@ -230,6 +248,12 @@ pub struct BodyIr {
     pub oversize_action: OversizeAction,
     /// Decompression.
     pub decompression: DecompressionIr,
+    /// Media ranges (`type/subtype`, `type/*`, `type/*+suffix`) a request body's `Content-Type`
+    /// must match when no OpenAPI operation declares the body's types. Empty (the default,
+    /// omitted from canonical JSON) means the built-in list: form, multipart, JSON (and
+    /// `+json`), XML (and `+xml`), SOAP and gRPC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_content_types: Vec<String>,
 }
 
 impl Default for BodyIr {
@@ -239,6 +263,7 @@ impl Default for BodyIr {
             mode: BodyMode::BufferedPartial,
             oversize_action: OversizeAction::Block,
             decompression: DecompressionIr::default(),
+            allowed_content_types: Vec::new(),
         }
     }
 }

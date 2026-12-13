@@ -2,8 +2,9 @@
 
 use fastwaf_core::{HeaderList, RequestHead};
 use fastwaf_engine::normalize::{
-    BodyKind, HeaderLimitIssue, MediaType, PathIssues, ProtocolIssue, check_header_limits,
-    check_protocol, normalize_path, parse_args, parse_cookies, split_path_query,
+    BodyKind, HeaderLimitIssue, MediaType, PathIssues, ProtocolIssue, alternate_path,
+    check_header_limits, check_protocol, normalize_path, parse_args, parse_cookies,
+    split_path_query,
 };
 use fastwaf_ir::LimitsIr;
 
@@ -349,4 +350,46 @@ fn content_type_fw_r22() {
     ] {
         assert!(MediaType::parse(bad.as_bytes()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn path_parameters_and_alternate_resolution() {
+    let p = normalize_path(b"/health/..;/api/items");
+    assert_eq!(p.canonical, "/health/..;/api/items");
+    assert!(p.issues.contains(PathIssues::DOT_PARAMETER));
+    assert!(p.issues.contains(PathIssues::PATH_PARAMETER));
+    assert!(PathIssues::DOT_PARAMETER.intersects(PathIssues::ALWAYS));
+    assert!(!PathIssues::PATH_PARAMETER.intersects(PathIssues::ALWAYS));
+    assert_eq!(alternate_path(&p).as_deref(), Some("/api/items"));
+    let p = normalize_path(b"/health/..%3Bx/api");
+    assert!(p.issues.contains(PathIssues::DOT_PARAMETER));
+    assert_eq!(alternate_path(&p).as_deref(), Some("/api"));
+    let p = normalize_path(b"/a;jsessionid=1/b/");
+    assert!(p.issues.contains(PathIssues::PATH_PARAMETER));
+    assert!(!p.issues.contains(PathIssues::DOT_PARAMETER));
+    assert_eq!(alternate_path(&p).as_deref(), Some("/a/b/"));
+    let p = normalize_path(b"/static/..\\admin%2Fx");
+    assert!(p.issues.intersects(PathIssues::AMBIGUOUS));
+    assert_eq!(alternate_path(&p).as_deref(), Some("/admin/x"));
+    let p = normalize_path(b"/a/../b");
+    assert_eq!(alternate_path(&p), None);
+    let p = normalize_path(b"/x/%25;");
+    assert_eq!(alternate_path(&p).as_deref(), Some("/x/%25"));
+}
+
+#[test]
+fn lenient_content_type() {
+    let m = MediaType::parse_lenient(b"Application/X-WWW-Form-Urlencoded; charset").unwrap();
+    assert_eq!(
+        (m.main.as_str(), m.sub.as_str()),
+        ("application", "x-www-form-urlencoded")
+    );
+    assert_eq!(m.kind(), BodyKind::Form);
+    let m = MediaType::parse_lenient(b"multipart/form-data; boundary=XyZ; boundary=Other").unwrap();
+    assert_eq!(m.boundary.as_deref(), Some("XyZ"));
+    let m = MediaType::parse_lenient(b"text/xml, charset=\"UTF-16\";x").unwrap();
+    assert_eq!(m.charset.as_deref(), Some("utf-16"));
+    assert!(MediaType::parse_lenient(b"garbage").is_none());
+    assert!(MediaType::parse_lenient(b"/json").is_none());
+    assert!(MediaType::parse(b"application/json; charset").is_err());
 }

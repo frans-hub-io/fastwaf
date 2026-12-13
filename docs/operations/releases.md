@@ -1,0 +1,138 @@
+# Releases and verification
+
+Every FastWAF release is built by a public GitHub Actions workflow from a tag on `main`. Everything it publishes is
+signed without a long-lived key (keyless signatures from the workflow's GitHub identity, recorded in the Sigstore
+transparency log), so you can check where an artifact came from before you run it.
+
+| Artifact | Where | What is signed or attested |
+|---|---|---|
+| Container image | `docker.io/franshub/fastwaf`, `ghcr.io/frans-hub-io/fastwaf` | cosign signature on the image index; SBOM attestations (SPDX, CycloneDX) on each platform image; build provenance |
+| Helm chart | `oci://ghcr.io/frans-hub-io/charts/fastwaf` | cosign signature; build provenance |
+| Rule pack | GitHub release asset `fastwaf-rules-<version>.tar.gz` | `.sha256` file, cosign bundle `.sigstore.json`, build provenance |
+| Static binaries | GitHub release assets `fastwaf_<version>_linux_<arch>.tar.gz` | listed in `SHA256SUMS`, which is signed |
+| SBOMs | GitHub release assets `sbom-*.json` | listed in `SHA256SUMS` |
+
+The signing identity of every release artifact is the release workflow at the release tag:
+
+```text
+https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.1.0
+```
+
+with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.1.0` with the version you verify. To
+accept any release of this repository, use `--certificate-identity-regexp` with
+`^https://github\.com/frans-hub-io/fastwaf/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`.
+
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.x or newer. The examples use shell
+variables:
+
+```sh
+VERSION=0.1.0
+IDENTITY="https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}"
+ISSUER=https://token.actions.githubusercontent.com
+```
+
+## Container image
+
+```sh
+cosign verify \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/frans-hub-io/fastwaf:${VERSION}
+```
+
+The same command works for `docker.io/franshub/fastwaf:${VERSION}`. Both registries hold the same image index,
+so the digests are equal. In production pin the digest, not the tag: resolve it once, verify it, and set it as
+`image.digest` in the chart values.
+
+```sh
+docker buildx imagetools inspect ghcr.io/frans-hub-io/fastwaf:${VERSION} --format '{{json .Manifest.Digest}}'
+```
+
+### Provenance
+
+```sh
+gh attestation verify oci://ghcr.io/frans-hub-io/fastwaf:${VERSION} --repo frans-hub-io/fastwaf
+```
+
+The attestation states the repository, the commit and the workflow run that built the image.
+
+### SBOM
+
+SBOMs are attested to each platform image (the digests under the index). List them, then verify and read one:
+
+```sh
+docker buildx imagetools inspect ghcr.io/frans-hub-io/fastwaf:${VERSION} --format '{{json .Manifest.Manifests}}'
+
+cosign verify-attestation \
+  --type spdxjson \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/frans-hub-io/fastwaf@sha256:<platform-digest> \
+  | jq -r '.payload | @base64d | fromjson | .predicate' > sbom.spdx.json
+```
+
+Use `--type cyclonedx` for the CycloneDX document. The same files are release assets
+(`sbom-image-<arch>.spdx.json`, `sbom-image-<arch>.cdx.json`), together with `sbom-source.spdx.json` and
+`sbom-source.cdx.json`, which list the Rust crates from `Cargo.lock`; the image SBOM covers the base image layers.
+
+## Helm chart
+
+```sh
+cosign verify \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/frans-hub-io/charts/fastwaf:${VERSION}
+
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version ${VERSION} \
+  --namespace fastwaf-system --create-namespace
+```
+
+The chart version equals the FastWAF version, and the chart's default image tag is the same version.
+
+## Rule pack
+
+The rule pack holds the CVE rule packs (`cve/*.yaml`) and the notices of the CRS rule sets (`crs/NOTICE-*`) with the
+Apache-2.0 license text. Download the three files of the release, then:
+
+```sh
+sha256sum -c fastwaf-rules-${VERSION}.tar.gz.sha256
+
+cosign verify-blob \
+  --bundle fastwaf-rules-${VERSION}.tar.gz.sigstore.json \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  fastwaf-rules-${VERSION}.tar.gz
+```
+
+The archive is reproducible: it holds sorted entries with zero timestamps and owners, so the same sources give the
+same checksum. The packs inside are the ones the chart installs as the `fastwaf-cve-packs` ConfigMap; see
+[CVE rule packs](../concepts/cve-packs.md) for how they apply and how to turn them off.
+
+## Binaries and the checksum file
+
+`SHA256SUMS` lists every release asset except the signature bundles, and is signed:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  SHA256SUMS
+
+gh attestation verify fastwaf_${VERSION}_linux_amd64.tar.gz --repo frans-hub-io/fastwaf
+```
+
+The binaries are static (musl) and carry no local build paths.
+
+## What a failed check means
+
+A failed signature or identity check means the artifact was not produced by the release workflow of this repository
+at that tag. Do not run it. Report it as described in [`SECURITY.md`](https://github.com/frans-hub-io/fastwaf/blob/main/SECURITY.md).
+
+## Versions and the changelog
+
+Releases follow semantic versioning; the changelog (`CHANGELOG.md`) lists user-visible changes per version, and the
+GitHub release notes are taken from it. The `FastWafPolicy` API is `v1alpha1`: read the notes before upgrading across
+minors, and see [Upgrades](upgrades.md) for the upgrade procedure.

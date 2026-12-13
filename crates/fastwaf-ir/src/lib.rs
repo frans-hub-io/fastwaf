@@ -41,11 +41,11 @@ pub use objects::{
     TestModeIr, UnmappedAction, UnmappedBindingIr,
 };
 pub use policy::{
-    AuditIr, BlockResponseIr, BodyIr, BodyMode, DecompressionIr, DecompressionMode, ExclusionIr,
-    ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType, JsonLimitsIr, Level, LimitsIr,
-    MultipartLimitsIr, NormalizationIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType,
-    PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
-    ViolationScoresIr, VirtualPatchIr,
+    AuditIr, BlockResponseIr, BodyIr, BodyMode, CaseVariantKeys, DecompressionIr,
+    DecompressionMode, ExclusionIr, ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType,
+    JsonLimitsIr, Level, LimitsIr, MultipartLimitsIr, NormalizationIr, OversizeAction, PatchStage,
+    PathMatchIr, PathMatchType, PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr,
+    StaticRuleIr, TimeoutsIr, ViolationScoresIr, VirtualPatchIr,
 };
 pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{

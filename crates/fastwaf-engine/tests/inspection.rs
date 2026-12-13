@@ -428,8 +428,17 @@ fn sqli_in_body_blocks_after_the_body() {
     );
     assert_eq!(
         o.verdict.action,
-        Action::Allow,
-        "binary bodies are not scanned raw"
+        Action::Block,
+        "a textual body of another type is scanned as text"
+    );
+    let o = drive(
+        &p,
+        req("POST", "/other").body("application/octet-stream", "\0\x01<script>x</script>"),
+    );
+    assert_ne!(
+        o.verdict.action,
+        Action::Block,
+        "binary bodies are not scanned past their leading text"
     );
     let o = drive(
         &p,

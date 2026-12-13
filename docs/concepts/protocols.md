@@ -35,6 +35,8 @@ headers (you can write static rules on headers such as `Origin`), and limits. Af
 the gateway to stop sending the body (`mode_override`), so frames after `101 Switching Protocols` never reach
 FastWAF and the connection is not broken by body buffering.
 
+- Only a `GET` (or HTTP/2 extended `CONNECT`) handshake without a body announced (`content-length` absent or `0`,
+  no `transfer-encoding`) skips the body. Any other request with an upgrade header has its body inspected as usual.
 - The generated glue enables processing-mode override on every gateway where FastWAF generates `ext_proc`
   configuration.
 - Frames are not inspected in 0.1. Inspecting WebSocket frames needs a streamed mode and frame unmasking and is

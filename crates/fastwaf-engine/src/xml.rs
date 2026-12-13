@@ -9,13 +9,22 @@
 //! in Coraza's XML body processor; predefined entities, character references and CDATA sections
 //! are decoded; comments and processing instructions are ignored.
 //!
+//! Character encodings ([`decode_xml_body`]): the encoding comes from a byte order mark, the
+//! XML 1.0 Appendix F byte patterns, the `charset` parameter or the XML declaration, in that
+//! order. UTF-8 (a UTF-8 byte order mark is dropped), UTF-16LE, UTF-16BE and ISO-8859-1 are
+//! decoded to UTF-8 before parsing. Other ASCII-compatible encodings are not decoded; the
+//! pipeline scans such a body as raw text. Encodings that are neither decoded nor
+//! ASCII-compatible (UTF-7, UTF-32, EBCDIC, ...) are refused.
+//!
 //! Safe by construction: nothing is ever fetched or expanded beyond the five predefined
-//! entities and character references. A `DOCTYPE` that declares entities (`<!ENTITY`) is
-//! refused ([`XmlError::EntityDeclaration`], always a hard `parse_error`), which rules out
-//! external entities (XXE) and entity expansion bombs; any other reference to an undeclared
-//! entity is ill-formed. Depth, element count, attributes per element and the size of one text
-//! run or attribute value are bounded ([`XmlLimits`]); the stored text is never larger than the
-//! body, and the work is linear in it.
+//! entities and character references. A `DOCTYPE` may only name the root element: one with an
+//! external identifier (`SYSTEM` or `PUBLIC`) or an internal subset is refused
+//! ([`XmlError::Doctype`]; [`XmlError::EntityDeclaration`] when the subset declares entities),
+//! always as a hard `parse_error`, which rules out external entities and external DTDs (XXE)
+//! and entity expansion bombs; any reference to an entity other than the predefined five is
+//! ill-formed. Depth, element count, attributes per element and the size of one text run or
+//! attribute value are bounded ([`XmlLimits`]); the stored text is never larger than the
+//! decoded body, and the work is linear in it.
 
 use std::borrow::Cow;
 
@@ -61,6 +70,10 @@ pub enum XmlError {
     InvalidUtf8,
     /// A `DOCTYPE` declares entities (XXE and entity expansion are refused).
     EntityDeclaration,
+    /// A `DOCTYPE` with an external identifier (`SYSTEM`, `PUBLIC`) or an internal subset.
+    Doctype,
+    /// The body's character encoding is neither decoded nor ASCII-compatible.
+    Encoding,
     /// Deeper than [`XmlLimits::max_depth`].
     Depth,
     /// More elements than [`XmlLimits::max_elements`].
@@ -78,6 +91,8 @@ impl XmlError {
             XmlError::Syntax => "xml.syntax",
             XmlError::InvalidUtf8 => "xml.invalidUtf8",
             XmlError::EntityDeclaration => "xml.entityDeclaration",
+            XmlError::Doctype => "xml.doctype",
+            XmlError::Encoding => "xml.charset",
             XmlError::Depth => "xml.depth",
             XmlError::Elements => "xml.elements",
             XmlError::Attributes => "xml.attributes",
@@ -202,6 +217,171 @@ impl Builder<'_> {
     }
 }
 
+/// True when a `DOCTYPE` declaration's content is a root element name only (no external
+/// identifier, no internal subset).
+fn doctype_names_root_only(decl: &[u8]) -> bool {
+    let rest = decl.trim_ascii_start();
+    let name_len = rest
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || *b == b'[')
+        .unwrap_or(rest.len());
+    rest[name_len..].trim_ascii().is_empty()
+}
+
+/// An XML body prepared for [`parse_xml`] by [`decode_xml_body`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum XmlBody<'a> {
+    /// UTF-8 bytes (decoded from the body's encoding, byte order mark dropped). `clean` is
+    /// false when the body had byte sequences invalid in its encoding (replaced by U+FFFD) or
+    /// an odd length in UTF-16.
+    Utf8 {
+        /// The UTF-8 document.
+        text: Cow<'a, [u8]>,
+        /// No invalid sequence was replaced.
+        clean: bool,
+    },
+    /// An ASCII-compatible encoding that is not decoded, or a declared UTF-16 body whose
+    /// bytes are not UTF-16: the raw bytes are inspected as text.
+    Undecoded,
+    /// An encoding that is neither decoded nor ASCII-compatible.
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enc {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Utf16Unknown,
+    Latin1,
+    AsciiCompatible,
+    Unsupported,
+}
+
+fn encoding_by_name(name: &str) -> Enc {
+    let n = name.trim().to_ascii_lowercase();
+    match n.as_str() {
+        "utf-8" | "utf8" | "us-ascii" | "ascii" => return Enc::Utf8,
+        "utf-16" | "utf16" => return Enc::Utf16Unknown,
+        "utf-16le" => return Enc::Utf16Le,
+        "utf-16be" => return Enc::Utf16Be,
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1" | "cp819"
+        | "iso-ir-100" => return Enc::Latin1,
+        _ => {}
+    }
+    const ASCII_COMPATIBLE: [&str; 15] = [
+        "iso-8859-",
+        "iso8859-",
+        "iso_8859-",
+        "windows-125",
+        "cp125",
+        "koi8",
+        "shift_jis",
+        "shift-jis",
+        "sjis",
+        "windows-31j",
+        "euc-",
+        "gb2312",
+        "gbk",
+        "gb18030",
+        "big5",
+    ];
+    if ASCII_COMPATIBLE.iter().any(|p| n.starts_with(p)) {
+        Enc::AsciiCompatible
+    } else {
+        Enc::Unsupported
+    }
+}
+
+/// The `encoding` pseudo-attribute of an XML declaration written in ASCII-compatible bytes.
+fn declared_encoding(body: &[u8]) -> Option<&str> {
+    let head = body.get(..body.len().min(256))?;
+    if !head.starts_with(b"<?xml") {
+        return None;
+    }
+    let end = memchr::memmem::find(head, b"?>")?;
+    let decl = std::str::from_utf8(&head[..end]).ok()?;
+    let at = decl.find("encoding")?;
+    let rest = decl[at + "encoding".len()..].trim_start();
+    let rest = rest.strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let value = &rest[1..];
+    let close = value.find(quote)?;
+    Some(&value[..close])
+}
+
+fn decode_utf16(body: &[u8], little: bool) -> (Vec<u8>, bool) {
+    let mut clean = body.len().is_multiple_of(2);
+    let units = body.as_chunks::<2>().0.iter().map(|c| {
+        if little {
+            u16::from_le_bytes(*c)
+        } else {
+            u16::from_be_bytes(*c)
+        }
+    });
+    let mut out = String::with_capacity(body.len() + body.len() / 2);
+    for r in char::decode_utf16(units) {
+        match r {
+            Ok(c) => out.push(c),
+            Err(_) => {
+                clean = false;
+                out.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+    }
+    (out.into_bytes(), clean)
+}
+
+/// Prepares an XML body for [`parse_xml`]: finds its encoding (byte order mark, XML 1.0
+/// Appendix F byte patterns, then `charset`, then the XML declaration; UTF-8 when none says
+/// otherwise) and decodes UTF-16 and ISO-8859-1 to UTF-8. The decoded document is at most
+/// 1.5 times the body (UTF-16 to UTF-8) or 2 times (ISO-8859-1).
+pub fn decode_xml_body<'a>(body: &'a [u8], charset: Option<&str>) -> XmlBody<'a> {
+    let (enc, skip) = match body {
+        [0xEF, 0xBB, 0xBF, ..] => (Enc::Utf8, 3),
+        [0x00, 0x00, 0xFE, 0xFF, ..] | [0xFF, 0xFE, 0x00, 0x00, ..] => (Enc::Unsupported, 0),
+        [0xFF, 0xFE, ..] => (Enc::Utf16Le, 2),
+        [0xFE, 0xFF, ..] => (Enc::Utf16Be, 2),
+        [0x00, 0x00, 0x00, 0x3C, ..] | [0x3C, 0x00, 0x00, 0x00, ..] => (Enc::Unsupported, 0),
+        [0x4C, 0x6F, 0xA7, 0x94, ..] => (Enc::Unsupported, 0),
+        [0x3C, 0x00, _, 0x00, ..] => (Enc::Utf16Le, 0),
+        [0x00, 0x3C, 0x00, _, ..] => (Enc::Utf16Be, 0),
+        _ => {
+            let named = charset
+                .map(encoding_by_name)
+                .or_else(|| declared_encoding(body).map(encoding_by_name))
+                .unwrap_or(Enc::Utf8);
+            (named, 0)
+        }
+    };
+    let rest = &body[skip..];
+    match enc {
+        Enc::Utf8 => XmlBody::Utf8 {
+            text: Cow::Borrowed(rest),
+            clean: true,
+        },
+        Enc::Utf16Le | Enc::Utf16Be => {
+            let (text, clean) = decode_utf16(rest, enc == Enc::Utf16Le);
+            XmlBody::Utf8 {
+                text: Cow::Owned(text),
+                clean,
+            }
+        }
+        Enc::Utf16Unknown => XmlBody::Undecoded,
+        Enc::Latin1 => XmlBody::Utf8 {
+            text: Cow::Owned(
+                rest.iter()
+                    .map(|b| char::from(*b))
+                    .collect::<String>()
+                    .into_bytes(),
+            ),
+            clean: true,
+        },
+        Enc::AsciiCompatible => XmlBody::Undecoded,
+        Enc::Unsupported => XmlBody::Unsupported,
+    }
+}
+
 /// Parses one XML body and returns its text and attribute values as free-text fields and its
 /// element and attribute names as member names.
 pub fn parse_xml(body: &[u8], limits: &XmlLimits) -> Result<FreeTextSet, XmlError> {
@@ -269,6 +449,9 @@ pub fn parse_xml(body: &[u8], limits: &XmlLimits) -> Result<FreeTextSet, XmlErro
                     .any(|w| w.eq_ignore_ascii_case(b"<!ENTITY"));
                 if declares {
                     return Err(XmlError::EntityDeclaration);
+                }
+                if !doctype_names_root_only(decl.as_bytes()) {
+                    return Err(XmlError::Doctype);
                 }
             }
             Event::Decl(_) | Event::PI(_) | Event::Comment(_) => {}
@@ -348,6 +531,108 @@ mod tests {
         assert_eq!(parse(pe).err(), Some(XmlError::EntityDeclaration));
         assert!(parse("<!DOCTYPE html><html>ok</html>").is_ok());
         assert_eq!(parse("<r>&undeclared;</r>").err(), Some(XmlError::Syntax));
+    }
+
+    #[test]
+    fn doctype_may_only_name_the_root() {
+        assert!(parse("<!DOCTYPE r ><r/>").is_ok());
+        for doc in [
+            "<?xml version=\"1.0\"?><!DOCTYPE r SYSTEM \"http://example.com/x.dtd\"><r>ok</r>",
+            "<!DOCTYPE r PUBLIC \"-//x//y\" \"http://example.com/x.dtd\"><r>ok</r>",
+            "<!DOCTYPE r system 'x.dtd'><r/>",
+            "<!DOCTYPE r [<!ELEMENT r ANY>]><r/>",
+            "<!DOCTYPE r[]><r/>",
+        ] {
+            assert_eq!(parse(doc).err(), Some(XmlError::Doctype), "{doc}");
+        }
+    }
+
+    fn utf16(s: &str, little: bool, bom: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        if bom {
+            out.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+        }
+        for u in s.encode_utf16() {
+            out.extend_from_slice(&if little {
+                u.to_le_bytes()
+            } else {
+                u.to_be_bytes()
+            });
+        }
+        out
+    }
+
+    fn decoded(body: &[u8], charset: Option<&str>) -> Option<(String, bool)> {
+        match decode_xml_body(body, charset) {
+            XmlBody::Utf8 { text, clean } => {
+                Some((String::from_utf8(text.into_owned()).ok()?, clean))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn decodes_utf16_and_latin1() {
+        let doc = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><r>caf\u{e9}</r>";
+        for (little, bom) in [(true, true), (false, true), (true, false), (false, false)] {
+            let body = utf16(doc, little, bom);
+            assert_eq!(
+                decoded(&body, None),
+                Some((doc.to_owned(), true)),
+                "{little} {bom}"
+            );
+            assert_eq!(decoded(&body, Some("utf-16")), Some((doc.to_owned(), true)));
+        }
+        let le = utf16("<r>x</r>", true, false);
+        assert_eq!(
+            decoded(&le, Some("utf-16le")).map(|d| d.0),
+            Some("<r>x</r>".to_owned())
+        );
+        let mut odd = utf16("<r>x</r>", true, true);
+        odd.push(0x41);
+        assert_eq!(decoded(&odd, None).map(|d| d.1), Some(false));
+        let lone = [0xFF, 0xFE, 0x3C, 0x00, 0x00, 0xD8, 0x3E, 0x00];
+        assert_eq!(decoded(&lone, None).map(|d| d.1), Some(false));
+        let latin = b"<r>caf\xe9</r>";
+        assert_eq!(
+            decoded(latin, Some("iso-8859-1")),
+            Some(("<r>caf\u{e9}</r>".to_owned(), true))
+        );
+        let declared = b"<?xml version=\"1.0\" encoding='ISO-8859-1'?><r>\xe9</r>";
+        assert!(decoded(declared, None).is_some_and(|d| d.0.ends_with("<r>\u{e9}</r>")));
+        let bom8 = b"\xEF\xBB\xBF<r/>";
+        assert_eq!(decoded(bom8, None), Some(("<r/>".to_owned(), true)));
+    }
+
+    #[test]
+    fn other_encodings_are_undecoded_or_unsupported() {
+        assert_eq!(
+            decode_xml_body(b"<r/>", Some("windows-1251")),
+            XmlBody::Undecoded
+        );
+        assert_eq!(
+            decode_xml_body(b"<r/>", Some("shift_jis")),
+            XmlBody::Undecoded
+        );
+        assert_eq!(decode_xml_body(b"<r/>", Some("utf-16")), XmlBody::Undecoded);
+        assert_eq!(
+            decode_xml_body(b"<r/>", Some("utf-7")),
+            XmlBody::Unsupported
+        );
+        assert_eq!(
+            decode_xml_body(b"<r/>", Some("utf-32")),
+            XmlBody::Unsupported
+        );
+        let decl7 = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><r/>";
+        assert_eq!(decode_xml_body(decl7, None), XmlBody::Unsupported);
+        assert_eq!(
+            decode_xml_body(&[0x00, 0x00, 0xFE, 0xFF, 0, 0, 0, 0x3C], None),
+            XmlBody::Unsupported
+        );
+        assert_eq!(
+            decode_xml_body(&[0x4C, 0x6F, 0xA7, 0x94], None),
+            XmlBody::Unsupported
+        );
     }
 
     #[test]

@@ -1,0 +1,160 @@
+name: scheduled
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+    - cron: "41 5 * * 1"
+    - cron: "17 6 * * 3"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Job to run
+        type: choice
+        default: audit
+        options:
+          - audit
+          - crs
+          - keepalive
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  audit:
+    name: cargo deny and cargo audit on main
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.job == 'audit') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: tools
+        run: scripts/ci/tools.sh cargo-deny cargo-audit
+      - id: check
+        run: |
+          set +e
+          cargo deny --locked --color never check > "$RUNNER_TEMP/deny.log" 2>&1
+          deny=$?
+          cargo audit --color never > "$RUNNER_TEMP/audit.log" 2>&1
+          audit=$?
+          {
+            echo "== cargo deny (exit $deny)"
+            tail -n 200 "$RUNNER_TEMP/deny.log"
+            echo "== cargo audit (exit $audit)"
+            tail -n 200 "$RUNNER_TEMP/audit.log"
+          } > "$RUNNER_TEMP/report.log"
+          cat "$RUNNER_TEMP/report.log"
+          if [ "$deny" -eq 0 ] && [ "$audit" -eq 0 ]; then
+            echo "state=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+          fi
+      - name: open, refresh or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.check.outputs.state }}
+        run: scripts/ci/audit-issue.sh "$STATE" "$RUNNER_TEMP/report.log"
+      - if: ${{ steps.check.outputs.state == 'failed' }}
+        run: |
+          echo "::error::cargo deny or cargo audit failed"
+          exit 1
+
+  crs-check:
+    name: CRS release watcher
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 5 * * 1') || (github.event_name == 'workflow_dispatch' && inputs.job == 'crs') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.watch.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: tools
+        run: |
+          scripts/ci/tools.sh envoy go-ftw
+          python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-crs-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-crs-
+      - id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRS_SRC_DIR: ${{ runner.temp }}/crs-src
+        run: |
+          scripts/ci/crs-watch.sh check "$RUNNER_TEMP/crs"
+      - if: ${{ steps.watch.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crs-candidate
+          path: ${{ runner.temp }}/crs
+          retention-days: 7
+          if-no-files-found: error
+
+  crs-pr:
+    name: CRS pull request
+    needs: crs-check
+    if: ${{ needs.crs-check.outputs.changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          token: ${{ secrets.WATCHER_TOKEN || github.token }}
+          persist-credentials: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: crs-candidate
+          path: ${{ runner.temp }}/crs
+      - name: open the pull request
+        env:
+          GH_TOKEN: ${{ secrets.WATCHER_TOKEN || github.token }}
+        run: scripts/ci/crs-watch.sh pr "$RUNNER_TEMP/crs"
+
+  keepalive:
+    name: keep scheduled workflows enabled
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 6 * * 3') || (github.event_name == 'workflow_dispatch' && inputs.job == 'keepalive') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state != "disabled_manually") | "\(.id) \(.path)"' |
+          while read -r id path; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/enable"
+            echo "enabled $path"
+          done

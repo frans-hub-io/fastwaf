@@ -22,7 +22,8 @@ decides after step 5. Body presence comes from the gateway's end-of-stream flag,
 `Transfer-Encoding`, so HTTP/2 and HTTP/3 bodies without a length are handled.
 
 !!! note "Static allow is limited"
-    A static `allow` rule skips route validation and signatures, but never the protocol checks or the limits.
+    A static `allow` rule skips route validation and signatures, but never the protocol checks or the limits. It
+    never applies to a path that servers can resolve in more than one way (see [Normalization](#normalization)).
 
 ## Normalization
 
@@ -30,6 +31,12 @@ FastWAF normalizes the path itself, independent of the gateway's settings: it de
 segments, merges repeated slashes and keeps case. `%2F` is never turned into a separator. With
 `normalization.strict: true` (the default in `strict` mode) double encoding, overlong or invalid UTF-8,
 NUL, backslash and encoded slash are blocked (`path_normalization`); otherwise they are scored findings.
+
+Some servers strip `;` path parameters from each segment before they resolve dot segments, or treat `\` as a
+separator. A `.` or `..` segment followed by `;` parameters (`..;`, also written `..%3B`) is a finding in every
+mode (blocked with strict normalization). For static rules, a path with a `;` in a segment, a backslash or an
+encoded slash is ambiguous: `allow` rules do not apply to it, and `deny` rules match both the normalized path
+and the path as such servers resolve it.
 
 Query strings split on `&` only; names and values are decoded once; duplicates are kept; the number of arguments
 is limited by `limits.maxArgs`.
@@ -42,6 +49,20 @@ token set; values with CR, LF or NUL; more than one `content-type`; a `transfer-
 
 The content type decides the parser; it is never sniffed. A body that does not parse as its declared type is a
 `parse_error` (400), never silently allowed.
+
+## Request bodies
+
+"Strict parsing" below means `strict` mode or `normalization.strict: true`.
+
+| Body | Behaviour |
+|---|---|
+| `Content-Type` that does not parse | the type and its `charset` and `boundary` are read leniently (the leading `type/subtype`, the first occurrence of each parameter) and the body is parsed with them; the header itself is a finding `body.contentTypeInvalid` (score 5), a `parse_error` in strict parsing |
+| type outside the allowed list | when no OpenAPI operation declares the body's media types, the type must match the policy's allowed list (default: form, multipart, JSON and `+json`, XML and `+xml`, SOAP, gRPC); otherwise it is a finding `body.contentTypeNotAllowed` (score 3, reason `content_type_mismatch`), 415 in strict parsing. Operations that declare body types use the `contentType` violation instead |
+| no structured parser | the body is still inspected as one free-text field: the whole body for text types; for other types the leading part that reads as text, up to the first NUL, control byte or invalid UTF-8 sequence, so binary content is not scanned. When the operation's schema for the type is `format: binary`, the body is not scanned |
+| multipart file parts | a part is a file part when it has a non-empty `filename` and, if `filename*` is also present, that decodes to a non-empty name; file contents are not inspected (file names and part headers are). A part with other file name parameters (only `filename*`, an empty `filename`, an empty or malformed `filename*`) is still a file part for the schema, and its leading text is also inspected as the field's value |
+| XML encodings | UTF-8, UTF-16 (byte order mark, byte pattern, `charset` or the XML declaration) and ISO-8859-1 are decoded before parsing. Other ASCII-compatible encodings are a parse issue (score 3, `parse_error` in strict parsing) and the body is parsed with markup and ASCII text intact. Encodings that are not ASCII-compatible (UTF-7, UTF-32, EBCDIC) are a `parse_error` |
+| XML `DOCTYPE` | only a root element name is accepted. A `DOCTYPE` with an external identifier (`SYSTEM`, `PUBLIC`) or an internal subset is a `parse_error` in every mode (`xml.doctype`, `xml.entityDeclaration`), so external entities and external DTDs are never in play. An ill-formed document is a parse issue (score 3, `parse_error` in strict parsing) and the body is then inspected as raw text |
+| JSON keys | duplicate keys are a `parse_error`. Keys of one object that are equal under case folding (`role`, `Role`) are a finding `json.caseVariantKey` (score 3) and a `parse_error` in strict parsing; the policy setting `limits.json.caseVariantKeys` (`ignore`, `score`, `reject`) overrides the default |
 
 ## Reasons
 
@@ -57,7 +78,7 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `body_oversize` | hard (`oversizeAction`) | 413 |
 | `limit_exceeded` | hard (arguments, JSON depth, keys, array, string, multipart, decompression) | 400 (413 for decompressed size) |
 | `parse_error` | hard | 400 |
-| `content_type_mismatch` | scored | 403 |
+| `content_type_mismatch` | scored; hard in strict parsing for a body type outside the allowed list | 403 (415 when hard) |
 | `openapi_violation` | scored | 403 |
 | `signature_score` | scored | 403 |
 | `rate_limited` | hard | 429 with `Retry-After` |

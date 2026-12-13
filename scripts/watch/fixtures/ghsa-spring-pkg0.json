@@ -1,0 +1,1719 @@
+[
+ {
+  "ghsa_id": "GHSA-549f-4rpc-3rw9",
+  "cve_id": "CVE-2026-59281",
+  "url": "https://api.github.com/advisories/GHSA-549f-4rpc-3rw9",
+  "html_url": "https://github.com/advisories/GHSA-549f-4rpc-3rw9",
+  "summary": "Spring Framework Cross-site Scripting via EscapedErrors",
+  "description": "Spring MVC and WebFlux applications that obtain a data-binding Errors instance with HTML escaping enabled and then render field errors using the no-argument Errors.getFieldErrors() or Errors.getFieldError() accessors are vulnerable to arbitrary HTML/JavaScript code injection, potentially resulting in a reflected cross-site scripting (XSS) vulnerability.\n* Spring Framework 7.0.0 - 7.0.8\n* Spring Framework 6.2.0 - 6.2.19\n* Spring Framework 6.1.0 - 6.1.28\n* Spring Framework 6.0.0 - 6.0.30\n* Spring Framework 5.3.0 - 5.3.49\n* Spring Framework 5.2.25.RELEASE and earlier\n\n### Fixed Versions\n\nThe following versions contain fixes for CVE-2026-59281:\n\n| Spring Framework Version | Fixed Version | Availability |\n|---|---|---|\n| 7.0.0 \u2013 7.0.8 | 7.0.9 | Open Source |\n| 6.2.0 \u2013 6.2.19 | 6.2.20 | Enterprise Support Only |\n| 6.1.0 \u2013 6.1.28 | 6.1.29 | Enterprise Support Only |\n| 6.0.0 \u2013 6.0.30 | 6.0.31 | Enterprise Support Only |\n| 5.3.0 \u2013 5.3.49 | 5.3.50 | Enterprise Support Only |\n| 5.2.25.RELEASE and earlier | 5.2.26 | Enterprise Support Only",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-549f-4rpc-3rw9",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-59281",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-59281",
+   "https://spring.io/security/cve-2026-59281",
+   "https://github.com/spring-projects/spring-framework/issues/37055",
+   "https://github.com/spring-projects/spring-framework/commit/8cb1151375d2e22e14f3406e05f99fc333a618f7",
+   "https://github.com/spring-projects/spring-framework/commit/ac0f8be0d821d0a51f02b4ef504755ff35ccd464",
+   "https://github.com/spring-projects/spring-framework/releases/tag/v7.0.9",
+   "https://github.com/advisories/GHSA-549f-4rpc-3rw9"
+  ],
+  "published_at": "2026-08-27T21:31:39Z",
+  "updated_at": "2026-12-03T21:36:08Z",
+  "github_reviewed_at": "2026-12-03T21:36:06Z",
+  "nvd_published_at": "2026-08-27T20:17:54Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 7.0.0-M1, < 7.0.9",
+    "first_patched_version": "7.0.9",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.2.0, <= 6.2.19",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, <= 6.1.21",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, <= 6.0.23",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.3.0, <= 5.3.39",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 5.2.25.RELEASE",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+    "score": 6.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-79",
+    "name": "Improper Neutralization of Input During Web Page Generation"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "julianladisch",
+     "id": 533612,
+     "node_id": "MDQ6VXNlcjUzMzYxMg==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/533612?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/julianladisch",
+     "html_url": "https://github.com/julianladisch",
+     "followers_url": "https://api.github.com/users/julianladisch/followers",
+     "following_url": "https://api.github.com/users/julianladisch/following{/other_user}",
+     "gists_url": "https://api.github.com/users/julianladisch/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/julianladisch/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/julianladisch/subscriptions",
+     "organizations_url": "https://api.github.com/users/julianladisch/orgs",
+     "repos_url": "https://api.github.com/users/julianladisch/repos",
+     "events_url": "https://api.github.com/users/julianladisch/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/julianladisch/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   },
+   {
+    "user": {
+     "login": "ranjiGT",
+     "id": 64376506,
+     "node_id": "MDQ6VXNlcjY0Mzc2NTA2",
+     "avatar_url": "https://avatars.githubusercontent.com/u/64376506?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/ranjiGT",
+     "html_url": "https://github.com/ranjiGT",
+     "followers_url": "https://api.github.com/users/ranjiGT/followers",
+     "following_url": "https://api.github.com/users/ranjiGT/following{/other_user}",
+     "gists_url": "https://api.github.com/users/ranjiGT/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/ranjiGT/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/ranjiGT/subscriptions",
+     "organizations_url": "https://api.github.com/users/ranjiGT/orgs",
+     "repos_url": "https://api.github.com/users/ranjiGT/repos",
+     "events_url": "https://api.github.com/users/ranjiGT/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/ranjiGT/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+   "score": 6.1
+  },
+  "epss": {
+   "percentage": 0.00185,
+   "percentile": 0.08486
+  }
+ },
+ {
+  "ghsa_id": "GHSA-7m2p-62gw-p8qq",
+  "cve_id": "CVE-2026-41854",
+  "url": "https://api.github.com/advisories/GHSA-7m2p-62gw-p8qq",
+  "html_url": "https://github.com/advisories/GHSA-7m2p-62gw-p8qq",
+  "summary": "Spring Framework Server-Side Request Forgery via UriComponentsBuilder",
+  "description": "Due to incorrect host parsing, applications that rely on UriComponentsBuilder to parse and validate an externally provided URL string may be exposed to a server-side request forgery (SSRF) attack.\n\nAffected versions:\nSpring Framework 7.0.0 through 7.0.7; 6.2.0 through 6.2.18.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-7m2p-62gw-p8qq",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-41854",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-41854",
+   "https://spring.io/security/cve-2026-41854",
+   "https://github.com/advisories/GHSA-7m2p-62gw-p8qq"
+  ],
+  "published_at": "2026-06-09T06:31:58Z",
+  "updated_at": "2026-08-06T19:11:46Z",
+  "github_reviewed_at": "2026-08-06T19:11:45Z",
+  "nvd_published_at": "2026-06-09T05:16:37Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 7.0.0, <= 7.0.7",
+    "first_patched_version": "7.0.8",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.2.0, <= 6.2.18",
+    "first_patched_version": "6.2.19",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+    "score": 4.2
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-918",
+    "name": "Server-Side Request Forgery"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "julianladisch",
+     "id": 533612,
+     "node_id": "MDQ6VXNlcjUzMzYxMg==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/533612?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/julianladisch",
+     "html_url": "https://github.com/julianladisch",
+     "followers_url": "https://api.github.com/users/julianladisch/followers",
+     "following_url": "https://api.github.com/users/julianladisch/following{/other_user}",
+     "gists_url": "https://api.github.com/users/julianladisch/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/julianladisch/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/julianladisch/subscriptions",
+     "organizations_url": "https://api.github.com/users/julianladisch/orgs",
+     "repos_url": "https://api.github.com/users/julianladisch/repos",
+     "events_url": "https://api.github.com/users/julianladisch/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/julianladisch/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+   "score": 4.2
+  },
+  "epss": {
+   "percentage": 0.00123,
+   "percentile": 0.02265
+  }
+ },
+ {
+  "ghsa_id": "GHSA-6r3c-xf4w-jxjm",
+  "cve_id": "CVE-2025-41234",
+  "url": "https://api.github.com/advisories/GHSA-6r3c-xf4w-jxjm",
+  "html_url": "https://github.com/advisories/GHSA-6r3c-xf4w-jxjm",
+  "summary": "Spring Framework vulnerable to a reflected file download (RFD)",
+  "description": "### Description\n\nIn Spring Framework, versions 6.0.x as of 6.0.5, versions 6.1.x and 6.2.x, an application is vulnerable to a reflected file download (RFD) attack when it sets a \u201cContent-Disposition\u201d header with a non-ASCII charset, where the filename attribute is derived from user-supplied input.\n\nSpecifically, an application is vulnerable when all the following are true:\n\n  -  The header is prepared with `org.springframework.http.ContentDisposition`.\n  -  The filename is set via `ContentDisposition.Builder#filename(String, Charset)`.\n  -  The value for the filename is derived from user-supplied input.\n  -  The application does not sanitize the user-supplied input.\n  -  The downloaded content of the response is injected with malicious commands by the attacker (see RFD paper reference for details).\n\n\nAn application is not vulnerable if any of the following is true:\n\n  -  The application does not set a \u201cContent-Disposition\u201d response header.\n  -  The header is not prepared with `org.springframework.http.ContentDisposition`.\n  -  The filename is set via one of:  \n     - `ContentDisposition.Builder#filename(String)`, or\n     - `ContentDisposition.Builder#filename(String, ASCII)`\n  -  The filename is not derived from user-supplied input.\n  -  The filename is derived from user-supplied input but sanitized by the application.\n  -  The attacker cannot inject malicious content in the downloaded content of the response.\n\n\n### Affected Spring Products and VersionsSpring Framework\n\n  -  6.2.0 - 6.2.7\n  -  6.1.0 - 6.1.20\n  -  6.0.5 - 6.0.28\n  -  Older, unsupported versions are not affected\n\n\n### Mitigation\n\nUsers of affected versions should upgrade to the corresponding fixed version.\n\n| Affected version(s) | Fix version | Availability |\n| - | - | - |\n| 6.2.x | 6.2.8 | OSS |\n| 6.1.x | 6.1.21 | OSS |\n| 6.0.x | 6.0.29 | [Commercial](https://enterprise.spring.io/) |\n\nNo further mitigation steps are necessary.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-6r3c-xf4w-jxjm",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2025-41234",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2025-41234",
+   "https://spring.io/security/cve-2025-41234",
+   "https://github.com/spring-projects/spring-framework/issues/35034",
+   "https://github.com/spring-projects/spring-framework/commit/f0e7b42704e6b33958f242d91bd690d6ef7ada9c",
+   "https://github.com/advisories/GHSA-6r3c-xf4w-jxjm"
+  ],
+  "published_at": "2025-06-13T00:33:18Z",
+  "updated_at": "2025-06-13T22:12:58Z",
+  "github_reviewed_at": "2025-06-13T22:12:57Z",
+  "nvd_published_at": "2025-06-12T22:15:21Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.2.0, < 6.2.8",
+    "first_patched_version": "6.2.8",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.21",
+    "first_patched_version": "6.1.21",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.5, <= 6.0.23",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:C/C:H/I:L/A:N",
+    "score": 6.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-113",
+    "name": "Improper Neutralization of CRLF Sequences in HTTP Headers"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:C/C:H/I:L/A:N",
+   "score": 6.5
+  },
+  "epss": {
+   "percentage": 0.0054,
+   "percentile": 0.47118
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4gc7-5j7h-4qph",
+  "cve_id": "CVE-2024-38820",
+  "url": "https://api.github.com/advisories/GHSA-4gc7-5j7h-4qph",
+  "html_url": "https://github.com/advisories/GHSA-4gc7-5j7h-4qph",
+  "summary": "Spring Framework DataBinder Case Sensitive Match Exception",
+  "description": "The fix for CVE-2022-22968 made disallowedFields\u00a0patterns in DataBinder\u00a0case insensitive. However, String.toLowerCase()\u00a0has some Locale dependent exceptions that could potentially result in fields not protected as expected.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-4gc7-5j7h-4qph",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-38820",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-38820",
+   "https://spring.io/security/cve-2024-38820",
+   "https://github.com/spring-projects/spring-framework/commit/23656aebc6c7d0f9faff1080981eb4d55eff296c",
+   "https://github.com/spring-projects/spring-framework/commits/v6.2.0-RC2",
+   "https://security.netapp.com/advisory/ntap-20241129-0003",
+   "https://github.com/advisories/GHSA-4gc7-5j7h-4qph"
+  ],
+  "published_at": "2024-10-18T06:30:32Z",
+  "updated_at": "2025-05-29T23:31:57Z",
+  "github_reviewed_at": "2024-10-18T20:19:18Z",
+  "nvd_published_at": "2024-10-18T06:15:03Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-context"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.14",
+    "first_patched_version": "6.1.14",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.14",
+    "first_patched_version": "6.1.14",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, <= 6.0.24",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-context"
+    },
+    "vulnerable_version_range": ">= 6.0.0, <= 6.0.24",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-context"
+    },
+    "vulnerable_version_range": "<= 5.3.40",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 5.3.40",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+    "score": 5.3
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-178",
+    "name": "Improper Handling of Case Sensitivity"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "jw123023",
+     "id": 46401468,
+     "node_id": "MDQ6VXNlcjQ2NDAxNDY4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/46401468?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jw123023",
+     "html_url": "https://github.com/jw123023",
+     "followers_url": "https://api.github.com/users/jw123023/followers",
+     "following_url": "https://api.github.com/users/jw123023/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jw123023/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jw123023/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jw123023/subscriptions",
+     "organizations_url": "https://api.github.com/users/jw123023/orgs",
+     "repos_url": "https://api.github.com/users/jw123023/repos",
+     "events_url": "https://api.github.com/users/jw123023/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jw123023/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   },
+   {
+    "user": {
+     "login": "levpachmanov",
+     "id": 31389480,
+     "node_id": "MDQ6VXNlcjMxMzg5NDgw",
+     "avatar_url": "https://avatars.githubusercontent.com/u/31389480?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/levpachmanov",
+     "html_url": "https://github.com/levpachmanov",
+     "followers_url": "https://api.github.com/users/levpachmanov/followers",
+     "following_url": "https://api.github.com/users/levpachmanov/following{/other_user}",
+     "gists_url": "https://api.github.com/users/levpachmanov/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/levpachmanov/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/levpachmanov/subscriptions",
+     "organizations_url": "https://api.github.com/users/levpachmanov/orgs",
+     "repos_url": "https://api.github.com/users/levpachmanov/repos",
+     "events_url": "https://api.github.com/users/levpachmanov/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/levpachmanov/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   },
+   {
+    "user": {
+     "login": "joshbressers",
+     "id": 1692786,
+     "node_id": "MDQ6VXNlcjE2OTI3ODY=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/1692786?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/joshbressers",
+     "html_url": "https://github.com/joshbressers",
+     "followers_url": "https://api.github.com/users/joshbressers/followers",
+     "following_url": "https://api.github.com/users/joshbressers/following{/other_user}",
+     "gists_url": "https://api.github.com/users/joshbressers/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/joshbressers/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/joshbressers/subscriptions",
+     "organizations_url": "https://api.github.com/users/joshbressers/orgs",
+     "repos_url": "https://api.github.com/users/joshbressers/repos",
+     "events_url": "https://api.github.com/users/joshbressers/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/joshbressers/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+   "score": 5.3
+  },
+  "epss": {
+   "percentage": 0.00559,
+   "percentile": 0.48174
+  }
+ },
+ {
+  "ghsa_id": "GHSA-2rmj-mq67-h97g",
+  "cve_id": "CVE-2024-38809",
+  "url": "https://api.github.com/advisories/GHSA-2rmj-mq67-h97g",
+  "html_url": "https://github.com/advisories/GHSA-2rmj-mq67-h97g",
+  "summary": "Spring Framework DoS via conditional HTTP request",
+  "description": "### Description\nApplications that parse ETags from `If-Match` or `If-None-Match` request headers are vulnerable to DoS attack.\n\n### Affected Spring Products and Versions\norg.springframework:spring-web in versions \n\n6.1.0 through 6.1.11\n6.0.0 through 6.0.22\n5.3.0 through 5.3.37\n\nOlder, unsupported versions are also affected\n\n### Mitigation\nUsers of affected versions should upgrade to the corresponding fixed version.\n6.1.x -> 6.1.12\n6.0.x -> 6.0.23\n5.3.x -> 5.3.38\nNo other mitigation steps are necessary.\n\nUsers of older, unsupported versions could enforce a size limit on `If-Match` and `If-None-Match` headers, e.g. through a Filter.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-2rmj-mq67-h97g",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-38809",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/spring-projects/spring-framework/issues/33372",
+   "https://github.com/spring-projects/spring-framework/commit/582bfccbb72e5c8959a0b472d1dc7d03a20520f3",
+   "https://github.com/spring-projects/spring-framework/commit/8d16a50907c11f7e6b407d878a26e84eba08a533",
+   "https://github.com/spring-projects/spring-framework/commit/bb17ad8314b81850a939fd265fb53b3361705e85",
+   "https://spring.io/security/cve-2024-38809",
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-38809",
+   "https://github.com/advisories/GHSA-2rmj-mq67-h97g"
+  ],
+  "published_at": "2024-09-24T18:34:43Z",
+  "updated_at": "2025-02-21T15:15:58Z",
+  "github_reviewed_at": "2024-09-24T18:34:43Z",
+  "nvd_published_at": "2024-09-27T17:15:12Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "< 5.3.38",
+    "first_patched_version": "5.3.38",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, < 6.0.23",
+    "first_patched_version": "6.0.23",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.12",
+    "first_patched_version": "6.1.12",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+    "score": 5.3
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-400",
+    "name": "Uncontrolled Resource Consumption"
+   },
+   {
+    "cwe_id": "CWE-1333",
+    "name": "Inefficient Regular Expression Complexity"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "weddige",
+     "id": 1119426,
+     "node_id": "MDQ6VXNlcjExMTk0MjY=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/1119426?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/weddige",
+     "html_url": "https://github.com/weddige",
+     "followers_url": "https://api.github.com/users/weddige/followers",
+     "following_url": "https://api.github.com/users/weddige/following{/other_user}",
+     "gists_url": "https://api.github.com/users/weddige/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/weddige/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/weddige/subscriptions",
+     "organizations_url": "https://api.github.com/users/weddige/orgs",
+     "repos_url": "https://api.github.com/users/weddige/repos",
+     "events_url": "https://api.github.com/users/weddige/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/weddige/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+   "score": 5.3
+  },
+  "epss": {
+   "percentage": 0.00734,
+   "percentile": 0.5616
+  }
+ },
+ {
+  "ghsa_id": "GHSA-2wrp-6fg6-hmc5",
+  "cve_id": "CVE-2024-22262",
+  "url": "https://api.github.com/advisories/GHSA-2wrp-6fg6-hmc5",
+  "html_url": "https://github.com/advisories/GHSA-2wrp-6fg6-hmc5",
+  "summary": "Spring Framework URL Parsing with Host Validation",
+  "description": "Applications that use UriComponentsBuilder\u00a0to parse an externally provided URL (e.g. through a query parameter) AND\u00a0perform validation checks on the host of the parsed URL may be vulnerable to a  open redirect https://cwe.mitre.org/data/definitions/601.html \u00a0attack or to a SSRF attack if the URL is used after passing validation checks.\n\nThis is the same as  CVE-2024-22259 https://spring.io/security/cve-2024-22259 \u00a0and  CVE-2024-22243 https://spring.io/security/cve-2024-22243 , but with different input.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-2wrp-6fg6-hmc5",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-22262",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-22262",
+   "https://spring.io/security/cve-2024-22262",
+   "https://github.com/spring-projects/spring-framework/blob/main/spring-web/src/main/java/org/springframework/web/util/UriComponentsBuilder.java",
+   "https://security.netapp.com/advisory/ntap-20240524-0003",
+   "https://github.com/advisories/GHSA-2wrp-6fg6-hmc5"
+  ],
+  "published_at": "2024-04-16T06:30:28Z",
+  "updated_at": "2025-02-13T19:00:57Z",
+  "github_reviewed_at": "2024-04-16T16:15:13Z",
+  "nvd_published_at": "2024-04-16T06:15:46Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "< 5.3.34",
+    "first_patched_version": "5.3.34",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, < 6.0.19",
+    "first_patched_version": "6.0.19",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.6",
+    "first_patched_version": "6.1.6",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+    "score": 8.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-601",
+    "name": "URL Redirection to Untrusted Site"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+   "score": 8.1
+  },
+  "epss": {
+   "percentage": 0.01045,
+   "percentile": 0.65681
+  }
+ },
+ {
+  "ghsa_id": "GHSA-hgjh-9rj2-g67j",
+  "cve_id": "CVE-2024-22259",
+  "url": "https://api.github.com/advisories/GHSA-hgjh-9rj2-g67j",
+  "html_url": "https://github.com/advisories/GHSA-hgjh-9rj2-g67j",
+  "summary": "Spring Framework URL Parsing with Host Validation Vulnerability",
+  "description": "Applications that use UriComponentsBuilder in Spring Framework\u00a0to parse an externally provided URL (e.g. through a query parameter) AND\u00a0perform validation checks on the host of the parsed URL may be vulnerable to a  open redirect https://cwe.mitre.org/data/definitions/601.html \u00a0attack or to a SSRF attack if the URL is used after passing validation checks.\n\nThis is the same as  CVE-2024-22243 https://spring.io/security/cve-2024-22243, but with different input.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework/",
+  "identifiers": [
+   {
+    "value": "GHSA-hgjh-9rj2-g67j",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-22259",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-22259",
+   "https://spring.io/security/cve-2024-22259",
+   "https://github.com/spring-projects/spring-framework/commit/297cbae2990e1413537c55845a7e0ea0ffd9f9bb",
+   "https://github.com/spring-projects/spring-framework/commit/381f790329a48b74c2a49fc1384dd68ca9153501",
+   "https://github.com/spring-projects/spring-framework/commit/f2fd2f12269c6a781c5b2c20b3c24141055a3d68",
+   "https://security.netapp.com/advisory/ntap-20240524-0002",
+   "https://github.com/advisories/GHSA-hgjh-9rj2-g67j"
+  ],
+  "published_at": "2024-03-16T06:30:27Z",
+  "updated_at": "2025-02-13T19:05:46Z",
+  "github_reviewed_at": "2024-03-18T16:20:30Z",
+  "nvd_published_at": "2024-03-16T05:15:20Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.5",
+    "first_patched_version": "6.1.5",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, < 6.0.18",
+    "first_patched_version": "6.0.18",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "< 5.3.33",
+    "first_patched_version": "5.3.33",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+    "score": 8.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-601",
+    "name": "URL Redirection to Untrusted Site"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "yoshizawa-masatoshi",
+     "id": 60862739,
+     "node_id": "MDQ6VXNlcjYwODYyNzM5",
+     "avatar_url": "https://avatars.githubusercontent.com/u/60862739?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/yoshizawa-masatoshi",
+     "html_url": "https://github.com/yoshizawa-masatoshi",
+     "followers_url": "https://api.github.com/users/yoshizawa-masatoshi/followers",
+     "following_url": "https://api.github.com/users/yoshizawa-masatoshi/following{/other_user}",
+     "gists_url": "https://api.github.com/users/yoshizawa-masatoshi/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/yoshizawa-masatoshi/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/yoshizawa-masatoshi/subscriptions",
+     "organizations_url": "https://api.github.com/users/yoshizawa-masatoshi/orgs",
+     "repos_url": "https://api.github.com/users/yoshizawa-masatoshi/repos",
+     "events_url": "https://api.github.com/users/yoshizawa-masatoshi/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/yoshizawa-masatoshi/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+   "score": 8.1
+  },
+  "epss": {
+   "percentage": 0.02016,
+   "percentile": 0.81894
+  }
+ },
+ {
+  "ghsa_id": "GHSA-ccgv-vj62-xf9h",
+  "cve_id": "CVE-2024-22243",
+  "url": "https://api.github.com/advisories/GHSA-ccgv-vj62-xf9h",
+  "html_url": "https://github.com/advisories/GHSA-ccgv-vj62-xf9h",
+  "summary": "Spring Web vulnerable to Open Redirect or Server Side Request Forgery",
+  "description": "Applications that use UriComponentsBuilder\u00a0to parse an externally provided URL (e.g. through a query parameter) AND\u00a0perform validation checks on the host of the parsed URL may be vulnerable to a  open redirect attack or to a SSRF attack if the URL is used after passing validation checks.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-ccgv-vj62-xf9h",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-22243",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-22243",
+   "https://spring.io/security/cve-2024-22243",
+   "https://github.com/spring-projects/spring-framework/blob/main/spring-web/src/main/java/org/springframework/web/util/UriComponentsBuilder.java",
+   "https://security.netapp.com/advisory/ntap-20240524-0001",
+   "http://seclists.org/fulldisclosure/2024/Sep/24",
+   "https://github.com/advisories/GHSA-ccgv-vj62-xf9h"
+  ],
+  "published_at": "2024-02-23T06:30:31Z",
+  "updated_at": "2025-02-13T19:12:22Z",
+  "github_reviewed_at": "2024-02-23T18:03:48Z",
+  "nvd_published_at": "2024-02-23T05:15:08Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.4",
+    "first_patched_version": "6.1.4",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, < 6.0.17",
+    "first_patched_version": "6.0.17",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.3.0, < 5.3.32",
+    "first_patched_version": "5.3.32",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 5.2.25.RELEASE",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+    "score": 8.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-601",
+    "name": "URL Redirection to Untrusted Site"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "yoshizawa-masatoshi",
+     "id": 60862739,
+     "node_id": "MDQ6VXNlcjYwODYyNzM5",
+     "avatar_url": "https://avatars.githubusercontent.com/u/60862739?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/yoshizawa-masatoshi",
+     "html_url": "https://github.com/yoshizawa-masatoshi",
+     "followers_url": "https://api.github.com/users/yoshizawa-masatoshi/followers",
+     "following_url": "https://api.github.com/users/yoshizawa-masatoshi/following{/other_user}",
+     "gists_url": "https://api.github.com/users/yoshizawa-masatoshi/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/yoshizawa-masatoshi/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/yoshizawa-masatoshi/subscriptions",
+     "organizations_url": "https://api.github.com/users/yoshizawa-masatoshi/orgs",
+     "repos_url": "https://api.github.com/users/yoshizawa-masatoshi/repos",
+     "events_url": "https://api.github.com/users/yoshizawa-masatoshi/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/yoshizawa-masatoshi/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+   "score": 8.1
+  },
+  "epss": {
+   "percentage": 0.03503,
+   "percentile": 0.89758
+  }
+ },
+ {
+  "ghsa_id": "GHSA-gfwj-fwqj-fp3v",
+  "cve_id": "CVE-2021-22118",
+  "url": "https://api.github.com/advisories/GHSA-gfwj-fwqj-fp3v",
+  "html_url": "https://github.com/advisories/GHSA-gfwj-fwqj-fp3v",
+  "summary": "Improper Privilege Management in Spring Framework",
+  "description": "In Spring Framework, versions 5.2.x prior to 5.2.15 and versions 5.3.x prior to 5.3.7, a WebFlux application is vulnerable to a privilege escalation: by (re)creating the temporary storage directory, a locally authenticated malicious user can read or modify files that have been uploaded to the WebFlux application, or overwrite arbitrary files with multipart request data.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-gfwj-fwqj-fp3v",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2021-22118",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2021-22118",
+   "https://security.netapp.com/advisory/ntap-20210713-0005/",
+   "https://tanzu.vmware.com/security/cve-2021-22118",
+   "https://www.oracle.com//security-alerts/cpujul2021.html",
+   "https://www.oracle.com/security-alerts/cpuapr2022.html",
+   "https://www.oracle.com/security-alerts/cpujan2022.html",
+   "https://www.oracle.com/security-alerts/cpuoct2021.html",
+   "https://www.oracle.com/security-alerts/cpujul2022.html",
+   "https://github.com/spring-projects/spring-framework/issues/26931",
+   "https://github.com/spring-projects/spring-framework/commit/0d0d75e25322d8161002d861fff3ec04ba8be5ac",
+   "https://github.com/spring-projects/spring-framework/commit/cce60c479c22101f24b2b4abebb6d79440b120d1",
+   "https://spring.io/security/cve-2021-22118",
+   "https://github.com/advisories/GHSA-gfwj-fwqj-fp3v"
+  ],
+  "published_at": "2022-05-24T19:03:28Z",
+  "updated_at": "2023-07-19T14:39:30Z",
+  "github_reviewed_at": "2022-06-22T18:24:11Z",
+  "nvd_published_at": "2021-05-27T15:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.2.0, <= 5.2.14",
+    "first_patched_version": "5.2.15",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.3.0, <= 5.3.6",
+    "first_patched_version": "5.3.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "score": 7.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-269",
+    "name": "Improper Privilege Management"
+   },
+   {
+    "cwe_id": "CWE-668",
+    "name": "Exposure of Resource to Wrong Sphere"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "catch22out",
+     "id": 53103038,
+     "node_id": "MDQ6VXNlcjUzMTAzMDM4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/53103038?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/catch22out",
+     "html_url": "https://github.com/catch22out",
+     "followers_url": "https://api.github.com/users/catch22out/followers",
+     "following_url": "https://api.github.com/users/catch22out/following{/other_user}",
+     "gists_url": "https://api.github.com/users/catch22out/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/catch22out/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/catch22out/subscriptions",
+     "organizations_url": "https://api.github.com/users/catch22out/orgs",
+     "repos_url": "https://api.github.com/users/catch22out/repos",
+     "events_url": "https://api.github.com/users/catch22out/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/catch22out/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+   "score": 7.8
+  },
+  "epss": {
+   "percentage": 0.00384,
+   "percentile": 0.34568
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4wrc-f8pq-fpqp",
+  "cve_id": "CVE-2016-1000027",
+  "url": "https://api.github.com/advisories/GHSA-4wrc-f8pq-fpqp",
+  "html_url": "https://github.com/advisories/GHSA-4wrc-f8pq-fpqp",
+  "summary": "Pivotal Spring Framework contains unsafe Java deserialization methods",
+  "description": "Pivotal Spring Framework before 6.0.0 suffers from a potential remote code execution (RCE) issue if used for Java deserialization of untrusted data. Depending on how the library is implemented within a product, this issue may or not occur, and authentication may be required.\n\nMaintainers recommend investigating alternative components or a potential mitigating control. Version 4.2.6 and 3.2.17 contain [enhanced documentation](https://github.com/spring-projects/spring-framework/commit/5cbe90b2cd91b866a5a9586e460f311860e11cfa) advising users to take precautions against unsafe Java deserialization, version 5.3.0 [deprecate the impacted classes](https://github.com/spring-projects/spring-framework/issues/25379) and version 6.0.0 [removed it entirely](https://github.com/spring-projects/spring-framework/issues/27422).",
+  "type": "reviewed",
+  "severity": "critical",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-4wrc-f8pq-fpqp",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2016-1000027",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2016-1000027",
+   "https://bugzilla.redhat.com/show_bug.cgi?id=CVE-2016-1000027",
+   "https://security-tracker.debian.org/tracker/CVE-2016-1000027",
+   "https://www.tenable.com/security/research/tra-2016-20",
+   "https://github.com/spring-projects/spring-framework/issues/24434",
+   "https://github.com/spring-projects/spring-framework/issues/24434#issuecomment-1231625331",
+   "https://github.com/spring-projects/spring-framework/commit/5cbe90b2cd91b866a5a9586e460f311860e11cfa",
+   "https://support.contrastsecurity.com/hc/en-us/articles/4402400830612-Spring-web-Java-Deserialization-CVE-2016-1000027",
+   "https://github.com/spring-projects/spring-framework/issues/21680",
+   "https://github.com/spring-projects/spring-framework/commit/2b051b8b321768a4cfef83077db65c6328ffd60f",
+   "https://jira.spring.io/browse/SPR-17143?redirect=false",
+   "https://github.com/spring-projects/spring-framework/issues/24434#issuecomment-579669626",
+   "https://github.com/spring-projects/spring-framework/issues/24434#issuecomment-582313417",
+   "https://github.com/spring-projects/spring-framework/issues/24434#issuecomment-744519525",
+   "https://security.netapp.com/advisory/ntap-20230420-0009/",
+   "https://spring.io/blog/2022/05/11/spring-framework-5-3-20-and-5-2-22-available-now",
+   "https://github.com/advisories/GHSA-4wrc-f8pq-fpqp"
+  ],
+  "published_at": "2022-05-24T17:05:30Z",
+  "updated_at": "2023-06-01T19:56:27Z",
+  "github_reviewed_at": "2022-11-14T19:52:40Z",
+  "nvd_published_at": "2020-01-02T23:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "< 6.0.0",
+    "first_patched_version": "6.0.0",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "score": 9.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-502",
+    "name": "Deserialization of Untrusted Data"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "bclozel",
+     "id": 103264,
+     "node_id": "MDQ6VXNlcjEwMzI2NA==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/103264?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/bclozel",
+     "html_url": "https://github.com/bclozel",
+     "followers_url": "https://api.github.com/users/bclozel/followers",
+     "following_url": "https://api.github.com/users/bclozel/following{/other_user}",
+     "gists_url": "https://api.github.com/users/bclozel/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/bclozel/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/bclozel/subscriptions",
+     "organizations_url": "https://api.github.com/users/bclozel/orgs",
+     "repos_url": "https://api.github.com/users/bclozel/repos",
+     "events_url": "https://api.github.com/users/bclozel/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/bclozel/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+   "score": 9.8
+  },
+  "epss": {
+   "percentage": 0.17269,
+   "percentile": 0.97281
+  }
+ },
+ {
+  "ghsa_id": "GHSA-g6hf-f9cq-q7w7",
+  "cve_id": "CVE-2013-6429",
+  "url": "https://api.github.com/advisories/GHSA-g6hf-f9cq-q7w7",
+  "html_url": "https://github.com/advisories/GHSA-g6hf-f9cq-q7w7",
+  "summary": "Cross-Site Request Forgery in Spring Framework",
+  "description": "The SourceHttpMessageConverter in Spring MVC in Spring Framework before 3.2.5 and 4.0.0.M1 through 4.0.0.RC1 does not disable external entity resolution, which allows remote attackers to read arbitrary files, cause a denial of service, and conduct CSRF attacks via crafted XML, aka an XML External Entity (XXE) issue, and a different vulnerability than CVE-2013-4152 and CVE-2013-7315.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "",
+  "identifiers": [
+   {
+    "value": "GHSA-g6hf-f9cq-q7w7",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2013-6429",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2013-6429",
+   "https://h20566.www2.hpe.com/portal/site/hpsc/public/kb/docDisplay?docId=emr_na-c05324755",
+   "http://rhn.redhat.com/errata/RHSA-2014-0400.html",
+   "http://secunia.com/advisories/57915",
+   "https://github.com/spring-projects/spring-framework/issues/15704",
+   "https://jira.spring.io/browse/SPR-11078?redirect=false",
+   "https://github.com/spring-projects/spring-framework/commit/2ae6a6a3415eebc57babcb9d3e5505887eda6d8",
+   "https://github.com/spring-projects/spring-framework/commit/7387cb990e35b0f1b573faf29d4f9ae183d7a5e",
+   "https://github.com/advisories/GHSA-g6hf-f9cq-q7w7"
+  ],
+  "published_at": "2022-05-13T01:02:39Z",
+  "updated_at": "2024-02-27T23:02:20Z",
+  "github_reviewed_at": "2022-07-07T23:20:49Z",
+  "nvd_published_at": "2014-01-26T16:58:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 3.2.4.RELEASE",
+    "first_patched_version": "3.2.5.RELEASE",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-352",
+    "name": "Cross-Site Request Forgery"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "sunSUNQ",
+     "id": 33311698,
+     "node_id": "MDQ6VXNlcjMzMzExNjk4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/33311698?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/sunSUNQ",
+     "html_url": "https://github.com/sunSUNQ",
+     "followers_url": "https://api.github.com/users/sunSUNQ/followers",
+     "following_url": "https://api.github.com/users/sunSUNQ/following{/other_user}",
+     "gists_url": "https://api.github.com/users/sunSUNQ/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/sunSUNQ/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/sunSUNQ/subscriptions",
+     "organizations_url": "https://api.github.com/users/sunSUNQ/orgs",
+     "repos_url": "https://api.github.com/users/sunSUNQ/repos",
+     "events_url": "https://api.github.com/users/sunSUNQ/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/sunSUNQ/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.9755,
+   "percentile": 0.999
+  }
+ },
+ {
+  "ghsa_id": "GHSA-xjrf-8x4f-43h4",
+  "cve_id": "CVE-2013-6430",
+  "url": "https://api.github.com/advisories/GHSA-xjrf-8x4f-43h4",
+  "html_url": "https://github.com/advisories/GHSA-xjrf-8x4f-43h4",
+  "summary": "Improper Neutralization of Input During Web Page Generation in Spring Framework",
+  "description": "The JavaScriptUtils.javaScriptEscape method in web/util/JavaScriptUtils.java in Spring MVC in Spring Framework before 3.2.2 does not properly escape certain characters, which allows remote attackers to conduct cross-site scripting (XSS) attacks via a (1) line separator or (2) paragraph separator Unicode character or (3) left or (4) right angle bracket.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-xjrf-8x4f-43h4",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2013-6430",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2013-6430",
+   "https://github.com/spring-projects/spring-framework/commit/7a7df6637478607bef0277bf52a4e0a03e20a248",
+   "https://github.com/spring-projects/spring-framework/issues/14617",
+   "https://github.com/spring-projects/spring-framework/commit/9982b4c01a8c7be0961e58b58ed83731c40449ff",
+   "https://github.com/spring-projects/spring-framework/commit/f5c9fe69a444607af667911bd4c5074b5b073e7b",
+   "https://jira.spring.io/browse/SPR-9983?redirect=false",
+   "https://spring.io/security/cve-2013-6430",
+   "https://github.com/advisories/GHSA-xjrf-8x4f-43h4"
+  ],
+  "published_at": "2022-05-05T00:29:18Z",
+  "updated_at": "2025-07-03T19:45:08Z",
+  "github_reviewed_at": "2022-07-07T23:22:14Z",
+  "nvd_published_at": "2020-01-10T14:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 3.2.1.RELEASE",
+    "first_patched_version": "3.2.2.RELEASE",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N",
+    "score": 5.4
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-79",
+    "name": "Improper Neutralization of Input During Web Page Generation"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "sunSUNQ",
+     "id": 33311698,
+     "node_id": "MDQ6VXNlcjMzMzExNjk4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/33311698?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/sunSUNQ",
+     "html_url": "https://github.com/sunSUNQ",
+     "followers_url": "https://api.github.com/users/sunSUNQ/followers",
+     "following_url": "https://api.github.com/users/sunSUNQ/following{/other_user}",
+     "gists_url": "https://api.github.com/users/sunSUNQ/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/sunSUNQ/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/sunSUNQ/subscriptions",
+     "organizations_url": "https://api.github.com/users/sunSUNQ/orgs",
+     "repos_url": "https://api.github.com/users/sunSUNQ/repos",
+     "events_url": "https://api.github.com/users/sunSUNQ/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/sunSUNQ/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   },
+   {
+    "user": {
+     "login": "SunBK201",
+     "id": 49178170,
+     "node_id": "MDQ6VXNlcjQ5MTc4MTcw",
+     "avatar_url": "https://avatars.githubusercontent.com/u/49178170?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/SunBK201",
+     "html_url": "https://github.com/SunBK201",
+     "followers_url": "https://api.github.com/users/SunBK201/followers",
+     "following_url": "https://api.github.com/users/SunBK201/following{/other_user}",
+     "gists_url": "https://api.github.com/users/SunBK201/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/SunBK201/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/SunBK201/subscriptions",
+     "organizations_url": "https://api.github.com/users/SunBK201/orgs",
+     "repos_url": "https://api.github.com/users/SunBK201/repos",
+     "events_url": "https://api.github.com/users/SunBK201/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/SunBK201/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   },
+   {
+    "user": {
+     "login": "poc-effectiveness",
+     "id": 214139962,
+     "node_id": "U_kgDODMOEOg",
+     "avatar_url": "https://avatars.githubusercontent.com/u/214139962?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/poc-effectiveness",
+     "html_url": "https://github.com/poc-effectiveness",
+     "followers_url": "https://api.github.com/users/poc-effectiveness/followers",
+     "following_url": "https://api.github.com/users/poc-effectiveness/following{/other_user}",
+     "gists_url": "https://api.github.com/users/poc-effectiveness/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/poc-effectiveness/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/poc-effectiveness/subscriptions",
+     "organizations_url": "https://api.github.com/users/poc-effectiveness/orgs",
+     "repos_url": "https://api.github.com/users/poc-effectiveness/repos",
+     "events_url": "https://api.github.com/users/poc-effectiveness/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/poc-effectiveness/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N",
+   "score": 5.4
+  },
+  "epss": {
+   "percentage": 0.01774,
+   "percentile": 0.78505
+  }
+ },
+ {
+  "ghsa_id": "GHSA-6v7w-535j-rq5m",
+  "cve_id": "CVE-2015-3192",
+  "url": "https://api.github.com/advisories/GHSA-6v7w-535j-rq5m",
+  "html_url": "https://github.com/advisories/GHSA-6v7w-535j-rq5m",
+  "summary": "Pivotal Spring Framework DoS Attack with XML Input",
+  "description": "Pivotal Spring Framework before 3.2.14 and 4.x before 4.1.7 do not properly process inline DTD declarations when DTD is not entirely disabled, which allows remote attackers to cause a denial of service (memory consumption and out-of-memory errors) via a crafted XML file.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-6v7w-535j-rq5m",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2015-3192",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2015-3192",
+   "https://access.redhat.com/errata/RHSA-2016:1218",
+   "https://access.redhat.com/errata/RHSA-2016:1219",
+   "https://github.com/advisories/GHSA-6v7w-535j-rq5m",
+   "https://jira.spring.io/browse/SPR-13136",
+   "https://lists.debian.org/debian-lts-announce/2019/07/msg00012.html",
+   "http://lists.fedoraproject.org/pipermail/package-announce/2015-July/162015.html",
+   "http://lists.fedoraproject.org/pipermail/package-announce/2015-July/162017.html",
+   "http://rhn.redhat.com/errata/RHSA-2016-1592.html",
+   "http://rhn.redhat.com/errata/RHSA-2016-1593.html",
+   "http://rhn.redhat.com/errata/RHSA-2016-2035.html",
+   "http://rhn.redhat.com/errata/RHSA-2016-2036.html",
+   "http://www.securityfocus.com/bid/90853",
+   "http://www.securitytracker.com/id/1036587",
+   "https://github.com/spring-projects/spring-framework/issues/17727",
+   "https://github.com/spring-projects/spring-framework/issues/20352",
+   "https://github.com/spring-projects/spring-framework/commit/e4651d6b50c5bc85c84ff537859c212ac4e33434",
+   "https://jira.spring.io/browse/SPR-13136?redirect=false",
+   "https://spring.io/security/cve-2015-3192",
+   "https://github.com/spring-projects/spring-framework/commit/0411435bac835de88a80a64b3f67b1b89244e907",
+   "https://github.com/spring-projects/spring-framework/commit/38b8262e1e2db9be9d2171d81547da5c65ba7e09",
+   "https://github.com/spring-projects/spring-framework/commit/5a711c05ec750f069235597173084c2ee7962424",
+   "https://github.com/spring-projects/spring-framework/commit/9c3580d04e84d25a90ef4c249baee1b4e02df15e",
+   "https://github.com/spring-projects/spring-framework/commit/d79ec68db40c381b8e205af52748ebd3163ee33b"
+  ],
+  "published_at": "2018-10-17T20:29:12Z",
+  "updated_at": "2024-03-15T05:00:56Z",
+  "github_reviewed_at": "2020-06-16T21:20:17Z",
+  "nvd_published_at": "2016-07-12T19:59:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "< 3.2.14",
+    "first_patched_version": "3.2.14",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 4.0.0, < 4.1.7",
+    "first_patched_version": "4.1.7",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "= 5.0.0.RC2",
+    "first_patched_version": "5.0.0.RC3",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.0/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H",
+    "score": 5.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-119",
+    "name": "Improper Restriction of Operations within the Bounds of a Memory Buffer"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "sunSUNQ",
+     "id": 33311698,
+     "node_id": "MDQ6VXNlcjMzMzExNjk4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/33311698?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/sunSUNQ",
+     "html_url": "https://github.com/sunSUNQ",
+     "followers_url": "https://api.github.com/users/sunSUNQ/followers",
+     "following_url": "https://api.github.com/users/sunSUNQ/following{/other_user}",
+     "gists_url": "https://api.github.com/users/sunSUNQ/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/sunSUNQ/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/sunSUNQ/subscriptions",
+     "organizations_url": "https://api.github.com/users/sunSUNQ/orgs",
+     "repos_url": "https://api.github.com/users/sunSUNQ/repos",
+     "events_url": "https://api.github.com/users/sunSUNQ/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/sunSUNQ/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.0/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H",
+   "score": 5.5
+  },
+  "epss": {
+   "percentage": 0.02555,
+   "percentile": 0.85777
+  }
+ },
+ {
+  "ghsa_id": "GHSA-9gcm-f4x3-8jpw",
+  "cve_id": "CVE-2018-11039",
+  "url": "https://api.github.com/advisories/GHSA-9gcm-f4x3-8jpw",
+  "html_url": "https://github.com/advisories/GHSA-9gcm-f4x3-8jpw",
+  "summary": "Spring Framework Cross Site Tracing (XST)",
+  "description": "Spring Framework (versions 5.0.x prior to 5.0.7, versions 4.3.x prior to 4.3.18, and older unsupported versions) allow web applications to change the HTTP request method to any HTTP method (including TRACE) using the HiddenHttpMethodFilter in Spring MVC. If an application has a pre-existing XSS vulnerability, a malicious user (or attacker) can use this filter to escalate to an XST (Cross Site Tracing) attack.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-9gcm-f4x3-8jpw",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2018-11039",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2018-11039",
+   "https://github.com/advisories/GHSA-9gcm-f4x3-8jpw",
+   "https://lists.debian.org/debian-lts-announce/2021/04/msg00022.html",
+   "https://pivotal.io/security/cve-2018-11039",
+   "https://www.oracle.com/security-alerts/cpujan2020.html",
+   "https://www.oracle.com/security-alerts/cpujul2020.html",
+   "https://www.oracle.com/technetwork/security-advisory/cpuapr2019-5072813.html",
+   "https://www.oracle.com/technetwork/security-advisory/cpujan2019-5072801.html",
+   "https://www.oracle.com/technetwork/security-advisory/cpujul2019-5072835.html",
+   "http://www.oracle.com/technetwork/security-advisory/cpuoct2018-4428296.html",
+   "http://www.securityfocus.com/bid/107984",
+   "https://www.oracle.com/security-alerts/cpuoct2021.html",
+   "https://github.com/spring-projects/spring-framework/issues/21376",
+   "https://github.com/spring-projects/spring-framework/commit/a5cd01a4c857aaaba7ccc51545fc73dd25b5cba5",
+   "https://github.com/spring-projects/spring-framework/commit/f64fa3dea10af125d612d3a997aece93d21bc875",
+   "https://spring.io/security/cve-2018-11039",
+   "https://github.com/spring-projects/spring-framework/commit/323ccf99e575343f63d56e229c25c35c170b7ec1",
+   "https://github.com/spring-projects/spring-framework/commit/dac97f1b7dac3e70ff603fb6fc9f205b95dd6b01",
+   "https://github.com/spring-projects/spring-framework/commit/f2694a8ed93f1f63f87ce45d0bb638478b426acd"
+  ],
+  "published_at": "2018-10-16T17:35:54Z",
+  "updated_at": "2024-03-05T17:33:43Z",
+  "github_reviewed_at": "2020-06-16T21:28:30Z",
+  "nvd_published_at": "2018-06-25T15:29:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.0.0, < 5.0.7",
+    "first_patched_version": "5.0.7",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 4.3.0, < 4.3.18",
+    "first_patched_version": "4.3.18",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+    "score": 5.9
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [],
+  "credits": [
+   {
+    "user": {
+     "login": "sunSUNQ",
+     "id": 33311698,
+     "node_id": "MDQ6VXNlcjMzMzExNjk4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/33311698?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/sunSUNQ",
+     "html_url": "https://github.com/sunSUNQ",
+     "followers_url": "https://api.github.com/users/sunSUNQ/followers",
+     "following_url": "https://api.github.com/users/sunSUNQ/following{/other_user}",
+     "gists_url": "https://api.github.com/users/sunSUNQ/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/sunSUNQ/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/sunSUNQ/subscriptions",
+     "organizations_url": "https://api.github.com/users/sunSUNQ/orgs",
+     "repos_url": "https://api.github.com/users/sunSUNQ/repos",
+     "events_url": "https://api.github.com/users/sunSUNQ/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/sunSUNQ/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+   "score": 5.9
+  },
+  "epss": {
+   "percentage": 0.0275,
+   "percentile": 0.8668
+  }
+ }
+]

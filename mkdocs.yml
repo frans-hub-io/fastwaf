@@ -70,6 +70,7 @@ nav:
   - Operations:
       - Sizing and limits: operations/sizing.md
       - Upgrades: operations/upgrades.md
+      - Releases and verification: operations/releases.md
       - Observability: operations/observability.md
       - Tuning false positives: operations/tuning-exclusions.md
       - CRS conformance harness: operations/crs-ftw.md

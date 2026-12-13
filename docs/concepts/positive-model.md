@@ -43,6 +43,9 @@ Warnings appear in `status.warnings`.
 - **`strict`**: everything must match the specification; unknown endpoints and undeclared query parameters
   are violations, and normalization is strict.
 
+A declared query or cookie parameter that is not an exploded array and appears more than once is a `typeMismatch`
+(`duplicateParameter`). Every value of a repeated cookie is validated against the schema and scanned by signatures.
+
 Undeclared headers and cookies are never violations. Undeclared body properties follow the schema's
 `additionalProperties`. Violation scores are tunable per class with `openapi.violationScores` (0 to 1000,
 default 5, which equals the default threshold). Per-class actions (`violationActions`) are an Enterprise feature.

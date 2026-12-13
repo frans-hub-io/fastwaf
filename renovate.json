@@ -1,0 +1,55 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigestsToSemver"],
+  "timezone": "UTC",
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "14 days",
+  "internalChecksFilter": "strict",
+  "prConcurrentLimit": 5,
+  "labels": ["dependencies"],
+  "dockerfile": {
+    "pinDigests": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on the first monday of the month"]
+  },
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "minimumReleaseAge": null,
+    "schedule": ["at any time"]
+  },
+  "packageRules": [
+    {
+      "description": "Rust crates, patch updates in one pull request",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "rust crates (patch)"
+    },
+    {
+      "description": "Rust crates: Cargo treats 0.x minor bumps as breaking, so minor and major share one group",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": "rust crates (breaking)"
+    },
+    {
+      "description": "Base images pinned by digest in the Dockerfile",
+      "matchManagers": ["dockerfile"],
+      "groupName": "base images",
+      "pinDigests": true
+    },
+    {
+      "description": "GitHub Actions are pinned by commit SHA; scripts/ci/pins.md must be updated in the same pull request",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "commitMessageTopic": "github actions"
+    },
+    {
+      "description": "The Rust toolchain version moves together with rust-toolchain.toml by hand; digest refreshes still come as pull requests",
+      "matchDepNames": ["rust", "docker.io/library/rust"],
+      "matchManagers": ["dockerfile"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    }
+  ]
+}

@@ -449,3 +449,14 @@ async fn allows_are_not_audited_unless_sampled() {
             .contains("policy=\"unmapped\",action=\"allow\"")
     );
 }
+
+#[test]
+fn allow_sampling_bounds() {
+    let id = RequestId::generate();
+    assert!(!sampled(&id, 0));
+    assert!(sampled(&id, 1000));
+    let hits = (0..2000)
+        .filter(|_| sampled(&RequestId::generate(), 500))
+        .count();
+    assert!((700..1300).contains(&hits), "{hits}");
+}

@@ -1,0 +1,1295 @@
+[
+ {
+  "ghsa_id": "GHSA-rjg2-95x7-8qmx",
+  "cve_id": "CVE-2026-27886",
+  "url": "https://api.github.com/advisories/GHSA-rjg2-95x7-8qmx",
+  "html_url": "https://github.com/advisories/GHSA-rjg2-95x7-8qmx",
+  "summary": "Strapi may leak sensitive data via relational filtering due to lack of query sanitization",
+  "description": "### Summary of CVE-2026-27886 Vulnerability Details\n\n- CVE: CVE-2026-27886\n- CVSS v3.1 Vector: `CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:H/SI:N/SA:N` (9.3 \u2014 Critical)\n- Affected Versions: `@strapi/strapi` <=5.36.1\n- How to Patch: Immediately update your Strapi to >=5.37.0\n\n### Description of CVE-2026-27886\n\nStrapi versions prior to 5.37.0 did not sufficiently sanitize query parameters when filtering content via relational fields. An unauthenticated attacker could use the `where` query parameter on any publicly-accessible content-type with an `updatedBy` (or other admin-relation) field to perform a boolean-oracle attack against private fields on the joined `admin_users` table, including the `resetPasswordToken` field. Extracting an admin reset token via this oracle made full administrative account takeover possible without authentication.\n\nWhen a filter such as `where[updatedBy][resetPasswordToken][$startsWith]=a` was applied to a public Content API endpoint, the underlying query generation performed a `LEFT JOIN` against the `admin_users` table and emitted a `WHERE` clause referencing the joined column. The query parameter sanitization layer did not block operator chains that traversed into relational target schemas the caller had no read permission on, allowing the response count to be used as a one-bit oracle on any admin-table field.\n\nThe patch introduces explicit query-parameter sanitization at the controller and service boundary via three new primitives: `strictParam`, `addQueryParams`, and `addBodyParams`. Operator chains that traverse into restricted relational targets are now rejected before reaching the database.\n\n### IoC's for CVE-2026-27886\n\nIndicators that an instance running an unpatched version may have been exploited:\n\n- Server access logs containing query strings traversing into admin-relation private fields. Regex: `\\?(.*&)?where\\[(updatedBy|createdBy|publishedBy)\\]\\[(email|password|resetPasswordToken|confirmationToken|firstname|lastname|preferedLanguage)\\]\\[\\$(startsWith|contains|eq|gt|lt|ge|le|in|notIn|notNull|null)\\]=`\n- High volume of public Content API requests from a single IP iterating through a hex alphabet (`0`-`9`, `a`-`f`) on the same content-type endpoint with progressively-longer filter values\n- Subsequent `POST /admin/reset-password` calls using a reset token that the legitimate admin did not request\n- Successful admin password change immediately following a burst of public Content API requests with `where[updatedBy]` query parameters\n- Sustained burst of identical-shape requests with only the trailing character of the filter value varying\n\n### Credit\nDiscovered by: James Doll - WildWest CyberSecurity\nContact: cve+2026-27886@wildwestcyber.com\nWebsite: https://wildwestcyber.com\nLinkedIn: https://www.linkedin.com/in/james-doll-273a61243",
+  "type": "reviewed",
+  "severity": "critical",
+  "repository_advisory_url": "https://api.github.com/repos/strapi/strapi/security-advisories/GHSA-rjg2-95x7-8qmx",
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-rjg2-95x7-8qmx",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-27886",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/strapi/strapi/security/advisories/GHSA-rjg2-95x7-8qmx",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-27886",
+   "https://github.com/advisories/GHSA-rjg2-95x7-8qmx"
+  ],
+  "published_at": "2026-05-14T13:17:58Z",
+  "updated_at": "2026-05-21T07:43:53Z",
+  "github_reviewed_at": "2026-05-14T13:17:58Z",
+  "nvd_published_at": "2026-05-14T19:16:31Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": ">= 4.0.0, < 5.37.0",
+    "first_patched_version": "5.37.0",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:H/SI:N/SA:N",
+    "score": 9.2
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-22",
+    "name": "Improper Limitation of a Pathname to a Restricted Directory"
+   },
+   {
+    "cwe_id": "CWE-200",
+    "name": "Exposure of Sensitive Information to an Unauthorized Actor"
+   },
+   {
+    "cwe_id": "CWE-943",
+    "name": "Improper Neutralization of Special Elements in Data Query Logic"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "WildWestCyberSecurity",
+     "id": 167731704,
+     "node_id": "U_kgDOCf9h-A",
+     "avatar_url": "https://avatars.githubusercontent.com/u/167731704?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/WildWestCyberSecurity",
+     "html_url": "https://github.com/WildWestCyberSecurity",
+     "followers_url": "https://api.github.com/users/WildWestCyberSecurity/followers",
+     "following_url": "https://api.github.com/users/WildWestCyberSecurity/following{/other_user}",
+     "gists_url": "https://api.github.com/users/WildWestCyberSecurity/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/WildWestCyberSecurity/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/WildWestCyberSecurity/subscriptions",
+     "organizations_url": "https://api.github.com/users/WildWestCyberSecurity/orgs",
+     "repos_url": "https://api.github.com/users/WildWestCyberSecurity/repos",
+     "events_url": "https://api.github.com/users/WildWestCyberSecurity/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/WildWestCyberSecurity/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "innerdvations",
+     "id": 999278,
+     "node_id": "MDQ6VXNlcjk5OTI3OA==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/999278?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/innerdvations",
+     "html_url": "https://github.com/innerdvations",
+     "followers_url": "https://api.github.com/users/innerdvations/followers",
+     "following_url": "https://api.github.com/users/innerdvations/following{/other_user}",
+     "gists_url": "https://api.github.com/users/innerdvations/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/innerdvations/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/innerdvations/subscriptions",
+     "organizations_url": "https://api.github.com/users/innerdvations/orgs",
+     "repos_url": "https://api.github.com/users/innerdvations/repos",
+     "events_url": "https://api.github.com/users/innerdvations/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/innerdvations/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "derrickmehaffy",
+     "id": 8593673,
+     "node_id": "MDQ6VXNlcjg1OTM2NzM=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/8593673?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/derrickmehaffy",
+     "html_url": "https://github.com/derrickmehaffy",
+     "followers_url": "https://api.github.com/users/derrickmehaffy/followers",
+     "following_url": "https://api.github.com/users/derrickmehaffy/following{/other_user}",
+     "gists_url": "https://api.github.com/users/derrickmehaffy/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/derrickmehaffy/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/derrickmehaffy/subscriptions",
+     "organizations_url": "https://api.github.com/users/derrickmehaffy/orgs",
+     "repos_url": "https://api.github.com/users/derrickmehaffy/repos",
+     "events_url": "https://api.github.com/users/derrickmehaffy/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/derrickmehaffy/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   },
+   {
+    "user": {
+     "login": "nclsndr",
+     "id": 5462986,
+     "node_id": "MDQ6VXNlcjU0NjI5ODY=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/5462986?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/nclsndr",
+     "html_url": "https://github.com/nclsndr",
+     "followers_url": "https://api.github.com/users/nclsndr/followers",
+     "following_url": "https://api.github.com/users/nclsndr/following{/other_user}",
+     "gists_url": "https://api.github.com/users/nclsndr/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/nclsndr/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/nclsndr/subscriptions",
+     "organizations_url": "https://api.github.com/users/nclsndr/orgs",
+     "repos_url": "https://api.github.com/users/nclsndr/repos",
+     "events_url": "https://api.github.com/users/nclsndr/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/nclsndr/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_verifier"
+   },
+   {
+    "user": {
+     "login": "Bassel17",
+     "id": 37274596,
+     "node_id": "MDQ6VXNlcjM3Mjc0NTk2",
+     "avatar_url": "https://avatars.githubusercontent.com/u/37274596?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Bassel17",
+     "html_url": "https://github.com/Bassel17",
+     "followers_url": "https://api.github.com/users/Bassel17/followers",
+     "following_url": "https://api.github.com/users/Bassel17/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Bassel17/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Bassel17/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Bassel17/subscriptions",
+     "organizations_url": "https://api.github.com/users/Bassel17/orgs",
+     "repos_url": "https://api.github.com/users/Bassel17/repos",
+     "events_url": "https://api.github.com/users/Bassel17/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Bassel17/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_verifier"
+   }
+  ],
+  "comments": 19,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.01718,
+   "percentile": 0.78609
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4r8w-3jww-m2rp",
+  "cve_id": "CVE-2025-3930",
+  "url": "https://api.github.com/advisories/GHSA-4r8w-3jww-m2rp",
+  "html_url": "https://github.com/advisories/GHSA-4r8w-3jww-m2rp",
+  "summary": "Strapi is vulnerable to Insufficient Session Expiration",
+  "description": "Strapi uses JSON Web Tokens (JWT) for authentication. After logout or account deactivation, the JWT is not invalidated, which allows an attacker who has stolen or intercepted the token to freely reuse it until its expiration date (which is set to 30 days by default, but can be changed). The existence of /admin/renew-token\u00a0endpoint allows anyone to renew near-expiration tokens indefinitely, further increasing the impact of this attack. This issue has been fixed in version 5.24.1.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-4r8w-3jww-m2rp",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2025-3930",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2025-3930",
+   "https://github.com/strapi/strapi",
+   "https://strapi.io",
+   "https://cert.pl/en/posts/2025/06/CVE-2025-3930",
+   "https://strapi.io/blog/security-disclosure-of-vulnerabilities-cve-October-2025",
+   "https://github.com/advisories/GHSA-4r8w-3jww-m2rp"
+  ],
+  "published_at": "2025-10-16T12:30:23Z",
+  "updated_at": "2025-10-22T19:36:23Z",
+  "github_reviewed_at": "2025-10-16T21:21:44Z",
+  "nvd_published_at": "2025-10-16T11:15:29Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "< 5.24.1",
+    "first_patched_version": "5.24.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+    "score": 6.3
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-613",
+    "name": "Insufficient Session Expiration"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.005,
+   "percentile": 0.44489
+  }
+ },
+ {
+  "ghsa_id": "GHSA-p9ff-j98v-p435",
+  "cve_id": "CVE-2024-37818",
+  "url": "https://api.github.com/advisories/GHSA-p9ff-j98v-p435",
+  "html_url": "https://github.com/advisories/GHSA-p9ff-j98v-p435",
+  "summary": "Strapi Server-Side Request Forgery (SSRF)",
+  "description": "Strapi v4.24.4 was discovered to contain a Server-Side Request Forgery (SSRF) via the component /strapi.io/_next/image. This vulnerability allows attackers to scan for open ports or access sensitive information via a crafted GET request.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-p9ff-j98v-p435",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-37818",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-37818",
+   "https://medium.com/%40barkadevaibhav491/server-side-request-forgery-in-strapi-e02d5fe218ab",
+   "https://strapi.io",
+   "https://github.com/advisories/GHSA-p9ff-j98v-p435"
+  ],
+  "published_at": "2024-06-20T21:31:45Z",
+  "updated_at": "2024-10-04T23:33:30Z",
+  "github_reviewed_at": "2024-10-04T23:33:29Z",
+  "nvd_published_at": "2024-06-20T19:15:50Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "= 4.24.4",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+    "score": 8.6
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-918",
+    "name": "Server-Side Request Forgery"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+   "score": 8.6
+  },
+  "epss": {
+   "percentage": 0.00556,
+   "percentile": 0.47736
+  }
+ },
+ {
+  "ghsa_id": "GHSA-gc7p-j5xm-xxh2",
+  "cve_id": "CVE-2023-39345",
+  "url": "https://api.github.com/advisories/GHSA-gc7p-j5xm-xxh2",
+  "html_url": "https://github.com/advisories/GHSA-gc7p-j5xm-xxh2",
+  "summary": "Unauthorized Access to Private Fields in User Registration API",
+  "description": "### System Details\n| Name     | Value                  |\n|----------|------------------------|\n| OS       | Windows 11             |\n| Version  | 4.11.1 (node v16.14.2) |\n| Database | mysql                  |\n\n\n### Description\nI marked some fields as private fields in user content-type, and tried to register as a new user via api, at the same time I added content to fill the private fields and sent a post request, and as you can see from the images below, I can write to the private fields.\n\n![register](https://user-images.githubusercontent.com/32245914/246987508-9337ffd5-c681-4f51-9a0b-2490b424ca1e.png)\n\n![user](https://user-images.githubusercontent.com/32245914/246987564-9f440b3f-a7a3-4710-9b75-0854667fc35d.png)\n\n![private_field](https://user-images.githubusercontent.com/32245914/246987590-9c0ecefd-fd64-4221-b642-e730ea55d440.png)\n\n![table](https://user-images.githubusercontent.com/32245914/246987604-009e6808-5690-458e-aa87-57dda7d4589d.png)\n\nTo prevent this, I went to the extension area and tried to extend the register method, for this I wanted to do it using the sanitizeInput function that I know in the source codes of the strap. But the sanitizeInput function did not filter out private fields.\n\n```js\n  const { auth } = ctx.state;\n  const data = ctx.request.body;\n  const userSchema = strapi.getModel(\"plugin::users-permissions.user\");\n\n  sanitize.contentAPI.input(data, userSchema, { auth });\n```\n\nhere's the solution I've temporarily kept to myself, code snippet\n\n```js\n  const body = ctx.request.body;\n\n  const { attributes } = strapi.getModel(\"plugin::users-permissions.user\");\n\n  const sanitizedData = _.omitBy(body, (data, key) => {\n    const attribute = attributes[key];\n\n    if (_.isNil(attribute)) {\n      return false;\n    }\n\n    //? If you want, you can throw an error for fields that we did not expect.\n\n    // if (_.isNil(attribute))\n    //   throw new ApplicationError(`Unexpected value ${key}`);\n\n    // if private value is true, we do not want to send it to the database.\n    return attribute.private;\n  });\n\n  return sanitizedData;\n```\n\n",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/strapi/strapi/security-advisories/GHSA-gc7p-j5xm-xxh2",
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-gc7p-j5xm-xxh2",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2023-39345",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/strapi/strapi/security/advisories/GHSA-gc7p-j5xm-xxh2",
+   "https://strapi.io/blog/security-disclosure-of-vulnerabilities-sept-2023",
+   "https://nvd.nist.gov/vuln/detail/CVE-2023-39345",
+   "https://github.com/advisories/GHSA-gc7p-j5xm-xxh2"
+  ],
+  "published_at": "2023-11-03T19:01:11Z",
+  "updated_at": "2023-11-06T21:59:01Z",
+  "github_reviewed_at": "2023-11-03T19:01:11Z",
+  "nvd_published_at": "2023-11-06T19:15:09Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/plugin-users-permissions"
+    },
+    "vulnerable_version_range": ">= 4.0.0, < 4.13.1",
+    "first_patched_version": "4.13.1",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": ">= 4.0.0, < 4.13.1",
+    "first_patched_version": "4.13.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:L",
+    "score": 7.6
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-287",
+    "name": "Improper Authentication"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "dogusdeniz",
+     "id": 32245914,
+     "node_id": "MDQ6VXNlcjMyMjQ1OTE0",
+     "avatar_url": "https://avatars.githubusercontent.com/u/32245914?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/dogusdeniz",
+     "html_url": "https://github.com/dogusdeniz",
+     "followers_url": "https://api.github.com/users/dogusdeniz/followers",
+     "following_url": "https://api.github.com/users/dogusdeniz/following{/other_user}",
+     "gists_url": "https://api.github.com/users/dogusdeniz/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/dogusdeniz/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/dogusdeniz/subscriptions",
+     "organizations_url": "https://api.github.com/users/dogusdeniz/orgs",
+     "repos_url": "https://api.github.com/users/dogusdeniz/repos",
+     "events_url": "https://api.github.com/users/dogusdeniz/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/dogusdeniz/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "innerdvations",
+     "id": 999278,
+     "node_id": "MDQ6VXNlcjk5OTI3OA==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/999278?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/innerdvations",
+     "html_url": "https://github.com/innerdvations",
+     "followers_url": "https://api.github.com/users/innerdvations/followers",
+     "following_url": "https://api.github.com/users/innerdvations/following{/other_user}",
+     "gists_url": "https://api.github.com/users/innerdvations/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/innerdvations/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/innerdvations/subscriptions",
+     "organizations_url": "https://api.github.com/users/innerdvations/orgs",
+     "repos_url": "https://api.github.com/users/innerdvations/repos",
+     "events_url": "https://api.github.com/users/innerdvations/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/innerdvations/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "derrickmehaffy",
+     "id": 8593673,
+     "node_id": "MDQ6VXNlcjg1OTM2NzM=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/8593673?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/derrickmehaffy",
+     "html_url": "https://github.com/derrickmehaffy",
+     "followers_url": "https://api.github.com/users/derrickmehaffy/followers",
+     "following_url": "https://api.github.com/users/derrickmehaffy/following{/other_user}",
+     "gists_url": "https://api.github.com/users/derrickmehaffy/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/derrickmehaffy/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/derrickmehaffy/subscriptions",
+     "organizations_url": "https://api.github.com/users/derrickmehaffy/orgs",
+     "repos_url": "https://api.github.com/users/derrickmehaffy/repos",
+     "events_url": "https://api.github.com/users/derrickmehaffy/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/derrickmehaffy/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_verifier"
+   },
+   {
+    "user": {
+     "login": "christiancp100",
+     "id": 16720378,
+     "node_id": "MDQ6VXNlcjE2NzIwMzc4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/16720378?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/christiancp100",
+     "html_url": "https://github.com/christiancp100",
+     "followers_url": "https://api.github.com/users/christiancp100/followers",
+     "following_url": "https://api.github.com/users/christiancp100/following{/other_user}",
+     "gists_url": "https://api.github.com/users/christiancp100/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/christiancp100/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/christiancp100/subscriptions",
+     "organizations_url": "https://api.github.com/users/christiancp100/orgs",
+     "repos_url": "https://api.github.com/users/christiancp100/repos",
+     "events_url": "https://api.github.com/users/christiancp100/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/christiancp100/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_reviewer"
+   }
+  ],
+  "comments": 5,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:L",
+   "score": 7.6
+  },
+  "epss": {
+   "percentage": 0.00593,
+   "percentile": 0.49716
+  }
+ },
+ {
+  "ghsa_id": "GHSA-chmr-rg2f-9jmf",
+  "cve_id": "CVE-2023-34093",
+  "url": "https://api.github.com/advisories/GHSA-chmr-rg2f-9jmf",
+  "html_url": "https://github.com/advisories/GHSA-chmr-rg2f-9jmf",
+  "summary": "Making all attributes on a content-type public without noticing it",
+  "description": "### Summary\nAnyone (Strapi developers, users, plugins) can make every attribute of a Content-Type public without knowing it.\n\n### Details\nWhen dealing with content-types inside a Strapi instance, we can extend those using the appropriate container:\n```javascript\nstrapi.container.get('content-types').extend(contentTypeUID, (contentType) => newContentType);\n```\nThe vulnerability only affects the handling of content types by Strapi, not the actual content types themselves. Users can use plugins or modify their own content types without realizing that the `privateAttributes` getter is being removed, which can result in any attribute becoming public. This can lead to sensitive information being exposed or the entire system being taken control of by an attacker(having access to password hashes).\n\n### PoC\nExtend any content type on runtime (like in the bootstrap functions) and do a copy of the content-type object.\n```javascript\nstrapi.container.get('content-types').extend(contentTypeUID, (contentType) => {\n  const newCT = { ... contentType, attributes: { ...contentType.attributes, newAttr: {} } };\n  return newCT;\n});\n```\nThis will have as effect to remove the getter and as we rely on it in sanitization, every attributes will be considered as public.\n\n### Impact\nEveryone can be impacted. Depending on how people are using/extending content-types. If the users are mutating the content-type, they will not be affected.\n",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": "https://api.github.com/repos/strapi/strapi/security-advisories/GHSA-chmr-rg2f-9jmf",
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-chmr-rg2f-9jmf",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2023-34093",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/strapi/strapi/security/advisories/GHSA-chmr-rg2f-9jmf",
+   "https://nvd.nist.gov/vuln/detail/CVE-2023-34093",
+   "https://github.com/strapi/strapi/commit/2fa8f30371bfd1db44c15e5747860ee5789096de",
+   "https://github.com/strapi/strapi/releases/tag/v4.10.8",
+   "https://github.com/advisories/GHSA-chmr-rg2f-9jmf"
+  ],
+  "published_at": "2023-07-25T17:17:12Z",
+  "updated_at": "2023-11-05T05:00:49Z",
+  "github_reviewed_at": "2023-07-25T17:17:12Z",
+  "nvd_published_at": "2023-07-25T15:15:13Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "< 4.10.8",
+    "first_patched_version": "4.10.8",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/utils"
+    },
+    "vulnerable_version_range": "< 4.10.8",
+    "first_patched_version": "4.10.8",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/database"
+    },
+    "vulnerable_version_range": "< 4.10.8",
+    "first_patched_version": "4.10.8",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:H/UI:R/S:U/C:H/I:L/A:N",
+    "score": 4.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-200",
+    "name": "Exposure of Sensitive Information to an Unauthorized Actor"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "nathan-pichon",
+     "id": 3313498,
+     "node_id": "MDQ6VXNlcjMzMTM0OTg=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/3313498?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/nathan-pichon",
+     "html_url": "https://github.com/nathan-pichon",
+     "followers_url": "https://api.github.com/users/nathan-pichon/followers",
+     "following_url": "https://api.github.com/users/nathan-pichon/following{/other_user}",
+     "gists_url": "https://api.github.com/users/nathan-pichon/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/nathan-pichon/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/nathan-pichon/subscriptions",
+     "organizations_url": "https://api.github.com/users/nathan-pichon/orgs",
+     "repos_url": "https://api.github.com/users/nathan-pichon/repos",
+     "events_url": "https://api.github.com/users/nathan-pichon/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/nathan-pichon/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "Marc-Roig",
+     "id": 20578351,
+     "node_id": "MDQ6VXNlcjIwNTc4MzUx",
+     "avatar_url": "https://avatars.githubusercontent.com/u/20578351?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Marc-Roig",
+     "html_url": "https://github.com/Marc-Roig",
+     "followers_url": "https://api.github.com/users/Marc-Roig/followers",
+     "following_url": "https://api.github.com/users/Marc-Roig/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Marc-Roig/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Marc-Roig/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Marc-Roig/subscriptions",
+     "organizations_url": "https://api.github.com/users/Marc-Roig/orgs",
+     "repos_url": "https://api.github.com/users/Marc-Roig/repos",
+     "events_url": "https://api.github.com/users/Marc-Roig/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Marc-Roig/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "derrickmehaffy",
+     "id": 8593673,
+     "node_id": "MDQ6VXNlcjg1OTM2NzM=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/8593673?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/derrickmehaffy",
+     "html_url": "https://github.com/derrickmehaffy",
+     "followers_url": "https://api.github.com/users/derrickmehaffy/followers",
+     "following_url": "https://api.github.com/users/derrickmehaffy/following{/other_user}",
+     "gists_url": "https://api.github.com/users/derrickmehaffy/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/derrickmehaffy/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/derrickmehaffy/subscriptions",
+     "organizations_url": "https://api.github.com/users/derrickmehaffy/orgs",
+     "repos_url": "https://api.github.com/users/derrickmehaffy/repos",
+     "events_url": "https://api.github.com/users/derrickmehaffy/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/derrickmehaffy/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_verifier"
+   },
+   {
+    "user": {
+     "login": "innerdvations",
+     "id": 999278,
+     "node_id": "MDQ6VXNlcjk5OTI3OA==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/999278?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/innerdvations",
+     "html_url": "https://github.com/innerdvations",
+     "followers_url": "https://api.github.com/users/innerdvations/followers",
+     "following_url": "https://api.github.com/users/innerdvations/following{/other_user}",
+     "gists_url": "https://api.github.com/users/innerdvations/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/innerdvations/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/innerdvations/subscriptions",
+     "organizations_url": "https://api.github.com/users/innerdvations/orgs",
+     "repos_url": "https://api.github.com/users/innerdvations/repos",
+     "events_url": "https://api.github.com/users/innerdvations/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/innerdvations/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_reviewer"
+   },
+   {
+    "user": {
+     "login": "Convly",
+     "id": 25851739,
+     "node_id": "MDQ6VXNlcjI1ODUxNzM5",
+     "avatar_url": "https://avatars.githubusercontent.com/u/25851739?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Convly",
+     "html_url": "https://github.com/Convly",
+     "followers_url": "https://api.github.com/users/Convly/followers",
+     "following_url": "https://api.github.com/users/Convly/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Convly/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Convly/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Convly/subscriptions",
+     "organizations_url": "https://api.github.com/users/Convly/orgs",
+     "repos_url": "https://api.github.com/users/Convly/repos",
+     "events_url": "https://api.github.com/users/Convly/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Convly/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_reviewer"
+   }
+  ],
+  "comments": 6,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:H/UI:R/S:U/C:H/I:L/A:N",
+   "score": 4.8
+  },
+  "epss": {
+   "percentage": 0.00715,
+   "percentile": 0.54937
+  }
+ },
+ {
+  "ghsa_id": "GHSA-jjqf-j4w7-92w8",
+  "cve_id": "CVE-2023-22894",
+  "url": "https://api.github.com/advisories/GHSA-jjqf-j4w7-92w8",
+  "html_url": "https://github.com/advisories/GHSA-jjqf-j4w7-92w8",
+  "summary": "Strapi leaking sensitive user information by filtering on private fields",
+  "description": "### Summary\n\nStrapi through 4.7.1 allows unauthenticated attackers to discover sensitive user details for Strapi administrators and API users.\n\n### Details\n\nStrapi through 4.7.1 allows unauthenticated attackers to discover sensitive user details for Strapi administrators and API users. The unauthenticated attacker can filter users by columns that contain sensitive information and infer the values by the changes in the API responses. An unauthenticated attacker can exploit this vulnerability to hijack Strapi administrator accounts and gain unauthorized Strapi Super Administrator access by leaking the password reset token and changing the admin password. This can be exploited on all Strapi versions <=4.7.1.\n\n### IoC\n\nThe exploitation of CVE-2023-22894 is easily detectable, since the payload is within the GET parameters and are normally included in request logs. The following regex pattern will extract requests that are exploiting this vulnerability to leak user's email, password and password reset token columns.\n\n`/(\\[|%5B)\\s*(email|password|reset_password_token|resetPasswordToken)\\s*(\\]|%5D)/`\n\nYou can search log files for this IoC by using the following grep command.\n\n`grep -iE '(\\[|%5B)\\s*(email|password|reset_password_token|resetPasswordToken)\\s*(\\]|%5D)' $PATH_TO_LOG_FILE`\n\nIf the above regex pattern matches any lines in your log files, take extra precaution to look out for multiple requests that include password, reset_password_token or resetPasswordToken. This would indicate that an attacker has leaked the password hashes and reset tokens on your Strapi server and you need to immediately start an incident response!\n\n### Impact\n\nAll Strapi users below 4.8.0\n",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/strapi/strapi/security-advisories/GHSA-jjqf-j4w7-92w8",
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-jjqf-j4w7-92w8",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2023-22894",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/strapi/strapi/security/advisories/GHSA-jjqf-j4w7-92w8",
+   "https://nvd.nist.gov/vuln/detail/CVE-2023-22894",
+   "https://github.com/strapi/strapi/releases",
+   "https://github.com/strapi/strapi/releases/tag/v4.8.0",
+   "https://strapi.io/blog/security-disclosure-of-vulnerabilities-cve",
+   "https://www.ghostccamm.com/blog/multi_strapi_vulns/",
+   "https://github.com/advisories/GHSA-jjqf-j4w7-92w8"
+  ],
+  "published_at": "2023-04-19T21:41:26Z",
+  "updated_at": "2023-11-07T05:05:45Z",
+  "github_reviewed_at": "2023-04-19T21:41:26Z",
+  "nvd_published_at": "2023-04-19T16:15:07Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": ">= 3.2.1, < 4.8.0",
+    "first_patched_version": "4.8.0",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+    "score": 7.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-312",
+    "name": "Cleartext Storage of Sensitive Information"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "derrickmehaffy",
+     "id": 8593673,
+     "node_id": "MDQ6VXNlcjg1OTM2NzM=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/8593673?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/derrickmehaffy",
+     "html_url": "https://github.com/derrickmehaffy",
+     "followers_url": "https://api.github.com/users/derrickmehaffy/followers",
+     "following_url": "https://api.github.com/users/derrickmehaffy/following{/other_user}",
+     "gists_url": "https://api.github.com/users/derrickmehaffy/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/derrickmehaffy/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/derrickmehaffy/subscriptions",
+     "organizations_url": "https://api.github.com/users/derrickmehaffy/orgs",
+     "repos_url": "https://api.github.com/users/derrickmehaffy/repos",
+     "events_url": "https://api.github.com/users/derrickmehaffy/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/derrickmehaffy/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_verifier"
+   },
+   {
+    "user": {
+     "login": "Ccamm",
+     "id": 6276577,
+     "node_id": "MDQ6VXNlcjYyNzY1Nzc=",
+     "avatar_url": "https://avatars.githubusercontent.com/u/6276577?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Ccamm",
+     "html_url": "https://github.com/Ccamm",
+     "followers_url": "https://api.github.com/users/Ccamm/followers",
+     "following_url": "https://api.github.com/users/Ccamm/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Ccamm/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Ccamm/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Ccamm/subscriptions",
+     "organizations_url": "https://api.github.com/users/Ccamm/orgs",
+     "repos_url": "https://api.github.com/users/Ccamm/repos",
+     "events_url": "https://api.github.com/users/Ccamm/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Ccamm/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "Convly",
+     "id": 25851739,
+     "node_id": "MDQ6VXNlcjI1ODUxNzM5",
+     "avatar_url": "https://avatars.githubusercontent.com/u/25851739?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Convly",
+     "html_url": "https://github.com/Convly",
+     "followers_url": "https://api.github.com/users/Convly/followers",
+     "following_url": "https://api.github.com/users/Convly/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Convly/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Convly/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Convly/subscriptions",
+     "organizations_url": "https://api.github.com/users/Convly/orgs",
+     "repos_url": "https://api.github.com/users/Convly/repos",
+     "events_url": "https://api.github.com/users/Convly/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Convly/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "Marc-Roig",
+     "id": 20578351,
+     "node_id": "MDQ6VXNlcjIwNTc4MzUx",
+     "avatar_url": "https://avatars.githubusercontent.com/u/20578351?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Marc-Roig",
+     "html_url": "https://github.com/Marc-Roig",
+     "followers_url": "https://api.github.com/users/Marc-Roig/followers",
+     "following_url": "https://api.github.com/users/Marc-Roig/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Marc-Roig/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Marc-Roig/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Marc-Roig/subscriptions",
+     "organizations_url": "https://api.github.com/users/Marc-Roig/orgs",
+     "repos_url": "https://api.github.com/users/Marc-Roig/repos",
+     "events_url": "https://api.github.com/users/Marc-Roig/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Marc-Roig/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_reviewer"
+   }
+  ],
+  "comments": 1,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+   "score": 7.5
+  },
+  "epss": {
+   "percentage": 0.03194,
+   "percentile": 0.8875
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4phg-hpqm-c3j4",
+  "cve_id": "CVE-2022-31367",
+  "url": "https://api.github.com/advisories/GHSA-4phg-hpqm-c3j4",
+  "html_url": "https://github.com/advisories/GHSA-4phg-hpqm-c3j4",
+  "summary": "Strapi mishandles hidden attributes within admin API responses",
+  "description": "Strapi before 3.6.10 and 4.x before 4.1.10 mishandles hidden attributes within admin API responses.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-4phg-hpqm-c3j4",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2022-31367",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2022-31367",
+   "https://github.com/kos0ng/CVEs/tree/main/CVE-2022-31367",
+   "https://github.com/strapi/strapi/releases/tag/v3.6.10",
+   "https://github.com/strapi/strapi/releases/tag/v4.1.10",
+   "https://github.com/strapi/strapi/pull/13185",
+   "https://github.com/strapi/strapi/pull/13189",
+   "https://github.com/advisories/GHSA-4phg-hpqm-c3j4"
+  ],
+  "published_at": "2022-09-28T00:00:17Z",
+  "updated_at": "2023-02-02T05:01:03Z",
+  "github_reviewed_at": "2022-09-30T05:17:55Z",
+  "nvd_published_at": "2022-09-27T23:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "strapi"
+    },
+    "vulnerable_version_range": "< 3.6.10",
+    "first_patched_version": "3.6.10",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": ">= 4.0.0-next.0, < 4.1.10",
+    "first_patched_version": "4.1.10",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "score": 8.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-89",
+    "name": "Improper Neutralization of Special Elements used in an SQL Command"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+   "score": 8.8
+  },
+  "epss": {
+   "percentage": 0.01757,
+   "percentile": 0.78624
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4vm8-j95f-j6v5",
+  "cve_id": "CVE-2022-32114",
+  "url": "https://api.github.com/advisories/GHSA-4vm8-j95f-j6v5",
+  "html_url": "https://github.com/advisories/GHSA-4vm8-j95f-j6v5",
+  "summary": "Strapi 4.1.12 Cross-site Scripting via crafted file",
+  "description": "An unrestricted file upload vulnerability in the Add New Assets function of Strapi v4.1.12 allows attackers to execute arbitrary code via a crafted file. After an authenticated attacker uploads a file containing a malicious URL, a victim copies and pastes the malicious URL into a new tab to receive the XSS payload.",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-4vm8-j95f-j6v5",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2022-32114",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2022-32114",
+   "https://github.com/bypazs/strapi",
+   "https://grimthereaperteam.medium.com/strapi-v4-1-12-unrestricted-file-upload-b993bfd07e4e",
+   "https://docs.strapi.io/dev-docs/configurations/public-assets",
+   "https://docs.strapi.io/user-docs/users-roles-permissions/configuring-administrator-roles",
+   "https://github.com/strapi/strapi/blob/d9277d616b4478a3839e79e47330a4aaf167a2f1/packages/core/content-type-builder/admin/src/components/AllowedTypesSelect/index.js#L14",
+   "https://github.com/strapi/strapi/blob/d9277d616b4478a3839e79e47330a4aaf167a2f1/packages/core/upload/admin/src/components/MediaLibraryInput/index.js#L33",
+   "https://github.com/advisories/GHSA-4vm8-j95f-j6v5"
+  ],
+  "published_at": "2022-07-14T00:00:16Z",
+  "updated_at": "2024-03-21T17:37:00Z",
+  "github_reviewed_at": "2022-08-06T09:34:01Z",
+  "nvd_published_at": "2022-07-13T21:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "<= 4.1.12",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:L/I:L/A:N",
+    "score": 4.6
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-79",
+    "name": "Improper Neutralization of Input During Web Page Generation"
+   },
+   {
+    "cwe_id": "CWE-434",
+    "name": "Unrestricted Upload of File with Dangerous Type"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:L/I:L/A:N",
+   "score": 4.6
+  },
+  "epss": {
+   "percentage": 0.02061,
+   "percentile": 0.81911
+  }
+ },
+ {
+  "ghsa_id": "GHSA-f6fm-r26q-p747",
+  "cve_id": "CVE-2022-30617",
+  "url": "https://api.github.com/advisories/GHSA-f6fm-r26q-p747",
+  "html_url": "https://github.com/advisories/GHSA-f6fm-r26q-p747",
+  "summary": "Improper Removal of Sensitive Information Before Storage or Transfer in Strapi",
+  "description": "An authenticated user with access to the Strapi admin panel can view private and sensitive data, such as email and password reset tokens, for other admin panel users that have a relationship (e.g., created by, updated by) with content accessible to the authenticated user. For example, a low-privileged \u201cauthor\u201d role account can view these details in the JSON response for an \u201ceditor\u201d or \u201csuper admin\u201d that has updated one of the author\u2019s blog posts. There are also many other scenarios where such details from other users can leak in the JSON response, either through a direct or indirect relationship. Access to this information enables a user to compromise other users\u2019 accounts by successfully invoking the password reset workflow. In a worst-case scenario, a low-privileged user could get access to a \u201csuper admin\u201d account with full control over the Strapi instance, and could read and modify any data as well as block access to both the admin panel and API by revoking privileges for all other users.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-f6fm-r26q-p747",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2022-30617",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2022-30617",
+   "https://www.synopsys.com/blogs/software-security/cyrc-advisory-strapi",
+   "https://github.com/advisories/GHSA-f6fm-r26q-p747"
+  ],
+  "published_at": "2022-05-20T00:00:28Z",
+  "updated_at": "2023-01-27T05:02:36Z",
+  "github_reviewed_at": "2022-06-07T21:17:00Z",
+  "nvd_published_at": "2022-05-19T18:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "strapi"
+    },
+    "vulnerable_version_range": ">= 3.0.0, < 3.6.9",
+    "first_patched_version": "3.6.9",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "<= 4.0.0-beta.14",
+    "first_patched_version": "4.0.0-beta.15",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "score": 8.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-212",
+    "name": "Improper Removal of Sensitive Information Before Storage or Transfer"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+   "score": 8.8
+  },
+  "epss": {
+   "percentage": 0.01473,
+   "percentile": 0.74552
+  }
+ },
+ {
+  "ghsa_id": "GHSA-vgj7-895j-gpr6",
+  "cve_id": "CVE-2022-30618",
+  "url": "https://api.github.com/advisories/GHSA-vgj7-895j-gpr6",
+  "html_url": "https://github.com/advisories/GHSA-vgj7-895j-gpr6",
+  "summary": "Improper Removal of Sensitive Information Before Storage or Transfer in Strapi",
+  "description": "An authenticated user with access to the Strapi admin panel can view private and sensitive data, such as email and password reset tokens, for API users if content types accessible to the authenticated user contain relationships to API users (from:users-permissions). There are many scenarios in which such details from API users can leak in the JSON response within the admin panel, either through a direct or indirect relationship. Access to this information enables a user to compromise these users\u2019 accounts if the password reset API endpoints have been enabled. In a worst-case scenario, a low-privileged user could get access to a high-privileged API account, and could read and modify any data as well as block access to both the admin panel and API by revoking privileges for all other users.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-vgj7-895j-gpr6",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2022-30618",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2022-30618",
+   "https://www.synopsys.com/blogs/software-security/cyrc-advisory-strapi",
+   "https://github.com/advisories/GHSA-vgj7-895j-gpr6"
+  ],
+  "published_at": "2022-05-20T00:00:28Z",
+  "updated_at": "2023-01-27T05:02:36Z",
+  "github_reviewed_at": "2022-06-07T21:17:06Z",
+  "nvd_published_at": "2022-05-19T18:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "strapi"
+    },
+    "vulnerable_version_range": ">= 3.0.0, < 3.6.9",
+    "first_patched_version": "3.6.9",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": "< 4.1.9",
+    "first_patched_version": "4.1.9",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "score": 7.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-212",
+    "name": "Improper Removal of Sensitive Information Before Storage or Transfer"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H",
+   "score": 7.5
+  },
+  "epss": {
+   "percentage": 0.00963,
+   "percentile": 0.62669
+  }
+ },
+ {
+  "ghsa_id": "GHSA-85vg-grr5-pw42",
+  "cve_id": "CVE-2021-46440",
+  "url": "https://api.github.com/advisories/GHSA-85vg-grr5-pw42",
+  "html_url": "https://github.com/advisories/GHSA-85vg-grr5-pw42",
+  "summary": "Insecure password handling vulnerability in Strapi",
+  "description": "Storing passwords in a recoverable format in the DOCUMENTATION plugin component of Strapi before 3.6.9 and 4.x before 4.1.5 allows an attacker to access a victim's HTTP request. From this, the attacker can get the victim's cookie, base64 decode it, and obtain a cleartext password, leading to getting API documentation for further API attacks.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/strapi/strapi",
+  "identifiers": [
+   {
+    "value": "GHSA-85vg-grr5-pw42",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2021-46440",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2021-46440",
+   "https://github.com/strapi/strapi/pull/12246",
+   "https://hub.docker.com/r/strapi/strapi",
+   "https://strapi.io/",
+   "http://packetstormsecurity.com/files/166915/Strapi-3.6.8-Password-Disclosure-Insecure-Handling.html",
+   "https://github.com/advisories/GHSA-85vg-grr5-pw42"
+  ],
+  "published_at": "2022-05-04T00:00:22Z",
+  "updated_at": "2023-02-01T05:01:35Z",
+  "github_reviewed_at": "2022-05-18T19:29:59Z",
+  "nvd_published_at": "2022-05-03T18:15:00Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "strapi"
+    },
+    "vulnerable_version_range": "< 3.6.9",
+    "first_patched_version": "3.6.9",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "@strapi/strapi"
+    },
+    "vulnerable_version_range": ">= 4.0.0, < 4.1.5",
+    "first_patched_version": "4.1.5",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+    "score": 7.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-922",
+    "name": "Insecure Storage of Sensitive Information"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+   "score": 7.5
+  },
+  "epss": {
+   "percentage": 0.02338,
+   "percentile": 0.84427
+  }
+ }
+]

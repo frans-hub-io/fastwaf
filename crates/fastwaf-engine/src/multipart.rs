@@ -2,12 +2,18 @@
 //!
 //! Fed body chunks in order, it finds delimiters with a precompiled `memmem` finder and keeps at
 //! most one delimiter's length (or one part's header block) between chunks, so work is linear
-//! in the body and memory is bounded by the limits plus the stored field values. File parts
-//! (a `filename` or `filename*` parameter) are counted but not stored; field parts are stored
-//! for validation and signatures; JSON parts (`application/json` or `+json`, no filename) are
-//! stored and validated as JSON by the pipeline.
+//! in the body and memory is bounded by the limits plus the stored field values. A part is a
+//! file part when its `Content-Disposition` carries a non-empty `filename` and, if it also
+//! carries `filename*`, that decodes to a non-empty name; file parts are counted but not
+//! stored. A part with a file name parameter that does not meet this rule (only `filename*`,
+//! an empty `filename`, an empty or malformed `filename*`) is read as a file by some
+//! frameworks and as a form field by others: it is kept as a file part with
+//! [`Part::field_like`] set, and its content is stored (bounded by the body limit) so the
+//! pipeline inspects it like a field value. Field parts are stored for validation and
+//! signatures; JSON parts (`application/json` or `+json`, no file name parameter) are stored and
+//! validated as JSON by the pipeline.
 //!
-//! Strictness, chosen against parser-differential bypasses: CRLF line endings only; one
+//! Strictness, chosen to avoid parser differentials with backends: CRLF line endings only; one
 //! `Content-Disposition: form-data` with a `name` per part; duplicate `name` / `filename` /
 //! `filename*` parameters, obsolete header folding, header names outside the RFC 9110 token
 //! alphabet and NUL bytes are syntax errors; a part may not be multipart itself (no nesting);
@@ -115,8 +121,11 @@ pub struct Part {
     pub headers: Vec<String>,
     /// Kind.
     pub kind: PartKind,
-    /// Stored content (fields and JSON parts only).
+    /// Stored content (fields, JSON parts and field-like file parts).
     pub data: Vec<u8>,
+    /// A file part whose file name parameters do not make it a file for every common
+    /// framework (see the module docs): its content is stored and inspected as a field value.
+    pub field_like: bool,
     /// Content bytes, also for files.
     pub size: u64,
 }
@@ -318,7 +327,7 @@ impl MultipartParser {
     fn append(&mut self, bytes: &[u8]) {
         if let Some(p) = self.parts.last_mut() {
             p.size = p.size.saturating_add(bytes.len() as u64);
-            if p.kind != PartKind::File {
+            if p.kind != PartKind::File || p.field_like {
                 p.data.extend_from_slice(bytes);
             }
         }
@@ -403,7 +412,7 @@ impl MultipartParser {
                 return Err(MultipartError::FilenameTooLong);
             }
         }
-        let kind = if d.has_filename {
+        let kind = if d.file != FileName::None {
             PartKind::File
         } else if content_type
             .as_ref()
@@ -423,15 +432,37 @@ impl MultipartParser {
             kind,
             data: Vec::new(),
             size: 0,
+            field_like: d.file == FileName::Ambiguous,
         });
         Ok(())
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileName {
+    /// No `filename` or `filename*` parameter.
+    None,
+    /// A file for every common framework.
+    Definite,
+    /// A file name parameter that some frameworks do not read as a file name.
+    Ambiguous,
+}
+
 struct Disposition {
     name: String,
     filenames: Vec<String>,
-    has_filename: bool,
+    file: FileName,
+}
+
+/// The value of an RFC 5987 / RFC 2231 extended parameter (`charset'language'pct-encoded`), or
+/// `None` when it is not in that form.
+fn decode_ext_value(raw: &[u8]) -> Option<Vec<u8>> {
+    let first = raw.iter().position(|b| *b == b'\'')?;
+    let second = first + 1 + raw[first + 1..].iter().position(|b| *b == b'\'')?;
+    if first == 0 {
+        return None;
+    }
+    Some(percent_decode(&raw[second + 1..]))
 }
 
 fn percent_decode(raw: &[u8]) -> Vec<u8> {
@@ -541,22 +572,28 @@ fn parse_disposition(v: &[u8]) -> Result<Disposition, MultipartError> {
     }
     let name = name.ok_or(MultipartError::Disposition)?;
     let name = String::from_utf8(name).map_err(|_| MultipartError::InvalidUtf8)?;
-    let has_filename = filename.is_some() || filename_star.is_some();
+    let star = filename_star.as_deref().map(decode_ext_value);
+    let file = match (filename.as_deref(), &star) {
+        (None, None) => FileName::None,
+        (Some(f), None) if !f.is_empty() => FileName::Definite,
+        (Some(f), Some(Some(s))) if !f.is_empty() && !s.is_empty() => FileName::Definite,
+        _ => FileName::Ambiguous,
+    };
     let mut filenames = Vec::new();
     if let Some(f) = filename {
         filenames.push(String::from_utf8_lossy(&f).into_owned());
     }
     if let Some(f) = filename_star {
-        let encoded = match f.iter().rposition(|b| *b == b'\'') {
-            Some(p) => &f[p + 1..],
-            None => &f[..],
+        let decoded = match star {
+            Some(Some(d)) => d,
+            _ => percent_decode(&f),
         };
-        filenames.push(String::from_utf8_lossy(&percent_decode(encoded)).into_owned());
+        filenames.push(String::from_utf8_lossy(&decoded).into_owned());
     }
     Ok(Disposition {
         name,
         filenames,
-        has_filename,
+        file,
     })
 }
 
@@ -616,6 +653,43 @@ Content-Type: text/plain\r\n\r\nfile\r\n--body\r\n--XyZ\r\n\r\nno-headers\r\n--X
                 assert_eq!(got, whole, "split at {i}/{j}");
             }
         }
+    }
+
+    #[test]
+    fn file_name_parameters_decide_the_part_kind() {
+        let kind = |cd: &[u8]| parse_disposition(cd).map(|d| d.file).unwrap();
+        assert_eq!(kind(b"form-data; name=\"a\""), FileName::None);
+        assert_eq!(
+            kind(b"form-data; name=\"a\"; filename=\"x.txt\""),
+            FileName::Definite
+        );
+        assert_eq!(
+            kind(b"form-data; name=\"a\"; filename=\"x.txt\"; filename*=UTF-8''y.txt"),
+            FileName::Definite
+        );
+        for ambiguous in [
+            &b"form-data; name=\"a\"; filename*=UTF-8''a.txt"[..],
+            b"form-data; name=\"a\"; filename=\"\"",
+            b"form-data; name=\"a\"; filename=\"\"; filename*=UTF-8''a.txt",
+            b"form-data; name=\"a\"; filename=\"x.txt\"; filename*=UTF-8''",
+            b"form-data; name=\"a\"; filename=\"x.txt\"; filename*=a.txt",
+        ] {
+            assert_eq!(
+                kind(ambiguous),
+                FileName::Ambiguous,
+                "{}",
+                String::from_utf8_lossy(ambiguous)
+            );
+        }
+        let body = b"--XyZ\r\nContent-Disposition: form-data; name=\"id\"; filename*=UTF-8''a.txt\r\n\r\nvalue\r\n--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"b.bin\"\r\n\r\n\xff\x00\r\n--XyZ--";
+        let parts = parse(&[body]).unwrap();
+        assert_eq!(parts[0].kind, PartKind::File);
+        assert!(parts[0].field_like);
+        assert_eq!(parts[0].data, b"value");
+        assert_eq!(parts[0].filenames, vec!["a.txt".to_owned()]);
+        assert!(!parts[1].field_like);
+        assert!(parts[1].data.is_empty());
+        assert_eq!(parts[1].size, 2);
     }
 
     #[test]
