@@ -247,6 +247,47 @@ pub fn testoverride(files: &[FileResult], info: &SetInfo) -> String {
     y
 }
 
+/// `upstream.yaml`: for every native rule (split rules `<id>.full` included) the CRS file and
+/// line it was translated from, its translation status and the notes on how the native form
+/// expresses it. The rule catalog (`fastwaf-crs catalog`) reads it, so the catalog can link
+/// every rule to its upstream source without the CRS checkout.
+pub fn upstream_index(files: &[FileResult], info: &SetInfo) -> String {
+    let mut y = String::new();
+    y.push_str("apiVersion: rules.fastwaf.franshub.io/v1\nkind: UpstreamIndex\nmetadata:\n");
+    y.push_str("  name: \"crs\"\n");
+    let _ = writeln!(y, "  version: {}", q(&info.set_version));
+    let _ = writeln!(
+        y,
+        "  source: {}",
+        q(&format!(
+            "OWASP CRS v{} (Apache-2.0), commit {}",
+            info.crs_version, info.crs_commit
+        ))
+    );
+    let _ = writeln!(
+        y,
+        "  repository: \"https://github.com/coreruleset/coreruleset\""
+    );
+    let _ = writeln!(y, "  tag: {}", q(&format!("v{}", info.crs_version)));
+    let _ = writeln!(y, "  commit: {}", q(&info.crs_commit));
+    y.push_str("rules:\n");
+    for o in files.iter().flat_map(|f| f.outcomes.iter()) {
+        for r in o.native.iter().chain(o.extra.iter()) {
+            let _ = writeln!(y, "  - id: {}", q(&r.id));
+            let _ = writeln!(y, "    file: {}", q(&o.file));
+            let _ = writeln!(y, "    line: {}", o.line);
+            let _ = writeln!(y, "    status: {}", o.status.as_str());
+            if !o.notes.is_empty() {
+                y.push_str("    notes:\n");
+                for n in &o.notes {
+                    let _ = writeln!(y, "      - {}", q(n));
+                }
+            }
+        }
+    }
+    y
+}
+
 /// The `NOTICE` file.
 pub fn notice(info: &SetInfo, copyright: &[String]) -> String {
     let mut s = String::new();

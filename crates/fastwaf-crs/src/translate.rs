@@ -195,6 +195,11 @@ pub struct RuleOutcome {
     /// Additional native rules of a split CRS rule (`<id>.full`, see the `multimatch-split`
     /// difference).
     pub extra: Vec<NativeRule>,
+    /// How the translation expresses the CRS rule where the native form is not a plain copy
+    /// with the same meaning (a phrase list read from a data file, a chain written as `allOf`,
+    /// an operator expressed as a regex, PCRE escapes rewritten). Written to `upstream.yaml`
+    /// for the rule catalog; not a semantic difference (those are in `differences`).
+    pub notes: Vec<String>,
 }
 
 /// One processed CRS file.
@@ -341,6 +346,7 @@ impl Transpiler {
                 differences: Vec::new(),
                 native: None,
                 extra: Vec::new(),
+                notes: Vec::new(),
             };
             if let Some(n) = pl_gate(g.head) {
                 pl = pl.max(n.clamp(1, 4));
@@ -506,6 +512,7 @@ impl Transpiler {
             }
             Err((code, detail)) => return not(o, code, detail),
         };
+        o.notes.extend(operator_note(head, &op));
         let mut chain_fallback: Option<NativeOp> = None;
         if let Some(c) = &chain {
             let (main, head_item) = match &op {
@@ -530,12 +537,28 @@ impl Transpiler {
                 c.lookaheads.concat()
             )));
             op = match redundant_chain(&o.id, &head_item, &c.items) {
-                Some(single) => NativeOp::Rx(single),
-                None => NativeOp::AllOf(
-                    std::iter::once(head_item)
-                        .chain(c.items.iter().cloned())
-                        .collect(),
-                ),
+                Some(single) => {
+                    o.notes.push(format!(
+                        "CRS chain of {} rules on MATCHED_VARS: every value the chained pattern matches is also matched \
+                         by the first rule's pattern (proved for this CRS release), so the native rule is the chained \
+                         pattern alone",
+                        g.links.len() + 1
+                    ));
+                    NativeOp::Rx(single)
+                }
+                None => {
+                    o.notes.push(format!(
+                        "CRS chain of {} rules on MATCHED_VARS written as one allOf operator: the first rule's \
+                         operator and every chained operator (negated ones as not) must hold on the same transformed \
+                         value; it runs on the linear engines, with no look-around and no backtracking",
+                        g.links.len() + 1
+                    ));
+                    NativeOp::AllOf(
+                        std::iter::once(head_item)
+                            .chain(c.items.iter().cloned())
+                            .collect(),
+                    )
+                }
             };
             if c.dropped_xml {
                 o.differences.push(Difference {
@@ -657,6 +680,7 @@ impl Transpiler {
                 }
                 o.status = Status::Backtrack;
                 if chain.is_some() {
+                    o.notes.retain(|n| !n.starts_with("CRS chain of"));
                     o.reason = Some("chain-matched-vars".into());
                     o.detail = format!(
                         "chained rule: allOf does not compile on the linear engine ({linear_err}); the {} chained \
@@ -988,6 +1012,57 @@ fn not(o: &mut RuleOutcome, code: &str, detail: String) {
     o.differences.clear();
     o.native = None;
     o.extra.clear();
+    o.notes.clear();
+}
+
+/// A note on how the native operator expresses the CRS operator, when it is not a copy.
+fn operator_note(r: &SecRule, op: &NativeOp) -> Option<String> {
+    let arg = r.operator.argument.as_str();
+    match r.operator.name.to_ascii_lowercase().as_str() {
+        "rx" if rewrite_pcre(arg) != arg => Some(
+            "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the \
+             linear regex engine"
+                .to_owned(),
+        ),
+        "pmfromfile" | "pmf" => {
+            let n = match op {
+                NativeOp::Pm(list) => list.len(),
+                _ => 0,
+            };
+            let files: Vec<&str> = arg.split_whitespace().collect();
+            Some(format!(
+                "@pmFromFile {}: the {n} phrases of the CRS data file are inlined as a pm list (blank lines, \
+                 comments and duplicates removed)",
+                files.join(" ")
+            ))
+        }
+        "detectsqli" => Some(
+            "@detectSQLi runs FastWAF's Rust port of the libinjection SQLi tokenizer (detect: sqli)".to_owned(),
+        ),
+        "detectxss" => Some(
+            "@detectXSS runs FastWAF's Rust port of the libinjection HTML5 tokenizer (detect: xss)".to_owned(),
+        ),
+        "validatebyterange" => Some(format!(
+            "@validateByteRange {arg} expressed as a regex that matches a byte outside the allowed ranges"
+        )),
+        "validateurlencoding" => Some(
+            "@validateUrlEncoding expressed as a regex that matches a % not followed by two hex digits"
+                .to_owned(),
+        ),
+        "validateutf8encoding" => Some(
+            "@validateUtf8Encoding expressed as a regex that matches when the value is not well-formed UTF-8"
+                .to_owned(),
+        ),
+        "streq" => Some("@streq written as eq".to_owned()),
+        "gt" | "ge" => Some(format!(
+            "t:length with @{} {arg} written as lengthGt",
+            r.operator.name
+        )),
+        "unconditionalmatch" => {
+            Some("@unconditionalMatch written as a regex that matches every value".to_owned())
+        }
+        _ => None,
+    }
 }
 
 fn dedup(v: Vec<String>) -> Vec<String> {

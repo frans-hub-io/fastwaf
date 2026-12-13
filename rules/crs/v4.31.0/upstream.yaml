@@ -1,0 +1,1036 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: UpstreamIndex
+metadata:
+  name: "crs"
+  version: "4.31.0-fw.4"
+  source: "OWASP CRS v4.31.0 (Apache-2.0), commit af4996c059bb1bdfc269f685b5c816d33027f242"
+  repository: "https://github.com/coreruleset/coreruleset"
+  tag: "v4.31.0"
+  commit: "af4996c059bb1bdfc269f685b5c816d33027f242"
+rules:
+  - id: "913100"
+    file: "REQUEST-913-SCANNER-DETECTION.conf"
+    line: 42
+    status: translated
+  - id: "920210"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 385
+    status: translated
+  - id: "920260"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 458
+    status: differs
+  - id: "920270"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 516
+    status: translated
+    notes:
+      - "@validateByteRange 1-255 expressed as a regex that matches a byte outside the allowed ranges"
+  - id: "920290"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 569
+    status: differs
+  - id: "920330"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 670
+    status: translated
+  - id: "920350"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 756
+    status: translated
+  - id: "920530"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1039
+    status: translated
+  - id: "920500"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1164
+    status: translated
+  - id: "920520"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1255
+    status: translated
+    notes:
+      - "t:length with @gt 100 written as lengthGt"
+  - id: "920540"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1326
+    status: differs
+  - id: "920610"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1350
+    status: translated
+  - id: "920230"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1475
+    status: translated
+  - id: "920271"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1498
+    status: translated
+    notes:
+      - "@validateByteRange 9,10,13,32-126,128-255 expressed as a regex that matches a byte outside the allowed ranges"
+  - id: "920121"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1548
+    status: differs
+  - id: "920272"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1688
+    status: differs
+    notes:
+      - "@validateByteRange 32-36,38-126 expressed as a regex that matches a byte outside the allowed ranges"
+  - id: "920273"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1898
+    status: differs
+    notes:
+      - "@validateByteRange 38,44-46,48-58,61,65-90,95,97-122 expressed as a regex that matches a byte outside the allowed ranges"
+  - id: "920274"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1920
+    status: translated
+    notes:
+      - "@validateByteRange 32,34,38,42-59,61,65-90,95,97-122 expressed as a regex that matches a byte outside the allowed ranges"
+  - id: "920460"
+    file: "REQUEST-920-PROTOCOL-ENFORCEMENT.conf"
+    line: 1991
+    status: differs
+  - id: "921110"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 39
+    status: differs
+  - id: "921120"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 77
+    status: translated
+  - id: "921130"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 99
+    status: translated
+  - id: "921140"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 134
+    status: translated
+  - id: "921150"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 163
+    status: translated
+  - id: "921160"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 190
+    status: translated
+  - id: "921190"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 218
+    status: translated
+  - id: "921200"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 258
+    status: translated
+  - id: "921421"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 290
+    status: translated
+  - id: "921240"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 317
+    status: translated
+  - id: "921250"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 346
+    status: translated
+    notes:
+      - "@streq written as eq"
+  - id: "921151"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 379
+    status: translated
+  - id: "921422"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 415
+    status: translated
+  - id: "921210"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 551
+    status: translated
+  - id: "921220"
+    file: "REQUEST-921-PROTOCOL-ATTACK.conf"
+    line: 602
+    status: translated
+  - id: "922120"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 133
+    status: translated
+  - id: "922130"
+    file: "REQUEST-922-MULTIPART-ATTACK.conf"
+    line: 158
+    status: translated
+  - id: "930100"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 35
+    status: translated
+  - id: "930110"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 73
+    status: differs
+  - id: "930110.full"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 73
+    status: differs
+  - id: "930120"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 104
+    status: differs
+    notes:
+      - "@pmFromFile lfi-os-files.data: the 1093 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "930130"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 131
+    status: translated
+    notes:
+      - "@pmFromFile restricted-files.data: the 632 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "930140"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 161
+    status: translated
+    notes:
+      - "@pmFromFile ai-critical-artifacts.data: the 25 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "930121"
+    file: "REQUEST-930-APPLICATION-ATTACK-LFI.conf"
+    line: 198
+    status: translated
+    notes:
+      - "@pmFromFile lfi-os-files.data: the 1093 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "931100"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 47
+    status: translated
+  - id: "931110"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 73
+    status: differs
+  - id: "931120"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 94
+    status: translated
+  - id: "931131"
+    file: "REQUEST-931-APPLICATION-ATTACK-RFI.conf"
+    line: 166
+    status: translated
+  - id: "932230"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 134
+    status: translated
+  - id: "932235"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 168
+    status: translated
+  - id: "932120"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 205
+    status: translated
+  - id: "932125"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 240
+    status: translated
+  - id: "932130"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 284
+    status: translated
+  - id: "932140"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 331
+    status: translated
+  - id: "932270"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 371
+    status: translated
+  - id: "932280"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 410
+    status: translated
+  - id: "932250"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 465
+    status: translated
+  - id: "932260"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 498
+    status: translated
+  - id: "932340"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 532
+    status: translated
+  - id: "932330"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 573
+    status: translated
+  - id: "932160"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 614
+    status: translated
+    notes:
+      - "@pmFromFile unix-shell.data: the 758 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "932170"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 650
+    status: differs
+  - id: "932171"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 677
+    status: differs
+  - id: "932175"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 719
+    status: translated
+  - id: "932180"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 758
+    status: translated
+  - id: "932370"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 852
+    status: translated
+  - id: "932380"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 889
+    status: translated
+  - id: "932371"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 925
+    status: translated
+  - id: "932231"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 958
+    status: translated
+  - id: "932131"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 991
+    status: translated
+  - id: "932200"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1047
+    status: translated
+    notes:
+      - "CRS chain of 3 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "932206"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1132
+    status: translated
+    notes:
+      - "CRS chain of 3 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "932220"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1216
+    status: translated
+  - id: "932240"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1253
+    status: translated
+    notes:
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "932281"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1297
+    status: translated
+  - id: "932210"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1335
+    status: translated
+  - id: "932300"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1378
+    status: translated
+  - id: "932310"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1411
+    status: translated
+  - id: "932320"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1446
+    status: translated
+  - id: "932236"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1481
+    status: translated
+  - id: "932239"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1517
+    status: translated
+  - id: "932161"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1552
+    status: translated
+    notes:
+      - "@pmFromFile unix-shell.data: the 758 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "932390"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1593
+    status: translated
+  - id: "932232"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1633
+    status: translated
+  - id: "932237"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1664
+    status: translated
+  - id: "932238"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1695
+    status: translated
+  - id: "932400"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1729
+    status: translated
+    notes:
+      - "CRS chain of 3 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "932290"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1770
+    status: translated
+  - id: "932190"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1811
+    status: translated
+  - id: "932350"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1844
+    status: translated
+  - id: "932301"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1879
+    status: translated
+  - id: "932311"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1913
+    status: translated
+  - id: "932321"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1947
+    status: translated
+  - id: "932331"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 1986
+    status: translated
+  - id: "932271"
+    file: "REQUEST-932-APPLICATION-ATTACK-RCE.conf"
+    line: 2026
+    status: translated
+  - id: "933100"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 53
+    status: translated
+  - id: "933110"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 96
+    status: translated
+  - id: "933120"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 126
+    status: translated
+  - id: "933130"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 151
+    status: translated
+    notes:
+      - "@pmFromFile php-variables.data: the 21 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "933135"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 183
+    status: translated
+  - id: "933140"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 225
+    status: translated
+  - id: "933200"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 263
+    status: translated
+  - id: "933150"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 332
+    status: translated
+    notes:
+      - "@pmFromFile php-function-names-933150.data: the 233 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "933160"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 388
+    status: translated
+  - id: "933170"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 444
+    status: translated
+  - id: "933180"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 505
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "933210"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 553
+    status: translated
+  - id: "933220"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 616
+    status: differs
+  - id: "933151"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 667
+    status: translated
+  - id: "933152"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 695
+    status: translated
+  - id: "933153"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 723
+    status: translated
+  - id: "933131"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 773
+    status: translated
+  - id: "933161"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 818
+    status: translated
+  - id: "933111"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 861
+    status: translated
+  - id: "933190"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 891
+    status: translated
+  - id: "933211"
+    file: "REQUEST-933-APPLICATION-ATTACK-PHP.conf"
+    line: 927
+    status: translated
+  - id: "934100"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 52
+    status: differs
+  - id: "934100.full"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 52
+    status: differs
+  - id: "934110"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 90
+    status: translated
+    notes:
+      - "@pmFromFile ssrf.data: the 102 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "934190"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 119
+    status: translated
+    notes:
+      - "@pmFromFile ssrf-no-scheme.data: the 13 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "934130"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 158
+    status: differs
+  - id: "934150"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 191
+    status: translated
+  - id: "934160"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 223
+    status: differs
+  - id: "934160.full"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 223
+    status: differs
+  - id: "934170"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 255
+    status: translated
+  - id: "934200"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 287
+    status: translated
+  - id: "934101"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 320
+    status: differs
+  - id: "934101.full"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 320
+    status: differs
+  - id: "934120"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 374
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "934140"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 406
+    status: translated
+  - id: "934180"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 435
+    status: translated
+  - id: "934220"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 470
+    status: differs
+  - id: "934210"
+    file: "REQUEST-934-APPLICATION-ATTACK-GENERIC.conf"
+    line: 516
+    status: differs
+  - id: "941100"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 83
+    status: differs
+    notes:
+      - "@detectXSS runs FastWAF's Rust port of the libinjection HTML5 tokenizer (detect: xss)"
+  - id: "941110"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 110
+    status: differs
+  - id: "941120"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 153
+    status: differs
+  - id: "941130"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 184
+    status: differs
+  - id: "941140"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 219
+    status: differs
+  - id: "941160"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 253
+    status: differs
+  - id: "941170"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 284
+    status: differs
+  - id: "941180"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 312
+    status: differs
+  - id: "941190"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 345
+    status: differs
+  - id: "941200"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 368
+    status: differs
+  - id: "941210"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 398
+    status: differs
+  - id: "941220"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 426
+    status: differs
+  - id: "941230"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 449
+    status: differs
+  - id: "941240"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 472
+    status: differs
+  - id: "941250"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 500
+    status: differs
+  - id: "941260"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 523
+    status: differs
+  - id: "941270"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 546
+    status: differs
+  - id: "941280"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 569
+    status: differs
+  - id: "941290"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 592
+    status: differs
+  - id: "941300"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 620
+    status: differs
+  - id: "941310"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 689
+    status: differs
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+      - "CRS chain of 2 rules on MATCHED_VARS: every value the chained pattern matches is also matched by the first rule's pattern (proved for this CRS release), so the native rule is the chained pattern alone"
+  - id: "941350"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 719
+    status: differs
+  - id: "941360"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 763
+    status: differs
+  - id: "941370"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 796
+    status: differs
+  - id: "941390"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 828
+    status: differs
+  - id: "941400"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 865
+    status: differs
+  - id: "941101"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 896
+    status: differs
+    notes:
+      - "@detectXSS runs FastWAF's Rust port of the libinjection HTML5 tokenizer (detect: xss)"
+  - id: "941150"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 923
+    status: differs
+  - id: "941181"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 952
+    status: differs
+  - id: "941320"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1045
+    status: differs
+  - id: "941330"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1072
+    status: differs
+  - id: "941340"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1097
+    status: differs
+  - id: "941380"
+    file: "REQUEST-941-APPLICATION-ATTACK-XSS.conf"
+    line: 1132
+    status: differs
+  - id: "942100"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 46
+    status: differs
+    notes:
+      - "@detectSQLi runs FastWAF's Rust port of the libinjection SQLi tokenizer (detect: sqli)"
+  - id: "942140"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 77
+    status: translated
+  - id: "942151"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 110
+    status: translated
+  - id: "942160"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 154
+    status: translated
+  - id: "942170"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 180
+    status: translated
+  - id: "942190"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 206
+    status: translated
+  - id: "942220"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 235
+    status: translated
+  - id: "942230"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 261
+    status: translated
+  - id: "942240"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 287
+    status: translated
+  - id: "942250"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 313
+    status: translated
+  - id: "942270"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 334
+    status: translated
+  - id: "942280"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 360
+    status: translated
+  - id: "942290"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 386
+    status: translated
+  - id: "942320"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 415
+    status: translated
+  - id: "942350"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 441
+    status: translated
+  - id: "942360"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 480
+    status: translated
+  - id: "942500"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 521
+    status: differs
+  - id: "942540"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 558
+    status: translated
+  - id: "942560"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 588
+    status: translated
+  - id: "942550"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 618
+    status: translated
+  - id: "942120"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 658
+    status: translated
+  - id: "942150"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 772
+    status: translated
+  - id: "942180"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 815
+    status: translated
+  - id: "942200"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 845
+    status: translated
+    notes:
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "942210"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 877
+    status: translated
+  - id: "942260"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 903
+    status: translated
+  - id: "942300"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 929
+    status: translated
+  - id: "942310"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 955
+    status: translated
+  - id: "942330"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 989
+    status: translated
+  - id: "942340"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1018
+    status: translated
+  - id: "942361"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1043
+    status: translated
+  - id: "942362"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1073
+    status: translated
+  - id: "942370"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1105
+    status: translated
+  - id: "942380"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1131
+    status: translated
+  - id: "942390"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1157
+    status: translated
+  - id: "942400"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1183
+    status: translated
+  - id: "942410"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1214
+    status: translated
+  - id: "942470"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1243
+    status: translated
+  - id: "942480"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1272
+    status: translated
+  - id: "942430"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1318
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "942440"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1377
+    status: translated
+    notes:
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "942450"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1413
+    status: translated
+  - id: "942510"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1465
+    status: translated
+  - id: "942520"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1492
+    status: translated
+  - id: "942522"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1553
+    status: translated
+  - id: "942101"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1591
+    status: differs
+    notes:
+      - "@detectSQLi runs FastWAF's Rust port of the libinjection SQLi tokenizer (detect: sqli)"
+  - id: "942152"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1623
+    status: translated
+  - id: "942321"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1653
+    status: translated
+  - id: "942251"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1693
+    status: translated
+  - id: "942490"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1717
+    status: translated
+  - id: "942420"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1762
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "942431"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1796
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "942460"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1838
+    status: translated
+  - id: "942511"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1891
+    status: translated
+  - id: "942530"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1920
+    status: translated
+  - id: "942421"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1959
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "942432"
+    file: "REQUEST-942-APPLICATION-ATTACK-SQLI.conf"
+    line: 1993
+    status: translated
+    notes:
+      - "PCRE-only escapes (\\Z, \\e, \\h or \\x{..}) rewritten into the equivalent byte-mode syntax of the linear regex engine"
+  - id: "943100"
+    file: "REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf"
+    line: 36
+    status: translated
+  - id: "944100"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 33
+    status: differs
+  - id: "944110"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 66
+    status: differs
+    notes:
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "944120"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 95
+    status: differs
+    notes:
+      - "CRS chain of 2 rules on MATCHED_VARS written as one allOf operator: the first rule's operator and every chained operator (negated ones as not) must hold on the same transformed value; it runs on the linear engines, with no look-around and no backtracking"
+  - id: "944130"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 127
+    status: differs
+    notes:
+      - "@pmFromFile java-classes.data: the 68 phrases of the CRS data file are inlined as a pm list (blank lines, comments and duplicates removed)"
+  - id: "944140"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 169
+    status: translated
+  - id: "944150"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 218
+    status: differs
+  - id: "944151"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 256
+    status: differs
+  - id: "944200"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 288
+    status: differs
+  - id: "944210"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 309
+    status: differs
+  - id: "944240"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 334
+    status: differs
+  - id: "944250"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 358
+    status: differs
+  - id: "944260"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 388
+    status: differs
+  - id: "944300"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 428
+    status: differs
+  - id: "944152"
+    file: "REQUEST-944-APPLICATION-ATTACK-JAVA.conf"
+    line: 465
+    status: differs
