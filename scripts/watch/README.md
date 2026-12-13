@@ -9,6 +9,7 @@ Python 3 standard library and needs no tokens in files.
 | WordPress, Drupal, GitLab | the vendors' security feeds: WordPress core security posts, Drupal core security advisories (risk level maps to severity), GitLab patch release tables (CE and CE/EE rows) |
 | CISA KEV | the Known Exploited Vulnerabilities catalog, matched to the covered products, plus other entries that look HTTP reachable (keyword match, listed apart) |
 | OWASP CRS | GitHub releases newer than the rule set in `rules/crs/` |
+| NVD | CVE API 2.0, only to enrich new entries that carry a CVE id: CISA KEV entries (whose catalog has no severity) and entries without a severity or attack vector. At most `nvd.max_lookups` lookups a run, paced for the public rate limit (`NVD_API_KEY` raises it). An NVD failure is shown in the digest and does not fail the run |
 
 An item is listed when it is new since the last run (an id that was not reported before, inside the lookback window),
 rated high or critical (KEV entries count as exploited; vendor posts without a rating are listed apart), and reachable

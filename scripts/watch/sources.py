@@ -10,7 +10,9 @@ A heartbeat file holds the time of the last run in which every source answered; 
 status 3 and a warning when that time is older than two days.
 
 Exit status: 0 success, 1 a source failed, 2 usage or configuration error, 3 stale heartbeat.
-An optional GITHUB_TOKEN environment variable raises the GitHub API rate limit; nothing is read from files.
+An optional GITHUB_TOKEN environment variable raises the GitHub API rate limit, and NVD_API_KEY the NVD one;
+nothing is read from files. NVD only enriches entries (severity and attack vector); an NVD failure is reported in
+the digest but does not fail the run.
 """
 
 import argparse
@@ -62,8 +64,9 @@ def parse_rfc2822(text):
 
 
 class Fetcher:
-    def __init__(self, fixtures=None, record=None, token=None, retries=3, timeout=45):
+    def __init__(self, fixtures=None, record=None, token=None, retries=3, timeout=45, nvd_key=None):
         self.fixtures = Path(fixtures) if fixtures else None
+        self.nvd_key = nvd_key
         self.record = Path(record) if record else None
         self.token = token
         self.retries = retries
@@ -106,6 +109,8 @@ class Fetcher:
             headers["X-GitHub-Api-Version"] = "2022-11-28"
             if self.token:
                 headers["Authorization"] = "Bearer " + self.token
+        if host == "services.nvd.nist.gov" and self.nvd_key:
+            headers["apiKey"] = self.nvd_key
         last = None
         for attempt in range(self.retries):
             try:
@@ -423,6 +428,71 @@ def fetch_crs(fetcher, cfg, cutoff):
             }
         )
     return items
+
+
+def nvd_metrics(body, cve):
+    data = json.loads(body)
+    for entry in data.get("vulnerabilities", []):
+        record = entry.get("cve", {})
+        if record.get("id") != cve:
+            continue
+        metrics = record.get("metrics", {})
+        for name in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30"):
+            rows = metrics.get(name) or []
+            rows = sorted(rows, key=lambda r: r.get("type") != "Primary")
+            for row in rows:
+                cvss = row.get("cvssData", {})
+                if cvss.get("baseSeverity") and cvss.get("vectorString"):
+                    return cvss["baseSeverity"].lower(), cvss["vectorString"], cvss.get("baseScore")
+        return None
+    return None
+
+
+def enrich_nvd(fetcher, cfg, items, min_rank, skipped):
+    spec = cfg.get("nvd")
+    if not spec:
+        return items, None
+    limit = int(spec.get("max_lookups", 15))
+    delay = float(spec.get("delay_seconds_with_key" if fetcher.nvd_key else "delay_seconds", 6.5))
+    wanted = [i for i in items if i.get("cve") and (i["severity"] == "unknown" or "unknown" in i["reach"] or i["source"] == "CISA KEV")]
+    looked, failed, kept = 0, None, []
+    done = {}
+    for item in wanted[:limit]:
+        cve = item["cve"]
+        if cve in done:
+            continue
+        if looked and not fetcher.fixtures:
+            time.sleep(delay)
+        looked += 1
+        try:
+            done[cve] = nvd_metrics(fetcher.get(f"nvd-{cve}.json", f"{spec['url']}?cveId={cve}"), cve)
+        except (WatchError, json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError) as error:
+            failed = f"{type(error).__name__}: {error}"
+            break
+    for item in items:
+        found = done.get(item.get("cve"))
+        if found:
+            severity, vector, score = found
+            if item["severity"] == "unknown" or item["source"] == "CISA KEV":
+                item["severity"] = severity if severity in SEVERITY_RANK else item["severity"]
+            network = "/AV:N" in vector or vector.startswith("AV:N")
+            if "unknown" in item["reach"] or item.get("tier") == "other":
+                item["reach"] = "network (NVD)" if network else "other (NVD)"
+            item["detail"] = (item.get("detail") or "") + (f"; " if item.get("detail") else "") + f"NVD {score} {vector}"
+            if not item["exploited"]:
+                if SEVERITY_RANK.get(item["severity"], 0) < min_rank:
+                    skipped["below threshold"] += 1
+                    continue
+                if not network:
+                    skipped["not HTTP reachable"] += 1
+                    continue
+            elif item.get("tier") == "other" and not network:
+                skipped["not HTTP reachable"] += 1
+                continue
+        kept.append(item)
+    left = max(0, len({i["cve"] for i in wanted}) - len(done))
+    status = f"FAILED ({failed}); {len(done)} enriched" if failed else f"ok, {len(done)} enriched" + (f", {left} over the limit" if left else "")
+    return kept, status
 
 
 class State:
@@ -756,7 +826,7 @@ def main(argv=None, stdout=None, stderr=None):
     out_dir = Path(args.out_dir) if args.out_dir else state_dir / "digests"
     max_age = dt.timedelta(hours=args.max_age_hours or cfg.get("heartbeat_max_age_hours", 48))
     state = State(state_dir)
-    fetcher = Fetcher(args.fixtures, args.record, os.environ.get("GITHUB_TOKEN"))
+    fetcher = Fetcher(args.fixtures, args.record, os.environ.get("GITHUB_TOKEN"), nvd_key=os.environ.get("NVD_API_KEY"))
 
     stale, message = heartbeat_status(state, now, max_age)
     warning = message if stale else None
@@ -786,6 +856,9 @@ def main(argv=None, stdout=None, stderr=None):
     items, errors, status = collect(cfg, fetcher, since, now)
     min_rank = SEVERITY_RANK[cfg.get("min_severity", "high")]
     fresh, skipped = select(items, min_rank, state.data["seen"])
+    fresh, nvd_status = enrich_nvd(fetcher, cfg, fresh, min_rank, skipped)
+    if nvd_status:
+        status["NVD (enrichment)"] = nvd_status
     digest = render(now, since, fresh, skipped, status, errors, warning)
 
     cap = int(cfg.get("issues", {}).get("weekly_cap", 10))

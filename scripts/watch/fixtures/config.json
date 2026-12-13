@@ -141,5 +141,11 @@
   ],
   "issues": {
     "weekly_cap": 10
+  },
+  "nvd": {
+    "url": "https://services.nvd.nist.gov/rest/json/cves/2.0",
+    "max_lookups": 15,
+    "delay_seconds": 6.5,
+    "delay_seconds_with_key": 0.7
   }
 }

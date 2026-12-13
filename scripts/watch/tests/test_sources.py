@@ -226,5 +226,50 @@ class IssueTest(unittest.TestCase):
         self.assertIn("0 opened in o/r", out)
 
 
+class NvdTest(unittest.TestCase):
+    def test_kev_entries_get_real_severity_and_vector_from_nvd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, err = run(["--dry-run", "--now", NOW], Path(tmp) / "s")
+        self.assertEqual(code, 0, err)
+        self.assertIn("| NVD (enrichment) | ok,", out)
+        self.assertIn("network (NVD)", out)
+        self.assertRegex(out, r"CVE-2026-61500\]\([^)]*\) \| Rejetto[^|]*\| critical")
+
+    def test_an_nvd_failure_is_reported_but_does_not_fail_the_run(self):
+        class Broken:
+            fixtures = None
+            nvd_key = None
+
+            def get(self, key, url):
+                raise sources.WatchError("HTTP 503 for " + url)
+
+        cfg = {"nvd": {"url": "https://services.nvd.nist.gov/rest/json/cves/2.0", "delay_seconds": 0}}
+        item = entry("kev:CVE-2026-1", "critical", exploited=True)
+        item.update(cve="CVE-2026-1", source="CISA KEV")
+        skipped = {"below threshold": 0, "not HTTP reachable": 0}
+        kept, status = sources.enrich_nvd(Broken(), cfg, [item], 3, skipped)
+        self.assertEqual(kept, [item])
+        self.assertTrue(status.startswith("FAILED"))
+
+    def test_nvd_drops_unexploited_entries_below_the_threshold(self):
+        body = json.dumps({"vulnerabilities": [{"cve": {"id": "CVE-2026-2", "metrics": {"cvssMetricV31": [
+            {"type": "Primary", "cvssData": {"vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "baseScore": 5.3, "baseSeverity": "MEDIUM"}}]}}}]}).encode()
+
+        class One:
+            fixtures = "x"
+            nvd_key = None
+
+            def get(self, key, url):
+                return body
+
+        item = entry("CVE-2026-2", "unknown")
+        item.update(cve="CVE-2026-2", reach="unknown")
+        skipped = {"below threshold": 0, "not HTTP reachable": 0}
+        kept, status = sources.enrich_nvd(One(), {"nvd": {"url": "u"}}, [item], 3, skipped)
+        self.assertEqual(kept, [])
+        self.assertEqual(skipped["below threshold"], 1)
+        self.assertEqual(status, "ok, 1 enriched")
+
+
 if __name__ == "__main__":
     unittest.main()
