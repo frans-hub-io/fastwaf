@@ -1,4 +1,5 @@
-//! `fastwaf-crs transpile <crs-rules-dir> --out <dir>`: see the library documentation.
+//! `fastwaf-crs transpile <crs-rules-dir> --out <dir>`, `fastwaf-crs catalog`: see the library
+//! documentation.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,6 +41,19 @@ enum Cmd {
         #[arg(long, default_value_t = 4)]
         fw_revision: u32,
     },
+    /// Generates the rule catalog (`rules/catalog.json`) from the committed rule files, packs and
+    /// curated text (`rules/catalog/`); `--check` compares instead of writing.
+    Catalog {
+        /// The `rules/` directory.
+        #[arg(long, default_value = "rules")]
+        rules: PathBuf,
+        /// Output file; default `<rules>/catalog.json`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Fail when the file differs from the generated catalog instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Replays the CRS regression test inputs against the embedded rule set without HTTP (a
     /// rough estimate before the go-ftw run).
     Replay {
@@ -71,6 +85,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Replay { tests, verbose } => replay(&tests, verbose),
+        Cmd::Catalog { rules, out, check } => catalog(&rules, out, check),
         Cmd::FtwReport {
             tests,
             results,
@@ -116,6 +131,46 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+    }
+}
+
+fn catalog(rules: &std::path::Path, out: Option<PathBuf>, check: bool) -> ExitCode {
+    let out = out.unwrap_or_else(|| rules.join("catalog.json"));
+    let text = match fastwaf_crs::catalog::generate(rules) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("fastwaf-crs: catalog: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if check {
+        return match std::fs::read_to_string(&out) {
+            Ok(current) if current == text => {
+                println!("{} is up to date", out.display());
+                ExitCode::SUCCESS
+            }
+            Ok(_) => {
+                eprintln!(
+                    "fastwaf-crs: {} is out of date; run fastwaf-crs catalog",
+                    out.display()
+                );
+                ExitCode::FAILURE
+            }
+            Err(e) => {
+                eprintln!("fastwaf-crs: {}: {e}", out.display());
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match std::fs::write(&out, &text) {
+        Ok(()) => {
+            println!("wrote {}", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("fastwaf-crs: {}: {e}", out.display());
+            ExitCode::FAILURE
         }
     }
 }

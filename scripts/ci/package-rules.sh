@@ -29,6 +29,11 @@ if [ -z "$(ls "$stage/$name/crs")" ]; then
   echo "no CRS NOTICE file under rules/crs" >&2
   exit 1
 fi
+if [ ! -s "$root/rules/catalog.json" ]; then
+  echo "no rule catalog rules/catalog.json; run cargo run -p fastwaf-crs -- catalog" >&2
+  exit 1
+fi
+cp "$root/rules/catalog.json" "$stage/$name/catalog.json"
 cp "$root/LICENSE" "$stage/$name/LICENSE"
 
 (

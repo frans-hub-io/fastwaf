@@ -9,6 +9,8 @@
 //! - `rules/crs/v<ver>/<file>.yaml`: one native `RuleSet` document per CRS file family;
 //! - `rules/crs/v<ver>/testoverride.yaml`: every rule not translated, translated with a
 //!   semantic difference, or moved to the backtracking engine, with reason codes;
+//! - `rules/crs/v<ver>/upstream.yaml`: the CRS file and line of every native rule, with notes on
+//!   how the native form expresses it (input of the rule catalog, [`catalog`]);
 //! - `rules/crs/v<ver>/NOTICE`: attribution, licence and the CRS commit;
 //! - `rules/crs/v<ver>/ftw-overrides.yaml`: CRS regression tests expected to fail because of
 //!   `testoverride.yaml` (go-ftw overrides format).
@@ -17,6 +19,7 @@
 //! CRS regression tests offline; [`ftw_report`] summarizes a go-ftw run through a gateway and
 //! compares it with the replay.
 
+pub mod catalog;
 pub mod emit;
 pub mod ftw;
 pub mod ftw_report;
@@ -74,6 +77,11 @@ pub fn transpile(opts: &Options) -> Result<Summary, Box<dyn std::error::Error>> 
     write(
         "testoverride.yaml",
         &emit::testoverride(&files, &opts.info),
+        &mut written,
+    )?;
+    write(
+        "upstream.yaml",
+        &emit::upstream_index(&files, &opts.info),
         &mut written,
     )?;
     let copyright = copyright_lines(&opts.rules_dir);

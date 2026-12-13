@@ -1,7 +1,7 @@
 # Native rule format
 
 Signature rules, virtual patches and user rule sets use one YAML format. The CRS rule set is shipped in it
-(`rules/crs/v4.31.0/`).
+(`rules/crs/v4.31.0/`). The [rule catalog](rule-catalog.md) describes every shipped rule in plain language.
 
 ```yaml
 apiVersion: rules.fastwaf.franshub.io/v1

@@ -67,6 +67,7 @@ nav:
       - Audit log: reference/audit-log.md
       - CLI: reference/cli.md
       - Native rule format: reference/rule-format.md
+      - Rule catalog: reference/rule-catalog.md
   - Operations:
       - Sizing and limits: operations/sizing.md
       - Upgrades: operations/upgrades.md

@@ -92,8 +92,8 @@ The chart version equals the FastWAF version, and the chart's default image tag 
 
 ## Rule pack
 
-The rule pack holds the CVE rule packs (`cve/*.yaml`) and the notices of the CRS rule sets (`crs/NOTICE-*`) with the
-Apache-2.0 license text. Download the three files of the release, then:
+The rule pack holds the CVE rule packs (`cve/*.yaml`), the notices of the CRS rule sets (`crs/NOTICE-*`), the
+[rule catalog](../reference/rule-catalog.md) (`catalog.json`) and the Apache-2.0 license text. Download the three files of the release, then:
 
 ```sh
 sha256sum -c fastwaf-rules-${VERSION}.tar.gz.sha256
@@ -115,7 +115,8 @@ The CVE rule packs are also released on their own, apart from the binary and the
 you without a FastWAF upgrade. A rule pack release is the tag `rules-vMAJOR.MINOR.PATCH` (for example `rules-v1.2.0`);
 its version is independent of the FastWAF version. Each one has
 
-- a GitHub release with `fastwaf-rules-<version>.tar.gz`, its `.sha256` and its `.sigstore.json` bundle;
+- a GitHub release with `fastwaf-rules-<version>.tar.gz`, its `.sha256` and its `.sigstore.json` bundle (contents
+  as in [Rule pack](#rule-pack));
 - the OCI artifact `ghcr.io/frans-hub-io/fastwaf-rules:<version>` with the same archive, signed with cosign and carrying
   build provenance.
 
