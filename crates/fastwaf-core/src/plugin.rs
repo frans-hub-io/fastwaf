@@ -10,15 +10,15 @@ use std::net::IpAddr;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use crate::audit::AuditEvent;
-use crate::decision::Reason;
+use crate::audit::{AuditBinding, AuditEvent};
+use crate::decision::{Action, Enforcement, Reason};
 use crate::error::{CompileError, InspectError};
-use crate::finding::{FieldRef, Findings};
+use crate::finding::{FieldRef, Finding, Findings};
 use crate::ids::HeaderPair;
 use crate::phase::TxView;
 use crate::request::ResponseHead;
@@ -288,7 +288,46 @@ pub enum ResponseAction {
     },
 }
 
+/// One decision as [`DecisionExporter::observe`] sees it: every request, allows that are not
+/// logged included. Everything is borrowed from the request's own record; nothing here comes
+/// from a client-chosen key space except through the bounded configuration (binding, policy,
+/// operation id and rule ids are names from the snapshot).
+#[derive(Clone, Copy, Debug)]
+pub struct DecisionKey<'a> {
+    /// Binding of the request.
+    pub binding: &'a AuditBinding,
+    /// Effective policy name (`<ns>/<name>`), empty when no policy ran.
+    pub policy: &'a str,
+    /// Matched OpenAPI operation id.
+    pub operation_id: Option<&'a str>,
+    /// Enforced action.
+    pub action: Action,
+    /// Enforcement.
+    pub enforcement: Enforcement,
+    /// Reason.
+    pub reason: Reason,
+    /// Findings of the request (signature, detector, OpenAPI).
+    pub findings: &'a [Finding],
+    /// WAF time of the request (the `fastwaf_request_duration_seconds` observation).
+    pub waf_time: Duration,
+    /// An audit event follows for this request ([`DecisionExporter::export`]).
+    pub audited: bool,
+}
+
+/// An audit event serialised once by the data plane, handed to every exporter that asks for it
+/// ([`DecisionExporter::wants_line`]) and reused for the stdout line.
+#[derive(Clone, Debug)]
+pub struct AuditLine {
+    /// The `fields` object of the audit line (contract §9.2) as JSON.
+    pub fields: Bytes,
+    /// When the event was emitted (the line's `timestamp`).
+    pub at: SystemTime,
+}
+
 /// A decision exporter plugin (stdout built-in; SIEM in Enterprise).
+///
+/// Every method runs on the request path except [`DecisionExporter::drain`]: none may block or
+/// wait; enqueue and return.
 pub trait DecisionExporter: Send + Sync + 'static {
     /// Plugin id.
     fn id(&self) -> &'static str;
@@ -296,6 +335,30 @@ pub trait DecisionExporter: Send + Sync + 'static {
     fn feature(&self) -> Option<Feature>;
     /// Must not block: enqueue and return. Dropped events are counted, never retried on the hot path.
     fn export(&self, event: &AuditEvent);
+    /// True when the exporter wants the serialised event through
+    /// [`DecisionExporter::export_line`] instead of [`DecisionExporter::export`]. The default is
+    /// `false`.
+    fn wants_line(&self) -> bool {
+        false
+    }
+    /// Called instead of [`DecisionExporter::export`] when [`DecisionExporter::wants_line`] is
+    /// true; `line` is shared with the stdout writer and other exporters (cloning it is a
+    /// reference count). The default calls [`DecisionExporter::export`].
+    fn export_line(&self, event: &AuditEvent, line: &AuditLine) {
+        let _ = line;
+        self.export(event);
+    }
+    /// Called for every decision, before the audit event (if any). Must not allocate per call
+    /// beyond bounded tables, and must not block. The default does nothing.
+    fn observe(&self, key: &DecisionKey<'_>) {
+        let _ = key;
+    }
+    /// Called once on shutdown after the request listeners stopped: flush what is queued
+    /// before `deadline`. The default does nothing.
+    fn drain(&self, deadline: Instant) -> BoxFut<'_, ()> {
+        let _ = deadline;
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// A rate limiter backend plugin.

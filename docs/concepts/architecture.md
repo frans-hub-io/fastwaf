@@ -68,6 +68,11 @@ pushed to it. The chart NetworkPolicy denies its egress; the only optional excep
 collector you configure. Specifications, rule files and license material are untrusted input and are
 validated by the controller with size, depth and node limits before they reach a snapshot.
 
+Readers connect to the data plane, never the other way round: the controller pushes snapshots to the internal
+listener, and in Enterprise the console's collector pulls decisions from the same listener under its own identity
+(see [internal listener identities](../operations/security.md#internal-listener-identities)). Protection never
+depends on a reader being connected.
+
 ## Mapping a request to a policy
 
 The data plane never trusts client-controlled values to choose a policy. It uses information the gateway

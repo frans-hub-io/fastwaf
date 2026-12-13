@@ -16,6 +16,16 @@ use fastwaf_core::PluginRegistry;
 
 /// Builds the data-plane plugin registry.
 pub type RegistryFn = Arc<dyn Fn() -> PluginRegistry + Send + Sync>;
+/// Adds the plugins that need the data-plane configuration: may register exporters into the
+/// registry and returns the services for the internal listener (contract §15.10).
+pub type DataPlanePluginsFn = Arc<
+    dyn Fn(
+            &fastwaf_dataplane::DataPlaneConfig,
+            &mut PluginRegistry,
+        ) -> anyhow::Result<Vec<Arc<dyn fastwaf_dataplane::PeerService>>>
+        + Send
+        + Sync,
+>;
 /// Builds the controller plugins for a configuration.
 pub type ControllerPluginsFn = Arc<dyn Fn(&ControllerConfig) -> ControllerPlugins + Send + Sync>;
 /// Builds the controller's licensing for a configuration.
@@ -38,6 +48,9 @@ pub struct Wiring {
     pub edition: &'static str,
     /// Data-plane plugins.
     pub registry: RegistryFn,
+    /// Data-plane plugins configured from `plugins.<id>`, with their internal-listener services
+    /// (Community: none).
+    pub dataplane_plugins: DataPlanePluginsFn,
     /// Controller plugins.
     pub controller_plugins: ControllerPluginsFn,
     /// Controller licensing.
@@ -52,6 +65,7 @@ impl Wiring {
         Wiring {
             edition: crate::EDITION,
             registry: Arc::new(crate::community_registry),
+            dataplane_plugins: Arc::new(|_, _| Ok(Vec::new())),
             controller_plugins: Arc::new(|cfg: &ControllerConfig| {
                 ControllerPlugins::community_for(&cfg.sources)
             }),

@@ -7,6 +7,11 @@
 //! reports each apply outcome to the applier, which records the data-plane apply metrics.
 //! `fastwaf_controller_connected` is set by every offer outcome and follows the number of open
 //! `Sync` streams (polled every second).
+//!
+//! The same listener serves the services plugins register ([`crate::peer::PeerService`]); every
+//! call is authorized per method by identity (`tls.snapshot.caFile` + `controllerSan` for the
+//! controller, `tls.snapshot.console` for the console) and counted in `fastwaf_peer_rpc_total`.
+//! With `snapshot.source: dir` and plugin services, the listener serves only those services.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,12 +21,14 @@ use anyhow::Context;
 use fastwaf_core::BoxFut;
 use fastwaf_snapshot::tls::{DEFAULT_RELOAD_INTERVAL, TlsMaterial};
 use fastwaf_snapshot::{
-    ApplyEvent, SinkConfig, SinkServerConfig, SnapshotSinkService, TlsFiles, serve_sink,
+    ApplyEvent, ConsoleTrust, PeerExtra, PeerServerConfig, PeerTrust, SinkConfig,
+    SnapshotSinkService, TlsFiles, serve_peer,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::DataPlaneConfig;
+use crate::metrics::Metrics;
 use crate::source::{SnapshotApplier, SnapshotSource};
 
 /// How often `fastwaf_controller_connected` is refreshed.
@@ -53,16 +60,32 @@ impl PodIdentity {
     }
 }
 
-/// The `SnapshotSink` source: a bound listener, the mTLS files and the sink settings.
-#[derive(Debug)]
+/// The internal listener as a snapshot source: a bound listener, the mTLS files, the identity
+/// table, the sink settings and the plugin services.
 pub struct SinkSnapshotSource {
     listener: TcpListener,
     files: TlsFiles,
     reload_interval: Duration,
     controller_san: String,
+    console: Option<ConsoleTrust>,
     cache_bytes: u64,
     edition: String,
     pod: PodIdentity,
+    serve_sink: bool,
+    extras: Vec<PeerExtra>,
+    metrics: Option<Arc<Metrics>>,
+}
+
+impl std::fmt::Debug for SinkSnapshotSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SinkSnapshotSource")
+            .field("files", &self.files)
+            .field("controller_san", &self.controller_san)
+            .field("console", &self.console)
+            .field("serve_sink", &self.serve_sink)
+            .field("extras", &self.extras)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SinkSnapshotSource {
@@ -73,9 +96,26 @@ impl SinkSnapshotSource {
         pod: PodIdentity,
         edition: &str,
     ) -> anyhow::Result<Self> {
+        Self::bind_with(cfg, pod, edition, true, Vec::new(), None).await
+    }
+
+    /// [`SinkSnapshotSource::bind`] with plugin services; with `serve_sink: false` the listener
+    /// serves only `extras` (`snapshot.source: dir`). The identity table is checked here, so a
+    /// console CA that shares a key with the controller CA fails start-up.
+    pub async fn bind_with(
+        cfg: &DataPlaneConfig,
+        pod: PodIdentity,
+        edition: &str,
+        serve_sink: bool,
+        extras: Vec<PeerExtra>,
+        metrics: Option<Arc<Metrics>>,
+    ) -> anyhow::Result<Self> {
         let t = &cfg.tls.snapshot;
         let files = TlsFiles::new(&t.cert_file, &t.key_file, &t.ca_file);
         TlsMaterial::load(&files).context("tls.snapshot")?;
+        let console = t.console.trust();
+        PeerTrust::load(&t.ca_file, &t.controller_san, console.as_ref())
+            .context("tls.snapshot: client identities")?;
         let listener = TcpListener::bind(cfg.listen.snapshot)
             .await
             .with_context(|| format!("listen.snapshot {}", cfg.listen.snapshot))?;
@@ -84,9 +124,13 @@ impl SinkSnapshotSource {
             files,
             reload_interval: DEFAULT_RELOAD_INTERVAL,
             controller_san: t.controller_san.clone(),
+            console,
             cache_bytes: cfg.snapshot.object_cache_bytes,
             edition: edition.to_owned(),
             pod,
+            serve_sink,
+            extras,
+            metrics,
         })
     }
 
@@ -121,7 +165,7 @@ impl SinkSnapshotSource {
 
 impl SnapshotSource for SinkSnapshotSource {
     fn name(&self) -> &'static str {
-        "sink"
+        if self.serve_sink { "sink" } else { "peer" }
     }
 
     fn run(
@@ -130,29 +174,37 @@ impl SnapshotSource for SinkSnapshotSource {
         shutdown: CancellationToken,
     ) -> BoxFut<'static, anyhow::Result<()>> {
         Box::pin(async move {
-            let service = SnapshotSinkService::with_store(
-                self.sink_config(&applier),
-                Arc::clone(applier.store()),
-            );
+            let service = self.serve_sink.then(|| {
+                SnapshotSinkService::with_store(
+                    self.sink_config(&applier),
+                    Arc::clone(applier.store()),
+                )
+            });
             let SinkSnapshotSource {
                 listener,
                 files,
                 reload_interval,
+                controller_san,
+                console,
+                extras,
+                metrics,
                 ..
             } = *self;
-            let server = serve_sink(
-                service.clone(),
-                listener,
-                SinkServerConfig {
-                    files,
-                    reload_interval,
-                },
-            )
-            .await
-            .context("snapshot sink")?;
-            tracing::info!(addr = %server.local_addr(), "snapshot sink serving");
+            let mut config = PeerServerConfig::new(files, controller_san);
+            config.reload_interval = reload_interval;
+            config.console = console;
+            config.observer = metrics.map(|m| {
+                let f: fastwaf_snapshot::PeerRpcObserver = Arc::new(move |rpc| m.peer_rpc(rpc));
+                f
+            });
+            let server = serve_peer(service.clone(), extras, listener, config)
+                .await
+                .context("internal listener")?;
+            tracing::info!(addr = %server.local_addr(), sink = service.is_some(), "internal listener serving");
             loop {
-                applier.set_controller_connected(service.open_streams() > 0);
+                if let Some(service) = &service {
+                    applier.set_controller_connected(service.open_streams() > 0);
+                }
                 tokio::select! {
                     () = shutdown.cancelled() => break,
                     () = tokio::time::sleep(CONNECTED_POLL) => {}

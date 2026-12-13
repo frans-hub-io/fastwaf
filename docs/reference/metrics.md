@@ -43,6 +43,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_snapshot_bytes` | gauge | kind |
 | `fastwaf_controller_connected` | gauge 1 or 0 | whether the data-plane pod has a live controller stream |
 | `fastwaf_audit_dropped_total` | counter | exporter |
+| `fastwaf_peer_rpc_total` | counter | method (a declared method path, else `other`), identity (`controller`, `console`, `none`), result (`ok`, `denied`): every call on the internal listener and its authorization outcome |
 
 ## Controller
 

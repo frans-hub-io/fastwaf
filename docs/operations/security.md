@@ -25,6 +25,32 @@ Controller to data plane traffic is mutually authenticated TLS. Prefer cert-mana
 production; protect the Secrets that hold the keys (restrict `get` on Secrets in `fastwaf-system`). Gateway-to-data-plane
 TLS is not available in 0.1, so rely on NetworkPolicy and, where you run one, your mesh.
 
+## Internal listener identities
+
+The internal listener (9444) accepts a fixed set of client identities, and each method on it is declared for exactly
+one of them:
+
+| Identity | Trusted through | Methods |
+|---|---|---|
+| controller | the CA in `tls.snapshot.caFile` and the exact SAN `tls.snapshot.controllerSan` | snapshot delivery |
+| console (Enterprise, off unless configured) | the CA in `tls.snapshot.console.caFile` and the exact SAN `tls.snapshot.console.san` | the read-only decision stream and the description of what the pod runs |
+
+Every call is authorized before any service sees it: the client chain must verify against the CA of the identity the
+method is declared for, on its own, and the leaf certificate must carry that identity's SAN. CAs are told apart by
+their keys, never by their names, so a certificate issued by one identity's CA never passes as the other identity,
+whatever names it carries. Methods that no service declared are denied, and every outcome is counted in
+`fastwaf_peer_rpc_total`; alert on `result="denied"`.
+
+- Give each identity its own CA. The data plane refuses to start when the console CA shares a key with the controller
+  CA, and, with the console identity configured, when the controller CA file holds more than one certificate or the
+  console CA file more than two (current and previous, for rotation).
+- Keep the console CA out of the release namespace's issuers, and the controller CA out of the console's namespace.
+  Only the public CA certificates cross namespaces.
+- A change of a CA file is picked up within the reload interval; the open streams of that identity are closed and
+  reconnect under the new trust.
+- The console identity only reads. Snapshot delivery stays with the controller identity, and the data plane enforces
+  traffic the same way whether or not a console is connected.
+
 ## The audit log
 
 The audit log never contains request values, but it contains paths without query, client addresses, host names and

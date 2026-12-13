@@ -308,7 +308,15 @@ fn run_dataplane(args: &DataplaneArgs, wiring: &crate::Wiring) -> ExitCode {
     rt.block_on(async {
         let token = CancellationToken::new();
         tokio::spawn(shutdown_signal(token.clone()));
-        match fastwaf_dataplane::run_dataplane((wiring.registry)(), cfg, token).await {
+        let mut registry = (wiring.registry)();
+        let extras = match (wiring.dataplane_plugins)(&cfg, &mut registry) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "data-plane plugin configuration");
+                return ExitCode::from(2);
+            }
+        };
+        match fastwaf_dataplane::run_dataplane_with(registry, extras, cfg, token).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!(error = %e, "data plane failed");

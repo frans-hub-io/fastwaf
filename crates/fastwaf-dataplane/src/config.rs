@@ -1,6 +1,7 @@
 //! `fastwaf dataplane` configuration (contract §10.2). Unknown keys are rejected; every key has
 //! the contract default.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -33,6 +34,9 @@ pub struct DataPlaneConfig {
     pub shutdown: ShutdownConfig,
     /// Log format.
     pub log_format: LogFormat,
+    /// Settings of registered plugins by plugin id (each plugin validates its own object). A
+    /// key that no registered plugin claims fails start-up.
+    pub plugins: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for DataPlaneConfig {
@@ -49,6 +53,7 @@ impl Default for DataPlaneConfig {
             test_mode: TestModeConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
+            plugins: BTreeMap::new(),
         }
     }
 }
@@ -114,6 +119,8 @@ pub struct SnapshotTlsConfig {
     pub ca_file: PathBuf,
     /// Required controller SAN.
     pub controller_san: String,
+    /// The console identity on the internal listener (contract §15.5); empty = disabled.
+    pub console: ConsoleTlsConfig,
 }
 
 impl Default for SnapshotTlsConfig {
@@ -123,7 +130,31 @@ impl Default for SnapshotTlsConfig {
             key_file: PathBuf::from("/etc/fastwaf/tls/tls.key"),
             ca_file: PathBuf::from("/etc/fastwaf/tls/ca.crt"),
             controller_san: "fastwaf-controller.fastwaf-system.svc".into(),
+            console: ConsoleTlsConfig::default(),
         }
+    }
+}
+
+/// `tls.snapshot.console`: the console CA and the exact SAN of the console collector
+/// certificate. Both empty = the console identity is disabled.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ConsoleTlsConfig {
+    /// PEM file with the console CA (the previous one too during rotation).
+    pub ca_file: Option<PathBuf>,
+    /// Exact `dNSName` SAN of the collector certificate.
+    pub san: String,
+}
+
+impl ConsoleTlsConfig {
+    /// The console trust when configured.
+    pub fn trust(&self) -> Option<fastwaf_snapshot::ConsoleTrust> {
+        self.ca_file
+            .as_ref()
+            .map(|ca_file| fastwaf_snapshot::ConsoleTrust {
+                ca_file: ca_file.clone(),
+                san: self.san.clone(),
+            })
     }
 }
 
@@ -442,6 +473,32 @@ impl DataPlaneConfig {
                 }
             }
             (SourceKind::Dir, Some(_)) => {}
+        }
+        let console = &self.tls.snapshot.console;
+        match (&console.ca_file, console.san.trim().is_empty()) {
+            (Some(_), true) => {
+                return Err(err(
+                    "tls.snapshot.console.san",
+                    "required with tls.snapshot.console.caFile",
+                ));
+            }
+            (None, false) => {
+                return Err(err(
+                    "tls.snapshot.console.caFile",
+                    "required with tls.snapshot.console.san",
+                ));
+            }
+            (Some(_), false)
+                if console
+                    .san
+                    .eq_ignore_ascii_case(&self.tls.snapshot.controller_san) =>
+            {
+                return Err(err(
+                    "tls.snapshot.console.san",
+                    "must differ from tls.snapshot.controllerSan",
+                ));
+            }
+            _ => {}
         }
         let mut seen = Vec::new();
         for (i, k) in self.adapters.order.iter().enumerate() {

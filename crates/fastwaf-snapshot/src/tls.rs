@@ -513,11 +513,11 @@ fn generation(
     Ok(tx)
 }
 
+/// The latest PEM of a polled CA file and its poll task.
+type CaWatch = (watch::Receiver<Arc<Vec<u8>>>, JoinHandle<()>);
+
 /// Loads and polls a CA file; the receiver always holds the latest PEM that parses.
-fn watch_ca(
-    path: PathBuf,
-    interval: Duration,
-) -> Result<(watch::Receiver<Arc<Vec<u8>>>, JoinHandle<()>), TlsError> {
+fn watch_ca(path: PathBuf, interval: Duration) -> Result<CaWatch, TlsError> {
     let stamp = |p: &Path| {
         std::fs::metadata(p)
             .ok()

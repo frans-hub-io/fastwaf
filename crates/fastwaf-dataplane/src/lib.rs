@@ -28,6 +28,7 @@ pub mod forward_auth;
 pub mod limiter;
 pub mod mapping;
 pub mod metrics;
+pub mod peer;
 pub mod sink;
 pub mod source;
 pub mod state;
@@ -43,6 +44,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 pub use config::{DataPlaneConfig, SourceKind};
+pub use peer::{PeerContext, PeerIdentity, PeerService, SnapshotView};
 pub use sink::{PodIdentity, SinkSnapshotSource};
 pub use source::{DirSource, SnapshotApplier, SnapshotBuilder, SnapshotSource, load_snapshot_dir};
 
@@ -53,6 +55,9 @@ use crate::state::{Readiness, Shared};
 
 /// Time allowed for servers to stop after the drain period.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Time exporters get to flush after the request listeners stopped.
+const EXPORTER_DRAIN: Duration = Duration::from_secs(5);
 
 /// A data plane with its listeners bound, ready to serve.
 pub struct DataPlane {
@@ -87,10 +92,41 @@ impl DataPlane {
         cfg: DataPlaneConfig,
         pod: Option<PodIdentity>,
     ) -> anyhow::Result<Self> {
+        Self::bind_with(registry, Vec::new(), cfg, pod).await
+    }
+
+    /// [`DataPlane::bind_as`] with plugin services on the internal listener (contract §15.10).
+    /// Every key of `plugins` must name a registered plugin. With plugin services the listener
+    /// also runs under `snapshot.source: dir` (serving only them), and the pod identity is
+    /// required.
+    pub async fn bind_with(
+        registry: PluginRegistry,
+        extras: Vec<Arc<dyn PeerService>>,
+        cfg: DataPlaneConfig,
+        pod: Option<PodIdentity>,
+    ) -> anyhow::Result<Self> {
         cfg.validate()?;
-        let edition = edition(&registry);
-        let metrics = Arc::new(Metrics::new(edition));
+        let known: Vec<String> = registry
+            .plugin_ids()
+            .into_iter()
+            .map(|p| p.id)
+            .chain(extras.iter().map(|e| e.id().to_owned()))
+            .collect();
+        if let Some(unknown) = cfg.plugins.keys().find(|k| !known.contains(k)) {
+            anyhow::bail!("plugins.{unknown}: no registered plugin has this id");
+        }
+        let edition = if extras.iter().any(|e| e.feature().is_some()) {
+            "enterprise"
+        } else {
+            edition(&registry)
+        };
+        let mut metrics = Metrics::new(edition);
+        for e in &extras {
+            e.register_metrics(metrics.registry_mut());
+        }
+        let metrics = Arc::new(metrics);
         let store = Arc::new(EngineStore::new());
+        let process_start = std::time::SystemTime::now();
         let audit = AuditSink::new(
             cfg.audit.stdout,
             registry.exporters.clone(),
@@ -107,17 +143,75 @@ impl DataPlane {
         let admin = TcpListener::bind(cfg.listen.admin).await?;
         let mut sources: Vec<Box<dyn SnapshotSource>> = Vec::new();
         let mut snapshot_addr = None;
+        let peer_extras = |pod: &PodIdentity| -> Vec<fastwaf_snapshot::PeerExtra> {
+            extras
+                .iter()
+                .map(|svc| {
+                    let ctx = PeerContext {
+                        pod: pod.clone(),
+                        process_start,
+                        version: env!("CARGO_PKG_VERSION"),
+                        edition,
+                        plugins: registry.plugin_ids(),
+                        snapshot: SnapshotView::new(Arc::clone(&store)),
+                        config: cfg.plugins.get(svc.id()).cloned(),
+                        audit_dropped: metrics
+                            .audit_dropped
+                            .get_or_create(&crate::metrics::ExporterLabels {
+                                exporter: svc.id().replace('-', "_"),
+                            })
+                            .clone(),
+                        drain_seconds: cfg.shutdown.drain_seconds,
+                    };
+                    let routes_svc = Arc::clone(svc);
+                    let trust_svc = Arc::clone(svc);
+                    fastwaf_snapshot::PeerExtra {
+                        methods: svc.methods().to_vec(),
+                        add_routes: Arc::new(move |b| routes_svc.routes(&ctx, b)),
+                        on_trust_change: Some(Arc::new(move |id| trust_svc.trust_changed(id))),
+                    }
+                })
+                .collect()
+        };
         match (cfg.snapshot.source(), &cfg.snapshot.dir) {
-            (SourceKind::Dir, Some(dir)) => sources.push(Box::new(DirSource::new(
-                dir.clone(),
-                Duration::from_millis(cfg.snapshot.poll_millis),
-            ))),
+            (SourceKind::Dir, Some(dir)) => {
+                sources.push(Box::new(DirSource::new(
+                    dir.clone(),
+                    Duration::from_millis(cfg.snapshot.poll_millis),
+                )));
+                if !extras.is_empty() {
+                    let pod = pod.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "POD_NAME and POD_UID must be set when plugins serve on the internal listener"
+                        )
+                    })?;
+                    let peer = SinkSnapshotSource::bind_with(
+                        &cfg,
+                        pod.clone(),
+                        edition,
+                        false,
+                        peer_extras(&pod),
+                        Some(Arc::clone(&metrics)),
+                    )
+                    .await?;
+                    snapshot_addr = Some(peer.local_addr()?);
+                    sources.push(Box::new(peer));
+                }
+            }
             (SourceKind::Dir, None) => anyhow::bail!("snapshot.dir: required with source: dir"),
             (SourceKind::Sink, _) => {
                 let pod = pod.ok_or_else(|| {
                     anyhow::anyhow!("POD_NAME and POD_UID must be set for snapshot.source: sink")
                 })?;
-                let sink = SinkSnapshotSource::bind(&cfg, pod, edition).await?;
+                let sink = SinkSnapshotSource::bind_with(
+                    &cfg,
+                    pod.clone(),
+                    edition,
+                    true,
+                    peer_extras(&pod),
+                    Some(Arc::clone(&metrics)),
+                )
+                .await?;
                 snapshot_addr = Some(sink.local_addr()?);
                 sources.push(Box::new(sink));
             }
@@ -202,10 +296,11 @@ impl DataPlane {
         } = self;
         let cfg = &shared.cfg;
         let stop = CancellationToken::new();
+        let sources_stop = CancellationToken::new();
         let admin_stop = CancellationToken::new();
         for s in sources {
             let name = s.name();
-            let fut = s.run(applier.clone(), stop.clone());
+            let fut = s.run(applier.clone(), sources_stop.clone());
             tokio::spawn(async move {
                 if let Err(e) = fut.await {
                     tracing::error!(source = name, error = %e, "snapshot source stopped");
@@ -260,6 +355,11 @@ impl DataPlane {
         .await;
         grpc_task.abort();
         http_task.abort();
+        shared
+            .audit
+            .drain(std::time::Instant::now() + EXPORTER_DRAIN)
+            .await;
+        sources_stop.cancel();
         admin_stop.cancel();
         let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
         admin_task.abort();
@@ -277,7 +377,20 @@ pub async fn run_dataplane(
     cfg: DataPlaneConfig,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    DataPlane::bind(registry, cfg).await?.serve(shutdown).await
+    run_dataplane_with(registry, Vec::new(), cfg, shutdown).await
+}
+
+/// [`run_dataplane`] with plugin services on the internal listener (contract §15.10).
+pub async fn run_dataplane_with(
+    registry: PluginRegistry,
+    extras: Vec<Arc<dyn PeerService>>,
+    cfg: DataPlaneConfig,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    DataPlane::bind_with(registry, extras, cfg, PodIdentity::from_env())
+        .await?
+        .serve(shutdown)
+        .await
 }
 
 #[cfg(test)]

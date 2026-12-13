@@ -45,9 +45,9 @@ pub use phase::{
     TxMeta, TxSummary, TxView,
 };
 pub use plugin::{
-    BoxFut, CompiledDetector, CompiledLimiter, CompiledResponseProcessor, DecisionExporter,
-    Detector, Feature, LimitCheck, LimitKey, LimitOutcome, LimiterBackend, PluginId,
-    PluginRegistry, ResponseAction, ResponseNeeds, ResponseProcessor,
+    AuditLine, BoxFut, CompiledDetector, CompiledLimiter, CompiledResponseProcessor,
+    DecisionExporter, DecisionKey, Detector, Feature, LimitCheck, LimitKey, LimitOutcome,
+    LimiterBackend, PluginId, PluginRegistry, ResponseAction, ResponseNeeds, ResponseProcessor,
 };
 pub use request::{BodyChunk, RequestHead, ResponseHead};
 pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};

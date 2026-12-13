@@ -101,6 +101,8 @@ pub mod metrics {
     pub const CONTROLLER_CONNECTED: &str = "fastwaf_controller_connected";
     /// counter: exporter.
     pub const AUDIT_DROPPED_TOTAL: &str = "fastwaf_audit_dropped_total";
+    /// counter: method, identity, result (internal listener, per-call authorization).
+    pub const PEER_RPC_TOTAL: &str = "fastwaf_peer_rpc_total";
     /// counter: kind, result.
     pub const CONTROLLER_RECONCILE_TOTAL: &str = "fastwaf_controller_reconcile_total";
     /// histogram: kind, result.

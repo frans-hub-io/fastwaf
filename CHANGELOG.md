@@ -10,6 +10,14 @@ First public release, planned as 0.1.0.
 
 ### Added
 
+- Per-call authorization on the internal listener by identity: each method is declared for one identity, and a call
+  passes only when the client chain verifies against that identity's own CA and the certificate carries its exact SAN.
+  A second, optional identity for the Enterprise console (`tls.snapshot.console.caFile`, `tls.snapshot.console.san`)
+  with start-up checks on the CA files, and the metric `fastwaf_peer_rpc_total{method, identity, result}`.
+- Extension points for plugins on the data plane: exporters see every decision, logged or not, may receive the audit
+  event serialised once for stdout and exporters alike, and flush on shutdown; plugin services on the internal
+  listener with declared method identities; a read-only snapshot view; `plugins.<id>` settings in the data-plane
+  configuration.
 - FastWAF controller and data plane: one Kubernetes object, `FastWafPolicy`, attaches to a Gateway or an HTTPRoute;
   the controller compiles policies into snapshots, pushes them to every data-plane pod over mutual TLS and writes the
   gateway configuration that makes the gateway call FastWAF. The data plane needs no Kubernetes API access and no egress.

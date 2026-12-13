@@ -47,7 +47,8 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `listen.grpc`, `listen.http`, `listen.snapshot`, `listen.admin` | `0.0.0.0:9002`, `:8081`, `:9444`, `:9090` | listen addresses (use `[::]` on IPv6-only clusters) |
 | `tls.gateway.*` | disabled | reserved; `enabled: true` is refused in 0.1 |
 | `tls.snapshot.certFile`, `keyFile`, `caFile` | `/etc/fastwaf/tls/tls.crt`, `tls.key`, `ca.crt` | internal mTLS material (reloaded every 60 s) |
-| `tls.snapshot.controllerSan` | `fastwaf-controller.fastwaf-system.svc` | the only accepted controller identity |
+| `tls.snapshot.controllerSan` | `fastwaf-controller.fastwaf-system.svc` | the exact SAN of the controller identity (with the CA in `caFile`) |
+| `tls.snapshot.console.caFile`, `tls.snapshot.console.san` | empty (disabled) | the console identity on the internal listener: the CA that issues the console collector certificate (the previous CA too during rotation, at most two certificates) and the collector certificate's exact SAN; both or neither; see [internal listener identities](../operations/security.md#internal-listener-identities) |
 | `grpc.maxMessageBytes` | 17825792 (17 MiB) | must exceed 16 MiB |
 | `grpc.maxConcurrentStreamsPerConnection` | 1024 | |
 | `grpc.maxStreams` | 10000 | concurrent streams per pod; more are refused |
@@ -69,6 +70,7 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `testMode.enabled`, `testMode.ftwMarkers` | `false` | for the [CRS harness](../operations/crs-ftw.md); never in production |
 | `shutdown.drainSeconds` | 15 | readiness goes false, existing streams continue |
 | `logFormat` | `json` | `json` or `text` |
+| `plugins` | `{}` | settings of registered plugins, by plugin id; each plugin validates its own object, and a key no registered plugin claims fails start-up (the Community binary registers none) |
 
 How the request budget works: `timeouts.requestCpuBudget` in the policy counts the CPU time the request's own
 evaluation used (per-thread CPU clock of each evaluation step), not wall time, so concurrent requests on a shared CPU
@@ -276,7 +278,8 @@ role reads, and runs the checks the role runs at start-up, without binding a por
 - controller: unknown keys, consistency (leader election timing, `glueNamespaces`, namespaces, `maxTenantBodyBytes`),
   `POD_NAME` and `POD_NAMESPACE`, `FASTWAF_WATCH_NAMESPACES`, `FASTWAF_LOG_FORMAT`, and the snapshot client TLS files;
 - data plane: unknown keys and value ranges, `FASTWAF_LOG_FORMAT`, the snapshot source (`snapshot.dir` with
-  `source: dir`; `POD_NAME`, `POD_UID` and the `tls.snapshot` files with `source: sink`).
+  `source: dir`; `POD_NAME`, `POD_UID`, the `tls.snapshot` files and the client identities of the internal listener
+  with `source: sink`).
 
 `--no-files` skips what exists only inside the pod: the files and directories the configuration names (TLS files,
 the controller's spec root) and the downward-API variables `POD_NAME`, `POD_NAMESPACE` and `POD_UID`. Use it to check

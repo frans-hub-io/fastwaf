@@ -501,6 +501,11 @@ async fn allows_are_not_audited_unless_sampled() {
     ex.finish(StreamEnd::Completed);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(capture.events().is_empty());
+    assert_eq!(
+        capture.1.lock().unwrap().clone(),
+        vec![(Action::Allow, Reason::Allowed, false)],
+        "exporters observe every decision, unlogged allows included"
+    );
     assert!(
         shared
             .metrics

@@ -163,7 +163,10 @@ pub(crate) fn snapshot_with(
 }
 
 #[derive(Default)]
-pub(crate) struct Capture(pub Mutex<Vec<AuditEvent>>);
+pub(crate) struct Capture(
+    pub Mutex<Vec<AuditEvent>>,
+    pub Mutex<Vec<(fastwaf_core::Action, fastwaf_core::Reason, bool)>>,
+);
 
 pub(crate) struct CaptureExporter(pub Arc<Capture>);
 
@@ -177,6 +180,11 @@ impl DecisionExporter for CaptureExporter {
     fn export(&self, event: &AuditEvent) {
         if let Ok(mut g) = self.0.0.lock() {
             g.push(event.clone());
+        }
+    }
+    fn observe(&self, key: &fastwaf_core::DecisionKey<'_>) {
+        if let Ok(mut g) = self.0.1.lock() {
+            g.push((key.action, key.reason, key.audited));
         }
     }
 }

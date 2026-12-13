@@ -51,6 +51,7 @@ labels!(SnapshotInfoLabels {
 labels!(ResultLabels { result: &'static str });
 labels!(CauseLabels { cause: &'static str });
 labels!(ExporterLabels { exporter: String });
+labels!(PeerRpcLabels { method: &'static str, identity: &'static str, result: &'static str });
 labels!(BuildLabels { version: &'static str, edition: String, role: &'static str });
 
 type HistFn = fn() -> Histogram;
@@ -137,6 +138,8 @@ pub struct Metrics {
     pub controller_connected: Gauge,
     /// `fastwaf_audit_dropped_total`.
     pub audit_dropped: Family<ExporterLabels, Counter>,
+    /// `fastwaf_peer_rpc_total`.
+    pub peer_rpc: Family<PeerRpcLabels, Counter>,
     /// `fastwaf_build_info`.
     pub build_info: Family<BuildLabels, Gauge>,
     applied_at: Mutex<Option<Instant>>,
@@ -176,6 +179,7 @@ impl Metrics {
         let controller_connected = Gauge::default();
         let audit_dropped = Family::default();
         let build_info: Family<BuildLabels, Gauge> = Family::default();
+        let peer_rpc = Family::default();
 
         registry.register(
             base(m::REQUESTS_TOTAL),
@@ -322,6 +326,11 @@ impl Metrics {
             "Audit events dropped",
             audit_dropped.clone(),
         );
+        registry.register(
+            base(m::PEER_RPC_TOTAL),
+            "Calls on the internal listener by method, identity and authorization result",
+            peer_rpc.clone(),
+        );
         registry.register(base(m::BUILD_INFO), "Build information", build_info.clone());
         build_info
             .get_or_create(&BuildLabels {
@@ -361,9 +370,26 @@ impl Metrics {
             snapshot_bytes,
             controller_connected,
             audit_dropped,
+            peer_rpc,
             build_info,
             applied_at: Mutex::new(None),
         }
+    }
+
+    /// The registry, for plugin metric families registered at start-up.
+    pub fn registry_mut(&mut self) -> &mut Registry {
+        &mut self.registry
+    }
+
+    /// Records one authorization outcome on the internal listener.
+    pub fn peer_rpc(&self, rpc: fastwaf_snapshot::PeerRpc) {
+        self.peer_rpc
+            .get_or_create(&PeerRpcLabels {
+                method: rpc.method,
+                identity: rpc.identity.map_or("none", |i| i.as_str()),
+                result: if rpc.allowed { "ok" } else { "denied" },
+            })
+            .inc();
     }
 
     /// OpenMetrics text of every family.

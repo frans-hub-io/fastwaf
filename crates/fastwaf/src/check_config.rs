@@ -126,6 +126,14 @@ pub fn check_dataplane(args: &DataplaneArgs, in_pod: bool) -> CheckOutcome {
                 "tls.snapshot",
                 &mut out,
             );
+            if let Err(e) = fastwaf_snapshot::PeerTrust::load(
+                &t.ca_file,
+                &t.controller_san,
+                t.console.trust().as_ref(),
+            ) {
+                out.errors
+                    .push(format!("tls.snapshot: client identities: {e}"));
+            }
         }
         (SourceKind::Sink, _) => {}
     }

@@ -20,9 +20,9 @@ use fastwaf_core::names::labels;
 use fastwaf_core::{
     Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote,
     AuditOrigin, AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse,
-    BodyChunk, BodyFlavor, Enforcement, Finding, FindingKind, Findings, GatewayKind, HeaderList,
-    Mode, PendingOutcome, Phases, Reason, RequestHead, RequestId, RouteKind, SnapshotRef, Step,
-    StreamEnd, TxMeta, Verdict,
+    BodyChunk, BodyFlavor, DecisionKey, Enforcement, Finding, FindingKind, Findings, GatewayKind,
+    HeaderList, Mode, PendingOutcome, Phases, Reason, RequestHead, RequestId, RouteKind,
+    SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
 use fastwaf_ir::FailureMode;
@@ -1045,10 +1045,27 @@ impl Record {
         }
 
         let test_mode = self.test_mode || shared.cfg.test_mode.enabled;
-        if action == Action::Allow
-            && !test_mode
-            && !sampled(&self.request_id, self.allow_sample_permille)
-        {
+        let audited = action != Action::Allow
+            || test_mode
+            || sampled(&self.request_id, self.allow_sample_permille);
+        if shared.audit.has_exporters() {
+            shared.audit.observe(&DecisionKey {
+                binding: &self.binding,
+                policy: if self.policy.is_some() {
+                    &policy_label
+                } else {
+                    ""
+                },
+                operation_id: tx.as_ref().and_then(|t| t.operation_id.as_deref()),
+                action,
+                enforcement,
+                reason,
+                findings,
+                waf_time: self.waf_time,
+                audited,
+            });
+        }
+        if !audited {
             return;
         }
         let path = tx.as_ref().and_then(|t| t.path.clone()).unwrap_or_else(|| {
