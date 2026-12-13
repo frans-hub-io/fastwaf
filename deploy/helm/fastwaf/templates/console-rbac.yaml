@@ -1,0 +1,98 @@
+{{- if include "fastwaf.consoleEnabled" . }}
+{{- $ns := .Values.console.namespace -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+rules:
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes, grpcroutes, gatewayclasses, referencegrants]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "fastwaf.consoleName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.consoleName" . }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fastwaf-entitlements]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.consoleName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.consoleName" . }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-collector
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [fastwaf-console-collector]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-collector
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.consoleName" . }}-collector
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.consoleName" . }}
+    namespace: {{ $ns }}
+{{- end }}

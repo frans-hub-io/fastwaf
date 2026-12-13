@@ -1,0 +1,180 @@
+# Console (Enterprise)
+
+!!! note "Enterprise"
+    The console is part of FastWAF Enterprise. It runs from the Enterprise image
+    (`docker.io/franshub/fastwaf-enterprise`, subcommand `fastwaf console`) and needs a license that grants the
+    `console` feature. The Community image has no `console` subcommand; the chart renders the console only with
+    `edition: enterprise` and `console.enabled: true`.
+
+The console is a web UI and API for one cluster: security events and request-id lookup, policies with their effective
+settings and where each value comes from, coverage of Gateways and routes, CVE packs and virtual patches, OpenAPI
+coverage, the license, and its own audit log. Users sign in with OIDC; roles come from an access file.
+
+It is never in the request path. When the console is down, protection and the data plane's audit log are unchanged.
+
+## How it fits
+
+- **Own namespace and identity.** The console runs as its own Deployment (two replicas by default) in
+  `console.namespace` (default `fastwaf-console`), with its own ServiceAccount and NetworkPolicy.
+- **Read-only towards Kubernetes.** It reads policies, Gateway API objects and events; in the release namespace it may
+  list pods (to find the data plane) and read one ConfigMap, `fastwaf-entitlements`. It writes nothing to the cluster
+  and never reads the license Secret.
+- **Event store.** PostgreSQL that you run (`console.database.mode: external`), or a bundled single PostgreSQL for
+  trials (`trial`). Raw events can go to a GreptimeDB you run instead (`console.database.events.engine: greptimedb`);
+  PostgreSQL then still holds counters, rollups and the console audit.
+- **Schema migrations** run as `fastwaf console migrate` in a Helm hook Job with the schema-owner logins. The running
+  console never holds those logins.
+
+## The entitlement summary
+
+The controller of both editions keeps ConfigMap `fastwaf-entitlements` in its namespace up to date, key
+`summary.json`. It is the only license information the console reads. It never contains the license document,
+signatures or keys.
+
+```json
+{
+  "edition": "enterprise",
+  "state": "Valid",
+  "licenseId": "lic-0042",
+  "licensee": "Example Ltd",
+  "notBefore": "2026-01-01T00:00:00Z",
+  "expiresAt": "2027-01-01T00:00:00Z",
+  "graceDays": 30,
+  "features": ["console", "export.siem"],
+  "freeze": false,
+  "clusterBinding": "matches",
+  "controllerVersion": "0.1.0",
+  "mergeCodeVersion": "1",
+  "updatedAt": "2026-12-13T10:00:00Z"
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `edition` | `community` or `enterprise`: what the controller enforces now |
+| `state` | `Absent`, `NotYetValid`, `Valid`, `Expiring`, `Grace`, `Frozen`, `Invalid` |
+| `licenseId`, `licensee`, `notBefore`, `expiresAt`, `graceDays` | from the license; empty or `0` when unknown |
+| `graceEndsAt`, `frozenSince` | present in `Grace` and `Frozen` |
+| `features` | granted feature ids, sorted |
+| `freeze` | Enterprise settings are frozen now ([what happens on expiry](../editions.md#what-happens-on-expiry)) |
+| `clusterBinding` | `matches`, `mismatch`, `unbound`, or empty when unknown |
+| `productionClusters` | `{used, limit}` when known |
+| `controllerVersion` | the controller's version |
+| `mergeCodeVersion` | version of the merge and lowering behaviour (below) |
+| `updatedAt` | when the content last changed |
+
+Keys may be added in later versions; readers ignore keys they do not know. Without a license the summary says
+`"edition": "community", "state": "Absent"`. The leader rewrites the ConfigMap only when the content changes and
+restores it within one resync interval if it is deleted or edited.
+
+```sh
+kubectl -n fastwaf-system get configmap fastwaf-entitlements -o jsonpath='{.data.summary\.json}'
+```
+
+### Merge-code version
+
+The console computes effective settings and their provenance with the same merge code as the controller. When the
+two could disagree, it refuses to show effective settings (`merge_code_skew`) rather than show something the data
+plane does not enforce. `mergeCodeVersion` is a counter that changes only when merge or lowering results change, so a
+console patch release keeps working with a controller of the same minor version. Upgrade the controller and the
+console to the same minor version together; the chart refuses a `console.image.tag` of another minor.
+
+## Install
+
+1. Create the namespace and the Secrets the console uses (names are examples):
+
+    ```sh
+    kubectl create namespace fastwaf-console
+    for role in collector api maintenance owner; do
+      kubectl -n fastwaf-console create secret generic fastwaf-console-db-$role \
+        --from-literal=username=fastwaf_$role --from-literal=password="$(openssl rand -hex 24)"
+    done
+    kubectl -n fastwaf-console create secret generic fastwaf-console-oidc --from-literal=client-secret=...
+    kubectl -n fastwaf-console create configmap fastwaf-console-access --from-file=access.yaml
+    ```
+
+    Create the matching database and logins in your PostgreSQL first; the `owner` login owns the schema.
+
+2. Enable the console in your values:
+
+    ```yaml
+    edition: enterprise
+    license:
+      existingSecret: fastwaf-license
+    console:
+      enabled: true
+      clusterName: prod-eu-1
+      publicUrl: https://waf-console.example.com
+      oidc:
+        issuerUrl: https://idp.example.com/realms/example
+        clientId: fastwaf-console
+        existingSecret: fastwaf-console-oidc
+      access:
+        existingConfigMap: fastwaf-console-access
+      database:
+        external:
+          host: db.example.com
+          existingSecrets:
+            collector: fastwaf-console-db-collector
+            api: fastwaf-console-db-api
+            maintenance: fastwaf-console-db-maintenance
+            owner: fastwaf-console-db-owner
+      route:
+        enabled: true
+        parentRefs:
+          - {name: internal, namespace: infra}
+      networkPolicy:
+        ingressFrom:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: envoy-gateway-system
+        databaseEgress:
+          - to: [{ipBlock: {cidr: 203.0.113.20/32}}]
+            ports: [{port: 5432, protocol: TCP}]
+    ```
+
+3. `helm upgrade --install` as usual. The migration Job runs first; the console starts once the schema exists.
+
+The console route ships with a `FastWafPolicy` that excludes the event search and export endpoints from signature
+families, because searches legitimately contain attack strings. With `controller.config.watchNamespaces`, add the
+console namespace to that list so the controller picks the policy up.
+
+All values are listed in the [Helm reference](../reference/helm-values.md#console-enterprise).
+
+### GreptimeDB for raw events
+
+Choose GreptimeDB when the stored volume passes a few million events a day or when month-long breakdowns must be
+interactive:
+
+```yaml
+console:
+  database:
+    events:
+      engine: greptimedb
+      greptimedb:
+        grpcEndpoint: greptimedb.example.com:4001
+        sqlEndpoint: greptimedb.example.com:4003
+        tls:
+          existingSecret: fastwaf-console-greptimedb-tls
+        existingSecrets:
+          collector: fastwaf-console-gt-collector
+          api: fastwaf-console-gt-api
+          maintenance: fastwaf-console-gt-maintenance
+          owner: fastwaf-console-gt-owner
+```
+
+Switching engines does not copy events: the new engine starts empty. The trial database supports only PostgreSQL.
+
+### Trial database
+
+`console.database.mode: trial` adds one PostgreSQL StatefulSet with a single login (`console.database.trial.existingSecret`,
+keys `username` and `password`). The UI labels it "trial database". Use it for evaluation only.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| API answers `license_required` | no `fastwaf-entitlements` ConfigMap yet (controller not leading), or the license does not grant `console` |
+| effective settings show `merge_code_skew` | console and controller run different merge code: align their versions |
+| console pods restart with "the console schema is not migrated" | the migration Job has not run or failed: `kubectl -n fastwaf-console logs job/fastwaf-console-migrate` |
+| `helm install` fails before any pod starts | `fastwaf console migrate` could not reach the database, or a referenced Secret is missing in the console namespace |

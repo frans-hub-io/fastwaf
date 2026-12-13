@@ -15,6 +15,13 @@ issues the controller certificate from the dedicated `fastwaf-controller-ca` Iss
 only) and the data-plane certificate for server auth only; rendered Secrets hold no CA key and
 the two leaf certificates have different CAs.
 
+Console (Enterprise, when rendered): the console Deployment and the migration Job meet the same
+Pod fields (the Job without probes); the console ServiceAccount is bound only to read verbs (plus
+its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements);
+the console container never mounts the schema-owner login; besides the two internal leaf
+Secrets, only the console collector certificate and the console CA (cert-manager mode, by
+design) may hold a private key.
+
 Requires Python 3.9+ and PyYAML.
 """
 
@@ -23,9 +30,12 @@ import sys
 import yaml
 
 DATAPLANE_SA = "fastwaf-dataplane"
+CONSOLE_SA = "fastwaf-console"
+KEY_SECRETS = ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-console-collector-tls", "fastwaf-console-ca")
+READ_VERBS = {"get", "list", "watch"}
 
 
-def pod_errors(name, spec):
+def pod_errors(name, spec, probes=True):
     errors = []
     psc = spec.get("securityContext") or {}
     for host in ("hostNetwork", "hostPID", "hostIPC"):
@@ -66,7 +76,7 @@ def pod_errors(name, spec):
                 if r not in (res.get(kind) or {}):
                     errors.append(f"{cn}: resources.{kind}.{r} missing")
         for probe in ("livenessProbe", "readinessProbe"):
-            if probe not in c:
+            if probes and c in (spec.get("containers") or []) and probe not in c:
                 errors.append(f"{cn}: {probe} missing")
         image = c.get("image", "")
         if image.endswith(":latest") or ":" not in image.rsplit("/", 1)[-1]:
@@ -108,12 +118,48 @@ def tls_errors(kinds, deployments):
         errors.append("Certificate fastwaf-dataplane: usages are not server auth only")
     secrets = {s["metadata"]["name"]: s for s in kinds.get("Secret", [])}
     for name, sec in secrets.items():
-        if name not in ("fastwaf-controller-tls", "fastwaf-dataplane-tls") and "tls.key" in (sec.get("data") or {}):
+        if name not in KEY_SECRETS and "tls.key" in (sec.get("data") or {}):
             errors.append(f"Secret {name}: holds a private key")
     a = (secrets.get("fastwaf-controller-tls") or {}).get("data") or {}
     b = (secrets.get("fastwaf-dataplane-tls") or {}).get("data") or {}
     if a and b and a.get("ca.crt") == b.get("ca.crt"):
         errors.append("Secrets fastwaf-controller-tls and fastwaf-dataplane-tls share a CA")
+    return errors
+
+
+def console_errors(kinds, deployments):
+    errors = []
+    roles = {(r["kind"], r["metadata"].get("namespace", ""), r["metadata"]["name"]): r
+             for r in kinds.get("Role", []) + kinds.get("ClusterRole", [])}
+    for b in kinds.get("RoleBinding", []) + kinds.get("ClusterRoleBinding", []):
+        if not any(s.get("kind") == "ServiceAccount" and s.get("name") == CONSOLE_SA for s in b.get("subjects") or []):
+            continue
+        ref = b["roleRef"]
+        ns = b["metadata"].get("namespace", "") if ref["kind"] == "Role" else ""
+        role = roles.get((ref["kind"], ns, ref["name"]))
+        if not role:
+            errors.append(f"{b['kind']} {b['metadata']['name']}: {ref['kind']} {ref['name']} not rendered")
+            continue
+        for r in role.get("rules") or []:
+            resources = set(r.get("resources") or [])
+            verbs = set(r.get("verbs") or [])
+            label = f"{ref['kind']} {ref['name']}"
+            if "secrets" in resources:
+                errors.append(f"{label}: grants secrets to the console")
+            if resources == {"leases"} and r.get("apiGroups") == ["coordination.k8s.io"]:
+                if verbs - {"create", "get", "update"} or ("update" in verbs and not r.get("resourceNames")):
+                    errors.append(f"{label}: lease rights beyond its own Lease")
+                continue
+            if verbs - READ_VERBS:
+                errors.append(f"{label}: console grants {sorted(verbs - READ_VERBS)} on {sorted(resources)}")
+            if "configmaps" in resources and r.get("resourceNames") != ["fastwaf-entitlements"]:
+                errors.append(f"{label}: console reads ConfigMaps other than fastwaf-entitlements")
+    d = deployments.get("fastwaf-console")
+    if d:
+        for c in d["spec"]["template"]["spec"]["containers"]:
+            for m in c.get("volumeMounts") or []:
+                if m.get("mountPath", "").rstrip("/").endswith("/owner"):
+                    errors.append(f"fastwaf-console/{c['name']}: mounts the schema-owner login {m['mountPath']}")
     return errors
 
 
@@ -130,6 +176,8 @@ def check(path):
             errors.append(f"Deployment {name} missing")
     for name, d in deployments.items():
         errors += pod_errors(name, d["spec"]["template"]["spec"])
+    for j in kinds.get("Job", []):
+        errors += pod_errors(j["metadata"]["name"], j["spec"]["template"]["spec"], probes=False)
     dp = deployments.get("fastwaf-dataplane")
     if dp:
         spec = dp["spec"]["template"]["spec"]
@@ -164,6 +212,7 @@ def check(path):
             elif sorted(n["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
                 errors.append(f"NetworkPolicy {name}: policyTypes are not Ingress and Egress")
     errors += tls_errors(kinds, deployments)
+    errors += console_errors(kinds, deployments)
     for s in kinds.get("Secret", []):
         if s.get("type") != "kubernetes.io/tls":
             errors.append(f"Secret {s['metadata']['name']}: unexpected type {s.get('type')}")

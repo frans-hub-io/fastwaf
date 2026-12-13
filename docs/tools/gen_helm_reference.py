@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate docs/reference/helm-values.md from deploy/helm/fastwaf/README.md.
 
-Copies the sections that describe values (Edition, Internal mTLS, NetworkPolicy, Security defaults,
+Copies the sections that describe values (Edition, Console, Internal mTLS, NetworkPolicy, Security defaults,
 Monitoring, CRDs and upgrades, Values) so that the chart README stays the single source.
 Usage: python3 docs/tools/gen_helm_reference.py [--check]
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "deploy/helm/fastwaf/README.md"
 OUT = ROOT / "docs/reference/helm-values.md"
-SECTIONS = ["Values", "CVE rule packs", "Edition", "Internal mTLS (controller to data plane, port 9444)", "NetworkPolicy",
+SECTIONS = ["Values", "CVE rule packs", "Edition", "Console (Enterprise)", "Internal mTLS (controller to data plane, port 9444)", "NetworkPolicy",
             "Security defaults", "Monitoring", "CRDs and upgrades"]
 
 

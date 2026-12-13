@@ -1,0 +1,374 @@
+{{- include "fastwaf.validateConsole" . -}}
+{{- if include "fastwaf.consoleEnabled" . }}
+{{- $c := .Values.console -}}
+{{- $ns := $c.namespace -}}
+{{- $db := $c.database -}}
+{{- $dbSecrets := include "fastwaf.consoleDbSecrets" . | fromJson -}}
+{{- $collectorTls := include "fastwaf.consoleDataPlaneCa" . -}}
+{{- if $c.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+  {{- with $c.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+data:
+  console.yaml: |
+    {{- include "fastwaf.consoleConfig" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 8 }}
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "fastwaf.consoleConfig" . | sha256sum }}
+        {{- with $c.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "fastwaf.consoleName" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with $c.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "fastwaf.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      {{- if eq $db.mode "trial" }}
+      initContainers:
+        - name: migrate
+          image: {{ include "fastwaf.consoleImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - console
+            - migrate
+          env:
+            - name: FASTWAF_CONFIG
+              value: /etc/fastwaf/config/console.yaml
+          resources:
+            {{- toYaml $c.migration.resources | nindent 12 }}
+          securityContext:
+            {{- include "fastwaf.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/fastwaf/config
+              readOnly: true
+            - name: db-owner
+              mountPath: /etc/fastwaf/db/owner
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
+      containers:
+        - name: console
+          image: {{ include "fastwaf.consoleImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - console
+            - serve
+          env:
+            - name: FASTWAF_CONFIG
+              value: /etc/fastwaf/config/console.yaml
+            {{- with $c.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          securityContext:
+            {{- include "fastwaf.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/fastwaf/config
+              readOnly: true
+            {{- range $role := list "collector" "api" "maintenance" }}
+            - name: db-{{ $role }}
+              mountPath: /etc/fastwaf/db/{{ $role }}
+              readOnly: true
+            {{- end }}
+            {{- if and (ne $db.mode "trial") $db.external.caConfigMap }}
+            - name: db-ca
+              mountPath: /etc/fastwaf/db-ca
+              readOnly: true
+            {{- end }}
+            {{- if include "fastwaf.consoleGreptime" . }}
+            {{- if $db.events.greptimedb.tls.existingSecret }}
+            - name: greptimedb-tls
+              mountPath: /etc/fastwaf/greptimedb-tls
+              readOnly: true
+            {{- end }}
+            {{- if $db.events.greptimedb.existingSecrets.api }}
+            {{- range $role := list "collector" "api" "maintenance" }}
+            - name: greptimedb-{{ $role }}
+              mountPath: /etc/fastwaf/greptimedb/{{ $role }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if $c.oidc.existingSecret }}
+            - name: oidc
+              mountPath: /etc/fastwaf/oidc
+              readOnly: true
+            {{- end }}
+            {{- if $c.access.existingConfigMap }}
+            - name: access
+              mountPath: /etc/fastwaf/access
+              readOnly: true
+            {{- end }}
+            {{- if $c.staticTokens.existingSecret }}
+            - name: tokens
+              mountPath: /etc/fastwaf/tokens
+              readOnly: true
+            {{- end }}
+            {{- if $c.events.maskKey.existingSecret }}
+            - name: mask-key
+              mountPath: /etc/fastwaf/mask-key
+              readOnly: true
+            {{- end }}
+            {{- if $collectorTls }}
+            - name: collector-tls
+              mountPath: /etc/fastwaf/console-tls
+              readOnly: true
+            - name: dataplane-ca
+              mountPath: /etc/fastwaf/dataplane-ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "fastwaf.consoleName" . }}-config
+        {{- range $role := list "collector" "api" "maintenance" "owner" }}
+        {{- if or (ne $role "owner") (eq $db.mode "trial") }}
+        - name: db-{{ $role }}
+          secret:
+            secretName: {{ index $dbSecrets $role }}
+            defaultMode: 0440
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+        {{- end }}
+        {{- end }}
+        {{- if and (ne $db.mode "trial") $db.external.caConfigMap }}
+        - name: db-ca
+          configMap:
+            name: {{ $db.external.caConfigMap }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if include "fastwaf.consoleGreptime" . }}
+        {{- $g := $db.events.greptimedb }}
+        {{- if $g.tls.existingSecret }}
+        - name: greptimedb-tls
+          secret:
+            secretName: {{ $g.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        {{- if $g.existingSecrets.api }}
+        {{- range $role := list "collector" "api" "maintenance" }}
+        - name: greptimedb-{{ $role }}
+          secret:
+            secretName: {{ index $g.existingSecrets $role }}
+            defaultMode: 0440
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if $c.oidc.existingSecret }}
+        - name: oidc
+          secret:
+            secretName: {{ $c.oidc.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: client-secret
+                path: client-secret
+        {{- end }}
+        {{- if $c.access.existingConfigMap }}
+        - name: access
+          configMap:
+            name: {{ $c.access.existingConfigMap }}
+            items:
+              - key: access.yaml
+                path: access.yaml
+        {{- end }}
+        {{- if $c.staticTokens.existingSecret }}
+        - name: tokens
+          secret:
+            secretName: {{ $c.staticTokens.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: tokens
+                path: tokens
+        {{- end }}
+        {{- if $c.events.maskKey.existingSecret }}
+        - name: mask-key
+          secret:
+            secretName: {{ $c.events.maskKey.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: mask-key
+                path: mask-key
+        {{- end }}
+        {{- if $collectorTls }}
+        - name: collector-tls
+          secret:
+            secretName: {{ include "fastwaf.consoleCollectorSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        - name: dataplane-ca
+          configMap:
+            name: fastwaf-dataplane-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+      topologySpreadConstraints:
+        {{- include "fastwaf.topologySpread" (dict "root" . "component" "console") | nindent 8 }}
+      {{- with $c.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+    - name: admin
+      port: 9090
+      targetPort: admin
+      protocol: TCP
+{{- if ge (int $c.replicas) 2 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 6 }}
+{{- end }}
+{{- end }}

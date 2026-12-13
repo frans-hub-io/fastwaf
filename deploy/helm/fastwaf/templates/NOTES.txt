@@ -21,6 +21,16 @@ Enterprise: the controller reads the license from Secret {{ include "fastwaf.lic
 {{- if not .Values.license.existingSecret }}
 license.existingSecret is empty: until that Secret exists the Enterprise image behaves exactly as Community.
 {{- end }}
+{{- if include "fastwaf.consoleEnabled" . }}
+
+Console: namespace {{ .Values.console.namespace }}, image {{ include "fastwaf.consoleImage" . }}, identity on 9444: {{ include "fastwaf.consoleTlsMode" . }}.
+  kubectl -n {{ .Values.console.namespace }} rollout status deployment/fastwaf-console
+The console needs a license that grants the console feature (ConfigMap fastwaf-entitlements in {{ .Release.Namespace }}).
+{{- if not (include "fastwaf.consoleDataPlaneCa" .) }}
+The data-plane CA is not known yet, so the collector identity is not configured: run helm upgrade again once the
+data-plane certificate exists, or set console.tls.dataPlaneCaBundle.
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}
 

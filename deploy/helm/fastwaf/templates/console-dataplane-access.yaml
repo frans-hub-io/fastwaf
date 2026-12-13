@@ -1,0 +1,31 @@
+{{- /*
+Console identity on the internal listener (contract §15.6), kept apart from the internal-TLS and
+data-plane NetworkPolicy templates: NetworkPolicies are additive, so this object only adds the
+console pods (namespace AND pod selector in one element) as callers of 9444.
+*/ -}}
+{{- if and (include "fastwaf.consoleEnabled" .) .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fastwaf.dataplaneName" . }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.console.namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "fastwaf.selectorLabels" (dict "root" . "component" "console") | nindent 14 }}
+      ports:
+        - port: 9444
+          protocol: TCP
+{{- end }}

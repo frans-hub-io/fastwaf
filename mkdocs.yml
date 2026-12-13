@@ -76,4 +76,5 @@ nav:
       - Migrating from ingress-nginx: operations/migrate-ingress-nginx.md
       - CRS conformance harness: operations/crs-ftw.md
       - Security notes for operators: operations/security.md
+      - Console (Enterprise): operations/console.md
   - Editions: editions.md

@@ -65,6 +65,19 @@ First public release, planned as 0.1.0.
   `fastwaf_controller_fail_open_extensions` counts them. The controller reads these objects only where it already
   may read gateway configuration (no RBAC change). `fastwaf glue` and `fastwaf compile` report such extensions
   found in their input.
+- The controller leader writes a non-secret entitlement summary to ConfigMap `fastwaf-entitlements` in its namespace
+  (key `summary.json`: edition, license state, expiry, granted features, freeze, controller version and the
+  merge-code version), rewritten only when it changes. Community writes `edition: community`. The controller Role
+  gains `update` on that one name. See [Console](docs/operations/console.md#the-entitlement-summary).
+- `fastwaf_controller::merge::MERGE_CODE_VERSION` names the behaviour of chain building, merge and lowering; a golden
+  test over a fixed corpus fails until it is incremented when effective policies change.
+- Edition binaries can add subcommands and `check-config` roles to the `fastwaf` parser (`Wiring::commands`,
+  `Wiring::check_config_roles`, `cli::main_with_args`); the Community command line is unchanged.
+- Helm chart: Enterprise console templates behind `console.enabled` (off by default, `edition: enterprise` only):
+  Deployment and Service in the console's own namespace, read-only RBAC, NetworkPolicies including 9444 access for
+  the console identity, a migration hook Job, a trial database, an HTTPRoute with its `FastWafPolicy`, the console CA,
+  and the event engine choice (`console.database.events.engine: postgres|greptimedb`). Secrets are referenced by name
+  only.
 
 ### Changed
 

@@ -80,6 +80,18 @@
     },
     "duration": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"},
     "switch": {"enum": ["auto", "on", "off", true, false]},
+    "secretName": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$", "maxLength": 253},
+    "consoleLogins": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Secrets in the console namespace with keys username and password, one per role.",
+      "properties": {
+        "collector": {"$ref": "#/definitions/secretName"},
+        "api": {"$ref": "#/definitions/secretName"},
+        "maintenance": {"$ref": "#/definitions/secretName"},
+        "owner": {"$ref": "#/definitions/secretName"}
+      }
+    },
     "podCommon": {
       "extraEnv": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
       "podAnnotations": {"$ref": "#/definitions/stringMap"},
@@ -500,6 +512,215 @@
           "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63}
         }
+      }
+    },
+    "console": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "FastWAF console (Enterprise): rendered only with edition enterprise and console.enabled.",
+      "required": ["enabled", "namespace"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63},
+        "createNamespace": {"type": "boolean"},
+        "clusterName": {"type": "string", "pattern": "^[A-Za-z0-9._-]{0,63}$"},
+        "environment": {"type": "string", "enum": ["production", "nonProduction"]},
+        "publicUrl": {"type": "string", "pattern": "^(https?://[^\\s]+)?$"},
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tag": {"type": "string", "not": {"enum": ["latest"]}},
+            "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"}
+          }
+        },
+        "replicas": {"type": "integer", "minimum": 1},
+        "resources": {"$ref": "#/definitions/resources"},
+        "config": {"type": "object", "description": "Merged into console.yaml; keys the chart sets (cluster name, listeners, discovery, store, events, auth) cannot be overridden."},
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuerUrl": {"type": "string", "pattern": "^(https?://[^\\s]+)?$"},
+            "clientId": {"type": "string"},
+            "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with key client-secret."}
+          }
+        },
+        "staticTokens": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with key tokens (name:role:sha256:<hex> per line)."}}
+        },
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"existingConfigMap": {"$ref": "#/definitions/secretName", "description": "ConfigMap in the console namespace with key access.yaml."}}
+        },
+        "database": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {"type": "string", "enum": ["external", "trial"]},
+            "external": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "host": {"type": "string"},
+                "port": {"$ref": "#/definitions/port"},
+                "name": {"type": "string", "minLength": 1},
+                "sslMode": {"type": "string", "enum": ["disable", "prefer", "require", "verify-ca", "verify-full"]},
+                "caConfigMap": {"$ref": "#/definitions/secretName", "description": "ConfigMap in the console namespace with key ca.crt."},
+                "existingSecrets": {"$ref": "#/definitions/consoleLogins"}
+              }
+            },
+            "trial": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "storage": {"$ref": "#/definitions/quantity"},
+                "storageClassName": {"type": "string"},
+                "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with keys username and password."},
+                "image": {"type": "string", "minLength": 1},
+                "runAsUser": {"type": "integer", "minimum": 1},
+                "resources": {"$ref": "#/definitions/resources"}
+              }
+            },
+            "events": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "engine": {"type": "string", "enum": ["postgres", "greptimedb"]},
+                "greptimedb": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "grpcEndpoint": {"type": "string", "pattern": "^([^\\s:/]+:[0-9]{1,5})?$"},
+                    "sqlEndpoint": {"type": "string", "pattern": "^([^\\s:/]+:[0-9]{1,5})?$"},
+                    "database": {"type": "string", "minLength": 1},
+                    "tls": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {"existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret with ca.crt, tls.crt and tls.key."}}
+                    },
+                    "existingSecrets": {"$ref": "#/definitions/consoleLogins"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"type": "string", "enum": ["auto", "helm", "certManager", "existing"]},
+            "existingSecret": {"$ref": "#/definitions/secretName"},
+            "caBundle": {"type": "string"},
+            "dataPlaneCaBundle": {"type": "string"},
+            "helm": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "caValidityDays": {"type": "integer", "minimum": 1},
+                "certValidityDays": {"type": "integer", "minimum": 1},
+                "renewBeforeDays": {"type": "integer", "minimum": 1}
+              }
+            }
+          }
+        },
+        "events": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "retentionDays": {"type": "integer", "minimum": 7, "maximum": 90},
+            "byteBudget": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "string", "enum": [""]}], "description": "Bytes; empty or 0 = the store default."},
+            "clientIp": {"type": "string", "enum": ["full", "truncated"]},
+            "maskKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret with key mask-key, shared by the replicas."}}
+            }
+          }
+        },
+        "ingest": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "globalEventsPerSecond": {"type": "integer", "minimum": 1},
+            "perPodEventsPerSecond": {"type": "integer", "minimum": 1},
+            "ringBytes": {"$ref": "#/definitions/quantity"}
+          }
+        },
+        "route": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "parentRefs": {"type": "array", "items": {"type": "object", "required": ["name"]}},
+            "hostnames": {"type": "array", "items": {"type": "string"}},
+            "policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"enabled": {"type": "boolean"}}
+            }
+          }
+        },
+        "git": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requireProtectedBranch": {"type": "boolean"},
+            "mappings": {"type": "array", "items": {"type": "object"}}
+          }
+        },
+        "approvals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"gitops": {"type": "string", "enum": ["repository", "console"]}}
+        },
+        "writeNamespaces": {"type": "array", "items": {"type": "string"}},
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ingressFrom": {"type": "array", "items": {"$ref": "#/definitions/peer"}},
+            "federationFrom": {"type": "array", "items": {"$ref": "#/definitions/peer"}},
+            "databaseEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
+            "extraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
+          }
+        },
+        "hub": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "clusters": {"type": "array", "items": {"type": "object"}}
+          }
+        },
+        "siem": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"destinations": {"type": "array", "items": {"type": "object"}}}
+        },
+        "migration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "backoffLimit": {"type": "integer", "minimum": 0},
+            "activeDeadlineSeconds": {"type": "integer", "minimum": 30},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        },
+        "extraEnv": {"$ref": "#/definitions/podCommon/extraEnv"},
+        "podAnnotations": {"$ref": "#/definitions/stringMap"},
+        "podLabels": {"$ref": "#/definitions/stringMap"},
+        "serviceAccount": {"$ref": "#/definitions/podCommon/serviceAccount"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"$ref": "#/definitions/podCommon/tolerations"},
+        "affinity": {"$ref": "#/definitions/podCommon/affinity"},
+        "topologySpreadConstraints": {"$ref": "#/definitions/podCommon/topologySpreadConstraints"},
+        "priorityClassName": {"type": "string"}
       }
     },
     "global": {"type": "object"}

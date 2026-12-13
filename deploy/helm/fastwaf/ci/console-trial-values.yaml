@@ -1,0 +1,37 @@
+edition: enterprise
+image:
+  tag: 0.1.0
+license:
+  existingSecret: fastwaf-license
+networkPolicy:
+  enabled: true
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+console:
+  enabled: true
+  namespace: fastwaf-console
+  createNamespace: true
+  clusterName: staging
+  environment: nonProduction
+  replicas: 1
+  staticTokens:
+    existingSecret: fastwaf-console-tokens
+  database:
+    mode: trial
+    trial:
+      existingSecret: fastwaf-console-trial-db
+      storage: 5Gi
+  tls:
+    mode: existing
+    existingSecret: fastwaf-console-collector-own
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      MIIBbzCCARWgAwIBAgIBATAKBggqhkjOPQQDAjAcMRowGAYDVQQDExFmYXN0d2Fm
+      -----END CERTIFICATE-----
+  networkPolicy:
+    ingressFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: envoy-gateway-system

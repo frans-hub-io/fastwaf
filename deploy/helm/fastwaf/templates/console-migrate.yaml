@@ -1,0 +1,161 @@
+{{- /*
+`fastwaf console migrate` as a Helm hook Job (external database). It uses only the schema-owner
+logins, which the running console never mounts. Its ServiceAccount and configuration are hook
+resources too, so the Job runs before the release's own objects on install. Without
+console.createNamespace the console namespace and the Secrets must exist before install and the
+Job runs pre-install/pre-upgrade; with it, the namespace is created by the release, so the Job
+runs post-install/post-upgrade. The trial database runs the same command as an init container.
+*/ -}}
+{{- if and (include "fastwaf.consoleEnabled" .) (ne .Values.console.database.mode "trial") }}
+{{- $c := .Values.console -}}
+{{- $ns := $c.namespace -}}
+{{- $g := $c.database.events.greptimedb -}}
+{{- $hook := ternary "post-install,post-upgrade" "pre-install,pre-upgrade" $c.createNamespace -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  console.yaml: |
+    {{- include "fastwaf.consoleConfig" . | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fastwaf.consoleName" . }}-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $c.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ $c.migration.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-migrate") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "fastwaf.consoleName" . }}-migrate
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "fastwaf.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "fastwaf.consoleImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - console
+            - migrate
+          env:
+            - name: FASTWAF_CONFIG
+              value: /etc/fastwaf/config/console.yaml
+          resources:
+            {{- toYaml $c.migration.resources | nindent 12 }}
+          securityContext:
+            {{- include "fastwaf.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/fastwaf/config
+              readOnly: true
+            - name: db-owner
+              mountPath: /etc/fastwaf/db/owner
+              readOnly: true
+            {{- if $c.database.external.caConfigMap }}
+            - name: db-ca
+              mountPath: /etc/fastwaf/db-ca
+              readOnly: true
+            {{- end }}
+            {{- if include "fastwaf.consoleGreptime" . }}
+            {{- if $g.tls.existingSecret }}
+            - name: greptimedb-tls
+              mountPath: /etc/fastwaf/greptimedb-tls
+              readOnly: true
+            {{- end }}
+            {{- if $g.existingSecrets.owner }}
+            - name: greptimedb-owner
+              mountPath: /etc/fastwaf/greptimedb/owner
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "fastwaf.consoleName" . }}-migrate
+        - name: db-owner
+          secret:
+            secretName: {{ $c.database.external.existingSecrets.owner }}
+            defaultMode: 0440
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+        {{- if $c.database.external.caConfigMap }}
+        - name: db-ca
+          configMap:
+            name: {{ $c.database.external.caConfigMap }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if include "fastwaf.consoleGreptime" . }}
+        {{- if $g.tls.existingSecret }}
+        - name: greptimedb-tls
+          secret:
+            secretName: {{ $g.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        {{- if $g.existingSecrets.owner }}
+        - name: greptimedb-owner
+          secret:
+            secretName: {{ $g.existingSecrets.owner }}
+            defaultMode: 0440
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+        {{- end }}
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

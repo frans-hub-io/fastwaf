@@ -1,0 +1,157 @@
+{{- /*
+Console identity on the internal listener (contract §15.6), kept apart from the internal-TLS
+templates of the controller and the data plane:
+- the collector client certificate in the console namespace (Secret fastwaf-console-collector-tls,
+  SAN fastwaf-console-collector.<console namespace>.svc) from a CA dedicated to the console;
+- ConfigMap fastwaf-console-ca in the release namespace with the public console CA certificate(s)
+  only, for the data plane to trust the console identity (mounted by the data-plane template);
+- ConfigMap fastwaf-dataplane-ca in the console namespace with the public certificate of the CA
+  that issues the data-plane serving certificate, when it is known at render time
+  (console.tls.dataPlaneCaBundle, or the data-plane TLS Secret on upgrade).
+Modes (console.tls.mode): helm (chart-generated, kept with lookup, renewed inside renewBeforeDays;
+the previous CA stays in the bundle after a renewal), certManager (chart-generated CA key pair kept
+with lookup behind a CA Issuer in the console namespace, collector Certificate issued by it),
+existing (operator Secret and CA bundle).
+*/ -}}
+{{- if include "fastwaf.consoleEnabled" . }}
+{{- $c := .Values.console -}}
+{{- $cns := $c.namespace -}}
+{{- $mode := include "fastwaf.consoleTlsMode" . -}}
+{{- $san := include "fastwaf.consoleCollectorSan" . -}}
+{{- $h := $c.tls.helm -}}
+{{- $bundle := "" -}}
+{{- if eq $mode "helm" }}
+{{- $now := now | unixEpoch | int64 -}}
+{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
+{{- $s := lookup "v1" "Secret" $cns "fastwaf-console-collector-tls" | default dict -}}
+{{- $d := $s.data | default dict -}}
+{{- $ann := ($s.metadata | default dict).annotations | default dict -}}
+{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
+{{- $crt := "" -}}
+{{- $key := "" -}}
+{{- $caCrt := "" -}}
+{{- $previous := "" -}}
+{{- if and (index $d "tls.crt") (index $d "tls.key") (index $d "ca.crt") (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") $san) (eq (index $ann "fastwaf.franshub.io/ca-scope" | default "") "console") (gt $notAfter $renewAt) -}}
+{{- $crt = index $d "tls.crt" -}}
+{{- $key = index $d "tls.key" -}}
+{{- $caCrt = index $d "ca.crt" -}}
+{{- $old := lookup "v1" "ConfigMap" .Release.Namespace "fastwaf-console-ca" | default dict -}}
+{{- $bundle = index ($old.data | default dict) "ca.crt" | default (b64dec $caCrt) -}}
+{{- else -}}
+{{- if and (index $d "ca.crt") (gt $notAfter $now) -}}
+{{- $previous = b64dec (index $d "ca.crt") -}}
+{{- end -}}
+{{- $ca := genCAWithKey "fastwaf-console-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
+{{- $cert := genSignedCertWithKey $san nil (list $san) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
+{{- $crt = $cert.Cert | b64enc -}}
+{{- $key = $cert.Key | b64enc -}}
+{{- $caCrt = $ca.Cert | b64enc -}}
+{{- $notAfter = add $now (mul (int $h.certValidityDays) 86400) -}}
+{{- $bundle = printf "%s%s" $ca.Cert $previous -}}
+{{- end }}
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-console-collector-tls
+  namespace: {{ $cns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $notAfter | quote }}
+    fastwaf.franshub.io/dns-names: {{ $san | quote }}
+    fastwaf.franshub.io/ca-scope: console
+data:
+  tls.crt: {{ $crt }}
+  tls.key: {{ $key }}
+  ca.crt: {{ $caCrt }}
+---
+{{- else if eq $mode "certManager" }}
+{{- $s := lookup "v1" "Secret" $cns "fastwaf-console-ca" | default dict -}}
+{{- $d := $s.data | default dict -}}
+{{- $caCrt := index $d "tls.crt" | default "" -}}
+{{- $caKey := index $d "tls.key" | default "" -}}
+{{- if not (and $caCrt $caKey) -}}
+{{- $ca := genCAWithKey "fastwaf-console-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
+{{- $caCrt = $ca.Cert | b64enc -}}
+{{- $caKey = $ca.Key | b64enc -}}
+{{- end -}}
+{{- $bundle = b64dec $caCrt -}}
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-console-ca
+  namespace: {{ $cns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  tls.crt: {{ $caCrt }}
+  tls.key: {{ $caKey }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-console-ca
+  namespace: {{ $cns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  ca:
+    secretName: fastwaf-console-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fastwaf-console-collector
+  namespace: {{ $cns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  secretName: fastwaf-console-collector-tls
+  commonName: {{ $san }}
+  dnsNames:
+    - {{ $san }}
+  duration: {{ printf "%dh" (mul (int $h.certValidityDays) 24) }}
+  renewBefore: {{ printf "%dh" (mul (int $h.renewBeforeDays) 24) }}
+  usages:
+    - digital signature
+    - client auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: fastwaf-console-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+{{- else }}
+{{- $bundle = $c.tls.caBundle -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-console-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
+data:
+  ca.crt: |
+    {{- $bundle | trim | nindent 4 }}
+{{- with include "fastwaf.consoleDataPlaneCa" . }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-dataplane-ca
+  namespace: {{ $cns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" $ "component" "console") | nindent 4 }}
+data:
+  ca.crt: |
+    {{- . | trim | nindent 4 }}
+{{- end }}
+{{- end }}
