@@ -126,6 +126,7 @@ crds:
 
 cvePacks:
   install: true
+  source: chart
   configMapName: fastwaf-cve-packs
   default: true
   packs:

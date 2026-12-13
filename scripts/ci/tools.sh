@@ -17,6 +17,7 @@ spec() {
     traefik) echo "tar|https://github.com/traefik/traefik/releases/download/v3.7.20/traefik_v3.7.20_linux_amd64.tar.gz|389736d8b121d4d41e044294df03ba4d8fe4ea3744e38ae270c10fbdaab8e10a|traefik|traefik" ;;
     kind) echo "raw|https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64|aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d||kind" ;;
     actionlint) echo "tar|https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz|8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8|actionlint|actionlint" ;;
+    oras) echo "tar|https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz|d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1|oras|oras" ;;
     *) return 1 ;;
   esac
 }

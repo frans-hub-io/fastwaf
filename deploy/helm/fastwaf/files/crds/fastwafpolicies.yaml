@@ -90,6 +90,18 @@ spec:
                     description: Body limits.
                     nullable: true
                     properties:
+                      allowedContentTypes:
+                        description: |-
+                          Media ranges a request body's `Content-Type` must match when no OpenAPI operation
+                          declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+                        items:
+                          maxLength: 255
+                          minLength: 3
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
                       bodyMode:
                         description: Body mode.
                         enum:
@@ -146,6 +158,8 @@ spec:
                       rule: "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                    - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
+                      rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   exclusions:
                     description: Rule exclusions.
                     items:
@@ -236,6 +250,16 @@ spec:
                         description: JSON limits.
                         nullable: true
                         properties:
+                          caseVariantKeys:
+                            description: |-
+                              Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
+                              `reject`. Default `reject` in `strict` mode, `score` otherwise.
+                            enum:
+                            - ignore
+                            - score
+                            - reject
+                            nullable: true
+                            type: string
                           maxArrayLength:
                             description: Array length (default 10000).
                             format: int64
@@ -1063,6 +1087,18 @@ spec:
                     description: Body limits.
                     nullable: true
                     properties:
+                      allowedContentTypes:
+                        description: |-
+                          Media ranges a request body's `Content-Type` must match when no OpenAPI operation
+                          declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+                        items:
+                          maxLength: 255
+                          minLength: 3
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
                       bodyMode:
                         description: Body mode.
                         enum:
@@ -1119,6 +1155,8 @@ spec:
                       rule: "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                    - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
+                      rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   exclusions:
                     description: Rule exclusions.
                     items:
@@ -1209,6 +1247,16 @@ spec:
                         description: JSON limits.
                         nullable: true
                         properties:
+                          caseVariantKeys:
+                            description: |-
+                              Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
+                              `reject`. Default `reject` in `strict` mode, `score` otherwise.
+                            enum:
+                            - ignore
+                            - score
+                            - reject
+                            nullable: true
+                            type: string
                           maxArrayLength:
                             description: Array length (default 10000).
                             format: int64

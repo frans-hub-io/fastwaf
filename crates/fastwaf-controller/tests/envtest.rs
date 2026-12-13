@@ -653,6 +653,91 @@ async fn envtest_suite() {
     );
 
     step!(
+        "allowed content types and case-variant key handling reach the policy and are validated",
+        {
+            let api = kube::Api::<kube::core::DynamicObject>::namespaced_with(
+                c.clone(),
+                "shop",
+                &resource(FWP, "FastWafPolicy"),
+            );
+            let try_apply = |defaults: Value| {
+                let api = api.clone();
+                async move {
+                    api.patch(
+                        "orders-api",
+                        &kube::api::PatchParams::apply("fastwaf-envtest").force(),
+                        &kube::api::Patch::Apply(
+                            &json!({"apiVersion": FWP, "kind": "FastWafPolicy",
+                                "metadata": {"name": "orders-api", "namespace": "shop"},
+                                "spec": {"targetRefs": route_target("orders"), "defaults": defaults}}),
+                        ),
+                    )
+                    .await
+                }
+            };
+            let too_many: Vec<String> = (0..33).map(|i| format!("text/x-{i}")).collect();
+            for bad in [
+                json!(["json"]),
+                json!(["text/plain; charset=utf-8"]),
+                json!(["*/json"]),
+                json!(["text/*/x"]),
+                json!(too_many),
+            ] {
+                assert!(
+                    try_apply(json!({"bodyLimits": {"allowedContentTypes": bad.clone()}}))
+                        .await
+                        .is_err(),
+                    "the CRD rejects allowedContentTypes {bad}"
+                );
+            }
+            assert!(
+                try_apply(json!({"limits": {"json": {"caseVariantKeys": "maybe"}}}))
+                    .await
+                    .is_err(),
+                "the CRD rejects an unknown caseVariantKeys"
+            );
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known",
+                       "bodyLimits": {"allowedContentTypes": ["text/*", "application/*+json"]},
+                       "limits": {"json": {"caseVariantKeys": "ignore"}}}),
+            )
+            .await;
+            let ir = eventually("content types in the sink", || async {
+                let (_, ir, _, _) = sink_route_policy(&sink, "orders")?;
+                (!ir.body.allowed_content_types.is_empty()).then_some(ir)
+            })
+            .await;
+            assert_eq!(
+                ir.body.allowed_content_types,
+                ["text/*", "application/*+json"]
+            );
+            assert_eq!(
+                ir.limits.json.case_variant_keys,
+                Some(fastwaf_ir::CaseVariantKeys::Ignore)
+            );
+            fwp(
+                &e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known"}),
+            )
+            .await;
+            eventually("content types back to the default", || async {
+                let (_, ir, _, _) = sink_route_policy(&sink, "orders")?;
+                (ir.body.allowed_content_types.is_empty()
+                    && ir.limits.json.case_variant_keys.is_none())
+                .then_some(())
+            })
+            .await;
+        }
+    );
+
+    step!(
         "a CVE rule pack from a ConfigMap blocks and cannot be muted",
         {
             let pack_cm = |text: String| {

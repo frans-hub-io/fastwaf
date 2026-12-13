@@ -32,5 +32,26 @@ First public release, planned as 0.1.0.
 - Signed releases: keyless cosign signatures for images, the Helm chart (an OCI artifact) and the rule pack, SPDX and
   CycloneDX SBOMs, build provenance attestations and a signed checksum file. See
   [Releases and verification](docs/operations/releases.md).
+- CVE rule packs can be released on their own (`rules-v*` tags): a signed archive and an OCI artifact
+  `ghcr.io/frans-hub-io/fastwaf-rules`. `cvePacks.source: external` lets the chart use a ConfigMap filled from such a
+  release, so a newer pack needs no FastWAF upgrade.
+- `FastWafPolicy` settings `bodyLimits.allowedContentTypes` (the media ranges a request body may have when no OpenAPI
+  operation declares them) and `limits.json.caseVariantKeys` (`ignore`, `score` or `reject` for JSON objects with keys
+  that differ only in case).
+
+### Changed
+
+- CVE rule packs apply to every policy and to the baseline policy by default; a Gateway policy can enforce a pack so
+  routes cannot turn it off (`virtualPatchOverrides.enforcedPacks`).
+- Rule set 4.31.0-fw.4: chained CRS rules run on the linear-time engines (new `allOf` operator), and hitting the
+  backtracking limit no longer fails the request.
+- Request body handling is stricter and more predictable: multipart file parts, bodies without a structured parser,
+  XML encodings and `DOCTYPE`, duplicate cookies, path parameters with static rules and JSON keys that differ only in
+  case.
+- The controller checks references and pins on every pass, re-applies the gateway configuration it owns, and keeps the
+  last good rules and license state across restarts and failed updates; internal trust and certificate handling were
+  tightened.
+- Faster request inspection with identical decisions: a cheaper pre-check for injection payloads, shared work between
+  transformations, merged prefilters for short values and fewer buffer copies.
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/commits/main

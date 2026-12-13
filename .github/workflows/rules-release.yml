@@ -1,0 +1,175 @@
+name: rules-release
+
+on:
+  push:
+    tags:
+      - "rules-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GHCR_RULES: ghcr.io/frans-hub-io/fastwaf-rules
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  verify:
+    name: verify the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$TAG" =~ ^rules-v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]] || fail "tag $TAG is not rules-vMAJOR.MINOR.PATCH[-prerelease]"
+          version="${TAG#rules-v}"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "tag $TAG is not on main"
+          ls rules/cve/*.yaml > /dev/null || fail "no CVE rule packs in rules/cve"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: ci
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  pack:
+    name: signed rule pack and OCI artifact
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - name: install oras
+        run: scripts/ci/tools.sh oras
+      - name: package and sign
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/ci/package-rules.sh "$VERSION" assets
+          archive="assets/fastwaf-rules-$VERSION.tar.gz"
+          scripts/ci/retry.sh cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive" > /dev/null
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/rules-release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$archive"
+          ls -l assets
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: assets/fastwaf-rules-${{ needs.verify.outputs.version }}.tar.gz
+          create-storage-record: false
+      - id: push
+        name: push, sign and verify the OCI artifact
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
+          cd assets
+          digest="$(../scripts/ci/retry.sh oras push "$GHCR_RULES:$VERSION" \
+            --artifact-type application/vnd.franshub.fastwaf.rules.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.version=$VERSION" \
+            --annotation "org.opencontainers.image.licenses=Apache-2.0" \
+            --format go-template='{{.reference}}' \
+            "fastwaf-rules-$VERSION.tar.gz:application/vnd.franshub.fastwaf.rules.v1.tar+gzip" | sed -n 's/^.*@//p' | tail -n 1)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest in the oras push output"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          ../scripts/ci/retry.sh cosign sign --yes "$GHCR_RULES@$digest"
+          ../scripts/ci/retry.sh cosign verify \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/rules-release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$GHCR_RULES@$digest" > /dev/null
+          echo "signed and verified $GHCR_RULES@$digest"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/fastwaf-rules
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rules-assets
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [verify, pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rules-assets
+          path: assets
+      - name: notes
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.pack.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "CVE rule packs released on their own, apart from the FastWAF binary."
+            echo
+            echo "## Artifacts"
+            echo
+            echo "- Rule pack: \`fastwaf-rules-$VERSION.tar.gz\` with \`.sha256\` and \`.sigstore.json\`"
+            echo "- OCI artifact: \`$GHCR_RULES:$VERSION\`, digest \`$DIGEST\`"
+            echo
+            echo "How to verify the pack and use it with the chart: https://github.com/$GITHUB_REPOSITORY/blob/main/docs/operations/releases.md#rule-pack-releases"
+          } > "$RUNNER_TEMP/notes.md"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft --verify-tag --latest=false --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" assets/*
+          gh release edit "$TAG" --draft=false

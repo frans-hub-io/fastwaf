@@ -80,7 +80,14 @@ for off in cvePacks.default=false cvePacks.install=false; do
   "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set "$off" --show-only templates/configmaps.yaml > "$packs_out/config-off.yaml"
   grep -q '"default": "off"' "$packs_out/config-off.yaml" || fail "$off did not turn the default packs off"
 done
-echo "packs ok: default block, applied by default, count rewrite, ReferenceGrant, disabled, opt-out"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.source=external \
+  --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/external.yaml"
+if grep -q '^kind: ConfigMap$' "$packs_out/external.yaml"; then fail "cvePacks.source=external still renders the ConfigMap"; fi
+grep -q '^kind: ReferenceGrant$' "$packs_out/external.yaml" || fail "cvePacks.source=external lost the ReferenceGrant"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.source=external --show-only templates/configmaps.yaml > "$packs_out/config-external.yaml"
+grep -q '"default": "on"' "$packs_out/config-external.yaml" || fail "external packs do not apply by default"
+grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-external.yaml" || fail "the controller does not read the external pack ConfigMap"
+echo "packs ok: default block, applied by default, count rewrite, ReferenceGrant, disabled, opt-out, external"
 
 echo "== values that must be rejected"
 reject() {
@@ -103,6 +110,7 @@ reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
 reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=allow
 reject "CVE pack without a shipped file" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
+reject "CVE pack source neither chart nor external" -f "$chart/ci/default-values.yaml" --set cvePacks.source=other
 reject "CVE pack default neither on nor off" -f "$chart/ci/default-values.yaml" --set cvePacks.default=maybe
 
 echo "== security defaults"

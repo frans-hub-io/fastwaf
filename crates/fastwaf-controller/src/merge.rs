@@ -170,6 +170,7 @@ fn body_limits(d: &mut BodyLimitsSpec, s: &BodyLimitsSpec) {
     set(&mut d.body_mode, &s.body_mode);
     set(&mut d.oversize_action, &s.oversize_action);
     set(&mut d.oversize_comment, &s.oversize_comment);
+    set(&mut d.allowed_content_types, &s.allowed_content_types);
     deep(
         &mut d.decompression,
         &s.decompression,
@@ -191,6 +192,7 @@ fn limits(d: &mut LimitsSpec, s: &LimitsSpec) {
         set(&mut d.max_keys_per_object, &s.max_keys_per_object);
         set(&mut d.max_array_length, &s.max_array_length);
         set(&mut d.max_string_bytes, &s.max_string_bytes);
+        set(&mut d.case_variant_keys, &s.case_variant_keys);
     });
     deep(
         &mut d.multipart,
@@ -407,6 +409,50 @@ mod tests {
         assert_eq!(d.max_ratio, Some(50));
         assert_eq!(d.max_bytes, Some(Quantity::Int(1024)));
         assert_eq!(m.failure_mode, Some(FailureModeSpec::FailOpen));
+    }
+
+    #[test]
+    fn content_types_replace_and_case_variant_keys_merge() {
+        let g = PolicySettings {
+            body_limits: Some(BodyLimitsSpec {
+                allowed_content_types: Some(vec!["text/*".into(), "application/json".into()]),
+                ..Default::default()
+            }),
+            limits: Some(LimitsSpec {
+                json: Some(JsonLimitsSpec {
+                    max_depth: Some(8),
+                    case_variant_keys: Some(crate::crd::CaseVariantKeysSpec::Score),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..s()
+        };
+        let r = PolicySettings {
+            body_limits: Some(BodyLimitsSpec {
+                allowed_content_types: Some(vec!["application/*+json".into()]),
+                ..Default::default()
+            }),
+            limits: Some(LimitsSpec {
+                json: Some(JsonLimitsSpec {
+                    case_variant_keys: Some(crate::crd::CaseVariantKeysSpec::Reject),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..s()
+        };
+        let m = chain(&[(Level::Gateway, g), (Level::Route, r)]);
+        assert_eq!(
+            m.body_limits.unwrap().allowed_content_types,
+            Some(vec!["application/*+json".to_owned()])
+        );
+        let j = m.limits.unwrap().json.unwrap();
+        assert_eq!(j.max_depth, Some(8));
+        assert_eq!(
+            j.case_variant_keys,
+            Some(crate::crd::CaseVariantKeysSpec::Reject)
+        );
     }
 
     #[test]
