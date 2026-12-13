@@ -205,12 +205,23 @@ async fn message_deadline_applies_the_failure_mode_and_finishes_in_background() 
     let Step::Done(v) = step else {
         panic!("expected a verdict");
     };
-    assert_eq!(v.reason, Reason::BudgetExceeded);
+    assert_eq!(
+        v.reason,
+        Reason::BudgetExceeded,
+        "a 30 ms window cannot hold the 50 ms CPU budget"
+    );
     assert_eq!(v.status, 503);
+    let shared = Arc::clone(&ex.shared);
     ex.finish(StreamEnd::Completed);
     let events = capture.wait(1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].decision.reason, Reason::BudgetExceeded);
+    let text = shared.metrics.encode();
+    assert!(
+        text.contains("fastwaf_internal_errors_total{kind=\"budget\"} 1"),
+        "{text}"
+    );
+    assert!(!text.contains("fastwaf_shed_total{"), "{text}");
     assert_eq!(
         finished.load(Ordering::SeqCst),
         1,
@@ -683,4 +694,78 @@ async fn a_late_slot_never_outlives_the_message_deadline() {
     assert!(matches!(step, Step::Done(ref v) if v.reason == Reason::Overloaded));
     b.finish(StreamEnd::Completed);
     holder.await.expect("join");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_lost_to_the_slot_queue_is_overloaded_not_budget_exceeded() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let policy = snap.policy(&p.policy).cloned();
+    assert_eq!(
+        policy.as_ref().map(|p| p.ir.timeouts.request_cpu_budget_ms),
+        Some(50)
+    );
+    let (shared, capture) = shared(evaluation_cfg(1, 8, 5_000), Some(snap));
+    let h = HeaderList::new();
+    let mut a = fake_on(
+        &shared,
+        policy.clone(),
+        Behaviour::SlowBody(Duration::from_millis(80)),
+    );
+    let mut b = fake_on(
+        &shared,
+        policy,
+        Behaviour::SlowBody(Duration::from_millis(100)),
+    );
+    for ex in [&mut a, &mut b] {
+        assert!(matches!(
+            ex.headers(&head(&h, b"/", false), far()).await,
+            Step::NeedBody
+        ));
+    }
+    let holder = tokio::spawn(async move {
+        let step = a.body(vec![b'a'; 128 * 1024], true, true, far()).await;
+        a.finish(StreamEnd::Completed);
+        step
+    });
+    until_metric(&shared, "fastwaf_eval_in_flight 1").await;
+    let step = b
+        .body(
+            vec![b'a'; 128 * 1024],
+            true,
+            true,
+            Instant::now() + Duration::from_millis(100),
+        )
+        .await;
+    let Step::Done(v) = step else {
+        panic!("expected a verdict");
+    };
+    assert_eq!(
+        v.reason,
+        Reason::Overloaded,
+        "the 100 ms window holds the 50 ms CPU budget; the time went to the queue"
+    );
+    assert_eq!((v.action, v.status), (Action::Block, 503));
+    b.finish(StreamEnd::Completed);
+    let held = holder.await.expect("join");
+    assert!(matches!(held, Step::Done(ref v) if v.action == Action::Allow));
+    let events = capture.wait(1).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.decision.reason == Reason::Overloaded)
+    );
+    until_metric(&shared, "fastwaf_eval_in_flight 0").await;
+    let text = shared.metrics.encode();
+    for line in [
+        "fastwaf_shed_total{adapter=\"ext_proc\"} 1",
+        "fastwaf_eval_rejected_total{cause=\"deadline\"} 1",
+        "reason=\"overloaded\"",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    assert!(
+        !text.contains("fastwaf_internal_errors_total{kind=\"budget\"}"),
+        "{text}"
+    );
+    assert!(!text.contains("reason=\"budget_exceeded\""), "{text}");
 }

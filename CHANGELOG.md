@@ -92,6 +92,10 @@ First public release, planned as 0.1.0.
   (`overrides.bodyLimits.maxBodyBytes` of the Gateway policy, else `maxTenantBodyBytes`, default 4 MiB).
 - `file` spec sources are read per namespace: `<fileRoot>/<policy namespace>/...`, plus directories listed in
   `sources.fileSourcesSharedDirs`.
+- A request whose evaluation is still running when the per-message deadline passes gets `overloaded` (also in
+  `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`) instead of `budget_exceeded`, unless the
+  policy's CPU budget is longer than the deadline. The deadline also covers the wait for an evaluation slot and for
+  CPU under the pod's limit, which is overload, not an expensive request.
 
 ### Rule updates
 

@@ -28,6 +28,12 @@ concurrency alone does not cause `budget_exceeded`. Under overload, requests que
 `overloaded` means the data plane needs more CPU or more replicas. Watch `fastwaf_eval_queued` and
 `fastwaf_eval_queue_wait_seconds`.
 
+The per-message deadline (75 % of `timeouts.messageTimeout`) is wall time, so it also covers the wait for a slot and
+any time the evaluation waits for CPU under the pod's CPU limit. A request whose evaluation is still running when
+the deadline passes gets `overloaded` (counted in `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`):
+it was delayed, not expensive, since the data plane stops a request that used its CPU budget by itself. It gets
+`budget_exceeded` only when the message deadline is shorter than the CPU budget.
+
 !!! warning "Choose deliberately"
     `failOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for
     routes where availability matters more than protection, and alert on `fastwaf_failure_mode_applied_total`.

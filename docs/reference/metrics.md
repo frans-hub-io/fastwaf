@@ -25,15 +25,15 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_parse_errors_total` | counter | parser (`json`, `form`, `multipart`, `path`, `query`, `cookie`, `route_metadata`), reason |
 | `fastwaf_limit_exceeded_total` | counter | limit |
 | `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode, reason |
-| `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget`, `no_snapshot`) |
+| `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (the message deadline passed during an evaluation and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
 | `fastwaf_rate_limited_total` | counter | policy, limit |
-| `fastwaf_shed_total` | counter | adapter; requests shed because no evaluation slot was free in time (reason `overloaded`) |
+| `fastwaf_shed_total` | counter | adapter; requests shed over the data plane's own limits: no evaluation slot in time or the message deadline passed while the evaluation waited for CPU (reason `overloaded`), and gRPC streams over `grpc.maxStreams` (refused with `RESOURCE_EXHAUSTED`, the gateway applies its fail mode) |
 | `fastwaf_eval_slots` | gauge | concurrent evaluations allowed (`evaluation.maxConcurrent` or the detected CPUs) |
 | `fastwaf_eval_in_flight` | gauge | evaluations running |
 | `fastwaf_eval_queued` | gauge | evaluations waiting for a slot |
 | `fastwaf_eval_queue_wait_seconds` | histogram | time an evaluation waited for a slot (only evaluations that had to wait) |
-| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`) |
+| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`, `deadline`: the message deadline passed while an admitted evaluation was still running; it finishes in the background) |
 | `fastwaf_streams_active` | gauge | adapter |
 | `fastwaf_streams_total` | counter | adapter, result |
 | `fastwaf_snapshot_info` | gauge = 1 | epoch, sequence |

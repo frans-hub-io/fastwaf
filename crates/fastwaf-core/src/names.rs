@@ -151,6 +151,9 @@ pub mod labels {
     pub const EVAL_QUEUE_FULL: &str = "queue_full";
     /// `cause` value of `fastwaf_eval_rejected_total`: the wait for a slot timed out.
     pub const EVAL_QUEUE_TIMEOUT: &str = "queue_timeout";
+    /// `cause` value of `fastwaf_eval_rejected_total`: the message deadline passed while an
+    /// admitted evaluation was still waiting for CPU (it finishes in the background).
+    pub const EVAL_DEADLINE: &str = "deadline";
     /// `kind` value of `fastwaf_internal_errors_total` before the first snapshot.
     pub const INTERNAL_NO_SNAPSHOT: &str = "no_snapshot";
     /// `result` value for success.

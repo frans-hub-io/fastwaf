@@ -33,9 +33,9 @@ use crate::config::NoSnapshotAction;
 use crate::limiter::Slot as EvalSlot;
 use crate::mapping::Resolved;
 use crate::metrics::{
-    AdapterGatewayLabels, AdapterLabels, AdapterPhaseLabels, FailureLabels, KindLabels,
-    LimitLabels, ParserLabels, PolicyClassLabels, PolicyLabels, RequestLabels, RuleIdLabels,
-    RuleLabels, StreamResultLabels,
+    AdapterGatewayLabels, AdapterLabels, AdapterPhaseLabels, CauseLabels, FailureLabels,
+    KindLabels, LimitLabels, ParserLabels, PolicyClassLabels, PolicyLabels, RequestLabels,
+    RuleIdLabels, RuleLabels, StreamResultLabels,
 };
 use crate::state::Shared;
 
@@ -579,8 +579,9 @@ impl Exchange {
 
     /// A request body chunk, evaluated while holding an evaluation slot (waiting for one at
     /// most until the queue timeout or `deadline`). Large chunks run on the blocking pool;
-    /// when the message deadline passes first the request gets `budget_exceeded` under the
-    /// failure mode and the transaction finishes in the background, still holding its slot.
+    /// when the message deadline passes first the request gets the failure mode with
+    /// [`Self::deadline_reason`] and the transaction finishes in the background, still holding
+    /// its slot.
     pub async fn body(
         &mut self,
         data: Vec<u8>,
@@ -607,6 +608,7 @@ impl Exchange {
         if !matches!(self.slot, Slot::Idle(_)) {
             return Step::Continue;
         }
+        let window = deadline.saturating_duration_since(Instant::now());
         let Some(eval_slot) = self.admit(deadline).await else {
             return self.decided_step();
         };
@@ -646,13 +648,29 @@ impl Exchange {
             }
             Err(_) => {
                 self.phase_time(labels::PHASE_REQUEST_BODY, started);
-                self.shared
-                    .metrics
-                    .internal_errors
-                    .get_or_create(&KindLabels {
-                        kind: labels::INTERNAL_BUDGET,
-                    })
-                    .inc();
+                let reason = self.deadline_reason(window);
+                let metrics = &self.shared.metrics;
+                if reason == Reason::Overloaded {
+                    metrics
+                        .shed
+                        .get_or_create(&AdapterLabels {
+                            adapter: self.adapter.as_str(),
+                        })
+                        .inc();
+                    metrics
+                        .eval_rejected
+                        .get_or_create(&CauseLabels {
+                            cause: labels::EVAL_DEADLINE,
+                        })
+                        .inc();
+                } else {
+                    metrics
+                        .internal_errors
+                        .get_or_create(&KindLabels {
+                            kind: labels::INTERNAL_BUDGET,
+                        })
+                        .inc();
+                }
                 let mapped = tokio::spawn(async move {
                     match handle.await {
                         Ok((tx, ok, _)) => (tx, ok),
@@ -660,10 +678,32 @@ impl Exchange {
                     }
                 });
                 self.slot = Slot::Running(mapped);
-                let v = self.failure_verdict(Reason::BudgetExceeded);
+                let v = self.failure_verdict(reason);
                 self.verdict = Some(v.clone());
                 Step::Done(v)
             }
+        }
+    }
+
+    /// The reason when the message deadline passes while an admitted evaluation still runs;
+    /// `window` is the time from the message's arrival at the evaluation to its deadline.
+    ///
+    /// The deadline is wall time and also covers the wait for a slot, the start on the
+    /// blocking pool and any time the evaluating thread waits for CPU under the pod's quota.
+    /// None of that is the request's own cost: the engine stops a request itself, with
+    /// `budget_exceeded`, as soon as its thread has used the policy's CPU budget (CPU time never
+    /// exceeds wall time). So when the window could hold the whole CPU budget, a request still
+    /// running at the deadline was delayed, not expensive: `overloaded`, counted as shed. Only
+    /// a window shorter than the CPU budget (a message timeout too short for the budget) makes
+    /// it `budget_exceeded`.
+    fn deadline_reason(&self, window: Duration) -> Reason {
+        let budget = self.policy.as_ref().map_or(Duration::ZERO, |p| {
+            Duration::from_millis(p.ir.timeouts.request_cpu_budget_ms)
+        });
+        if window >= budget {
+            Reason::Overloaded
+        } else {
+            Reason::BudgetExceeded
         }
     }
 
