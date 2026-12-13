@@ -49,6 +49,24 @@ pub enum Command {
         #[command(subcommand)]
         command: RulesCommand,
     },
+    /// Compile policies offline as the controller does and print the status it would write.
+    /// Exit 0 accepted, 1 errors, 2 input error.
+    Compile(crate::compile_cmd::CompileArgs),
+    /// Run the requests of a HAR file through the compiled policy and print each decision.
+    Test(crate::test_cmd::TestArgs),
+    /// Generate per-endpoint positive and negative go-ftw tests from the policy's OpenAPI specs.
+    Conformance(crate::conformance::ConformanceArgs),
+    /// Translate another WAF's configuration into FastWafPolicy objects.
+    Migrate {
+        /// Migration source.
+        #[command(subcommand)]
+        command: crate::migrate::MigrateCommand,
+    },
+    /// Print the glue objects and the manual steps the controller would write for policies.
+    Glue(crate::compile_cmd::GlueArgs),
+    /// Validate a role's configuration and environment as it would at start-up, without
+    /// starting it. Exit 0 valid, 2 invalid.
+    CheckConfig(crate::check_config::CheckConfigArgs),
 }
 
 /// `fastwaf rules …`.
@@ -146,6 +164,9 @@ pub enum SnapshotCommand {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Print a snapshot's manifest and objects (canonical JSON, digests, sizes) and verify
+    /// every digest. Exit 0 valid, 1 otherwise.
+    Inspect(crate::inspect::InspectArgs),
 }
 
 /// `fastwaf dataplane` flags; each overrides the configuration file.
@@ -321,6 +342,17 @@ pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
         Command::Rules {
             command: RulesCommand::Gate(args),
         } => run_rules_gate(&args),
+        Command::Compile(args) => crate::compile_cmd::run_compile(&args),
+        Command::Test(args) => crate::test_cmd::run_test(&args),
+        Command::Conformance(args) => crate::conformance::run_conformance(&args),
+        Command::Migrate {
+            command: crate::migrate::MigrateCommand::IngressNginx(args),
+        } => crate::migrate::run_ingress_nginx(&args),
+        Command::Glue(args) => crate::compile_cmd::run_glue(&args),
+        Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
+        Command::Snapshot {
+            command: SnapshotCommand::Inspect(args),
+        } => crate::inspect::run_inspect(&args),
         Command::Snapshot {
             command:
                 SnapshotCommand::Build {

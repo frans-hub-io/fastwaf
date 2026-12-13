@@ -13,15 +13,18 @@ use fastwaf_glue::{
     glue_name, reference_grants, truncate_name,
 };
 use fastwaf_ir::{
-    BindingTableIr, ForwardSource, GlueBindingIr, Level, RouteBindingIr, UnmappedAction,
-    UnmappedBindingIr,
+    BindingTableIr, ForwardSource, GlueBindingIr, Level, PolicyIr, RouteBindingIr, SettingsIr,
+    TestModeIr, UnmappedAction, UnmappedBindingIr,
 };
+use fastwaf_snapshot::{ObjectKind, ObjectRef};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::core::DynamicObject;
 use serde_json::Value;
 
 use crate::analyze::{Analysis, Anchor, AttachKey, TargetResult};
-use crate::build::{Effective, FetchEnv, PolicyResolution, Resolver, serving_chain, summarize};
+use crate::build::{
+    Effective, FetchEnv, Objects, PolicyResolution, Resolver, serving_chain, summarize,
+};
 use crate::config::RouteAttachment;
 use crate::crd::ParentReference;
 use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World, kind_str};
@@ -43,6 +46,78 @@ pub struct UserPolicies {
     pub listener: BTreeMap<NsName, UserListenerPolicy>,
     /// Gateways with a user BackendTrafficPolicy.
     pub backend_traffic: BTreeSet<NsName>,
+}
+
+/// User-owned gateway-level kinds the controller reads: gateway kind, `apiVersion`, kind, JSON
+/// pointer of the listener buffer limit, and whether it is a listener policy.
+pub const USER_POLICY_KINDS: [(GatewayKind, &str, &str, &str, bool); 3] = [
+    (
+        GatewayKind::EnvoyGateway,
+        "gateway.envoyproxy.io/v1alpha1",
+        "ClientTrafficPolicy",
+        "/spec/connection/bufferLimit",
+        true,
+    ),
+    (
+        GatewayKind::EnvoyGateway,
+        "gateway.envoyproxy.io/v1alpha1",
+        "BackendTrafficPolicy",
+        "",
+        false,
+    ),
+    (
+        GatewayKind::Kgateway,
+        "gateway.kgateway.dev/v1alpha1",
+        "ListenerPolicy",
+        "/spec/default/perConnectionBufferLimitBytes",
+        true,
+    ),
+];
+
+impl UserPolicies {
+    /// Records the Gateway targets of user objects of one [`USER_POLICY_KINDS`] kind.
+    pub fn scan(
+        &mut self,
+        list: impl IntoIterator<Item = DynamicObject>,
+        buffer_ptr: &str,
+        listener: bool,
+    ) {
+        for o in list {
+            let ns = o.metadata.namespace.clone().unwrap_or_default();
+            let targets = o
+                .data
+                .pointer("/spec/targetRefs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for t in targets {
+                if t.get("kind").and_then(|k| k.as_str()) != Some("Gateway") {
+                    continue;
+                }
+                let Some(name) = t.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let key = (ns.clone(), name.to_owned());
+                if listener {
+                    let limit = o.data.pointer(buffer_ptr).and_then(|v| match v {
+                        Value::Number(n) => n.as_u64(),
+                        Value::String(s) => crate::crd::parse_quantity(s),
+                        _ => None,
+                    });
+                    self.listener.insert(
+                        key,
+                        UserListenerPolicy {
+                            namespace: ns.clone(),
+                            name: o.metadata.name.clone().unwrap_or_default(),
+                            buffer_limit_bytes: limit,
+                        },
+                    );
+                } else {
+                    self.backend_traffic.insert(key);
+                }
+            }
+        }
+    }
 }
 
 /// Inputs of [`plan`].
@@ -130,6 +205,102 @@ impl Plan {
             route_patches: Vec::new(),
             gateways: BTreeMap::new(),
         }
+    }
+}
+
+/// What one snapshot holds: the installation objects and every object the bound policies and
+/// the baseline reference, listed by digest (manifest order).
+#[derive(Clone, Debug)]
+pub struct SnapshotContents {
+    /// `SETTINGS` digest.
+    pub settings: Digest,
+    /// `BINDINGS` digest.
+    pub bindings: Digest,
+    /// Manifest object list, sorted by digest.
+    pub list: Vec<ObjectRef>,
+    /// Object bytes by digest.
+    pub objects: HashMap<Digest, Arc<[u8]>>,
+}
+
+impl Plan {
+    /// Takes from `all` (the resolver's objects of this pass) what the snapshot of this plan
+    /// needs: every bound `POLICY`, the baseline, the rule sets, API models and extensions
+    /// they reference, plus the `SETTINGS` and `BINDINGS` objects.
+    pub fn snapshot_contents(
+        &self,
+        all: &mut Objects,
+        unmapped: UnmappedAction,
+    ) -> anyhow::Result<SnapshotContents> {
+        let settings = SettingsIr {
+            unmapped_action: unmapped,
+            baseline_policy: self.baseline,
+            allow_sample_permille: 0,
+            test_mode: TestModeIr::default(),
+        };
+        let settings_bytes = fastwaf_ir::to_canonical_vec(&settings)?;
+        let settings_digest = Digest::sha256(&settings_bytes);
+        let bindings_bytes = fastwaf_ir::to_canonical_vec(&self.bindings)?;
+        let bindings_digest = Digest::sha256(&bindings_bytes);
+        let mut wanted: BTreeSet<Digest> = self.bindings.policy_digests().copied().collect();
+        wanted.insert(self.baseline);
+        let mut refs: BTreeSet<Digest> = BTreeSet::new();
+        let mut plugins: HashMap<Digest, String> = HashMap::new();
+        for d in &wanted {
+            if let Some((_, bytes)) = all.get(d)
+                && let Ok(ir) = serde_json::from_slice::<PolicyIr>(bytes)
+            {
+                refs.insert(ir.signatures.rule_set);
+                refs.extend(ir.api);
+                for e in &ir.extensions {
+                    refs.insert(e.digest);
+                    plugins.insert(e.digest, e.plugin.clone());
+                }
+            }
+        }
+        let mut objects: HashMap<Digest, Arc<[u8]>> = HashMap::new();
+        let mut list: Vec<ObjectRef> = Vec::new();
+        for d in wanted.iter().chain(refs.iter()) {
+            if let Some((kind, bytes)) = all.remove(d) {
+                let plugin = if kind == ObjectKind::Extension {
+                    plugins.get(d).cloned()
+                } else {
+                    None
+                };
+                list.push(ObjectRef {
+                    digest: *d,
+                    kind,
+                    format: 1,
+                    size: bytes.len() as u64,
+                    plugin,
+                });
+                objects.insert(*d, bytes);
+            }
+        }
+        list.push(ObjectRef {
+            digest: settings_digest,
+            kind: ObjectKind::Settings,
+            format: 1,
+            size: settings_bytes.len() as u64,
+            plugin: None,
+        });
+        objects.insert(settings_digest, settings_bytes.into());
+        if bindings_digest != settings_digest {
+            list.push(ObjectRef {
+                digest: bindings_digest,
+                kind: ObjectKind::Bindings,
+                format: 1,
+                size: bindings_bytes.len() as u64,
+                plugin: None,
+            });
+            objects.insert(bindings_digest, bindings_bytes.into());
+        }
+        list.sort_by_key(|a| a.digest);
+        Ok(SnapshotContents {
+            settings: settings_digest,
+            bindings: bindings_digest,
+            list,
+            objects,
+        })
     }
 }
 

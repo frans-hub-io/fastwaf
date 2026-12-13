@@ -19,7 +19,16 @@
         "query": {"query": "label_values(fastwaf_build_info, namespace)", "refId": "namespace"},
         "refresh": 2,
         "current": {}
-      }
+      },
+      {"name": "loki", "label": "Logs (Loki)", "type": "datasource", "query": "loki", "current": {}, "hide": 0},
+      {
+        "name": "logstream",
+        "label": "Log stream labels",
+        "type": "textbox",
+        "query": "container=\"dataplane\"",
+        "current": {"text": "container=\"dataplane\"", "value": "container=\"dataplane\""}
+      },
+      {"name": "requestid", "label": "Request ID", "type": "textbox", "query": "", "current": {"text": "", "value": ""}}
     ]
   },
   "panels": [
@@ -100,6 +109,32 @@
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
       "targets": [{"refId": "A", "expr": "topk(10, sum by (rule) (increase(fastwaf_rule_hits_total{namespace=\"$namespace\"}[$__range])))", "legendFormat": "{{rule}}"}]
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "Find request",
+      "collapsed": true,
+      "gridPos": {"x": 0, "y": 32, "w": 24, "h": 1},
+      "panels": [
+        {
+          "id": 10,
+          "type": "logs",
+          "title": "Audit events of request $requestid",
+          "description": "Enter a request id (the x-request-id of the response or the id on the block page) in Request ID. Needs a Loki data source that holds the data-plane logs; adapt Log stream labels to your collector.",
+          "gridPos": {"x": 0, "y": 33, "w": 24, "h": 12},
+          "datasource": {"type": "loki", "uid": "${loki}"},
+          "options": {"showTime": true, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none"},
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {"type": "loki", "uid": "${loki}"},
+              "queryType": "range",
+              "expr": "{namespace=\"$namespace\", $logstream} |= \"$requestid\" | json | target=\"audit\" | fields_requestId=\"$requestid\""
+            }
+          ]
+        }
+      ]
     }
   ]
 }

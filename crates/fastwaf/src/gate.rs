@@ -31,8 +31,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, MediaRange, Phases, PluginRegistry,
-    Reason, RequestHead, RequestId, Step, TxMeta,
+    Action, AdapterKind, GatewayKind, HeaderList, MediaRange, PluginRegistry, Reason, RequestHead,
+    RequestId, TxMeta,
 };
 use fastwaf_engine::normalize::DEFAULT_ALLOWED_CONTENT_TYPES;
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
@@ -518,30 +518,8 @@ pub fn drive(policy: &Arc<CompiledPolicy>, r: &GateRequest) -> Outcome {
         started: Instant::now(),
     };
     let mut tx = Transaction::new(policy.clone(), meta);
-    let mut step = tx.on_request_headers(&head);
-    if matches!(step, Step::NeedBody) {
-        step = tx.on_request_body(BodyChunk {
-            data: body,
-            end_of_stream: true,
-            last_delivery: true,
-        });
-    }
-    let verdict = match step {
-        Step::Done(v) => Some(v),
-        _ => tx.verdict().cloned(),
-    };
-    let mut rules: Vec<String> = Vec::new();
-    let mut scored: Vec<String> = Vec::new();
-    for f in tx.findings().iter() {
-        if let Some(id) = &f.rule {
-            if !rules.contains(id) {
-                rules.push(id.clone());
-            }
-            if f.counted && f.score > 0 && !scored.contains(id) {
-                scored.push(id.clone());
-            }
-        }
-    }
+    let verdict = crate::tooling::drive(&mut tx, &head, body);
+    let (rules, scored) = crate::tooling::rule_ids(&tx);
     match verdict {
         Some(v) => Outcome {
             action: v.action.as_str(),

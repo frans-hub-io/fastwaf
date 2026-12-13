@@ -10,11 +10,25 @@
 //! - `fastwaf controller`: [`fastwaf_controller::run_controller`] with the Community plugins.
 //! - `fastwaf crd`: the FastWafPolicy CRD.
 //! - `fastwaf rules gate`: [`gate::run_gate`], the mechanical gate for CVE rule packs.
+//! - `fastwaf compile`, `fastwaf glue`: [`compile_cmd`], over the controller's offline
+//!   reconcile ([`fastwaf_controller::offline`]).
+//! - `fastwaf test`: [`test_cmd`], HAR requests through the compiled snapshot.
+//! - `fastwaf conformance`: [`conformance`], go-ftw tests from OpenAPI specs.
+//! - `fastwaf migrate ingress-nginx`: [`migrate`].
+//! - `fastwaf snapshot inspect`: [`inspect`].
+//! - `fastwaf check-config`: [`check_config`].
 
+pub mod check_config;
 pub mod cli;
+pub mod compile_cmd;
+pub mod conformance;
 pub mod controller_cmd;
 pub mod devsnap;
 pub mod gate;
+pub mod inspect;
+pub mod migrate;
+pub mod test_cmd;
+pub mod tooling;
 pub mod wiring;
 
 pub use wiring::{Licensing, Wiring};

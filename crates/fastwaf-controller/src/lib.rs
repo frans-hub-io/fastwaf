@@ -18,6 +18,7 @@ pub mod controller;
 pub mod leader;
 pub mod metrics;
 pub mod model;
+pub mod offline;
 pub mod plan;
 pub mod plugin;
 pub mod rbac;

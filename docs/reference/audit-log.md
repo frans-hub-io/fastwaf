@@ -59,5 +59,7 @@ Only names, locations and rule ids are recorded. Logging of matched snippets is 
 kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p8r2t5y7z3ab"'
 ```
 
-Loki: `{app="fastwaf"} | json | fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"` (adapt the stream selector to your labels).
-Elasticsearch: a term query on `fields.requestId`.
+Loki: `{namespace="fastwaf-system", container="dataplane"} |= "k3vq7m2h5xw4n6p8r2t5y7z3ab" | json | target="audit" |
+fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"` (adapt the stream selector to your labels). Elasticsearch: a `term`
+query on `fields.requestId` with `target: audit`. The Grafana dashboard has a **Find request** panel. See
+[Find a request](../operations/observability.md#find-a-request) for the full queries.

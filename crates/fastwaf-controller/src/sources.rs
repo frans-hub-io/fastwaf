@@ -30,7 +30,7 @@ pub fn community_sources_with(file: FileSource) -> Vec<Arc<dyn PolicySource>> {
     ]
 }
 
-fn media_type_of(name: &str) -> Option<String> {
+pub(crate) fn media_type_of(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     let lower = lower.strip_suffix(".gz").unwrap_or(&lower);
     if lower.ends_with(".json") {
@@ -86,33 +86,44 @@ impl PolicySource for ConfigMapSource {
                 .await
                 .map_err(|e| SourceError::Fetch(format!("{shown}: {}", short_error(&e))))?
                 .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
-            let bytes: Vec<u8> = if let Some(v) = cm.data.as_ref().and_then(|d| d.get(&r.key)) {
-                v.as_bytes().to_vec()
-            } else if let Some(v) = cm.binary_data.as_ref().and_then(|d| d.get(&r.key)) {
-                v.0.clone()
-            } else {
-                return Err(SourceError::NotFound(format!("{shown}: key not found")));
-            };
-            if bytes.len() as u64 > ctx.limits.max_config_map_bytes {
-                return Err(SourceError::Invalid(format!(
-                    "{shown}: larger than {} bytes",
-                    ctx.limits.max_config_map_bytes
-                )));
-            }
-            Ok(FetchedDocument {
-                digest: Digest::sha256(&bytes),
-                bytes: Bytes::from(bytes),
-                media_type: media_type_of(&r.key),
-                origin: shown,
-                fetched_at: crate::now(),
-                version: cm.metadata.resource_version.clone(),
-            })
+            config_map_document(shown, &cm, &r.key, &ctx.limits)
         })
     }
 
     fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
         None
     }
+}
+
+/// The document under `key` of a ConfigMap (`data` before `binaryData`), within the ConfigMap
+/// value limit. `shown` names the reference in errors and becomes the document's origin.
+pub fn config_map_document(
+    shown: String,
+    cm: &ConfigMap,
+    key: &str,
+    limits: &crate::plugin::SourceLimits,
+) -> Result<FetchedDocument, SourceError> {
+    let bytes: Vec<u8> = if let Some(v) = cm.data.as_ref().and_then(|d| d.get(key)) {
+        v.as_bytes().to_vec()
+    } else if let Some(v) = cm.binary_data.as_ref().and_then(|d| d.get(key)) {
+        v.0.clone()
+    } else {
+        return Err(SourceError::NotFound(format!("{shown}: key not found")));
+    };
+    if bytes.len() as u64 > limits.max_config_map_bytes {
+        return Err(SourceError::Invalid(format!(
+            "{shown}: larger than {} bytes",
+            limits.max_config_map_bytes
+        )));
+    }
+    Ok(FetchedDocument {
+        digest: Digest::sha256(&bytes),
+        bytes: Bytes::from(bytes),
+        media_type: media_type_of(key),
+        origin: shown,
+        fetched_at: crate::now(),
+        version: cm.metadata.resource_version.clone(),
+    })
 }
 
 /// A short description of an API error for policy status: the HTTP code and reason only (the

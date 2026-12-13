@@ -1,0 +1,14 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: orders-api
+  namespace: shop
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
+  defaults:
+    mode: strict
+    openapi:
+      sources:
+        - name: orders
+          configMapRef: {name: orders-openapi, key: orders.yaml}

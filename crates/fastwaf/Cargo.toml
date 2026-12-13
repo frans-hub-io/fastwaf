@@ -20,6 +20,11 @@ fastwaf-rules.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-dataplane.workspace = true
 fastwaf-controller.workspace = true
+fastwaf-snapshot.workspace = true
+fastwaf-glue.workspace = true
+fastwaf-crs.workspace = true
+kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"] }
+regex-syntax.workspace = true
 k8s-openapi = { workspace = true, features = ["v1_35"] }
 mimalloc.workspace = true
 anyhow.workspace = true

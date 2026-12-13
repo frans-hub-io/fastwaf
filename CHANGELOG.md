@@ -41,6 +41,22 @@ First public release, planned as 0.1.0.
 - `FastWafPolicy` settings `bodyLimits.allowedContentTypes` (the media ranges a request body may have when no OpenAPI
   operation declares them) and `limits.json.caseVariantKeys` (`ignore`, `score` or `reject` for JSON objects with keys
   that differ only in case).
+- Offline commands that need no cluster and run the controller's and the data plane's own code:
+  `fastwaf compile` (the status the controller would write, every diagnostic, an optional snapshot directory),
+  `fastwaf test --requests file.har` (the decision, reason, rule ids and request id of every HAR entry),
+  `fastwaf conformance` (per-endpoint positive and negative go-ftw tests from a policy's OpenAPI specs, checked
+  against the policy before they are written) and `fastwaf glue` (the gateway objects and the manual steps, such as
+  Traefik `ExtensionRef` filters). Missing Gateways and routes are stood in by minimal objects, with a note.
+- `fastwaf migrate ingress-nginx` translates the ModSecurity annotations and controller ConfigMap keys of
+  ingress-nginx (rule engine, CRS switch, rule removal by id, range and tag, target exclusions, simple path
+  exclusions, paranoia levels, the inbound threshold, body limits) into one `FastWafPolicy` per Ingress, from files or
+  a cluster, and reports everything it did not translate. See
+  [Migrating from ingress-nginx](docs/operations/migrate-ingress-nginx.md).
+- `fastwaf snapshot inspect` prints a snapshot's manifest and objects and verifies every digest and size;
+  `fastwaf check-config --role controller|dataplane` runs a role's start-up checks of configuration and environment
+  without starting it.
+- The Grafana dashboard has a "Find request" row: a logs panel on an optional Loki data source that finds the audit
+  events of a request id. The observability guide has Loki and Elasticsearch queries by request id.
 
 ### Changed
 

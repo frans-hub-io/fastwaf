@@ -21,8 +21,8 @@ networkPolicy:
 
 `metrics.dashboard.configMap: true` ships a ConfigMap labelled `grafana_dashboard: "1"` for the Grafana sidecar.
 Panels: requests by action, WAF time per request (p50, p99), blocks by reason, unmapped requests and internal errors,
-snapshot age per data-plane pod, data planes by sync state, policies by state and the top rule hits. The JSON is
-`deploy/helm/fastwaf/files/dashboards/fastwaf.json`.
+snapshot age per data-plane pod, data planes by sync state, policies by state and the top rule hits, and a collapsed
+**Find request** row (below). The JSON is `deploy/helm/fastwaf/files/dashboards/fastwaf.json`.
 
 ## Alerts
 
@@ -46,6 +46,71 @@ were affected by the failure mode), `fastwaf_unmapped_requests_total` and `fastw
 The audit log is JSON on stdout of each data-plane pod, see [Audit log](../reference/audit-log.md). Ship it with the
 log collector you already have. Controller logs are JSON too (`logFormat`); events about policy acceptance, snapshots
 and licenses use the same envelope. `RUST_LOG` changes verbosity (`extraEnv`).
+
+## Find a request
+
+Every response carries the request id (`x-request-id`; the block page shows it too), and the audit event of the
+request has it in `requestId`, see [Request id](../concepts/request-id.md). The data plane writes an audit event for
+every non-allow decision and for the sampled allows (`audit.allowSamplePermille`), so a blocked or logged request
+can always be found by its id.
+
+The audit line is the JSON envelope of the [audit log](../reference/audit-log.md): `target` is `audit` and the event
+is under `fields`, so the id is `fields.requestId` once the line is parsed as JSON.
+
+### Grafana
+
+The dashboard's **Find request** row has a logs panel on a Loki data source. Open the row, pick the Loki data source in
+**Logs (Loki)**, and paste the id into **Request ID**. **Log stream labels** is added to the stream selector after
+`namespace="$namespace"`; its default `container="dataplane"` matches the chart's data-plane container with the
+labels most Kubernetes log collectors set (`namespace`, `container`); change it to what yours sets, for example
+`app_kubernetes_io_component="dataplane"`. Without a Loki data source the rest of the dashboard works as before and
+the row stays empty.
+
+### Loki
+
+```logql
+{namespace="fastwaf-system", container="dataplane"}
+  |= "k3vq7m2h5xw4n6p8r2t5y7z3ab"
+  | json
+  | target="audit"
+  | fields_requestId="k3vq7m2h5xw4n6p8r2t5y7z3ab"
+```
+
+The line filter (`|=`) keeps the query cheap; `| json` flattens nested keys with `_`, so `fields.requestId` becomes
+`fields_requestId`. Other useful fields after `| json`: `fields_decision_action`, `fields_decision_reason`,
+`fields_policy_name`, `fields_request_path`, `fields_gatewayRequestId`, `fields_traceId`. Blocks of one policy in the
+last hour:
+
+```logql
+sum by (fields_decision_reason) (
+  count_over_time({namespace="fastwaf-system", container="dataplane"}
+    | json | target="audit" | fields_decision_action="block" | fields_policy_name="shop/orders-api" [1h]))
+```
+
+### Elasticsearch and OpenSearch
+
+With the line parsed as JSON at the root of the document (Filebeat or Elastic Agent `decode_json_fields` with
+`target: ""`, Fluent Bit `Merge_Log On` with no key, Vector `parse_json`), the fields keep their names:
+
+```json
+GET logs-*/_search
+{
+  "query": {
+    "bool": {
+      "filter": [
+        {"term": {"target": "audit"}},
+        {"term": {"fields.requestId": "k3vq7m2h5xw4n6p8r2t5y7z3ab"}}
+      ]
+    }
+  },
+  "sort": [{"@timestamp": "desc"}]
+}
+```
+
+In Kibana or OpenSearch Dashboards (KQL): `target : "audit" and fields.requestId : "k3vq7m2h5xw4n6p8r2t5y7z3ab"`.
+Map `fields.requestId` as `keyword` (with dynamic mapping use `fields.requestId.keyword` in `term` queries). When your
+shipper stores the parsed line under a key (for example `json.` or `log_processed.`), prefix the field names with it.
+The request id also answers "which rules fired": the same document holds `fields.findings[].rule`.
 
 ## Tracing
 

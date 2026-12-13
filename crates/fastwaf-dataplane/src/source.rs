@@ -239,15 +239,12 @@ impl SnapshotBuilder {
         registry: &PluginRegistry,
     ) -> Result<EngineSnapshot, SnapshotError> {
         let manifest = self.manifest(epoch, sequence, now())?;
-        let objects = verify_objects(&manifest, &self.object_bytes())?;
-        build_snapshot(
+        build_engine_snapshot(
             &manifest,
-            &objects,
-            None,
+            &self.object_bytes(),
             registry,
             &CompileLimits::default(),
         )
-        .map_err(first_error)
     }
 
     /// Writes the snapshot directory: objects first, the manifest last (renamed into place), so
@@ -261,22 +258,55 @@ impl SnapshotBuilder {
         let manifest = self
             .manifest(epoch, sequence, now())
             .map_err(std::io::Error::other)?;
-        let objects = dir.join(OBJECTS_DIR);
-        std::fs::create_dir_all(&objects)?;
-        for (d, (_, bytes, _)) in &self.objects {
-            let path = objects.join(format!("{}.json", d.to_hex()));
-            let tmp = objects.join(format!(".{}.tmp", d.to_hex()));
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, &path)?;
-        }
-        let bytes = manifest
-            .to_canonical_bytes()
-            .map_err(std::io::Error::other)?;
-        let tmp = dir.join(".manifest.json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, dir.join(MANIFEST_FILE))?;
+        write_snapshot_dir(dir, &manifest, &self.object_bytes())?;
         Ok(manifest)
     }
+}
+
+/// Writes a snapshot directory from a manifest and its object bytes: objects first, the
+/// manifest last (renamed into place), so a polling reader never sees a manifest whose objects
+/// are missing. Fails when a listed object is missing.
+pub fn write_snapshot_dir<B: AsRef<[u8]>>(
+    dir: &Path,
+    manifest: &Manifest,
+    objects: &HashMap<Digest, B>,
+) -> Result<(), std::io::Error> {
+    let objects_dir = dir.join(OBJECTS_DIR);
+    std::fs::create_dir_all(&objects_dir)?;
+    for o in &manifest.objects {
+        let bytes = objects
+            .get(&o.digest)
+            .ok_or_else(|| std::io::Error::other(format!("object {} is missing", o.digest)))?;
+        let path = objects_dir.join(object_file_name(&o.digest));
+        let tmp = objects_dir.join(format!(".{}.tmp", o.digest.to_hex()));
+        std::fs::write(&tmp, bytes.as_ref())?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    let bytes = manifest
+        .to_canonical_bytes()
+        .map_err(std::io::Error::other)?;
+    let tmp = dir.join(".manifest.json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dir.join(MANIFEST_FILE))?;
+    Ok(())
+}
+
+/// File name of an object inside [`OBJECTS_DIR`]: `<64 hex>.json`.
+pub fn object_file_name(digest: &Digest) -> String {
+    format!("{}.json", digest.to_hex())
+}
+
+/// Builds a snapshot in memory from a manifest and its object bytes, with the same checks as
+/// the directory source: object sizes and sha256 against the manifest, then
+/// [`build_snapshot`].
+pub fn build_engine_snapshot<B: AsRef<[u8]>>(
+    manifest: &Manifest,
+    objects: &HashMap<Digest, B>,
+    registry: &PluginRegistry,
+    limits: &CompileLimits,
+) -> Result<EngineSnapshot, SnapshotError> {
+    let objects = verify_objects(manifest, objects)?;
+    build_snapshot(manifest, &objects, None, registry, limits).map_err(first_error)
 }
 
 fn now() -> DateTime<Utc> {
@@ -298,9 +328,9 @@ fn first_error(errors: Vec<SnapshotError>) -> SnapshotError {
 
 /// Verifies object bytes against the manifest (size bound and sha256), the delivery checks of
 /// §5.3 step 2 for sources that read objects themselves.
-fn verify_objects(
+fn verify_objects<B: AsRef<[u8]>>(
     manifest: &Manifest,
-    objects: &HashMap<Digest, Vec<u8>>,
+    objects: &HashMap<Digest, B>,
 ) -> Result<ObjectBytes, SnapshotError> {
     let mut out = ObjectBytes::with_capacity(manifest.objects.len());
     for o in &manifest.objects {
@@ -308,7 +338,8 @@ fn verify_objects(
             .get(&o.digest)
             .ok_or_else(|| SnapshotError::Format {
                 message: format!("object {} is missing", o.digest),
-            })?;
+            })?
+            .as_ref();
         if bytes.len() as u64 != o.size || o.size > MAX_OBJECT_BYTES {
             return Err(SnapshotError::Budget {
                 message: format!("object {} size does not match the manifest", o.digest),
@@ -319,7 +350,7 @@ fn verify_objects(
                 object: o.digest.to_string(),
             });
         }
-        out.insert(o.digest, Arc::from(bytes.as_slice()));
+        out.insert(o.digest, Arc::from(bytes));
     }
     Ok(out)
 }
@@ -359,9 +390,7 @@ fn load_snapshot_dir_with(
         Manifest::from_bytes(&read_bounded(&dir.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?)?;
     let mut objects = HashMap::new();
     for o in &manifest.objects {
-        let path = dir
-            .join(OBJECTS_DIR)
-            .join(format!("{}.json", o.digest.to_hex()));
+        let path = dir.join(OBJECTS_DIR).join(object_file_name(&o.digest));
         objects.insert(o.digest, read_bounded(&path, MAX_OBJECT_BYTES)?);
     }
     let objects = verify_objects(&manifest, &objects)?;

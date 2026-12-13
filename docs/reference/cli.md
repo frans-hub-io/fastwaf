@@ -10,15 +10,21 @@ fastwaf <command>
 |---|---|
 | `fastwaf controller` | run the controller (leader-elected) |
 | `fastwaf dataplane` | run the data plane (ext_proc, ext_authz, forward-auth, admin) |
+| `fastwaf compile` | compile policies offline as the controller does and print the status it would write |
+| `fastwaf test` | run the requests of a HAR file through the compiled policy and print each decision |
+| `fastwaf conformance` | generate per-endpoint positive and negative go-ftw tests from a policy's OpenAPI specs |
+| `fastwaf migrate ingress-nginx` | translate ingress-nginx ModSecurity settings into `FastWafPolicy` objects |
+| `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
+| `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf crd` | print the `FastWafPolicy` CustomResourceDefinition |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
+| `fastwaf snapshot inspect` | print a snapshot's manifest and objects and verify every digest |
 | `fastwaf rules gate` | check CVE rule packs against attack samples, variants, legitimate corpora, the CRS baseline and a time budget |
 | `fastwaf version` | print the version and edition |
 
-!!! note "Not in 0.1"
-    Offline compile and test commands (`compile`, `test`, `conformance`, `glue`, `migrate`, `snapshot inspect`,
-    `check-config`) are planned but not part of the 0.1 binary. Use the controller status, events and
-    `kubectl get ... -l app.kubernetes.io/managed-by=fastwaf` to see what was generated.
+The offline commands (`compile`, `test`, `conformance`, `glue`) need no cluster: they run the controller's own
+target analysis, source resolution, merge, lowering and compile checks over files, and load the result with the data
+plane's own snapshot builder, so what they print is what the cluster would do with the same objects.
 
 ## fastwaf dataplane
 
@@ -118,6 +124,172 @@ fastwaf snapshot build --policy dev-policy.yaml --openapi orders.yaml --out ./sn
 Compiles a development policy and specifications into a snapshot directory that a data plane can load with
 `--snapshot-dir`. It prints a JSON summary (manifest digest, sequence, objects). It is meant for tests and
 local experiments, not for production delivery.
+
+## Offline inputs
+
+`compile`, `test`, `conformance` and `glue` take the same inputs:
+
+```sh
+fastwaf <command> --policy FILE|DIR [--policy ...] [--spec [NAME=]FILE ...]
+                  [--config controller.yaml] [--gateway-kind envoy-gateway|kgateway|istio|traefik]
+                  [--namespace NS] [--dataplane-namespace NS] [--file-root DIR] [--cve-packs FILE|DIR ...]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` and `ConfigMap` objects the policies use, and Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` or kgateway `ListenerPolicy` objects; other kinds are ignored with a note |
+| `--spec` | an OpenAPI document standing in for an `openapi.sources[]` entry: `NAME=FILE` names the source; a bare `FILE` matches a source whose ConfigMap key, `file` path or name (the file stem) equals the file name. A policy that names no source gets every `--spec` file as a `file` source of `defaults` |
+| `--config` | controller configuration (data-plane Service, `traefik.routeAttachment`, `unmapped.action`, gateway switches, `cvePacks.default`); default: the built-in defaults. The environment is not read |
+| `--gateway-kind` | the kind of gateway that stand-in GatewayClasses get (default `envoy-gateway`) |
+| `--namespace` | namespace of input objects that name none (default `default`) |
+| `--dataplane-namespace` | namespace of the data plane the glue points at (default `fastwaf-system`) |
+| `--file-root` | root of `file` sources (default: the directory of the first `--policy`); paths start with the policy's namespace, as in the cluster |
+| `--cve-packs` | CVE rule pack files installed with FastWAF, as the chart's `fastwaf-cve-packs` ConfigMap holds them (for example `deploy/helm/fastwaf/files/cve`); default: none |
+
+What differs from a cluster, printed as `note:` lines on stderr:
+
+- A Gateway, HTTPRoute or GRPCRoute that a policy targets but the input lacks is stood in by a minimal object: a
+  Gateway of class `fastwaf-offline` with an `http` listener on port 80, a route with one rule (named after the
+  target's `sectionName` when it has one) attached to a Gateway `fastwaf-offline` in the route's namespace. A missing
+  GatewayClass gets the controller name of `--gateway-kind`.
+- Routes count as accepted by every Gateway they name.
+- `configMapRef` sources read the ConfigMaps of the input; a missing one fails as in the cluster (`RefNotFound`).
+- Nothing is delivered: `fastwaf.franshub.io/Programmed` stays `False` with reason `Pending`.
+
+## fastwaf compile
+
+```sh
+fastwaf compile --policy policy.yaml --spec orders.yaml [--snapshot-out ./snapshot] [--json]
+```
+
+Prints per policy the conditions the controller would write to `status.ancestors[]` (`Accepted`,
+`fastwaf.franshub.io/ResolvedRefs`, `fastwaf.franshub.io/Programmed`, and `VirtualPatchPacks` when packs apply), the
+imported OpenAPI sources, `status.warnings`, and every diagnostic of the policy (the status shows only the first error
+and a count), then the number of bindings and glue objects and the snapshot digest. `--json` prints one document with
+the full `status` of each policy, the diagnostics, the notes, the binding table and the glue object names.
+`--snapshot-out` writes the snapshot the data plane would receive; `fastwaf dataplane --snapshot-dir` loads it.
+
+Exit code 0 when every policy is accepted with resolved references, 1 when one is not (invalid settings, a missing
+reference, a conflict), 2 for an input error (unreadable file, YAML that is not a Kubernetes object).
+
+## fastwaf test
+
+```sh
+fastwaf test --policy policy.yaml --spec orders.yaml --requests session.har [--route shop/orders] [--json]
+```
+
+Compiles the policies as `compile` does, then runs every entry of a HAR 1.2 file (the browser developer tools'
+"Save all as HAR", or a proxy export) through the compiled policy: the request is parsed by the engine exactly as the
+data plane parses an ext_proc request (path normalization, query, cookies, JSON, form and multipart bodies), on the
+binding the data plane would look up for the route.
+
+| Flag | Meaning |
+|---|---|
+| `--requests` | the HAR file: method, URL, headers (HTTP/2 pseudo-headers are left out, `:authority` is the host) and `postData` (`text`, or `params` form-encoded) of every entry |
+| `--route` | the route the requests arrive on, in the audit log's binding format: `[httproute/\|grpcroute/]<ns>/<name>[/rule/<n>]`. Default: the first target of the first policy; a Gateway target gets a probe HTTPRoute `fastwaf-probe`. A route with no binding takes the unmapped action, as in the data plane |
+| `--client-ip` | client address of every request (default `198.51.100.7`) |
+| `--json` | one JSON document: `requests[]` with `index`, `method`, `url`, `requestId`, `action`, `wouldBe`, `status`, `reason`, `score`, `threshold`, `rules`, `scored`, `operationId`, `binding`, `policy`, and a `summary` per action |
+
+The request id is the entry's `x-request-id` when it passes the data plane's checks, otherwise a new one, as on the
+ext_proc path. Exit code 0 when every entry was evaluated, 1 when a policy has errors (the entries are still
+evaluated with what applies), 2 for an input error.
+
+## fastwaf conformance
+
+```sh
+fastwaf conformance --policy policy.yaml --spec orders.yaml --out ./conformance [--route shop/orders]
+                    [--host api.example.com] [--positive-status 200] [--rule-id-base 1000000]
+                    [--dest-addr 127.0.0.1] [--port 80] [--protocol http]
+go-ftw run --cloud --config ./conformance/ftw.yaml -d ./conformance/tests
+```
+
+Generates, for every operation of the OpenAPI specs of the effective policy on the route, one valid request and
+requests that each break one rule of the spec: an undefined method, a missing required parameter, a parameter of the
+wrong type (or not in its `enum`), an undefined query parameter, a JSON body without a required property (or malformed
+JSON), an undeclared content type, a missing required body, missing credentials. Values come from the schema: `enum`
+and `const`, formats, bounds, lengths and patterns.
+
+Each candidate is evaluated offline through the policy. A positive test is written when the policy lets the request
+through and expects `--positive-status` from your backend; a negative test is written when the policy blocks it and
+expects the status the policy answers. Candidates the policy does not decide that way are listed as `skipped:` (for
+example an undefined query parameter in `enforce-known` mode, which only `strict` blocks), so the files describe what
+this policy enforces.
+
+`--out` receives `tests/<rule_id>.yaml`, one go-ftw file per operation (`rule_id` counts up from `--rule-id-base`,
+`test_id` per test), and `ftw.yaml` with a `testoverride` for the target. Run go-ftw in cloud mode (`--cloud`), which
+checks status codes only and needs no access to the WAF log. Set `--positive-status` to what your backend answers for
+the generated requests.
+
+## fastwaf glue
+
+```sh
+fastwaf glue --policy policy.yaml [--policy shop/orders-api] --gateway-kind traefik
+```
+
+Prints, as YAML documents, the gateway objects the controller would write for the policies (Envoy Gateway
+`EnvoyExtensionPolicy` and `ClientTrafficPolicy`, kgateway `GatewayExtension` and `TrafficPolicy`, Istio
+`EnvoyFilter`, Traefik `Middleware`, `ReferenceGrant`s), then the manual steps as comments: the `ExtensionRef` filter
+to add to each HTTPRoute rule in Traefik's default `manual` attachment mode, and the problems that keep
+`Programmed` false (for example a user `ClientTrafficPolicy` whose buffer is too small). A `--policy` value of the form
+`<namespace>/<name>` that is not an existing path selects the policy whose glue is printed; other values are input
+files.
+
+Exit code 0, 1 when a policy has errors, 2 for an input error or an unknown policy name.
+
+## fastwaf migrate ingress-nginx
+
+```sh
+fastwaf migrate ingress-nginx --file ingresses.yaml [--file ...] [--configmap ingress-nginx/ingress-nginx-controller]
+                              [--route-name ingress|ingress-host] [--ingress-class nginx]
+                              [--out policies.yaml] [--report report.json] [--no-check]
+fastwaf migrate ingress-nginx --from-cluster [--kubeconfig PATH] [--context NAME] [--namespace NS]
+```
+
+Reads Ingress objects and the ingress-nginx controller ConfigMap from files (multi-document YAML, `List` objects
+allowed) or, with `--from-cluster`, from the cluster of the kubeconfig (read-only: list Ingresses, get the
+ConfigMap), and writes one `FastWafPolicy` per Ingress that has ModSecurity on. A report of every item that was not
+translated goes to stderr (and as JSON to `--report`). The generated policies are compiled with the controller's
+checks unless `--no-check`. See [Migrating from ingress-nginx](../operations/migrate-ingress-nginx.md) for the
+translation table.
+
+The policy has the Ingress's namespace and name and targets HTTPRoutes by name, so the routes must exist (for example
+converted with ingress2gateway). `--route-name ingress` (default) assumes one HTTPRoute with the Ingress's name;
+`--route-name ingress-host` assumes one per host, named `<ingress>-<host>` with dots replaced by dashes (`*` becomes
+`wildcard`, an Ingress without host gives `<ingress>-all-hosts`). Check the names against your routes before applying.
+
+With files and no `--configmap`, the ConfigMap that carries a ModSecurity key is used; with `--from-cluster` the
+default is `ingress-nginx/ingress-nginx-controller`. Exit code 0, 1 when a generated policy fails the checks, 2 for an
+input error.
+
+## fastwaf check-config
+
+```sh
+fastwaf check-config --role controller|dataplane [--config PATH] [--no-files] [--print]
+```
+
+Reads the configuration file (`--config`, `FASTWAF_CONFIG`, else the role's default path) and the environment the
+role reads, and runs the checks the role runs at start-up, without binding a port or contacting the API server:
+
+- controller: unknown keys, consistency (leader election timing, `glueNamespaces`, namespaces, `maxTenantBodyBytes`),
+  `POD_NAME` and `POD_NAMESPACE`, `FASTWAF_WATCH_NAMESPACES`, `FASTWAF_LOG_FORMAT`, and the snapshot client TLS files;
+- data plane: unknown keys and value ranges, `FASTWAF_LOG_FORMAT`, the snapshot source (`snapshot.dir` with
+  `source: dir`; `POD_NAME`, `POD_UID` and the `tls.snapshot` files with `source: sink`).
+
+`--no-files` skips the TLS files, for checking a rendered configuration away from the pod. `--print` prints the
+effective configuration as JSON. Exit code 0 when the role would start, 2 when it would refuse to; warnings (a
+missing spec root or snapshot directory) do not change the exit code.
+
+## fastwaf snapshot inspect
+
+```sh
+fastwaf snapshot inspect ./snapshot [--objects] [--json]
+fastwaf snapshot inspect ./snapshot/objects/<digest>.json
+```
+
+Prints the manifest's canonical JSON and, per object, its digest, kind and size, and verifies the manifest digest and
+limits, each object's sha256 and size against the manifest, and finally builds the snapshot with the data plane's
+builder. `--objects` adds each object's canonical JSON; `--json` prints one document. A single object file is checked
+against the digest in its name. Exit code 0 when every check passes, 1 otherwise.
 
 ## fastwaf rules gate
 

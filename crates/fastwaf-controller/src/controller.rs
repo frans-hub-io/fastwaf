@@ -28,10 +28,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use fastwaf_core::{Digest, Feature, GatewayKind, PolicyKey, RouteKind};
 use fastwaf_glue::GlueGenerator;
-use fastwaf_ir::{PolicyIr, SettingsIr, TestModeIr};
-use fastwaf_snapshot::{
-    ClientTls, Manifest, ObjectKind, ObjectRef, PodEndpoint, PusherConfig, SnapshotPusher, TlsFiles,
-};
+use fastwaf_snapshot::{ClientTls, Manifest, PodEndpoint, PusherConfig, SnapshotPusher, TlsFiles};
 use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, ObjectReference, Pod, Secret};
 use kube::api::{Api, ApiResource, DeleteParams, ListParams, Patch, PatchParams};
@@ -63,7 +60,9 @@ use crate::metrics::{ControllerMetrics, GlueLabels, KindResultLabels, StateLabel
 use crate::model::{
     ClassView, GatewayView, NsName, PolicyView, RouteView, World, gateway_api_resource,
 };
-use crate::plan::{Issue, Plan, PlanInput, UserPolicies, plan};
+use crate::plan::{
+    Issue, Plan, PlanInput, SnapshotContents, USER_POLICY_KINDS, UserPolicies, plan,
+};
 use crate::plugin::{ControllerPlugins, ReferenceGrantIndex, SourceLimits};
 use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
@@ -1012,69 +1011,8 @@ impl Ctl {
     async fn user_policies(&self, enabled: &BTreeSet<GatewayKind>) -> UserPolicies {
         let mut out = UserPolicies::default();
         let lp = ListParams::default().labels("app.kubernetes.io/managed-by!=fastwaf");
-        let scan =
-            |list: Vec<DynamicObject>, buffer_ptr: &str, listener: bool, out: &mut UserPolicies| {
-                for o in list {
-                    let ns = o.metadata.namespace.clone().unwrap_or_default();
-                    let targets = o
-                        .data
-                        .pointer("/spec/targetRefs")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    for t in targets {
-                        if t.get("kind").and_then(|k| k.as_str()) != Some("Gateway") {
-                            continue;
-                        }
-                        let Some(name) = t.get("name").and_then(|n| n.as_str()) else {
-                            continue;
-                        };
-                        let key = (ns.clone(), name.to_owned());
-                        if listener {
-                            let limit = o.data.pointer(buffer_ptr).and_then(|v| match v {
-                                serde_json::Value::Number(n) => n.as_u64(),
-                                serde_json::Value::String(s) => crd::parse_quantity(s),
-                                _ => None,
-                            });
-                            out.listener.insert(
-                                key,
-                                fastwaf_glue::UserListenerPolicy {
-                                    namespace: ns.clone(),
-                                    name: o.metadata.name.clone().unwrap_or_default(),
-                                    buffer_limit_bytes: limit,
-                                },
-                            );
-                        } else {
-                            out.backend_traffic.insert(key);
-                        }
-                    }
-                }
-            };
         let res = self.resources();
-        let lists: Vec<(GatewayKind, &str, &str, &str, bool)> = vec![
-            (
-                GatewayKind::EnvoyGateway,
-                "gateway.envoyproxy.io/v1alpha1",
-                "ClientTrafficPolicy",
-                "/spec/connection/bufferLimit",
-                true,
-            ),
-            (
-                GatewayKind::EnvoyGateway,
-                "gateway.envoyproxy.io/v1alpha1",
-                "BackendTrafficPolicy",
-                "",
-                false,
-            ),
-            (
-                GatewayKind::Kgateway,
-                "gateway.kgateway.dev/v1alpha1",
-                "ListenerPolicy",
-                "/spec/default/perConnectionBufferLimitBytes",
-                true,
-            ),
-        ];
-        for (kind, av, k, ptr, listener) in lists {
+        for (kind, av, k, ptr, listener) in USER_POLICY_KINDS {
             if !enabled.contains(&kind) {
                 continue;
             }
@@ -1082,7 +1020,7 @@ impl Ctl {
                 continue;
             };
             let items = self.list_glue(ar, &lp).await;
-            scan(items, ptr, listener, &mut out);
+            out.scan(items, ptr, listener);
         }
         out
     }
@@ -1467,70 +1405,12 @@ impl Ctl {
         };
         run.pusher.set_pods(pods.clone());
         let mut all = self.resolver.take_objects();
-        let settings = SettingsIr {
-            unmapped_action: self.cfg.unmapped.action,
-            baseline_policy: plan.baseline,
-            allow_sample_permille: 0,
-            test_mode: TestModeIr::default(),
-        };
-        let settings_bytes = fastwaf_ir::to_canonical_vec(&settings)?;
-        let settings_digest = Digest::sha256(&settings_bytes);
-        let bindings_bytes = fastwaf_ir::to_canonical_vec(&plan.bindings)?;
-        let bindings_digest = Digest::sha256(&bindings_bytes);
-        let mut wanted: BTreeSet<Digest> = plan.bindings.policy_digests().copied().collect();
-        wanted.insert(plan.baseline);
-        let mut refs: BTreeSet<Digest> = BTreeSet::new();
-        let mut plugins: HashMap<Digest, String> = HashMap::new();
-        for d in &wanted {
-            if let Some((_, bytes)) = all.get(d)
-                && let Ok(ir) = serde_json::from_slice::<PolicyIr>(bytes)
-            {
-                refs.insert(ir.signatures.rule_set);
-                refs.extend(ir.api);
-                for e in &ir.extensions {
-                    refs.insert(e.digest);
-                    plugins.insert(e.digest, e.plugin.clone());
-                }
-            }
-        }
-        let mut objects: HashMap<Digest, Arc<[u8]>> = HashMap::new();
-        let mut list: Vec<ObjectRef> = Vec::new();
-        for d in wanted.iter().chain(refs.iter()) {
-            if let Some((kind, bytes)) = all.remove(d) {
-                let plugin = if kind == ObjectKind::Extension {
-                    plugins.get(d).cloned()
-                } else {
-                    None
-                };
-                list.push(ObjectRef {
-                    digest: *d,
-                    kind,
-                    format: 1,
-                    size: bytes.len() as u64,
-                    plugin,
-                });
-                objects.insert(*d, bytes);
-            }
-        }
-        list.push(ObjectRef {
-            digest: settings_digest,
-            kind: ObjectKind::Settings,
-            format: 1,
-            size: settings_bytes.len() as u64,
-            plugin: None,
-        });
-        objects.insert(settings_digest, settings_bytes.into());
-        if bindings_digest != settings_digest {
-            list.push(ObjectRef {
-                digest: bindings_digest,
-                kind: ObjectKind::Bindings,
-                format: 1,
-                size: bindings_bytes.len() as u64,
-                plugin: None,
-            });
-            objects.insert(bindings_digest, bindings_bytes.into());
-        }
-        list.sort_by_key(|a| a.digest);
+        let SnapshotContents {
+            settings: settings_digest,
+            bindings: bindings_digest,
+            list,
+            objects,
+        } = plan.snapshot_contents(&mut all, self.cfg.unmapped.action)?;
         let content: Vec<Digest> = list.iter().map(|o| o.digest).collect();
         let key = (content, settings_digest, bindings_digest);
         if run.published.as_ref() == Some(&key) {

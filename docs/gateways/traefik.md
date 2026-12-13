@@ -47,7 +47,9 @@ only where needed. The data plane reads the original request line from Traefik's
 ## Attaching the middleware to routes
 
 By default the **attachment is manual**: you add the filter to the HTTPRoute rules. The policy status reports
-`ExtensionRefMissing` for routes that lack it.
+`ExtensionRefMissing` for routes that lack it. `fastwaf glue --policy policy.yaml --policy routes.yaml
+--gateway-kind traefik` prints the Middleware and, per route, the rules that need the filter
+([CLI](../reference/cli.md#fastwaf-glue)).
 
 ```yaml
 rules:

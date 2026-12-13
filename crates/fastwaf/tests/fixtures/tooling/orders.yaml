@@ -1,0 +1,31 @@
+openapi: 3.1.0
+info: {title: orders, version: "1"}
+servers: [{url: "https://api.example.com/v1"}]
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      parameters:
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses: {"200": {description: ok}}
+    post:
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item, quantity]
+              additionalProperties: false
+              properties:
+                item: {type: string, pattern: "^[a-z]{3,10}$"}
+                quantity: {type: integer, minimum: 1}
+                note: {type: string, maxLength: 200}
+      responses: {"201": {description: created}}
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {"200": {description: ok}}
