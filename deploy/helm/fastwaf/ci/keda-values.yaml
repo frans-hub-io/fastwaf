@@ -1,0 +1,28 @@
+edition: community
+dataplane:
+  resources:
+    requests:
+      cpu: "1"
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  autoscaling:
+    enabled: true
+    mode: keda
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 90
+    cpuBackstop: true
+    window: 30s
+    wafTime:
+      enabled: true
+    keda:
+      serverAddress: http://prometheus.monitoring.svc:9090
+      authModes: bearer
+      authenticationRef: prometheus-reader
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system

@@ -29,6 +29,7 @@ pub mod limiter;
 pub mod mapping;
 pub mod metrics;
 pub mod peer;
+pub mod saturation;
 pub mod sink;
 pub mod source;
 pub mod state;
@@ -231,7 +232,10 @@ impl DataPlane {
             .metrics
             .eval_slots
             .set(i64::try_from(shared.limiter.slots()).unwrap_or(i64::MAX));
+        let cpus = limiter::cpu_capacity();
+        shared.metrics.cpus.set(cpus);
         tracing::info!(
+            cpus,
             slots = shared.limiter.slots(),
             max_queued = shared.cfg.evaluation.max_queued,
             "evaluation slots"
@@ -330,6 +334,7 @@ impl DataPlane {
         let mut http_task = tokio::spawn(std::future::IntoFuture::into_future(http_server));
         let mut admin_task = tokio::spawn(std::future::IntoFuture::into_future(admin_server));
         shared.readiness.set_listeners_up();
+        let probe = saturation::AdmissionProbe::start(Arc::clone(&shared));
         tracing::info!("data plane serving");
 
         let early: Option<anyhow::Error> = tokio::select! {
@@ -359,6 +364,7 @@ impl DataPlane {
             .audit
             .drain(std::time::Instant::now() + EXPORTER_DRAIN)
             .await;
+        probe.stop();
         sources_stop.cancel();
         admin_stop.cancel();
         let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;

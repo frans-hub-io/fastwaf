@@ -7,7 +7,7 @@
 | Replicas | 2 (one leader) | 2 (all serve); a PodDisruptionBudget `minAvailable: 1` from 2 replicas |
 | Requests | 100m CPU, 256Mi | 500m CPU, 256Mi |
 | Limits | 1 CPU, 1Gi | 2 CPU, 1Gi |
-| Autoscaling | | `dataplane.autoscaling` (disabled; 2 to 10 replicas, CPU 70 % when enabled) |
+| Autoscaling | | on: HorizontalPodAutoscaler on CPU 70 %, 2 to 10 replicas (`dataplane.autoscaling`); the latency modes below are recommended |
 
 Rolling updates use `maxUnavailable: 0`, so capacity is kept during upgrades.
 
@@ -71,7 +71,124 @@ Each pod evaluates at most one request per CPU of its limit at a time (`dataplan
 detected from the cgroup CPU quota) and queues the rest for up to `queueTimeoutMillis` (100 ms). Queueing keeps the
 latency of each request close to its own CPU time; a growing `fastwaf_eval_queue_wait_seconds` or any
 `fastwaf_eval_rejected_total` means the pods need more CPU or replicas. Give the data plane whole CPUs as limits
-(for example `1` or `2`); a fractional limit is rounded up to the next slot.
+(for example `1` or `2`); a fractional limit is rounded up to the next slot. On a pod with one CPU there is one
+runtime worker and one slot, so an evaluation rarely waits for a slot: overload shows as requests waiting before the
+data plane runs them, which `fastwaf_admission_delay_seconds` measures (see [Autoscaling](#autoscaling)).
+
+## Autoscaling
+
+The chart installs a HorizontalPodAutoscaler for the data plane by default (`dataplane.autoscaling.mode: cpu`, 2 to
+10 replicas, CPU 70 %). It needs nothing but metrics-server. CPU is a weak signal for this workload, though:
+
+- Utilization is measured against the CPU **request** (500m by default) while the pod may use its whole limit (2
+  CPUs). 70 % of the request is 0.35 CPU: the default scales out early, and the number does not tell how close a pod
+  is to saturation.
+- A saturated pod's CPU usage stops at its quota. From then on requests wait and latency grows while CPU stays flat.
+- With one CPU per pod, overload never reaches the evaluation queue (see above), so `fastwaf_eval_*` and
+  `fastwaf_shed_total` stay quiet until requests are already late.
+
+The data plane therefore exports two saturation signals, and the modes `keda` and `prometheusAdapter` scale on them:
+
+| Signal | PromQL (per pod) | Meaning |
+|---|---|---|
+| Saturation ratio | `sum by (pod) (rate(fastwaf_busy_seconds_total[1m])) / sum by (pod) (fastwaf_cpus)` | share of the pod's CPUs that the data plane keeps busy: runtime workers running tasks plus large-body evaluations on the blocking pool, in wall time. It grows in proportion to load and passes 1 when threads wait for CPU under the quota |
+| Admission delay | `histogram_quantile(0.95, sum by (pod, le) (rate(fastwaf_admission_delay_seconds_bucket[1m])))` | how long a request arriving now waits before its evaluation starts: for a runtime worker, then for an evaluation slot. A probe samples it every 100 ms on the same scheduler path as a request whose bytes just arrived, so it works the same on one-CPU and many-CPU pods |
+
+**Recommended: saturation ≤ 0.7 together with admission delay p95 ≤ 10 ms** (the defaults of both latency modes).
+The two do different jobs, and the autoscaler follows whichever asks for more replicas:
+
+- The saturation ratio sizes the deployment. It is proportional to load, which is what the HorizontalPodAutoscaler's
+  rule `desired = current × value / target` assumes, so it computes the right replica count and holds it. A target of
+  0.7 leaves the headroom in which queueing is still short.
+- Admission delay reacts to waiting itself: bursts, a policy that became more expensive, large bodies holding the
+  slots. When it is far above its target it scales up in one step. Alone it would oscillate, because delay is not
+  proportional to load (near zero below saturation, steep above it); the saturation trigger holds the replica count
+  once the delay is back under target.
+
+Choose the delay target from your latency budget and your most common expensive request: a request that costs
+`t` of WAF time waits about `t` behind one other such request, so a target below the p99 WAF time of your large-body
+requests (`fastwaf_request_duration_seconds`) scales out well before the CPUs are busy. 10 ms suits headers-only and
+small-body traffic and JSON bodies up to tens of kilobytes. For mostly large bodies, raise it to two or three times
+their WAF time and let the saturation ratio size the deployment. The WAF time itself is a poor scaling signal: the
+evaluation slots keep it close to each request's own CPU cost under load, and shed requests count with almost none.
+It is available as an optional trigger in mode `keda` (`wafTime`), as is a request rate per pod
+(`requestsPerPod`).
+
+The default `behavior` scales up without a stabilization window (100 % or 2 pods per 15 s, whichever is more) and
+down slowly (after 300 s of lower recommendations, 1 pod or 10 % per minute). A pod that is scaled down stops being
+ready, keeps serving for `shutdown.drainSeconds` and then stops, so the gateway moves its traffic first. Keep
+`minReplicas` at 2 or more: with one replica, a restart leaves the gateway without a checked host for a few seconds
+(see [Failure modes](../concepts/failure-modes.md)).
+
+### KEDA
+
+Needs KEDA 2.18 or later (fallback for `Value` triggers) and a Prometheus that scrapes the data-plane pods with
+`namespace` and `pod` labels (the chart's ServiceMonitor, `metrics.serviceMonitor.enabled: true`, gives both):
+
+```yaml
+dataplane:
+  autoscaling:
+    mode: keda
+    minReplicas: 2
+    maxReplicas: 20
+    keda:
+      serverAddress: http://prometheus-operated.monitoring.svc:9090
+```
+
+The chart renders a `ScaledObject` (and no HorizontalPodAutoscaler of its own; KEDA creates one named
+`fastwaf-dataplane`) with the triggers `saturation` (`AverageValue`: the summed saturation of all pods divided by the
+target gives the replica count) and `admission-delay` (`Value`: the p95 over all pods against the target). If
+Prometheus cannot be read three times in a row, KEDA keeps the current replica count (`fallback`, behavior
+`currentReplicasIfHigher`). `cpuBackstop: true` adds a CPU trigger; it needs metrics-server and counts against the
+CPU request, so set `targetCPUUtilizationPercentage` near the limit. Prometheus with authentication: create a KEDA
+`TriggerAuthentication` and set `keda.authModes` and `keda.authenticationRef`. With another scrape setup, set
+`selector` to the label matchers that select the data-plane pods.
+
+### Prometheus Adapter
+
+```yaml
+dataplane:
+  autoscaling:
+    mode: prometheusAdapter
+```
+
+The chart renders a HorizontalPodAutoscaler with two `Pods` metrics, `fastwaf_saturation` (target `700m`) and
+`fastwaf_admission_delay_seconds_p95` (target `10m`, that is 10 ms). Prometheus Adapter must serve them; add these
+rules to its configuration (`rules.custom` in the prometheus-adapter Helm chart):
+
+```yaml
+- seriesQuery: 'fastwaf_busy_seconds_total{namespace!="",pod!=""}'
+  resources:
+    overrides:
+      namespace: {resource: namespace}
+      pod: {resource: pod}
+  name:
+    as: fastwaf_saturation
+  metricsQuery: >-
+    sum by (<<.GroupBy>>) (rate(fastwaf_busy_seconds_total{<<.LabelMatchers>>}[1m]))
+    / sum by (<<.GroupBy>>) (fastwaf_cpus{<<.LabelMatchers>>})
+- seriesQuery: 'fastwaf_admission_delay_seconds_bucket{namespace!="",pod!=""}'
+  resources:
+    overrides:
+      namespace: {resource: namespace}
+      pod: {resource: pod}
+  name:
+    as: fastwaf_admission_delay_seconds_p95
+  metricsQuery: >-
+    histogram_quantile(0.95, sum by (<<.GroupBy>>, le)
+    (rate(fastwaf_admission_delay_seconds_bucket{<<.LabelMatchers>>}[1m])))
+```
+
+Check with `kubectl get --raw "/apis/custom.metrics.k8s.io/v1beta1/namespaces/<namespace>/pods/*/fastwaf_saturation"`.
+If the adapter is missing, the HorizontalPodAutoscaler keeps the replica count it has and reports
+`FailedGetPodsMetric`. `targetMemoryUtilizationPercentage` and `cpuBackstop` add resource metrics as in mode `cpu`.
+
+### Staying on CPU
+
+If neither KEDA nor Prometheus Adapter is available, make the CPU target meaningful: set the CPU request equal to
+the limit (then 70 % means 70 % of what the pod can use), or keep the request lower and raise
+`targetCPUUtilizationPercentage` to about 70 % of the limit expressed in percent of the request (280 for a 500m
+request and a 1 CPU limit).
 
 ## Limits you can tune
 

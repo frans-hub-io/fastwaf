@@ -150,6 +150,31 @@ impl EvalLimiter {
             _ => rejected(Rejected::QueueTimeout),
         }
     }
+
+    /// How long a segment arriving now would wait for a slot, at most `limit`: takes a slot in
+    /// FIFO order like [`Self::acquire`] and releases it at once. Used by the admission-delay
+    /// probe ([`crate::saturation`]); it neither counts in the `fastwaf_eval_*` metrics nor
+    /// observes `maxQueued`.
+    pub async fn probe_wait(&self, limit: Duration) -> Duration {
+        if self.sem.try_acquire().is_ok() {
+            return Duration::ZERO;
+        }
+        let started = Instant::now();
+        let _ = tokio::time::timeout(limit, self.sem.acquire()).await;
+        started.elapsed()
+    }
+}
+
+/// CPU capacity of this process in CPUs: the cgroup v2 `cpu.max` quota as a fraction (the
+/// smallest along the cgroup path), else [`std::thread::available_parallelism`]. The
+/// denominator of the saturation ratio (`fastwaf_cpus`).
+pub fn cpu_capacity() -> f64 {
+    let parallel = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|c| cgroup_v2_path(&c).map(str::to_owned))
+        .and_then(|rel| cgroup_quota_exact(Path::new("/sys/fs/cgroup"), &rel))
+        .unwrap_or(parallel as f64)
 }
 
 /// CPUs available to this process: the cgroup v2 `cpu.max` quota rounded up (the smallest
@@ -173,14 +198,27 @@ pub fn cgroup_v2_path(proc_cgroup: &str) -> Option<&str> {
 
 /// The smallest `cpu.max` quota in CPUs (rounded up) from `root/rel` up to `root`.
 pub fn cgroup_quota(root: &Path, rel: &str) -> Option<usize> {
+    smallest_cpu_max(root, rel, parse_cpu_max)
+}
+
+/// The smallest `cpu.max` quota in CPUs as a fraction from `root/rel` up to `root`.
+pub fn cgroup_quota_exact(root: &Path, rel: &str) -> Option<f64> {
+    smallest_cpu_max(root, rel, parse_cpu_max_exact)
+}
+
+fn smallest_cpu_max<T: PartialOrd + Copy>(
+    root: &Path,
+    rel: &str,
+    parse: fn(&str) -> Option<T>,
+) -> Option<T> {
     let mut dir = root.join(rel.trim_start_matches('/'));
-    let mut best: Option<usize> = None;
+    let mut best: Option<T> = None;
     loop {
         if let Some(q) = std::fs::read_to_string(dir.join("cpu.max"))
             .ok()
-            .and_then(|s| parse_cpu_max(&s))
+            .and_then(|s| parse(&s))
         {
-            best = Some(best.map_or(q, |b| b.min(q)));
+            best = Some(best.map_or(q, |b| if q < b { q } else { b }));
         }
         if dir == root || !dir.pop() || !dir.starts_with(root) {
             break;
@@ -189,16 +227,24 @@ pub fn cgroup_quota(root: &Path, rel: &str) -> Option<usize> {
     best
 }
 
-/// `cpu.max` (`"<quota> <period>"` or `"max <period>"`) as CPUs rounded up; `None` without a
-/// quota.
-pub fn parse_cpu_max(s: &str) -> Option<usize> {
+fn cpu_max_fields(s: &str) -> Option<(u64, u64)> {
     let mut it = s.split_whitespace();
     let quota: u64 = it.next()?.parse().ok()?;
     let period: u64 = it.next().map_or(Some(100_000), |p| p.parse().ok())?;
-    if quota == 0 || period == 0 {
-        return None;
-    }
+    (quota != 0 && period != 0).then_some((quota, period))
+}
+
+/// `cpu.max` (`"<quota> <period>"` or `"max <period>"`) as CPUs rounded up; `None` without a
+/// quota.
+pub fn parse_cpu_max(s: &str) -> Option<usize> {
+    let (quota, period) = cpu_max_fields(s)?;
     usize::try_from(quota.div_ceil(period)).ok()
+}
+
+/// `cpu.max` as CPUs, fractional (`"50000 100000"` is 0.5); `None` without a quota.
+pub fn parse_cpu_max_exact(s: &str) -> Option<f64> {
+    let (quota, period) = cpu_max_fields(s)?;
+    Some(quota as f64 / period as f64)
 }
 
 #[cfg(test)]
@@ -238,6 +284,10 @@ mod tests {
         assert_eq!(parse_cpu_max(""), None);
         assert_eq!(parse_cpu_max("0 100000"), None);
         assert_eq!(parse_cpu_max("x 100000"), None);
+        assert_eq!(parse_cpu_max_exact("50000 100000"), Some(0.5));
+        assert_eq!(parse_cpu_max_exact("150000 100000\n"), Some(1.5));
+        assert_eq!(parse_cpu_max_exact("max 100000"), None);
+        assert_eq!(parse_cpu_max_exact("0 100000"), None);
     }
 
     #[test]
@@ -258,7 +308,48 @@ mod tests {
         std::fs::write(c1.join("cpu.max"), "100000 100000\n").expect("w");
         assert_eq!(cgroup_quota(root.path(), "/kubepods/pod1/c1"), Some(1));
         assert_eq!(cgroup_quota(root.path(), "/"), None);
+        std::fs::write(c1.join("cpu.max"), "50000 100000\n").expect("w");
+        assert_eq!(cgroup_quota(root.path(), "/kubepods/pod1/c1"), Some(1));
+        assert_eq!(
+            cgroup_quota_exact(root.path(), "/kubepods/pod1/c1"),
+            Some(0.5)
+        );
+        std::fs::write(c1.join("cpu.max"), "max 100000\n").expect("w");
+        assert_eq!(
+            cgroup_quota_exact(root.path(), "/kubepods/pod1/c1"),
+            Some(3.0)
+        );
         assert!(available_cpus() >= 1);
+        assert!(cpu_capacity() > 0.0);
+    }
+
+    #[tokio::test]
+    async fn probe_waits_in_line_without_counting() {
+        let metrics = Metrics::new("community");
+        let lim = Arc::new(EvalLimiter::new(1, 0, Duration::from_secs(5)));
+        assert_eq!(lim.probe_wait(Duration::from_secs(1)).await, Duration::ZERO);
+        let far = Instant::now() + Duration::from_secs(10);
+        let held = lim.acquire(far, &metrics).await.expect("slot");
+        let waited = lim.probe_wait(Duration::from_millis(30)).await;
+        assert!(waited >= Duration::from_millis(25), "{waited:?}");
+        let probe = {
+            let lim = Arc::clone(&lim);
+            tokio::spawn(async move { lim.probe_wait(Duration::from_secs(5)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(held);
+        let waited = probe.await.expect("join");
+        assert!(
+            waited >= Duration::from_millis(15) && waited < Duration::from_secs(4),
+            "{waited:?}"
+        );
+        let text = metrics.encode();
+        assert!(text.contains("fastwaf_eval_queued 0"), "{text}");
+        assert!(text.contains("fastwaf_eval_in_flight 0"), "{text}");
+        assert!(!text.contains("fastwaf_eval_rejected_total{"), "{text}");
+        lim.acquire(far, &metrics)
+            .await
+            .expect("the probe released its slot");
     }
 
     #[tokio::test]

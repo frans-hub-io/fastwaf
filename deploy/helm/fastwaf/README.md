@@ -318,10 +318,27 @@ starts keeps no label and is not removed automatically; find it with
 | `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
 | `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
-| `dataplane.replicas` | `2` | ignored when autoscaling is on; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas |
+| `dataplane.replicas` | `2` | used only with `dataplane.autoscaling.enabled: false`; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas (from `minReplicas` when autoscaling is on) |
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
 | `dataplane.config` | `{}` | data-plane configuration (contract 10.2): `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `logFormat` |
-| `dataplane.autoscaling` | disabled, 2 to 10, CPU 70 % | HorizontalPodAutoscaler; `targetMemoryUtilizationPercentage: 0` disables the memory metric |
+| `dataplane.autoscaling.enabled` | `true` | the autoscaler owns the replica count; `false` uses `dataplane.replicas` |
+| `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/sizing.md#autoscaling) |
+| `dataplane.autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
+| `dataplane.autoscaling.targetCPUUtilizationPercentage` | `70` | mode `cpu`; in the other modes only with `cpuBackstop: true`. Relative to the CPU request, so up to 1000 is accepted |
+| `dataplane.autoscaling.targetMemoryUtilizationPercentage` | `0` | `0` disables the memory metric (every mode) |
+| `dataplane.autoscaling.cpuBackstop` | `false` | adds the CPU metric to `keda` and `prometheusAdapter`; it also scales up, so set the target near the CPU limit (for example 360 with a 500m request and a 2 CPU limit) |
+| `dataplane.autoscaling.saturation.target` | `0.7` | saturation ratio per pod (`fastwaf_busy_seconds_total` / `fastwaf_cpus`) |
+| `dataplane.autoscaling.admissionDelay` | on, p95 ≤ 0.01 s | `enabled`, `quantile`, `targetSeconds` of `fastwaf_admission_delay_seconds` |
+| `dataplane.autoscaling.wafTime` | off, p99 ≤ 0.025 s | `keda` only: a trigger on `fastwaf_request_duration_seconds` |
+| `dataplane.autoscaling.requestsPerPod` | off, 1000 | `keda` only: a trigger on requests per second per pod |
+| `dataplane.autoscaling.window` | `1m` | rate window of the queries; at least four scrape intervals |
+| `dataplane.autoscaling.selector` | `""` | label matchers of the queries; empty = `namespace="<release namespace>",pod=~"fastwaf-dataplane-.+"` |
+| `dataplane.autoscaling.behavior` | up: +100 % or +2 pods per 15 s, no window; down: 1 pod or 10 % per minute after 300 s | HorizontalPodAutoscaler `behavior`, also passed to the HPA that KEDA creates |
+| `dataplane.autoscaling.keda.serverAddress` | `""` | Prometheus query endpoint (required for `keda`) |
+| `dataplane.autoscaling.keda.authModes` / `authenticationRef` | `""` | KEDA authentication for Prometheus (a `TriggerAuthentication` name) |
+| `dataplane.autoscaling.keda.pollingInterval` | `15` | seconds |
+| `dataplane.autoscaling.keda.fallback` | 3 failures, `currentReplicasIfHigher` | while Prometheus cannot be read, keep the current replicas (at least `minReplicas`); `failureThreshold: 0` disables the fallback |
+| `dataplane.autoscaling.prometheusAdapter.saturationMetric` / `admissionDelayMetric` | `fastwaf_saturation` / `fastwaf_admission_delay_seconds_p95` | custom-metric names your adapter rules expose |
 | `dataplane.service.annotations` | `{}` | |
 | `dataplane.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
 | `tls.internal.mode` | `auto` | `auto`, `certManager`, `helm`, `existingSecrets` |

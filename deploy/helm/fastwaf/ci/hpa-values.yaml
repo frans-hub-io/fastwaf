@@ -9,6 +9,7 @@ dataplane:
       memory: 1Gi
   autoscaling:
     enabled: true
+    mode: cpu
     minReplicas: 3
     maxReplicas: 12
     targetCPUUtilizationPercentage: 60

@@ -87,6 +87,20 @@ pub mod metrics {
     /// counter: cause (`queue_full`, `queue_timeout`); evaluations refused a slot (the request
     /// gets `overloaded` under the failure mode).
     pub const EVAL_REJECTED_TOTAL: &str = "fastwaf_eval_rejected_total";
+    /// histogram: time a request arriving now would wait before its evaluation starts (runtime
+    /// scheduling plus the evaluation-slot queue), sampled by a probe.
+    pub const ADMISSION_DELAY_SECONDS: &str = "fastwaf_admission_delay_seconds";
+    /// counter: pool (`runtime`, `blocking`); wall time the runtime workers spent running tasks
+    /// and evaluations spent on the blocking pool. Divided by `fastwaf_cpus` it is the
+    /// saturation ratio.
+    pub const BUSY_SECONDS_TOTAL: &str = "fastwaf_busy_seconds_total";
+    /// gauge: CPUs available to the process (the cgroup quota as a fraction, else the CPUs it
+    /// may run on).
+    pub const CPUS: &str = "fastwaf_cpus";
+    /// gauge: runtime worker threads.
+    pub const RUNTIME_WORKERS: &str = "fastwaf_runtime_workers";
+    /// counter: user and system CPU time of the process (Linux).
+    pub const PROCESS_CPU_SECONDS_TOTAL: &str = "process_cpu_seconds_total";
     /// gauge = 1: epoch, sequence.
     pub const SNAPSHOT_INFO: &str = "fastwaf_snapshot_info";
     /// gauge.
@@ -158,6 +172,11 @@ pub mod labels {
     /// `cause` value of `fastwaf_eval_rejected_total`: the message deadline passed while an
     /// admitted evaluation was still waiting for CPU (it finishes in the background).
     pub const EVAL_DEADLINE: &str = "deadline";
+    /// `pool` value of `fastwaf_busy_seconds_total`: runtime worker threads.
+    pub const POOL_RUNTIME: &str = "runtime";
+    /// `pool` value of `fastwaf_busy_seconds_total`: evaluations of large bodies on the
+    /// blocking pool.
+    pub const POOL_BLOCKING: &str = "blocking";
     /// `failure_mode` value of `fastwaf_failure_mode_applied_total` when the gateway applied its
     /// own fail mode (`noSnapshotAction: gateway`).
     pub const FAILURE_MODE_GATEWAY: &str = "gateway";

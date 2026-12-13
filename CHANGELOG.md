@@ -10,6 +10,15 @@ First public release, planned as 0.1.0.
 
 ### Added
 
+- Data-plane autoscaling on saturation instead of CPU: the data plane exports a saturation ratio
+  (`fastwaf_busy_seconds_total{pool}` over `fastwaf_cpus`: runtime workers and large-body evaluations, per CPU of the
+  pod) and an admission delay (`fastwaf_admission_delay_seconds`, sampled by a probe: the wait a request arriving now
+  would have before its evaluation starts, which also shows overload on one-CPU pods, where nothing queues for an
+  evaluation slot), plus `fastwaf_runtime_workers` and `process_cpu_seconds_total`. The chart's
+  `dataplane.autoscaling.mode` selects `cpu` (HorizontalPodAutoscaler on CPU), `keda` (a KEDA `ScaledObject` on
+  saturation 0.7 and admission delay p95 10 ms from Prometheus, with fallback, optional WAF-time, request-rate and CPU
+  triggers) or `prometheusAdapter` (HorizontalPodAutoscaler on `Pods` metrics, adapter rules in the sizing guide);
+  scale-up is fast and scale-down slow by default (`dataplane.autoscaling.behavior`).
 - Per-call authorization on the internal listener by identity: each method is declared for one identity, and a call
   passes only when the client chain verifies against that identity's own CA and the certificate carries its exact SAN.
   A second, optional identity for the Enterprise console (`tls.snapshot.console.caFile`, `tls.snapshot.console.san`)
@@ -76,6 +85,9 @@ First public release, planned as 0.1.0.
 
 ### Changed
 
+- The chart enables data-plane autoscaling by default (`dataplane.autoscaling.enabled: true`, mode `cpu`, 2 to 10
+  replicas); `dataplane.replicas` applies only with autoscaling off. `targetCPUUtilizationPercentage` accepts values
+  above 100, since it is relative to the CPU request.
 - The request budget (`timeouts.requestCpuBudget`) counts the CPU time of the request's own evaluation (per-thread
   CPU clock) instead of wall time, so concurrent requests sharing a CPU quota no longer fail each other with
   `budget_exceeded`. A separate wall-clock ceiling (`evaluation.wallCeilingMillis`, default 1 s) remains as a safety

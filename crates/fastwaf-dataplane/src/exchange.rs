@@ -649,8 +649,10 @@ impl Exchange {
             return Step::Continue;
         };
         let started = Instant::now();
+        let busy = self.shared.metrics.busy_blocking.clone();
         let handle = tokio::task::spawn_blocking(move || {
             let _eval_slot = eval_slot;
+            let running = Instant::now();
             let r = catch_unwind(AssertUnwindSafe(|| {
                 tx.on_request_body(BodyChunk {
                     data: &data,
@@ -658,6 +660,7 @@ impl Exchange {
                     last_delivery,
                 })
             }));
+            busy.inc_by(running.elapsed().as_secs_f64());
             match r {
                 Ok(step) => {
                     let ok = !matches!(step, Step::Pending(_));

@@ -809,3 +809,37 @@ async fn a_deadline_lost_to_the_slot_queue_is_overloaded_not_budget_exceeded() {
     );
     assert!(!text.contains("reason=\"budget_exceeded\""), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_body_evaluations_count_as_blocking_pool_busy_time() {
+    let (snap, p) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let policy = snap.policy(&p.policy).cloned();
+    let (shared, _) = shared(evaluation_cfg(1, 16, 5_000), Some(snap));
+    let busy = || shared.metrics.busy_blocking.get();
+    assert!(busy() == 0.0);
+    let mut small = fake_on(
+        &shared,
+        policy.clone(),
+        Behaviour::SlowBody(Duration::from_millis(20)),
+    );
+    let h = HeaderList::new();
+    small.headers(&head(&h, b"/", false), far()).await;
+    small.body(vec![b'a'; 1024], true, true, far()).await;
+    small.finish(StreamEnd::Completed);
+    assert!(busy() == 0.0, "small bodies run on a runtime worker");
+    let mut large = fake_on(
+        &shared,
+        policy,
+        Behaviour::SlowBody(Duration::from_millis(30)),
+    );
+    large.headers(&head(&h, b"/", false), far()).await;
+    let step = large.body(vec![b'a'; 128 * 1024], true, true, far()).await;
+    assert!(matches!(step, Step::Done(ref v) if v.action == Action::Allow));
+    large.finish(StreamEnd::Completed);
+    assert!(busy() >= 0.025 && busy() < 1.0, "{}", busy());
+    let text = shared.metrics.encode();
+    assert!(
+        text.contains("fastwaf_busy_seconds_total{pool=\"blocking\"} 0.0"),
+        "{text}"
+    );
+}
