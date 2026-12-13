@@ -363,7 +363,7 @@ pub trait DecisionExporter: Send + Sync + 'static {
 
 /// A rate limiter backend plugin.
 pub trait LimiterBackend: Send + Sync + 'static {
-    /// "local" (governor), "valkey"
+    /// "local" (the engine's built-in GCRA limiter), "valkey"
     fn id(&self) -> &'static str;
     /// Enterprise feature, `None` for Community.
     fn feature(&self) -> Option<Feature>;
@@ -373,29 +373,59 @@ pub trait LimiterBackend: Send + Sync + 'static {
 
 /// A compiled rate limiter.
 pub trait CompiledLimiter: Send + Sync {
-    /// Synchronous backends return Ready; network backends return Pending (handled through Step::Pending).
+    /// Synchronous backends return Ready; network backends return Pending (to be handled through
+    /// Step::Pending; the engine does not await it yet and treats it as `BackendError`).
     fn check<'a>(&'a self, key: &'a LimitKey) -> LimitCheck<'a>;
 }
 
 /// The key a request is counted under. Opaque bytes built by the engine from the rule's key
 /// kind, so backends can hash or send it without knowing how it was derived.
+///
+/// Binary and injective: a kind tag (`i` client, `r` route, `b` both), for client keys the
+/// address family (`4` or `6`) and the address bytes, then the route bytes. An IPv4-mapped IPv6
+/// address counts as the IPv4 address; an IPv6 client counts by its /64 prefix (the block one
+/// subscriber or site usually has), so a client cannot escape its limit by rotating addresses
+/// inside its prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LimitKey(pub Bytes);
+
+fn client_part(out: &mut Vec<u8>, ip: IpAddr) {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            out.push(b'4');
+            out.extend_from_slice(&v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            out.push(b'6');
+            out.extend_from_slice(&v6.octets()[..8]);
+        }
+    }
+}
 
 impl LimitKey {
     /// `clientIP` key.
     pub fn client_ip(ip: IpAddr) -> Self {
-        LimitKey(Bytes::from(format!("ip:{ip}")))
+        let mut out = Vec::with_capacity(10);
+        out.push(b'i');
+        client_part(&mut out, ip);
+        LimitKey(Bytes::from(out))
     }
 
     /// `route` key.
     pub fn route(route: &str) -> Self {
-        LimitKey(Bytes::from(format!("route:{route}")))
+        let mut out = Vec::with_capacity(1 + route.len());
+        out.push(b'r');
+        out.extend_from_slice(route.as_bytes());
+        LimitKey(Bytes::from(out))
     }
 
     /// `clientIPAndRoute` key.
     pub fn client_ip_and_route(ip: IpAddr, route: &str) -> Self {
-        LimitKey(Bytes::from(format!("ip:{ip}|route:{route}")))
+        let mut out = Vec::with_capacity(10 + route.len());
+        out.push(b'b');
+        client_part(&mut out, ip);
+        out.extend_from_slice(route.as_bytes());
+        LimitKey(Bytes::from(out))
     }
 }
 
@@ -416,6 +446,9 @@ pub enum LimitOutcome {
     Limited {
         /// When to retry.
         retry_after: Duration,
+        /// Requests counted for the key in the current period, this one included (the audit
+        /// event's `observed`).
+        observed: u32,
     },
     /// The backend failed (failure mode decides).
     BackendError,
@@ -501,6 +534,35 @@ mod tests {
             lim.check(&key),
             LimitCheck::Ready(LimitOutcome::Allowed)
         ));
+    }
+
+    #[test]
+    fn limit_keys_are_injective_and_group_ipv6_by_prefix() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let a = LimitKey::client_ip(ip("203.0.113.10"));
+        assert_eq!(a, LimitKey::client_ip(ip("::ffff:203.0.113.10")));
+        assert_ne!(a, LimitKey::client_ip(ip("203.0.113.11")));
+        assert_eq!(
+            LimitKey::client_ip(ip("2001:db8:1:2::1")),
+            LimitKey::client_ip(ip("2001:db8:1:2:ffff::9"))
+        );
+        assert_ne!(
+            LimitKey::client_ip(ip("2001:db8:1:2::1")),
+            LimitKey::client_ip(ip("2001:db8:1:3::1"))
+        );
+        let r = "httproute/a/b/rule/0";
+        let keys = [
+            a.clone(),
+            LimitKey::route(r),
+            LimitKey::client_ip_and_route(ip("203.0.113.10"), r),
+            LimitKey::client_ip_and_route(ip("203.0.113.10"), "httproute/a/b/rule/1"),
+            LimitKey::route(""),
+        ];
+        for (i, x) in keys.iter().enumerate() {
+            for y in &keys[i + 1..] {
+                assert_ne!(x, y);
+            }
+        }
     }
 
     #[test]

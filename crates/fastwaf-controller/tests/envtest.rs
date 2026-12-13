@@ -1448,6 +1448,11 @@ async fn envtest_suite() {
         }
     );
 
+    step!(
+        "local rate limits reach the data plane and are enforced; Enterprise keys need a license",
+        Box::pin(rate_limits_enforced(&e, &sink)).await
+    );
+
     step!("kgateway and Istio glue", {
         gateway(&e, "public-kg", "kgateway").await;
         route(&e, "catalog", "public-kg", KG, &["main"], None).await;
@@ -2348,6 +2353,69 @@ async fn envtest_suite() {
 /// A controller with `watchNamespaces` under the namespaced RBAC: glue in the watched
 /// namespaces, the tenant buffer ceiling, installation-scoped orphan cleanup and per-namespace
 /// `file` sources.
+/// `rateLimits` through the controller: the Community limit reaches the sink's compiled policy
+/// and refuses the third request with 429 and `Retry-After`; an Enterprise key without a license
+/// is `LicenseRequired` and dropped (FW-R28).
+async fn rate_limits_enforced(e: &Env, sink: &Sink) {
+    let c = e.cluster.client.clone();
+    fwp(
+        e,
+        "shop",
+        "orders-api",
+        route_target("orders"),
+        json!({
+            "rateLimits": [
+                {"name": "per-client", "key": "clientIP", "requests": 2, "period": "1m"},
+                {"name": "per-key", "key": "apiKey", "identity": "x-api-key", "requests": 100}
+            ]
+        }),
+    )
+    .await;
+    eventually("LicenseRequired names the apiKey limit", || async {
+        let (status, reason, _, msg) =
+            condition(&c, "shop", "orders-api", "public-eg", "Accepted").await?;
+        (status == "False"
+            && reason == "LicenseRequired"
+            && msg.contains("spec.defaults.rateLimits[1]"))
+        .then_some(())
+    })
+    .await;
+    let compiled = eventually("the Community limit is compiled in the sink", || async {
+        let p = sink_compiled(sink, "orders")?;
+        (p.ir.rate_limits.len() == 1 && p.limiters.len() == 1).then_some(p)
+    })
+    .await;
+    let rl = &compiled.ir.rate_limits[0];
+    assert_eq!(rl.name, "per-client");
+    assert_eq!(rl.key, fastwaf_core::RateLimitKey::ClientIp);
+    assert_eq!((rl.requests, rl.period_ms, rl.burst), (2, 60_000, 2));
+    for _ in 0..2 {
+        assert_eq!(
+            verdict(&compiled, "/orders").action,
+            fastwaf_core::Action::Allow
+        );
+    }
+    let v = verdict(&compiled, "/orders");
+    assert_eq!(v.reason, fastwaf_core::Reason::RateLimited);
+    assert_eq!(v.status, 429);
+    let retry = v
+        .block
+        .as_ref()
+        .and_then(|b| b.headers.iter().find(|h| h.name.as_ref() == b"retry-after"))
+        .map(|h| String::from_utf8_lossy(&h.value).into_owned());
+    assert_eq!(retry.as_deref(), Some("30"));
+    wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        PROGRAMMED,
+        "True",
+        "Programmed",
+    )
+    .await;
+}
+
 async fn scoped_installation(e: &Env, sink: &Sink) {
     let c = e.cluster.client.clone();
     let file_root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

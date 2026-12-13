@@ -534,6 +534,26 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                 .push(bad(&format!("{p}/period"), "period must be at least 1ms"));
         }
         let burst: u32 = cx.int(r.burst, &format!("{p}/burst"), requests);
+        let ignored = |field: &str, why: &str| {
+            Diagnostic::warning(
+                codes::POLICY_RATE_LIMIT_IGNORED,
+                format!("rate limit {}: {field} is ignored: {why}", r.name),
+            )
+            .with_source("policy")
+            .with_pointer(format!("{p}/{field}"))
+        };
+        if r.identity.is_some() {
+            warnings.push(ignored(
+                "identity",
+                "it names the claim or header of jwtClaim and apiKey keys",
+            ));
+        }
+        if r.distributed == Some(true) {
+            warnings.push(ignored(
+                "distributed",
+                "this data plane has no distributed limiter, so each pod counts on its own",
+            ));
+        }
         ir.rate_limits.push(RateLimitIr {
             name: r.name.clone(),
             key,
@@ -694,6 +714,81 @@ mod tests {
         let gs = glue_settings(&l.ir);
         assert_eq!(gs.max_body_bytes, 2 * 1024 * 1024);
         assert!(!gs.fail_open);
+    }
+
+    #[test]
+    fn rate_limits_lower_with_defaults_and_warnings() {
+        use crate::crd::RateLimitSpec;
+        let s = PolicySettings {
+            rate_limits: Some(vec![
+                RateLimitSpec {
+                    name: "per-client".into(),
+                    key: "clientIP".into(),
+                    requests: 10,
+                    ..Default::default()
+                },
+                RateLimitSpec {
+                    name: "per-route".into(),
+                    key: "route".into(),
+                    requests: 600,
+                    period: Some("1m".into()),
+                    burst: Some(50),
+                    identity: Some("sub".into()),
+                    distributed: Some(true),
+                },
+            ]),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(
+            l.ir.rate_limits,
+            vec![
+                RateLimitIr {
+                    name: "per-client".into(),
+                    key: RateLimitKey::ClientIp,
+                    requests: 10,
+                    period_ms: 1000,
+                    burst: 10,
+                },
+                RateLimitIr {
+                    name: "per-route".into(),
+                    key: RateLimitKey::Route,
+                    requests: 600,
+                    period_ms: 60_000,
+                    burst: 50,
+                },
+            ]
+        );
+        let ptrs: Vec<(&str, Option<&str>)> = l
+            .warnings
+            .iter()
+            .map(|w| (w.code, w.pointer.as_deref()))
+            .collect();
+        assert_eq!(
+            ptrs,
+            vec![
+                (
+                    codes::POLICY_RATE_LIMIT_IGNORED,
+                    Some("/rateLimits/1/identity")
+                ),
+                (
+                    codes::POLICY_RATE_LIMIT_IGNORED,
+                    Some("/rateLimits/1/distributed")
+                ),
+            ]
+        );
+        let s = PolicySettings {
+            rate_limits: Some(vec![RateLimitSpec {
+                name: "per-user".into(),
+                key: "jwtClaim".into(),
+                requests: 10,
+                identity: Some("sub".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let errs = lower(&input(&s)).unwrap_err();
+        assert_eq!(errs[0].pointer.as_deref(), Some("/rateLimits/0/key"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::decision::{Action, Enforcement, Reason};
 use crate::finding::Finding;
 use crate::ids::{Digest, RequestId};
 use crate::phase::{AdapterKind, GatewayKind};
-use crate::shared::Mode;
+use crate::shared::{Mode, RateLimitKey};
 
 /// One decision event, passed to every `DecisionExporter`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -40,6 +40,10 @@ pub struct AuditEvent {
     pub request: AuditRequest,
     /// Decision.
     pub decision: AuditDecision,
+    /// Context of the hard reason that decided the request (contract §15.12); only when one
+    /// applies (rate limits so far).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hard: Option<HardContext>,
     /// Findings, including excluded ones.
     pub findings: Vec<Finding>,
     /// WAF time in microseconds.
@@ -223,6 +227,53 @@ impl Serialize for ClientIpSource {
     }
 }
 
+/// Context of a hard reason (`hard` of the audit event, contract §15.12), tagged by `kind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HardContext {
+    /// A local rate limit answered 429 (or would have, outside enforcement).
+    RateLimit(RateLimitContext),
+}
+
+/// `hard` of kind `rateLimit`: which limit, its settings and what was counted. Never a
+/// credential; the client address is not repeated (the console derives and masks it from
+/// `request.clientIp`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitContext {
+    /// `rateLimits[].name` (the merge key; the rule catalog card is `rateLimits.*`).
+    pub name: String,
+    /// Requests allowed per period.
+    pub limit: u32,
+    /// Period in milliseconds, written as `windowSeconds` (a decimal number of seconds).
+    #[serde(rename = "windowSeconds", serialize_with = "millis_as_seconds")]
+    pub window_millis: u64,
+    /// Burst size.
+    pub burst: u32,
+    /// Key kind.
+    pub key: RateLimitKey,
+    /// The binding reference for `route` and `clientIPAndRoute` keys; omitted for `clientIP`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_value: Option<String>,
+    /// Requests counted for the key in the current period, this one included.
+    pub observed: u32,
+    /// The `Retry-After` value in seconds.
+    pub retry_after_seconds: u64,
+    /// Where the limit is counted: `pod` (each data-plane pod counts on its own).
+    pub scope: &'static str,
+}
+
+impl RateLimitContext {
+    /// `scope` of a local (per-pod) limit.
+    pub const SCOPE_POD: &'static str = "pod";
+}
+
+fn millis_as_seconds<S: serde::Serializer>(ms: &u64, s: S) -> Result<S::Ok, S::Error> {
+    #[allow(clippy::cast_precision_loss)]
+    let secs = *ms as f64 / 1000.0;
+    s.serialize_f64(secs)
+}
+
 /// Decision in the audit event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,6 +375,7 @@ mod tests {
                 threshold: 5,
                 mode: Some(Mode::EnforceKnown),
             },
+            hard: None,
             findings: vec![],
             duration_micros: 412,
             ftw_marker: None,
@@ -348,5 +400,34 @@ mod tests {
         let line = serde_json::to_string(&ev).unwrap();
         assert!(line.contains(r#""notes":[{"code":"rule.backtrackLimit","ruleId":"941310"}]"#));
         assert!(!line.contains(r#""rule":"941310""#));
+        assert!(v.get("hard").is_none());
+    }
+
+    #[test]
+    fn rate_limit_context_shape() {
+        let h = HardContext::RateLimit(RateLimitContext {
+            name: "per-route".into(),
+            limit: 100,
+            window_millis: 1500,
+            burst: 200,
+            key: RateLimitKey::ClientIpAndRoute,
+            key_value: Some("httproute/shop/orders/rule/0".into()),
+            observed: 201,
+            retry_after_seconds: 1,
+            scope: RateLimitContext::SCOPE_POD,
+        });
+        let v = serde_json::to_value(&h).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"kind": "rateLimit", "name": "per-route", "limit": 100,
+                "windowSeconds": 1.5, "burst": 200, "key": "clientIPAndRoute",
+                "keyValue": "httproute/shop/orders/rule/0", "observed": 201,
+                "retryAfterSeconds": 1, "scope": "pod"})
+        );
+        let HardContext::RateLimit(mut c) = h;
+        c.key = RateLimitKey::ClientIp;
+        c.key_value = None;
+        let v = serde_json::to_value(HardContext::RateLimit(c)).unwrap();
+        assert!(v.get("keyValue").is_none());
     }
 }

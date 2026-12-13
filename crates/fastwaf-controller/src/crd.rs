@@ -300,7 +300,7 @@ pub struct PolicySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 512))]
     pub exclusions: Option<Vec<ExclusionSpec>>,
-    /// Local rate limits.
+    /// Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 16))]
     pub rate_limits: Option<Vec<RateLimitSpec>>,
@@ -1077,11 +1077,11 @@ pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     pub name: String,
-    /// `clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise).
+    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise).
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
     #[schemars(length(min = 1, max = 32))]
     pub key: String,
-    /// Requests per period.
+    /// Requests per period per key, in each data-plane pod.
     #[schemars(range(min = 1, max = 1000000000))]
     pub requests: i64,
     /// Period (duration, default 1s).
@@ -1089,7 +1089,7 @@ pub struct RateLimitSpec {
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1ms')", "message": "period must be at least 1ms"}]))]
     pub period: Option<String>,
-    /// Burst (default = requests).
+    /// Requests a key may send at once (default = requests); the bucket refills at requests per period.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000000000))]
     pub burst: Option<i64>,

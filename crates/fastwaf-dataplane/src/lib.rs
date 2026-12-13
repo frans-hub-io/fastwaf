@@ -31,6 +31,7 @@ pub mod limiter;
 pub mod mapping;
 pub mod metrics;
 pub mod peer;
+pub mod rate_metrics;
 pub mod sink;
 pub mod source;
 pub mod state;

@@ -21,8 +21,8 @@ use fastwaf_core::{
     Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote,
     AuditOrigin, AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse,
     BodyChunk, BodyFlavor, ClientIpSource, DecisionKey, Enforcement, Finding, FindingKind,
-    Findings, GatewayKind, HeaderList, Mode, PendingOutcome, Phases, Reason, RequestHead,
-    RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
+    Findings, GatewayKind, HardContext, HeaderList, Mode, PendingOutcome, Phases, Reason,
+    RequestHead, RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
 use fastwaf_ir::FailureMode;
@@ -79,6 +79,10 @@ pub trait Inspect: Phases + Send + 'static {
     fn backtrack_limited_rules(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Context of the hard reason for the audit event (rate limits).
+    fn hard(&self) -> Option<HardContext> {
+        None
+    }
 }
 
 impl Inspect for Transaction {
@@ -111,6 +115,9 @@ impl Inspect for Transaction {
     }
     fn backtrack_limited_rules(&self) -> Vec<String> {
         Transaction::backtrack_limited_rules(self)
+    }
+    fn hard(&self) -> Option<HardContext> {
+        self.hard_context()
     }
 }
 
@@ -302,6 +309,11 @@ impl Exchange {
                 tx.set_wall_ceiling(Duration::from_millis(
                     shared.cfg.evaluation.wall_ceiling_millis,
                 ));
+                if policy.as_ref().is_some_and(|p| !p.limiters.is_empty())
+                    && let Some(key) = binding_ref(r).reference
+                {
+                    tx.set_route_key(key.into());
+                }
                 let tx: Box<dyn Inspect> = Box::new(tx);
                 (policy, Slot::Idle(tx))
             }
@@ -824,6 +836,7 @@ struct TxFacts {
     mode: Mode,
     detail: Option<&'static str>,
     backtrack_limited: Vec<String>,
+    hard: Option<HardContext>,
     summary: Option<(Action, Reason, u32, Enforcement)>,
 }
 
@@ -837,6 +850,7 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
             mode: tx.mode(),
             detail: tx.detail(),
             backtrack_limited: tx.backtrack_limited_rules(),
+            hard: tx.hard(),
             summary: None,
         };
         let s = tx.finish(end);
@@ -1015,6 +1029,12 @@ impl Record {
                 _ => {}
             }
         }
+        let hard = tx.as_ref().and_then(|t| t.hard.clone());
+        if let Some(HardContext::RateLimit(c)) = &hard {
+            metrics
+                .rate_limits
+                .limited(&policy_label, &c.name, self.binding.reference.as_deref());
+        }
         let no_rules = Vec::new();
         let limited = tx.as_ref().map_or(&no_rules, |t| &t.backtrack_limited);
         for rule in limited {
@@ -1152,6 +1172,7 @@ impl Record {
                     .map(|t| t.mode)
                     .or_else(|| self.policy.as_ref().map(|p| p.ir.mode)),
             },
+            hard,
             findings: findings.clone(),
             duration_micros: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
             ftw_marker: if test_mode {

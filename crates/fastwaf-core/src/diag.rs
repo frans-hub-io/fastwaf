@@ -154,6 +154,10 @@ pub mod codes {
     pub const POLICY_PACK_ID_CONFLICT: &str = "policy.packIdConflict";
     /// Enterprise field without entitlement.
     pub const POLICY_ENTERPRISE_FIELD: &str = "policy.enterpriseField";
+    /// A `rateLimits[]` setting this data plane does not apply (`identity` on a key that does
+    /// not use it, `distributed` counting without the Enterprise limiter); the limit itself
+    /// applies, counted per data-plane pod.
+    pub const POLICY_RATE_LIMIT_IGNORED: &str = "policy.rateLimitIgnored";
 
     /// Spec document is not valid JSON or YAML (or not UTF-8, or has duplicate keys).
     pub const SPEC_PARSE: &str = "spec.parse";
