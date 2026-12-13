@@ -286,10 +286,7 @@ impl Transform {
                 true
             }
             Transform::RemoveCommentsChar => {
-                if !input
-                    .iter()
-                    .any(|b| matches!(b, b'/' | b'*' | b'<' | b'-' | b'#'))
-                {
+                if !removes_comment_chars(input) {
                     return false;
                 }
                 remove_comments_char(input, out);
@@ -356,7 +353,10 @@ pub(crate) struct ChainMemo {
     /// Incremented when stored states are dropped: state ids from before are invalid.
     pub(crate) epoch: u32,
     states: Vec<State>,
-    edges: Vec<(u32, u8, u32)>,
+    /// Transitions, [`Transform::ALL`]`.len()` entries per state: `next[state * N + t]` is the
+    /// state transform `t` leads to from `state`, 0 when not computed yet (no transition leads
+    /// back to state 0, the input).
+    next: Vec<u32>,
     arena: Vec<u8>,
     tmp: Vec<u8>,
 }
@@ -366,12 +366,90 @@ struct State {
     start: u32,
     end: u32,
     same: u32,
+    /// `same` already holds every transform whose trigger bytes the value lacks.
+    classified: bool,
+    /// The value equals the input up to ASCII case.
+    case_of_input: bool,
+}
+
+/// A set of bytes, one bit per byte value.
+type ByteMask = [u64; 4];
+
+const fn mask_of(bytes: &[u8]) -> ByteMask {
+    let mut m = [0u64; 4];
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        m[(b >> 6) as usize] |= 1 << (b & 63);
+        i += 1;
+    }
+    m
+}
+
+const fn mask_range(mut m: ByteMask, lo: u8, hi: u8) -> ByteMask {
+    let mut b = lo;
+    loop {
+        m[(b >> 6) as usize] |= 1 << (b & 63);
+        if b == hi {
+            break;
+        }
+        b += 1;
+    }
+    m
+}
+
+const SPACE_NBSP: &[u8] = b" \t\n\x0b\x0c\r\xa0";
+
+/// Per transform (index `t as usize`), the bytes without which it leaves a value unchanged:
+/// each transform's own shortcut in [`Transform::apply`] returns "unchanged" for any value
+/// that contains none of them (checked by the tests for every transform).
+const TRIGGERS: [ByteMask; 18] = {
+    let mut t = [[0u64; 4]; 18];
+    t[Transform::Lowercase as usize] = mask_range([0; 4], b'A', b'Z');
+    t[Transform::UrlDecode as usize] = mask_of(b"%+");
+    t[Transform::UrlDecodeUni as usize] = mask_of(b"%+");
+    t[Transform::HtmlEntityDecode as usize] = mask_of(b"&");
+    t[Transform::JsDecode as usize] = mask_of(b"\\");
+    t[Transform::CssDecode as usize] = mask_of(b"\\");
+    t[Transform::Utf8ToUnicode as usize] = mask_range([0; 4], 0x80, 0xff);
+    t[Transform::RemoveNulls as usize] = mask_of(b"\0");
+    t[Transform::RemoveWhitespace as usize] = mask_of(SPACE_NBSP);
+    t[Transform::CompressWhitespace as usize] = mask_of(SPACE_NBSP);
+    t[Transform::ReplaceComments as usize] = mask_of(b"*");
+    t[Transform::NormalizePath as usize] = mask_of(b"/.");
+    t[Transform::NormalizePathWin as usize] = mask_of(b"/\\.");
+    t[Transform::CmdLine as usize] = mask_range(mask_of(b"\"'\\^,;\t\r\n "), b'A', b'Z');
+    t[Transform::Base64Decode as usize] = [u64::MAX; 4];
+    t[Transform::EscapeSeqDecode as usize] = mask_of(b"\\");
+    t[Transform::RemoveCommentsChar as usize] = mask_of(b"#-*");
+    t
+};
+
+/// The transforms (bit `1 << t`) that leave `v` unchanged because it lacks their trigger bytes.
+fn untriggered(v: &[u8]) -> u32 {
+    let mut present = [0u64; 4];
+    for &b in v {
+        present[usize::from(b >> 6)] |= 1 << (b & 63);
+    }
+    let mut same = 0u32;
+    for (i, t) in TRIGGERS.iter().enumerate() {
+        if (t[0] & present[0]) | (t[1] & present[1]) | (t[2] & present[2]) | (t[3] & present[3])
+            == 0
+        {
+            same |= 1 << i;
+        }
+    }
+    same
 }
 
 impl ChainMemo {
     /// Stored chain outputs are kept under this many bytes, or eight times the input when that
     /// is more.
     pub(crate) const MAX_STORED: usize = 64 * 1024;
+    /// Values up to this length are classified by their bytes ([`untriggered`]) once, which
+    /// settles most transforms without running them; longer values use each transform's own
+    /// (vectorized) shortcut, which is cheaper than a byte-by-byte pass over a long value.
+    const CLASSIFY_MAX_LEN: usize = 128;
 
     /// Forgets every state, for a new input value.
     pub(crate) fn start(&mut self) {
@@ -380,8 +458,11 @@ impl ChainMemo {
             start: 0,
             end: 0,
             same: 0,
+            classified: false,
+            case_of_input: true,
         });
-        self.edges.clear();
+        self.next.clear();
+        self.next.resize(Transform::ALL.len(), 0);
         self.arena.clear();
     }
 
@@ -409,13 +490,19 @@ impl ChainMemo {
             if self.states[cur as usize].same & bit != 0 {
                 continue;
             }
-            if let Some(&(_, _, to)) = self
-                .edges
-                .iter()
-                .find(|&&(from, et, _)| from == cur && et == t as u8)
-            {
+            let to = self.next[cur as usize * Transform::ALL.len() + t as usize];
+            if to != 0 {
                 cur = to;
                 continue;
+            }
+            if !self.states[cur as usize].classified && len <= Self::CLASSIFY_MAX_LEN {
+                let same = untriggered(self.value(cur, input));
+                let s = &mut self.states[cur as usize];
+                s.same |= same;
+                s.classified = true;
+                if s.same & bit != 0 {
+                    continue;
+                }
             }
             let mut tmp = std::mem::take(&mut self.tmp);
             let changed = t.apply(self.value(cur, input), &mut tmp);
@@ -430,10 +517,10 @@ impl ChainMemo {
                     self.epoch = self.epoch.wrapping_add(1);
                     self.states[0].same = same;
                     if let Some(v) = keep {
-                        cur = self.push(&v, None);
+                        cur = self.push(&v, input, None);
                     }
                 }
-                let to = self.push(&tmp, Some((cur, t)));
+                let to = self.push(&tmp, input, Some((cur, t)));
                 cur = to;
             } else {
                 self.states[cur as usize].same |= bit;
@@ -443,17 +530,27 @@ impl ChainMemo {
         (cur, read)
     }
 
-    fn push(&mut self, v: &[u8], from: Option<(u32, Transform)>) -> u32 {
+    /// True when the value of `state` equals the input up to ASCII case: an ASCII
+    /// case-insensitive search finds the same matches in both.
+    pub(crate) fn case_of_input(&self, state: u32) -> bool {
+        self.states[state as usize].case_of_input
+    }
+
+    fn push(&mut self, v: &[u8], input: &[u8], from: Option<(u32, Transform)>) -> u32 {
         let start = self.arena.len() as u32;
         self.arena.extend_from_slice(v);
         self.states.push(State {
             start,
             end: self.arena.len() as u32,
             same: 0,
+            classified: false,
+            case_of_input: v.eq_ignore_ascii_case(input),
         });
         let id = (self.states.len() - 1) as u32;
+        self.next
+            .resize(self.states.len() * Transform::ALL.len(), 0);
         if let Some((f, t)) = from {
-            self.edges.push((f, t as u8, id));
+            self.next[f as usize * Transform::ALL.len() + t as usize] = id;
         }
         id
     }
@@ -1145,6 +1242,19 @@ fn escape_seq_decode(input: &[u8], out: &mut Vec<u8>) {
             i += 2;
         }
     }
+}
+
+/// True when [`remove_comments_char`] removes something: a `#`, or `--`, `/*` or `*/` (`<!--`
+/// and `-->` contain `--`).
+fn removes_comment_chars(input: &[u8]) -> bool {
+    let mut prev = 0u8;
+    for &b in input {
+        if b == b'#' || matches!((prev, b), (b'-', b'-') | (b'/', b'*') | (b'*', b'/')) {
+            return true;
+        }
+        prev = b;
+    }
+    false
 }
 
 fn remove_comments_char(input: &[u8], out: &mut Vec<u8>) {

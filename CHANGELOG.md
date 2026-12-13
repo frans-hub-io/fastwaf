@@ -64,6 +64,11 @@ First public release, planned as 0.1.0.
   tightened.
 - Faster request inspection with identical decisions: a cheaper pre-check for injection payloads, shared work between
   transformations, merged prefilters for short values and fewer buffer copies.
+- Faster request inspection with identical decisions, about a fifth less engine time on a 64 KiB JSON body with the
+  CRS: the binaries use the mimalloc allocator (the static musl build no longer runs on musl's allocator) and are
+  built with fat LTO and one codegen unit; JSON duplicate-key checks no longer allocate per key; transformations
+  that cannot change a short value are settled from its bytes without running; repeated values reuse the outcome of
+  the built-in SQL injection and XSS detectors.
 - With `watchNamespaces`, the controller gets gateway configuration write rights only in the namespaces it writes to
   (`glueNamespaces`); in its own namespace it may change only the ConfigMaps and ReferenceGrants it owns. Generated
   objects carry an installation id label, and cleanup removes only objects with the controller's own id.

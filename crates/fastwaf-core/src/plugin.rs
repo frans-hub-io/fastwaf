@@ -223,6 +223,12 @@ pub trait CompiledDetector: Send + Sync {
     fn media_types(&self) -> &[MediaRange];
     /// Field-level: called for each scanned field after transforms (rule op `detect: <id>`).
     fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings);
+    /// True when [`Self::inspect_field`] depends only on the field's location and value, not
+    /// on its name, so the evaluator may reuse its outcome for a repeated value of the same
+    /// kind instead of calling it again. The default is `false`.
+    fn value_only(&self) -> bool {
+        false
+    }
     /// Body-level: whole body for a claimed media type, within the request byte budget.
     fn inspect_body(
         &self,

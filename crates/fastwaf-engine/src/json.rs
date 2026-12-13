@@ -14,7 +14,9 @@
 //! decoders with case-insensitive field matching fold them) are recorded without failing the
 //! document ([`JsonTokenizer::case_variant_key`]); the caller decides what that means.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::{Entry, RandomState};
+use std::hash::BuildHasher;
 
 /// Tokenizer limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,23 +196,147 @@ const WORDS: [&[u8]; 3] = [b"true", b"false", b"null"];
 struct Frame {
     object: bool,
     count: u32,
-    keys: HashSet<Box<[u8]>>,
-    folded: HashSet<Box<str>>,
+    keys: FrameKeys,
+    folded: FrameKeys,
+}
+
+/// Where one object's keys start in a [`KeyStore`], and its hash index once it is large.
+struct FrameKeys {
+    span: u32,
+    byte: u32,
+    index: Option<HashMap<u64, u32>>,
+}
+
+/// The keys of every open object, stacked without one allocation per key: key bytes in one
+/// buffer and their spans in another; a closed object truncates both. An object's first
+/// [`KeyStore::LINEAR_MAX`] keys are found by comparing bytes; beyond that a per-object index
+/// keyed by a randomly seeded hash finds them (spans with an equal hash are chained, so
+/// collisions are compared byte for byte).
+#[derive(Default)]
+struct KeyStore {
+    bytes: Vec<u8>,
+    spans: Vec<(u32, u32)>,
+    chain: Vec<u32>,
+    hasher: RandomState,
+}
+
+impl KeyStore {
+    const LINEAR_MAX: usize = 16;
+    const NONE: u32 = u32::MAX;
+
+    fn open(&self) -> FrameKeys {
+        FrameKeys {
+            span: self.spans.len() as u32,
+            byte: self.bytes.len() as u32,
+            index: None,
+        }
+    }
+
+    fn close(&mut self, f: &FrameKeys) {
+        self.spans.truncate(f.span as usize);
+        self.chain.truncate(f.span as usize);
+        self.bytes.truncate(f.byte as usize);
+    }
+
+    fn key(&self, i: u32) -> &[u8] {
+        let (a, b) = self.spans[i as usize];
+        &self.bytes[a as usize..b as usize]
+    }
+
+    /// Adds the key `bytes[at..]` (already appended to the buffer) to the object `f`; returns
+    /// false, and removes it again, when the object already has it.
+    fn insert_last(&mut self, f: &mut FrameKeys, at: usize) -> bool {
+        let new = self.spans.len() as u32;
+        let n = new - f.span;
+        let found = {
+            let key = &self.bytes[at..];
+            match &f.index {
+                None => (f.span..new).any(|i| self.key(i) == key),
+                Some(index) => {
+                    let mut j = index
+                        .get(&self.hasher.hash_one(key))
+                        .copied()
+                        .unwrap_or(Self::NONE);
+                    let mut hit = false;
+                    while j != Self::NONE {
+                        if self.key(j) == key {
+                            hit = true;
+                            break;
+                        }
+                        j = self.chain[j as usize];
+                    }
+                    hit
+                }
+            }
+        };
+        if found {
+            self.bytes.truncate(at);
+            return false;
+        }
+        self.spans.push((at as u32, self.bytes.len() as u32));
+        self.chain.push(Self::NONE);
+        if f.index.is_none() && n as usize >= Self::LINEAR_MAX {
+            let mut index = HashMap::with_capacity(2 * Self::LINEAR_MAX);
+            for i in f.span..=new {
+                self.link(&mut index, i);
+            }
+            f.index = Some(index);
+        } else if let Some(mut index) = f.index.take() {
+            self.link(&mut index, new);
+            f.index = Some(index);
+        }
+        true
+    }
+
+    fn link(&mut self, index: &mut HashMap<u64, u32>, i: u32) {
+        let h = self.hasher.hash_one(self.key(i));
+        match index.entry(h) {
+            Entry::Occupied(mut e) => {
+                self.chain[i as usize] = *e.get();
+                *e.get_mut() = i;
+            }
+            Entry::Vacant(e) => {
+                e.insert(i);
+            }
+        }
+    }
+
+    /// Adds `key` to the object `f`; false when it already has it.
+    fn insert(&mut self, f: &mut FrameKeys, key: &[u8]) -> bool {
+        let at = self.bytes.len();
+        self.bytes.extend_from_slice(key);
+        self.insert_last(f, at)
+    }
+
+    /// Adds the case folding of `key` (see [`fold_key_into`]) to the object `f`; false when
+    /// it already has it.
+    fn insert_folded(&mut self, f: &mut FrameKeys, key: &str) -> bool {
+        let at = self.bytes.len();
+        if key.is_ascii() {
+            self.bytes
+                .extend(key.bytes().map(|b| b.to_ascii_lowercase()));
+        } else {
+            fold_key_into(key, &mut self.bytes);
+        }
+        self.insert_last(f, at)
+    }
 }
 
 /// Simple case folding of a key: each character mapped to the lowercase of its single-character
 /// uppercase form (so `ſ` folds to `s` and the Kelvin sign to `k`), or to its lowercase form when
-/// the uppercase form is not one character.
-fn fold_key(key: &str) -> Box<str> {
-    let mut out = String::with_capacity(key.len());
+/// the uppercase form is not one character. For ASCII this is ASCII lowercase.
+fn fold_key_into(key: &str, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 4];
     for c in key.chars() {
         let mut up = c.to_uppercase();
-        match (up.next(), up.next()) {
-            (Some(u), None) => out.extend(u.to_lowercase()),
-            _ => out.extend(c.to_lowercase()),
+        let lower: &mut dyn Iterator<Item = char> = match (up.next(), up.next()) {
+            (Some(u), None) => &mut u.to_lowercase(),
+            _ => &mut c.to_lowercase(),
+        };
+        for l in lower {
+            out.extend_from_slice(l.encode_utf8(&mut buf).as_bytes());
         }
     }
-    out.into_boxed_str()
 }
 
 /// Incremental tokenizer for one document.
@@ -218,6 +344,8 @@ pub struct JsonTokenizer {
     limits: JsonLimits,
     state: State,
     stack: Vec<Frame>,
+    keys: KeyStore,
+    folded: KeyStore,
     buf: Vec<u8>,
     str_is_key: bool,
     offset: u64,
@@ -240,6 +368,8 @@ impl JsonTokenizer {
             limits,
             state: State::Value,
             stack: Vec::new(),
+            keys: KeyStore::default(),
+            folded: KeyStore::default(),
             buf: Vec::new(),
             str_is_key: false,
             offset: 0,
@@ -349,11 +479,13 @@ impl JsonTokenizer {
                     return Err(self.fail(JsonErrorKind::Depth, at));
                 }
                 let object = b == b'{';
+                let keys = self.keys.open();
+                let folded = self.folded.open();
                 self.stack.push(Frame {
                     object,
                     count: 0,
-                    keys: HashSet::new(),
-                    folded: HashSet::new(),
+                    keys,
+                    folded,
                 });
                 if object {
                     self.emit(sink, Event::StartObject, at)?;
@@ -398,7 +530,10 @@ impl JsonTokenizer {
         sink: &mut dyn JsonSink,
         at: u64,
     ) -> Result<(), JsonError> {
-        self.stack.pop();
+        if let Some(f) = self.stack.pop() {
+            self.keys.close(&f.keys);
+            self.folded.close(&f.folded);
+        }
         let ev = if object {
             Event::EndObject
         } else {
@@ -410,41 +545,33 @@ impl JsonTokenizer {
     }
 
     fn end_string(&mut self, sink: &mut dyn JsonSink, at: u64) -> Result<(), JsonError> {
-        if std::str::from_utf8(&self.buf).is_err() {
+        let Ok(text) = std::str::from_utf8(&self.buf) else {
             return Err(self.fail(JsonErrorKind::InvalidUtf8, at));
-        }
+        };
         if self.str_is_key {
             let max_keys = self.limits.max_keys_per_object as usize;
             let Some(top) = self.stack.last_mut() else {
                 return Err(self.fail(JsonErrorKind::Syntax, at));
             };
-            if top.keys.len() >= max_keys {
+            if top.count as usize >= max_keys {
                 return Err(self.fail(JsonErrorKind::TooManyKeys, at));
             }
-            if !top.keys.insert(self.buf.clone().into_boxed_slice()) {
+            if !self.keys.insert(&mut top.keys, text.as_bytes()) {
                 return Err(self.fail(JsonErrorKind::DuplicateKey, at));
             }
             if self.case_fold
-                && let Ok(k) = std::str::from_utf8(&self.buf)
-                && !top.folded.insert(fold_key(k))
+                && !self.folded.insert_folded(&mut top.folded, text)
                 && self.case_variant.is_none()
             {
                 self.case_variant = Some(at);
             }
             top.count += 1;
-            let r = match std::str::from_utf8(&self.buf) {
-                Ok(s) => sink.event(Event::Key(s)),
-                Err(_) => Ok(()),
-            };
-            if r.is_err() {
+            if sink.event(Event::Key(text)).is_err() {
                 return Err(self.fail(JsonErrorKind::Stopped, at));
             }
             self.state = State::Colon;
         } else {
-            let r = match std::str::from_utf8(&self.buf) {
-                Ok(s) => sink.event(Event::String(s)),
-                Err(_) => Ok(()),
-            };
+            let r = sink.event(Event::String(text));
             if r.is_err() {
                 return Err(self.fail(JsonErrorKind::Stopped, at));
             }
@@ -661,4 +788,86 @@ pub fn tokenize(doc: &[u8], limits: JsonLimits, sink: &mut dyn JsonSink) -> Resu
     let mut t = JsonTokenizer::new(limits);
     t.feed(doc, sink)?;
     t.finish(sink)
+}
+
+#[cfg(test)]
+mod key_store_tests {
+    use std::collections::HashSet;
+
+    use super::{FrameKeys, KeyStore, fold_key_into};
+
+    fn fold_reference(key: &str) -> String {
+        let mut out = String::new();
+        for c in key.chars() {
+            let mut up = c.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(u), None) => out.extend(u.to_lowercase()),
+                _ => out.extend(c.to_lowercase()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn folding_matches_the_reference() {
+        for k in [
+            "role", "Role", "ROLE", "ſ", "S", "\u{212a}", "k", "ß", "ẞ", "İ", "ǅ", "Ω", "é",
+        ] {
+            let mut out = Vec::new();
+            fold_key_into(k, &mut out);
+            assert_eq!(
+                String::from_utf8(out).expect("utf8"),
+                fold_reference(k),
+                "{k}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_objects_match_hash_sets() {
+        let words = [
+            "a", "A", "b", "id", "ID", "Id", "role", "Role", "ſ", "s", "S", "\u{212a}", "k", "K",
+            "é", "É", "ß", "ss", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "y",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..3000 {
+            let mut keys = KeyStore::default();
+            let mut folded = KeyStore::default();
+            let mut frames: Vec<(FrameKeys, FrameKeys, HashSet<String>, HashSet<String>)> =
+                Vec::new();
+            for _ in 0..200 {
+                match next(10) {
+                    0 if frames.len() < 4 => {
+                        frames.push((keys.open(), folded.open(), HashSet::new(), HashSet::new()))
+                    }
+                    1 if !frames.is_empty() => {
+                        let (k, f, _, _) = frames.pop().expect("frame");
+                        keys.close(&k);
+                        folded.close(&f);
+                    }
+                    _ if !frames.is_empty() => {
+                        let w = if next(4) == 0 {
+                            format!("{}{}", words[next(words.len())], next(40))
+                        } else {
+                            words[next(words.len())].to_owned()
+                        };
+                        let (k, f, rk, rf) = frames.last_mut().expect("frame");
+                        assert_eq!(keys.insert(k, w.as_bytes()), rk.insert(w.clone()), "{w}");
+                        assert_eq!(
+                            folded.insert_folded(f, &w),
+                            rf.insert(fold_reference(&w)),
+                            "{w}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }

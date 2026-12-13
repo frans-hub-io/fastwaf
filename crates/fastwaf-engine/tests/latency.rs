@@ -15,6 +15,9 @@
 //!
 //! Numbers depend on the machine and on what else runs on it; compare rows of one run, or runs
 //! on the same idle machine, not absolute values across machines.
+//!
+//! The harness uses the shipped binary's global allocator (mimalloc), so its numbers match the
+//! data plane's.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +30,9 @@ use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, co
 use fastwaf_ir::PolicyIr;
 use fastwaf_rules::crs::load_crs_v4_31_0;
 use fastwaf_rules::{BASE_RULES_YAML, LoadLimits, load_rule_set_yaml};
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const WORDS: &[&str] = &[
     "order", "delivery", "please", "leave", "the", "parcel", "at", "front", "door", "thanks",

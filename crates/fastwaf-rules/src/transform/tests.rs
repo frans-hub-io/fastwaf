@@ -573,3 +573,71 @@ mod memo {
         }
     }
 }
+
+#[test]
+fn values_without_trigger_bytes_are_left_unchanged() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut out = Vec::new();
+    for t in Transform::ALL {
+        let trig = TRIGGERS[t as usize];
+        let alphabet: Vec<u8> = (0..=255u8)
+            .filter(|b| trig[usize::from(b >> 6)] & (1 << (b & 63)) == 0)
+            .collect();
+        if alphabet.is_empty() {
+            assert!(!t.apply(b"", &mut out), "{} on the empty value", t.name());
+            continue;
+        }
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new()];
+        for &a in &alphabet {
+            inputs.push(vec![a]);
+            for &b in &alphabet {
+                inputs.push(vec![a, b]);
+            }
+        }
+        for _ in 0..20_000 {
+            let len = (next() % 48) as usize;
+            inputs.push(
+                (0..len)
+                    .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                    .collect(),
+            );
+        }
+        for v in &inputs {
+            assert!(
+                untriggered(v) & (1 << (t as u32)) != 0,
+                "{} {v:?}",
+                t.name()
+            );
+            assert!(
+                !t.apply(v, &mut out),
+                "{} changed {v:?} without a trigger byte",
+                t.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn comment_char_check_matches_the_transform() {
+    let mut out = Vec::new();
+    let alphabet = b"#-/*<!>a ";
+    let mut v = Vec::new();
+    for n in 0..=5u32 {
+        for i in 0..alphabet.len().pow(n) {
+            v.clear();
+            let mut x = i;
+            for _ in 0..n {
+                v.push(alphabet[x % alphabet.len()]);
+                x /= alphabet.len();
+            }
+            super::remove_comments_char(&v, &mut out);
+            assert_eq!(removes_comment_chars(&v), out != v, "{v:?}");
+        }
+    }
+}

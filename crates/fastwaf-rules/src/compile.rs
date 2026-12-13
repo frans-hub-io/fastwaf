@@ -78,7 +78,9 @@ pub struct CompiledRuleSet {
 /// target kind, found by one Aho-Corasick automaton (same settings as the per-group automata;
 /// one automaton over the literals of every kind is shared by all kinds), so that a field
 /// value that most chains leave unchanged is scanned once instead of once per group and once
-/// per phrase set. A candidate is a *slot*: `offsets[i] + local` for the group at
+/// per phrase set. The automata are ASCII case-insensitive, so the scan of the raw value also
+/// serves chain outputs that equal it up to ASCII case (a `lowercase` chain, for example).
+/// A candidate is a *slot*: `offsets[i] + local` for the group at
 /// position `i` of the kind's group list and a local rule index of its prefilter, or
 /// `offsets[i] + pf_len[i] + j` for its `j`-th `pm` rule; `offsets` has one more entry than
 /// there are groups. Pattern `p` of the shared automaton gives the slots

@@ -312,7 +312,7 @@ impl Segment {
 }
 
 /// Per-request matching budget: bytes read by transforms and scanned by matchers, regex calls,
-/// and optionally time, checked every 16 charges. Share one budget between steps 5 and 7
+/// and optionally time, checked every [`Self::TIME_CHECK_EVERY`] charges. Share one budget between steps 5 and 7
 /// (and the virtual patch step) so the limit is per request.
 ///
 /// Time is bounded either by a plain wall-clock deadline ([`Self::with_deadline`]) or per
@@ -340,6 +340,9 @@ impl ScanBudget {
     pub const BYTES_PER_MS: u64 = 4 * 1024 * 1024;
     /// Regex calls allowed per millisecond of `timeouts.requestCpuBudget`.
     pub const REGEX_CALLS_PER_MS: u64 = 20_000;
+    /// Charges between two time checks (a clock read each); one charge is one scan or regex
+    /// call of one field, so this is microseconds of work.
+    pub const TIME_CHECK_EVERY: u32 = 64;
     /// Segment wall time from which [`Self::segment_cpu`] reads the thread CPU clock.
     pub const CPU_CLOCK_AFTER: Duration = Duration::from_millis(1);
 
@@ -445,7 +448,7 @@ impl ScanBudget {
         }
         if self.deadline.is_some() || self.segment.is_some() {
             self.ticks = self.ticks.wrapping_add(1);
-            if self.ticks.is_multiple_of(16)
+            if self.ticks.is_multiple_of(Self::TIME_CHECK_EVERY)
                 && let Some(limit) = self.time_exhausted()
             {
                 self.exhausted = Some(limit);
@@ -614,8 +617,15 @@ struct Scratch {
 enum Step {
     /// Budget charged by the evaluation since the previous step: bytes and regex calls.
     Charge(u64, u64),
-    /// A `detect` rule run on the output of the chain of group `gpos`, charged `len` bytes.
-    Detect { gpos: u32, rule: u32, len: u64 },
+    /// A `detect` rule run on the output of the chain of group `gpos`, charged `len` bytes;
+    /// `known` is its outcome when the detector depends on the value only
+    /// ([`fastwaf_core::CompiledDetector::value_only`]), so a replay need not run it again.
+    Detect {
+        gpos: u32,
+        rule: u32,
+        len: u64,
+        known: Option<bool>,
+    },
     /// End of a group with `detect` rules: its hits are reported here.
     Flush,
 }
@@ -661,7 +671,9 @@ impl Recorder {
 /// has fired since (same [`ScanState::generation`]), would do exactly the same work with the
 /// same outcome; it replays the record instead: the same charges in the same order (adjacent
 /// charges merged), and the `detect` rules run for real on the same chain outputs, since a
-/// detector plugin may look at the field name. Bounded by [`Memo::MAX_ENTRIES`],
+/// detector plugin may look at the field name; the recorded outcome is reused instead for a
+/// detector that depends on the value only (the built-in `sqli` and `xss`,
+/// [`fastwaf_core::CompiledDetector::value_only`]). Bounded by [`Memo::MAX_ENTRIES`],
 /// [`Memo::MAX_KEY_BYTES`] and [`Memo::MAX_STEPS`]; values longer than
 /// [`Memo::MAX_VALUE_LEN`] are not recorded.
 #[derive(Debug, Default)]
@@ -693,6 +705,19 @@ impl Memo {
             self.entries.clear();
             self.steps.clear();
         }
+    }
+
+    /// Reserves room for about `fields` recorded fields at once, so that a large request does
+    /// not grow the tables by repeated doubling.
+    fn reserve(&mut self, fields: usize) {
+        let n = fields.min(Self::MAX_ENTRIES);
+        if self.entries.capacity() >= n {
+            return;
+        }
+        self.table.reserve(n);
+        self.entries.reserve(n);
+        self.keys.reserve((16 * n).min(Self::MAX_KEY_BYTES));
+        self.steps.reserve((8 * n).min(Self::MAX_STEPS));
     }
 
     fn hash(kind: TargetKind, v: &[u8]) -> u64 {
@@ -861,7 +886,8 @@ impl ValueBytes<'_> {
     }
 }
 
-/// A group's candidates from the merged scan of the raw value: prefilter slots (`lo..mid`)
+/// A group's candidates from the merged scan of the raw value (valid for every chain output
+/// equal to it up to ASCII case, see [`MergedPrefilter`]): prefilter slots (`lo..mid`)
 /// and `pm` rule slots (`mid..`), see [`MergedPrefilter`].
 struct MergedHits<'a> {
     prefilter: &'a [u32],
@@ -928,6 +954,9 @@ impl CompiledRuleSet {
             return Ok(());
         }
         state.memo.clear();
+        state
+            .memo
+            .reserve(fields.body_free_text.len() + fields.body_names.len() + fields.query.len());
         state.live.valid = None;
         for kind in TargetKind::ALL {
             if self.targets[kind.index()].is_empty() {
@@ -1104,7 +1133,7 @@ impl CompiledRuleSet {
             };
             let merged_hits = match merged_prefilter {
                 Some(mp)
-                    if val_is_raw
+                    if (val_is_raw || chains.case_of_input(cur_state))
                         && (m.pm.is_some()
                             || m.prefilter.as_ref().is_some_and(|p| p.ac.is_some())) =>
                 {
@@ -1249,8 +1278,19 @@ impl CompiledRuleSet {
         for i in at.0..at.1 {
             match memo.steps[i as usize] {
                 Step::Charge(b, c) => budget.charge(b, c)?,
-                Step::Detect { gpos, rule, len } => {
+                Step::Detect {
+                    gpos,
+                    rule,
+                    len,
+                    known,
+                } => {
                     budget.charge(len, 0)?;
+                    if let Some(hit) = known {
+                        if hit {
+                            hits.push(rule);
+                        }
+                        continue;
+                    }
                     let g = &self.targets[kind.index()][gpos as usize];
                     let (st, _) = chains.apply(&self.chains[g.chain as usize], value);
                     if let Op::Detect(d) = &self.rules[rule as usize].op
@@ -1513,14 +1553,21 @@ impl CompiledRuleSet {
                             gpos: rec.gpos,
                             rule: r,
                             len,
+                            known: None,
                         });
                         rec.group_detects = true;
                     }
                     budget.charge(len, 0)?;
+                    let hit = self.detect(*d, kind, path, v);
                     if rec.on {
                         rec.mark = (budget.bytes_scanned(), budget.regex_calls());
+                        if self.detectors[*d].1.value_only()
+                            && let Some(Step::Detect { known, .. }) = rec.steps.last_mut()
+                        {
+                            *known = Some(hit);
+                        }
                     }
-                    self.detect(*d, kind, path, v)
+                    hit
                 }
                 Op::Backtrack(re) => {
                     budget.charge(len, 1)?;

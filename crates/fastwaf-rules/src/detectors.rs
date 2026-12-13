@@ -89,6 +89,10 @@ impl CompiledDetector for CompiledLibinjection {
         &[]
     }
 
+    fn value_only(&self) -> bool {
+        true
+    }
+
     fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings) {
         let (hit, id) = match self.kind {
             Kind::Sqli => (
