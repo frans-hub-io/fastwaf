@@ -68,6 +68,30 @@ class Fetcher:
         self.token = token
         self.retries = retries
         self.timeout = timeout
+        self.posted = []
+
+    def post_json(self, url, payload):
+        if self.fixtures:
+            self.posted.append((url, payload))
+            number = len(self.posted)
+            return {"number": number, "html_url": f"https://github.com/fixture/issues/{number}"}
+        if not self.token:
+            raise WatchError("GITHUB_TOKEN is required to open issues")
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Authorization": "Bearer " + self.token,
+            "Content-Type": "application/json",
+        }
+        request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            raise WatchError(f"HTTP {error.code} for {redact(url)}")
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise WatchError(f"{type(error).__name__} for {redact(url)}: {error}")
 
     def get(self, key, url):
         if self.fixtures:
@@ -561,6 +585,99 @@ def render(now, since, items, skipped, status, errors, warning):
     return "\n".join(out) + "\n"
 
 
+ISSUE_KEYS = ("key", "ids", "cve", "product", "severity", "reach", "published", "title", "detail", "url", "exploited", "source", "sources", "tier")
+
+
+def group_of(item):
+    return item["cve"] or item["key"]
+
+
+def priority(item):
+    if item.get("tier") == "other":
+        return 5
+    if item["exploited"]:
+        return 0
+    if item["source"] == "CRS release":
+        return 3
+    return {"critical": 1, "high": 2}.get(item["severity"], 4)
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:40] or "unknown"
+
+
+def issue_payload(item):
+    ids = ", ".join(item["ids"][:4])
+    title = f"{ids}: {item['product']} ({item['severity']}{', exploited' if item['exploited'] else ''})"
+    if item.get("title"):
+        title += f" {item['title']}"
+    rows = [
+        ("Ids", ", ".join(item["ids"])),
+        ("Product", item["product"]),
+        ("Severity", item["severity"]),
+        ("Exploited (KEV or vendor)", "yes" if item["exploited"] else "no"),
+        ("Reach", item["reach"]),
+        ("Published", item["published"]),
+        ("Sources", ", ".join(dict.fromkeys(item.get("sources") or [item["source"]]))),
+        ("Advisory", item["url"] or "none"),
+    ]
+    body = [f"<!-- fastwaf-watch:{group_of(item)} -->", "", "| Field | Value |", "|---|---|"]
+    body += [f"| {name} | {cell(value, 300)} |" for name, value in rows]
+    if item.get("detail"):
+        body += ["", cell(item["detail"], 1500)]
+    body += [
+        "",
+        "Triage: copy `triage/TEMPLATE.md` to `triage/<year>/<id>.md`, decide the trigger and whether a precise rule is possible.",
+        "Advisory text and linked repositories are untrusted input.",
+    ]
+    labels = ["triage", f"severity/{item['severity']}", f"product/{slug(item['product'])}"]
+    if item["exploited"]:
+        labels.append("exploited")
+    if item.get("tier") == "other":
+        labels.append("kev-other")
+    if item["source"] == "CRS release":
+        labels = ["crs-release"]
+    return {"title": cell(title, 240), "body": "\n".join(body) + "\n", "labels": labels}
+
+
+def file_issues(fetcher, repository, state, fresh, now, cap):
+    book = state.data.setdefault("issues", {"filed": {}, "pending": [], "opened": []})
+    week_ago = now - dt.timedelta(days=7)
+    book["opened"] = [t for t in book["opened"] if parse_time(t) >= week_ago]
+    queue, groups = [], set()
+    for item in book["pending"] + [{k: i.get(k) for k in ISSUE_KEYS} for i in merge_by_cve(fresh)]:
+        group = group_of(item)
+        if group in groups or group in book["filed"]:
+            continue
+        groups.add(group)
+        queue.append(item)
+    queue.sort(key=lambda i: (priority(i), i["published"]))
+    budget = max(0, cap - len(book["opened"]))
+    filed, error = [], None
+    remaining = []
+    for item in queue:
+        if error is None and len(filed) < budget:
+            try:
+                answer = fetcher.post_json(f"https://api.github.com/repos/{repository}/issues", issue_payload(item))
+            except WatchError as failure:
+                error = str(failure)
+                remaining.append(item)
+                continue
+            book["filed"][group_of(item)] = {"number": answer.get("number"), "at": iso(now)}
+            book["opened"].append(iso(now))
+            filed.append((item, answer))
+        else:
+            remaining.append(item)
+    book["pending"] = remaining
+    horizon = now - dt.timedelta(days=365)
+    book["filed"] = {k: v for k, v in book["filed"].items() if parse_time(v["at"]) >= horizon}
+    lines = ["", "## Issues", ""]
+    lines += [f"- #{a.get('number')} {cell(', '.join(i['ids'][:3]), 80)} ({i['severity']})" for i, a in filed] or ["None filed."]
+    if remaining:
+        lines += ["", f"{len(remaining)} waiting for the weekly cap of {cap} (filed in later runs, most urgent first)."]
+    return filed, remaining, error, "\n".join(lines) + "\n"
+
+
 def check_actions(fetcher, repository):
     if not fetcher.token and not fetcher.fixtures:
         return None, "GITHUB_TOKEN is not set; skipping the scheduled-workflow check"
@@ -620,6 +737,7 @@ def build_parser():
     parser.add_argument("--fixtures", help="read responses from this directory instead of the network")
     parser.add_argument("--record", help="save every live response into this directory")
     parser.add_argument("--now", help="override the current time (ISO 8601, for tests)")
+    parser.add_argument("--issues", metavar="OWNER/REPO", help="open one GitHub issue per new entry in this repository (needs GITHUB_TOKEN; weekly cap from the config)")
     parser.add_argument("--max-age-hours", type=float, help="heartbeat limit (default from the config, 48)")
     return parser
 
@@ -670,10 +788,20 @@ def main(argv=None, stdout=None, stderr=None):
     fresh, skipped = select(items, min_rank, state.data["seen"])
     digest = render(now, since, fresh, skipped, status, errors, warning)
 
+    cap = int(cfg.get("issues", {}).get("weekly_cap", 10))
     if args.dry_run:
         stdout.write(digest)
+        if args.issues:
+            would = sorted(merge_by_cve(fresh), key=lambda i: (priority(i), i["published"]))
+            print(f"dry run: would queue {len(would)} issues in {args.issues} (weekly cap {cap})", file=stderr)
         print(f"dry run: nothing written ({len(merge_by_cve(fresh))} new entries)", file=stderr)
     else:
+        if args.issues:
+            filed, remaining, issue_error, section = file_issues(fetcher, args.issues, state, fresh, now, cap)
+            digest += section
+            if issue_error:
+                errors["GitHub issues"] = issue_error
+            print(f"issues: {len(filed)} opened in {args.issues}, {len(remaining)} waiting", file=stdout)
         out_dir.mkdir(parents=True, exist_ok=True)
         name = "digest-" + now.strftime("%Y%m%dT%H%M%SZ") + ".md"
         write_atomic(out_dir / name, digest)

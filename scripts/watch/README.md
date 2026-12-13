@@ -19,7 +19,14 @@ scripts/watch/sources.py --dry-run                    # print the digest, write 
 scripts/watch/sources.py                              # write digest, state and heartbeat
 scripts/watch/sources.py --check-heartbeat            # exit 3 and warn when the heartbeat is too old
 GITHUB_TOKEN=... scripts/watch/sources.py --check-actions OWNER/REPO
+GITHUB_TOKEN=... scripts/watch/sources.py --issues OWNER/REPO   # also open one issue per new entry
 ```
+
+With `--issues`, every new entry (merged by CVE) becomes one issue in the given repository, labelled `triage`,
+`severity/<level>`, `product/<name>` and, when it applies, `exploited`. At most `issues.weekly_cap` issues (default 10)
+are opened in any seven days; the rest wait in `state.json` and are opened in later runs, exploited entries first, then
+critical, then high. An issue that cannot be opened stays queued and the run exits with status 1. The token needs
+permission to create issues in that repository.
 
 `GITHUB_TOKEN` is optional; without it the GitHub API allows 60 requests an hour and a full run needs about twenty.
 Files go to `$FASTWAF_WATCH_DIR` (default `~/.local/state/fastwaf-watch`): `digests/digest-<time>.md`,

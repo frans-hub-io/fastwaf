@@ -168,6 +168,19 @@ the last good version in force, and the policy status shows which version applie
 rendered before, so no pack applies until the new one exists: create it before the upgrade under another name and switch
 `cvePacks.configMapName` in the same upgrade. To go back to the packs shipped with the chart, set `cvePacks.source: chart`.
 
+## How new CVE rules arrive
+
+A CVE rule is written only after the vendor's advisory is public, and the same rule goes to both editions.
+
+- **Monthly:** new and updated rules are released in the next monthly rule pack.
+- **Out of band:** a rule is released as soon as it passes review and testing when the vulnerability is being
+  exploited, or when it is critical, reachable over HTTP without authentication in a covered product, and the
+  advisory or a public proof of concept shows the request shape. The target for such a rule is 72 hours from the
+  advisory. This is a target, not a contractual commitment.
+- **Changelog:** each rule pack release lists the rule ids it adds or changes under "Rule updates".
+- **Retirement:** shipped rules carry a review date and are not removed while supported versions of the product
+  are still affected.
+
 ## Binaries and the checksum file
 
 `SHA256SUMS` lists every release asset except the signature bundles, and is signed:

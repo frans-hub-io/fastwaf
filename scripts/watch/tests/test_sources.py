@@ -155,5 +155,76 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(sources.parse_time("2026-12-13T08:00:00+02:00"), dt.datetime(2026, 12, 13, 6, tzinfo=dt.timezone.utc))
 
 
+class FakeFetcher:
+    def __init__(self, fail_after=None):
+        self.posted = []
+        self.fail_after = fail_after
+
+    def post_json(self, url, payload):
+        if self.fail_after is not None and len(self.posted) >= self.fail_after:
+            raise sources.WatchError("HTTP 502 for " + url)
+        self.posted.append((url, payload))
+        return {"number": len(self.posted)}
+
+
+def entry(key, severity="high", exploited=False, published="2026-12-10T00:00:00Z", tier=None):
+    return {
+        "key": key, "ids": [key], "cve": None, "product": "Strapi", "severity": severity, "reach": "network",
+        "published": published, "title": "t", "detail": "", "url": "https://example.com/" + key,
+        "exploited": exploited, "source": "GHSA", "tier": tier,
+    }
+
+
+class IssueTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = sources.State(Path(self.tmp.name))
+        self.now = sources.parse_time(NOW)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cap_orders_by_urgency_and_keeps_the_rest_pending(self):
+        fresh = [entry("A"), entry("B", "critical"), entry("C", exploited=True), entry("D", tier="other")]
+        fetcher = FakeFetcher()
+        filed, remaining, error, section = sources.file_issues(fetcher, "o/r", self.state, fresh, self.now, 2)
+        self.assertIsNone(error)
+        self.assertEqual([i["key"] for i, _ in filed], ["C", "B"])
+        self.assertEqual([i["key"] for i in remaining], ["A", "D"])
+        self.assertIn("2 waiting for the weekly cap of 2", section)
+        self.assertTrue(fetcher.posted[0][0].endswith("/repos/o/r/issues"))
+        self.assertIn("exploited", fetcher.posted[0][1]["labels"])
+        self.assertIn("<!-- fastwaf-watch:C -->", fetcher.posted[0][1]["body"])
+
+    def test_cap_counts_the_last_seven_days_and_pending_items_are_filed_later(self):
+        fetcher = FakeFetcher()
+        sources.file_issues(fetcher, "o/r", self.state, [entry("A"), entry("B"), entry("C")], self.now, 2)
+        filed, remaining, _, _ = sources.file_issues(fetcher, "o/r", self.state, [], self.now + dt.timedelta(days=1), 2)
+        self.assertEqual(filed, [])
+        self.assertEqual(len(remaining), 1)
+        filed, remaining, _, _ = sources.file_issues(fetcher, "o/r", self.state, [entry("A")], self.now + dt.timedelta(days=8), 2)
+        self.assertEqual([i["key"] for i, _ in filed], ["C"])
+        self.assertEqual(remaining, [])
+        self.assertEqual(len(fetcher.posted), 3)
+
+    def test_a_failed_post_keeps_the_item_pending(self):
+        fetcher = FakeFetcher(fail_after=1)
+        filed, remaining, error, _ = sources.file_issues(fetcher, "o/r", self.state, [entry("A", "critical"), entry("B")], self.now, 10)
+        self.assertEqual(len(filed), 1)
+        self.assertEqual([i["key"] for i in remaining], ["B"])
+        self.assertIn("502", error)
+
+    def test_run_with_issues_writes_the_section_and_state(self):
+        code, out, err = run(["--now", NOW, "--issues", "o/r"], Path(self.tmp.name) / "s2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("opened in o/r", out)
+        latest = (Path(self.tmp.name) / "s2" / "digests" / "latest.md").read_text()
+        self.assertIn("## Issues", latest)
+        data = json.loads((Path(self.tmp.name) / "s2" / "state.json").read_text())
+        self.assertTrue(data["issues"]["filed"])
+        code, out, err = run(["--now", "2026-12-13T07:00:00Z", "--issues", "o/r"], Path(self.tmp.name) / "s2")
+        self.assertIn("0 opened in o/r", out)
+
+
 if __name__ == "__main__":
     unittest.main()

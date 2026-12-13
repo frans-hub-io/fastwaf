@@ -16,7 +16,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
-| CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`) | yes | yes |
+| CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`); the same rules in both editions, released in signed rule packs | yes | yes |
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
 | Specification sources: ConfigMap, inline, file | yes | yes |
 | Local rate limiting (per client address, route) | yes | yes |
@@ -26,10 +26,14 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
 | GraphQL with a schema, gRPC with descriptors | | yes (later release) |
 | Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
-| Signed virtual-patch feed with SLA, IP reputation, rule set updates | | yes (later release) |
+| Signed virtual-patch feed: rules pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback, a response service level; IP reputation | | yes (later release) |
 | Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
 | Management console with single sign-on and roles, multi-cluster overview, change approval, SIEM export, compliance evidence | | yes (later release) |
 | Long-term support branches, support with a service level | | yes |
+
+CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The
+Enterprise feed adds delivery (automatic, staged and pinned) and a service level, not different rules. See
+[how new rules arrive](operations/releases.md#how-new-cve-rules-arrive).
 
 "Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise
 image implements only the items without that note. Check the release notes for what your version contains.
