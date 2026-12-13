@@ -17,14 +17,22 @@ call the data plane.
 - Names `fastwaf-<policy>` (truncated to 63 characters with a hash suffix when needed) and labels
   `app.kubernetes.io/managed-by: fastwaf`, `fastwaf.franshub.io/policy`, `fastwaf.franshub.io/policy-uid`.
   Objects in the policy's namespace carry an owner reference to the policy; others are cleaned up by label.
+  Every object also carries `fastwaf.franshub.io/installation: <id>` (`installationId`, default: the controller
+  namespace); cleanup deletes only objects with the controller's own id.
 - An explicit **fail mode** (`failOpen: false` unless the effective policy says otherwise) and an explicit message timeout
   (`timeouts.messageTimeout`, default 200 ms).
 - An explicit **body mode**, and where the gateway has a per-connection buffer, a buffer size of the largest
   `maxBodyBytes` plus 1 MiB headroom. Without this, Envoy Gateway's 32 KiB default answers 413 before FastWAF sees a request body.
+  The buffer object belongs to the Gateway and is shared by every route on it, so route-level policies (often in
+  other namespaces) raise it only up to a ceiling: the Gateway policy's `overrides.bodyLimits.maxBodyBytes` when set,
+  otherwise the controller's `maxTenantBodyBytes` (default 4 MiB). A route-level policy that sets a larger
+  `maxBodyBytes` reports `Programmed=False` with reason `BufferLimitTooSmall` naming the ceiling; the data plane
+  still applies its own limit, and the gateway may reject bodies above the buffer before FastWAF sees them.
 - Response processing **off** unless an effective policy needs it (a response callout costs a lot of throughput).
 - Processing-mode override, so that WebSocket upgrades work, see [Protocols](../concepts/protocols.md).
-- A `ReferenceGrant` named `fastwaf-glue` (and `-2`, `-3`, ... after 16 entries) in the FastWAF namespace, listing
-  every namespace that holds glue that references the data-plane Service.
+- A `ReferenceGrant` named `fastwaf-glue` (and `-2`, `-3`, ... after 16 entries, up to `fastwaf-glue-64`) in the
+  FastWAF namespace, listing every namespace that holds glue that references the data-plane Service. The controller
+  RBAC can change only these names.
 
 The controller never edits objects it does not own. The one exception is Traefik `patch` mode, where it adds a
 filter to your HTTPRoute rules.

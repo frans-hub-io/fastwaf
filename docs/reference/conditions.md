@@ -40,7 +40,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | `NoDataPlane` | there is no data-plane pod | check the Deployment and the pod selector |
 | `GatewayUnsupported` | the gateway cannot express the target (for example an Istio route target, or an Envoy Gateway `GRPCRoute`) | use a supported target, see [Gateways](../gateways/index.md) |
 | `GlueConflict` | a generated object clashes with one that is not owned by FastWAF | rename or remove the foreign object |
-| `BufferLimitTooSmall` | your own listener or connection buffer policy is smaller than the body limit | raise it to `maxBodyBytes` + 1 MiB |
+| `BufferLimitTooSmall` | your own listener or connection buffer policy is smaller than the body limit, or a route-level policy sets a `maxBodyBytes` above the Gateway's ceiling (the Gateway policy's `overrides.bodyLimits.maxBodyBytes`, else the controller's `maxTenantBodyBytes`) | raise your buffer to `maxBodyBytes` + 1 MiB; for the ceiling, lower the route's limit or ask the Gateway owner to raise it |
 | `ExtensionRefMissing` | Traefik, manual attachment: a route lacks the middleware filter | add the `ExtensionRef` filter or use `patch` mode |
 | `AmbiguousRoute` | the route is attached to several Gateways whose merged policies differ | make the policies consistent |
 | `DataPlaneMissingPlugin` | the policy needs a plugin that the data-plane image does not have | use the matching image edition |

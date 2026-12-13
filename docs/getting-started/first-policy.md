@@ -61,7 +61,8 @@ Wait until `fastwaf.franshub.io/Programmed=True`. If it is not, see [Conditions 
 ## 3. Add the API specification
 
 Store the OpenAPI document in a ConfigMap (at most 1 MiB; use `binaryData` with gzip for larger ones, or the
-`file` source for very large documents) and reference it:
+`file` source for very large documents: a file under `/etc/fastwaf/specs/<policy namespace>/`, mounted with
+`controller.specVolumes`) and reference it:
 
 ```sh
 kubectl -n shop create configmap orders-openapi --from-file=openapi.yaml=./openapi.yaml

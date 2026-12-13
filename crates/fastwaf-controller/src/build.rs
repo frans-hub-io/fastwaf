@@ -508,6 +508,9 @@ impl Resolver {
                 )));
             }
         }
+        if let Some(source) = self.plugins.source(spec.kind) {
+            source.permits(spec, policy)?;
+        }
         let key = doc_key(spec);
         if let Some(c) = self.docs.get(&key) {
             let fresh = match spec.kind {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use fastwaf_core::{BoxFut, Digest, Feature};
+use fastwaf_core::{BoxFut, Digest, Feature, PolicyKey};
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::api::Api;
 
@@ -16,14 +16,17 @@ use crate::plugin::{
 /// How often `file` sources are re-read (files have no watch).
 pub const FILE_REFRESH: Duration = Duration::from_secs(30);
 
-/// The Community sources.
+/// The Community sources; `file` reads `<file_root>/<policy namespace>/...` only.
 pub fn community_sources(file_root: impl Into<PathBuf>) -> Vec<Arc<dyn PolicySource>> {
+    community_sources_with(FileSource::new(file_root, Vec::new()))
+}
+
+/// The Community sources with an explicit `file` source.
+pub fn community_sources_with(file: FileSource) -> Vec<Arc<dyn PolicySource>> {
     vec![
         Arc::new(ConfigMapSource),
         Arc::new(InlineSource),
-        Arc::new(FileSource {
-            root: file_root.into(),
-        }),
+        Arc::new(file),
     ]
 }
 
@@ -169,12 +172,49 @@ impl PolicySource for InlineSource {
     }
 }
 
-/// `file`: a relative path under the configured root (mounted spec volumes). Paths with `..`,
-/// absolute paths and symlinks leaving the root are refused.
+/// `file`: a relative path under the configured root (mounted spec volumes). The first path
+/// segment must be the policy's namespace or one of the shared directories
+/// ([`file_path_permitted`]). Paths with `..`, absolute paths and symlinks leaving the root are
+/// refused.
 #[derive(Debug, Clone)]
 pub struct FileSource {
     /// Root directory.
     pub root: PathBuf,
+    /// Subdirectories of the root that policies of every namespace may read.
+    pub shared_dirs: Vec<String>,
+}
+
+impl FileSource {
+    /// A file source over `root` with `shared_dirs` readable by every namespace.
+    pub fn new(root: impl Into<PathBuf>, shared_dirs: Vec<String>) -> Self {
+        FileSource {
+            root: root.into(),
+            shared_dirs,
+        }
+    }
+}
+
+/// Checks that a policy in `namespace` may read `path`: its first segment is `namespace` or
+/// one of `shared_dirs`, and something follows it (`<namespace>/<file>`).
+pub fn file_path_permitted(
+    path: &str,
+    namespace: &str,
+    shared_dirs: &[String],
+) -> Result<(), SourceError> {
+    let mut parts = path.split('/').filter(|s| !s.is_empty() && *s != ".");
+    let first = parts.next().unwrap_or_default();
+    let rest = parts.next().is_some();
+    if rest && (first == namespace || shared_dirs.iter().any(|d| d == first)) {
+        return Ok(());
+    }
+    let shared = if shared_dirs.is_empty() {
+        String::new()
+    } else {
+        format!(" or a shared directory ({})", shared_dirs.join(", "))
+    };
+    Err(SourceError::NotPermitted(format!(
+        "file:{path} is outside the policy's directory: the path must start with {namespace}/{shared}"
+    )))
 }
 
 /// Resolves `path` under `root`, refusing escapes.
@@ -213,12 +253,22 @@ impl PolicySource for FileSource {
         None
     }
 
+    fn permits(&self, spec: &SourceSpec, policy: &PolicyKey) -> Result<(), SourceError> {
+        let f = spec
+            .source
+            .file
+            .as_ref()
+            .ok_or_else(|| SourceError::Invalid("file missing".into()))?;
+        file_path_permitted(&f.path, &policy.namespace, &self.shared_dirs)
+    }
+
     fn fetch<'a>(
         &'a self,
         spec: &'a SourceSpec,
         ctx: &'a SourceCtx,
     ) -> BoxFut<'a, Result<FetchedDocument, SourceError>> {
         Box::pin(async move {
+            self.permits(spec, &ctx.policy)?;
             let f = spec
                 .source
                 .file
@@ -295,6 +345,68 @@ mod tests {
                 Err(SourceError::NotPermitted(_)) | Err(SourceError::NotFound(_))
             ));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_paths_start_with_the_policy_namespace_or_a_shared_directory() {
+        let shared = vec!["shared".to_owned()];
+        assert!(file_path_permitted("shop/orders.yaml", "shop", &[]).is_ok());
+        assert!(file_path_permitted("shop/v1/orders.yaml", "shop", &[]).is_ok());
+        assert!(file_path_permitted("./shop/orders.yaml", "shop", &[]).is_ok());
+        assert!(file_path_permitted("shared/common.yaml", "shop", &shared).is_ok());
+        for (path, ns) in [
+            ("infra/edge.yaml", "shop"),
+            ("orders.yaml", "shop"),
+            ("shop", "shop"),
+            ("shop/", "shop"),
+            ("shared/common.yaml", "shop"),
+            ("shopping/orders.yaml", "shop"),
+        ] {
+            assert!(
+                matches!(
+                    file_path_permitted(path, ns, &[]),
+                    Err(SourceError::NotPermitted(_))
+                ),
+                "{path}"
+            );
+        }
+        let e = file_path_permitted("infra/edge.yaml", "shop", &shared).unwrap_err();
+        assert!(e.to_string().contains("shop/"), "{e}");
+        assert!(e.to_string().contains("shared"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn file_source_refuses_another_namespace_before_reading() {
+        let dir = std::env::temp_dir().join(format!("fastwaf-src-ns-{}", std::process::id()));
+        for d in ["shop", "infra", "shared"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("a.json"), b"{}").unwrap();
+        }
+        let src = FileSource::new(&dir, vec!["shared".into()]);
+        let spec = |path: &str| SourceSpec {
+            kind: SourceKind::File,
+            source: crate::crd::OpenApiSourceSpec {
+                name: "orders".into(),
+                file: Some(crate::crd::FileSourceSpec { path: path.into() }),
+                ..Default::default()
+            },
+        };
+        let ctx = SourceCtx {
+            policy: PolicyKey::new("shop", "orders-api"),
+            client: kube::Client::try_from(kube::Config::new(
+                "http://127.0.0.1:1".parse().unwrap(),
+            ))
+            .unwrap(),
+            limits: crate::plugin::SourceLimits::default(),
+            grants: Arc::default(),
+        };
+        assert!(src.fetch(&spec("shop/a.json"), &ctx).await.is_ok());
+        assert!(src.fetch(&spec("shared/a.json"), &ctx).await.is_ok());
+        assert!(matches!(
+            src.fetch(&spec("infra/a.json"), &ctx).await,
+            Err(SourceError::NotPermitted(_))
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

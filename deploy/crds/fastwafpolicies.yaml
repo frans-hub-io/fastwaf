@@ -407,7 +407,10 @@ spec:
                               nullable: true
                               properties:
                                 path:
-                                  description: Relative path under the spec root, no `..`.
+                                  description: |-
+                                    Relative path under the spec root, no `..`. The first segment is the policy's namespace
+                                    (`<namespace>/<file>`) or a directory shared with every namespace by the controller
+                                    configuration (`sources.fileSourcesSharedDirs`).
                                   maxLength: 1024
                                   minLength: 1
                                   type: string
@@ -1404,7 +1407,10 @@ spec:
                               nullable: true
                               properties:
                                 path:
-                                  description: Relative path under the spec root, no `..`.
+                                  description: |-
+                                    Relative path under the spec root, no `..`. The first segment is the policy's namespace
+                                    (`<namespace>/<file>`) or a directory shared with every namespace by the controller
+                                    configuration (`sources.fileSourcesSharedDirs`).
                                   maxLength: 1024
                                   minLength: 1
                                   type: string

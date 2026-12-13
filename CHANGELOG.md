@@ -53,5 +53,12 @@ First public release, planned as 0.1.0.
   tightened.
 - Faster request inspection with identical decisions: a cheaper pre-check for injection payloads, shared work between
   transformations, merged prefilters for short values and fewer buffer copies.
+- With `watchNamespaces`, the controller gets gateway configuration write rights only in the namespaces it writes to
+  (`glueNamespaces`); in its own namespace it may change only the ConfigMaps and ReferenceGrants it owns. Generated
+  objects carry an installation id label, and cleanup removes only objects with the controller's own id.
+- Route-level policies raise a shared Gateway's buffer only up to a ceiling set by the Gateway owner
+  (`overrides.bodyLimits.maxBodyBytes` of the Gateway policy, else `maxTenantBodyBytes`, default 4 MiB).
+- `file` spec sources are read per namespace: `<fileRoot>/<policy namespace>/...`, plus directories listed in
+  `sources.fileSourcesSharedDirs`.
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/commits/main

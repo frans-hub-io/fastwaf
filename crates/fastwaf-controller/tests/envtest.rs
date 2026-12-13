@@ -232,6 +232,7 @@ fn ee_setup(ent: Arc<TestEntitlements>, docs: &UrlDocs, clock: &TestClock) -> Se
         entitlements: ent.clone(),
         license_state: Some(ent),
         clock: Some(Arc::new(move || clock.now())),
+        tune: None,
     }
 }
 
@@ -328,7 +329,7 @@ async fn envtest_suite() {
     for ns in ["shop", "infra", CONTROLLER_NS] {
         cluster.namespace(ns).await;
     }
-    for doc in rbac_objects() {
+    for doc in rbac_objects().into_iter().chain(scoped_rbac_objects()) {
         apply(&cluster.client, doc).await;
     }
     let e = Env { cluster, host };
@@ -1825,6 +1826,8 @@ async fn envtest_suite() {
         d.stop().await;
     });
 
+    Box::pin(scoped_installation(&e, &sink)).await;
+
     sink.stop(&c).await;
 
     let clock = TestClock::at("2026-12-12T00:00:00Z");
@@ -2234,6 +2237,271 @@ async fn envtest_suite() {
 
     x.stop().await;
     ee_sink.stop(&c).await;
+}
+
+/// A controller with `watchNamespaces` under the namespaced RBAC: glue in the watched
+/// namespaces, the tenant buffer ceiling, installation-scoped orphan cleanup and per-namespace
+/// `file` sources.
+async fn scoped_installation(e: &Env, sink: &Sink) {
+    let c = e.cluster.client.clone();
+    let file_root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("envtest-files-{}", std::process::id()));
+    for dir in ["shop", "infra", "shared"] {
+        std::fs::create_dir_all(file_root.join(dir)).unwrap();
+        std::fs::write(file_root.join(dir).join("orders.json"), ORDERS_SPEC).unwrap();
+    }
+    let scoped_setup = Setup {
+        plugins: ControllerPlugins::community_with_files(
+            fastwaf_controller::sources::FileSource::new(&file_root, vec!["shared".into()]),
+        ),
+        tune: Some(Arc::new(
+            |cfg: &mut fastwaf_controller::config::ControllerConfig| {
+                cfg.watch_namespaces = vec!["shop".into(), "infra".into()];
+                cfg.sources.file_sources_shared_dirs = vec!["shared".into()];
+            },
+        )),
+        ..Setup::community()
+    };
+    let s = Controller::start_with(
+        &e.cluster.scoped_client,
+        "ctl-scoped",
+        RouteAttachment::Manual,
+        scoped_setup,
+    )
+    .await;
+
+    step!("watchNamespaces mode under the namespaced RBAC", {
+        gateway(e, "public-eg", "eg").await;
+        route(e, "orders", "public-eg", EG, &["main"], None).await;
+        fwp(
+            e,
+            "shop",
+            "orders-api",
+            route_target("orders"),
+            json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
+        )
+        .await;
+        let (_, _, _, msg) = wait_condition(
+            &c,
+            "shop",
+            "orders-api",
+            "public-eg",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+        assert!(msg.contains("1/1 data-plane pods"), "{msg}");
+        let eep = get(
+            &c,
+            "gateway.envoyproxy.io/v1alpha1",
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-orders-api",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            eep.metadata.labels.as_ref().unwrap()["fastwaf.franshub.io/installation"],
+            CONTROLLER_NS,
+            "the installation id defaults to the controller namespace"
+        );
+        let ctp = eventually("ClientTrafficPolicy", || {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "ClientTrafficPolicy",
+                "infra",
+                "fastwaf-public-eg",
+            )
+        })
+        .await;
+        assert_eq!(ctp.data["spec"]["connection"]["bufferLimit"], "3Mi");
+        eventually("ReferenceGrant", || {
+            get(
+                &c,
+                "gateway.networking.k8s.io/v1beta1",
+                "ReferenceGrant",
+                CONTROLLER_NS,
+                "fastwaf-glue",
+            )
+        })
+        .await;
+        let (_, ir, _, _) = eventually("sink has the route binding", || async {
+            sink_route_policy(sink, "orders")
+        })
+        .await;
+        assert_eq!(ir.body.max_body_bytes, 2 * 1024 * 1024);
+    });
+
+    step!(
+        "a route-level policy does not raise the shared Gateway buffer above the ceiling",
+        {
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "8Mi"}}),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                PROGRAMMED,
+                "False",
+                "BufferLimitTooSmall",
+            )
+            .await;
+            assert!(msg.contains("ceiling 4194304"), "{msg}");
+            let ctp = get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "ClientTrafficPolicy",
+                "infra",
+                "fastwaf-public-eg",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                ctp.data["spec"]["connection"]["bufferLimit"], "5Mi",
+                "4Mi maxTenantBodyBytes + 1Mi headroom, not 9Mi"
+            );
+            eventually("the data plane keeps the policy's body limit", || async {
+                let (_, ir, _, _) = sink_route_policy(sink, "orders")?;
+                (ir.body.max_body_bytes == 8 * 1024 * 1024).then_some(())
+            })
+            .await;
+        }
+    );
+
+    step!("orphan cleanup leaves another installation's glue alone", {
+        let eep = get(
+            &c,
+            "gateway.envoyproxy.io/v1alpha1",
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-orders-api",
+        )
+        .await
+        .unwrap();
+        for (name, installation) in [
+            ("fastwaf-stale-own", CONTROLLER_NS),
+            ("fastwaf-stale-other", "edge-b"),
+        ] {
+            apply(
+                &c,
+                json!({"apiVersion": "gateway.envoyproxy.io/v1alpha1", "kind": "EnvoyExtensionPolicy",
+                       "metadata": {"name": name, "namespace": "shop", "labels": {
+                           "app.kubernetes.io/managed-by": "fastwaf",
+                           "fastwaf.franshub.io/installation": installation}},
+                       "spec": eep.data["spec"].clone()}),
+            )
+            .await;
+        }
+        eventually("own orphan deleted", || async {
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "EnvoyExtensionPolicy",
+                "shop",
+                "fastwaf-stale-own",
+            )
+            .await
+            .is_none()
+            .then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(
+            get(
+                &c,
+                "gateway.envoyproxy.io/v1alpha1",
+                "EnvoyExtensionPolicy",
+                "shop",
+                "fastwaf-stale-other",
+            )
+            .await
+            .is_some(),
+            "glue labelled with another installation id is not deleted"
+        );
+        delete(
+            &c,
+            "gateway.envoyproxy.io/v1alpha1",
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-stale-other",
+        )
+        .await;
+    });
+
+    step!(
+        "file sources are limited to the policy's namespace directory",
+        {
+            let file = |path: &str| json!({"mode": "enforce-known", "openapi": {"sources": [{"name": "orders", "file": {"path": path}}]}});
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                file("shop/orders.json"),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "True",
+                "ResolvedRefs",
+            )
+            .await;
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                file("infra/orders.json"),
+            )
+            .await;
+            let (_, _, _, msg) = wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "False",
+                "RefNotPermitted",
+            )
+            .await;
+            assert!(msg.contains("must start with shop/"), "{msg}");
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                file("shared/orders.json"),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                RESOLVED,
+                "True",
+                "ResolvedRefs",
+            )
+            .await;
+            cleanup(e).await;
+        }
+    );
+
+    s.stop().await;
+    let _ = std::fs::remove_dir_all(&file_root);
 }
 
 /// Grants and pins are checked on cached documents, revoking a grant takes effect, edited glue

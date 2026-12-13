@@ -23,6 +23,9 @@ pub const LABEL_POLICY: &str = "fastwaf.franshub.io/policy";
 pub const LABEL_POLICY_UID: &str = "fastwaf.franshub.io/policy-uid";
 /// Label naming the Gateway of gateway-level objects.
 pub const LABEL_GATEWAY: &str = "fastwaf.franshub.io/gateway";
+/// Label carrying the id of the installation that wrote the object. The controller sets it on
+/// every glue object it applies and deletes orphaned glue only when the value is its own id.
+pub const LABEL_INSTALLATION: &str = "fastwaf.franshub.io/installation";
 /// FastWafPolicy `apiVersion`.
 pub const POLICY_API_VERSION: &str = "fastwaf.franshub.io/v1alpha1";
 /// FastWafPolicy kind.

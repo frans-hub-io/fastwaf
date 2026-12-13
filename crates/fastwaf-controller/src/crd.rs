@@ -721,7 +721,9 @@ pub struct OpenApiSourceSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSourceSpec {
-    /// Relative path under the spec root, no `..`.
+    /// Relative path under the spec root, no `..`. The first segment is the policy's namespace
+    /// (`<namespace>/<file>`) or a directory shared with every namespace by the controller
+    /// configuration (`sources.fileSourcesSharedDirs`).
     #[schemars(length(min = 1, max = 1024))]
     #[schemars(extend("x-kubernetes-validations" = [{
         "rule": "!self.startsWith('/') && !self.split('/').exists(s, s == '..')",

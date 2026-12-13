@@ -34,6 +34,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 pub const CONTROLLER_NS: &str = "fastwaf-system";
+/// User (and RBAC object name) of the controller that runs with `watchNamespaces`.
+pub const SCOPED_USER: &str = "fastwaf-controller-scoped";
 pub const WAIT: Duration = Duration::from_secs(60);
 
 pub fn certs() -> PathBuf {
@@ -56,6 +58,9 @@ pub struct Cluster {
     pub client: Client,
     /// Client of the `fastwaf-controller` user (RBAC from `fastwaf_controller::rbac` only).
     pub controller_client: Client,
+    /// Client of the `fastwaf-controller-scoped` user (the namespaced RBAC of
+    /// [`scoped_rbac_objects`] only).
+    pub scoped_client: Client,
 }
 
 impl Drop for Cluster {
@@ -98,9 +103,11 @@ impl Cluster {
         let token = hex::encode(tok);
         getrandom::fill(&mut tok).unwrap();
         let ctl_token = hex::encode(tok);
+        getrandom::fill(&mut tok).unwrap();
+        let scoped_token = hex::encode(tok);
         std::fs::write(
             dir.join("tokens.csv"),
-            format!("{token},envtest-admin,envtest-admin,system:masters\n{ctl_token},fastwaf-controller,fastwaf-controller\n"),
+            format!("{token},envtest-admin,envtest-admin,system:masters\n{ctl_token},fastwaf-controller,fastwaf-controller\n{scoped_token},{SCOPED_USER},{SCOPED_USER}\n"),
         )
         .unwrap();
         let (client_port, peer_port, secure_port) = (free_port(), free_port(), free_port());
@@ -174,12 +181,20 @@ impl Cluster {
                 .await
                 .unwrap();
         let controller_client = Client::try_from(config).unwrap();
+        let config = Config::from_custom_kubeconfig(
+            client_for(&scoped_token),
+            &KubeConfigOptions::default(),
+        )
+        .await
+        .unwrap();
+        let scoped_client = Client::try_from(config).unwrap();
         let mut cluster = Cluster {
             etcd,
             apiserver,
             dir,
             client,
             controller_client,
+            scoped_client,
         };
         for i in 0..240 {
             if cluster.client.list_api_groups().await.is_ok() {
@@ -543,13 +558,17 @@ pub struct Controller {
     pub admin: Arc<Mutex<Option<SocketAddr>>>,
 }
 
-/// Plugins, licensing and clock of a controller under test.
+/// Adjusts the controller configuration of a test controller.
+pub type TuneFn = Arc<dyn Fn(&mut ControllerConfig) + Send + Sync>;
+
+/// Plugins, licensing, clock and configuration changes of a controller under test.
 #[derive(Clone)]
 pub struct Setup {
     pub plugins: ControllerPlugins,
     pub entitlements: Arc<dyn Entitlements>,
     pub license_state: Option<Arc<dyn LicenseStateStore>>,
     pub clock: Option<fastwaf_controller::controller::ClockFn>,
+    pub tune: Option<TuneFn>,
 }
 
 impl Setup {
@@ -559,6 +578,7 @@ impl Setup {
             entitlements: Arc::new(CommunityEntitlements::new()),
             license_state: None,
             clock: None,
+            tune: None,
         }
     }
 }
@@ -573,6 +593,22 @@ pub fn rbac_objects() -> Vec<Value> {
         traefik_patch: true,
         service_account: false,
         lease_name: "fastwaf-controller".into(),
+        ..Default::default()
+    })
+}
+
+/// The namespaced controller RBAC (`watchNamespaces: [shop, infra]`, glue namespaces derived)
+/// bound to the [`SCOPED_USER`] user; object names start with [`SCOPED_USER`].
+pub fn scoped_rbac_objects() -> Vec<Value> {
+    fastwaf_controller::rbac::rbac_objects(&fastwaf_controller::rbac::RbacOptions {
+        name: SCOPED_USER.into(),
+        namespace: CONTROLLER_NS.into(),
+        subject: fastwaf_controller::rbac::RbacSubject::User(SCOPED_USER.into()),
+        watch_namespaces: vec!["shop".into(), "infra".into()],
+        traefik_patch: true,
+        service_account: false,
+        lease_name: "fastwaf-controller".into(),
+        ..Default::default()
     })
 }
 
@@ -615,6 +651,9 @@ impl Controller {
         };
         cfg.traefik.route_attachment = attach;
         cfg.log_format = "text".to_owned();
+        if let Some(tune) = &setup.tune {
+            tune(&mut cfg);
+        }
         let admin = Arc::new(Mutex::new(None));
         let a2 = Arc::clone(&admin);
         let options = ControllerOptions {

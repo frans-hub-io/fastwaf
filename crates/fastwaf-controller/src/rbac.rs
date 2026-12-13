@@ -1,18 +1,90 @@
 //! Controller RBAC (contract §10.3, §14), generated into `deploy/rbac/` as an example for
 //! installations without the chart and checked against the envtest suite, which runs the
-//! controller with exactly these rules.
+//! controller with exactly these rules. The chart renders the same rules
+//! (`scripts/chart-check.sh` compares them).
 //!
 //! | Object | Scope | What |
 //! |---|---|---|
-//! | ClusterRole `fastwaf-controller` | cluster | GatewayClasses, ReferenceGrants, glue kinds (listed cluster-wide), the `kube-system` Namespace (cluster UID), events; with an empty `watchNamespaces` also FastWafPolicies, Gateways, routes and ConfigMaps |
+//! | ClusterRole `fastwaf-controller` | cluster | GatewayClasses, ReferenceGrants (read), the `kube-system` Namespace (cluster UID), events; with an empty `watchNamespaces` also glue kinds (write), FastWafPolicies, Gateways, routes and ConfigMaps |
 //! | Role `fastwaf-controller-watch` | each of `watchNamespaces` | FastWafPolicies (and status), Gateways (and status), routes, ConfigMaps (spec sources) |
-//! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, state ConfigMaps (`fastwaf-controller-state`, `fastwaf-license-state`, `fastwaf-ee-accepted-*`), the data-plane ReferenceGrant |
-//! | Role `fastwaf-controller-license` | controller namespace | the license Secret by name (only for an edition that evaluates licenses) |
+//! | Role `fastwaf-controller-glue` | each glue namespace ([`GlueScope::namespaces`]) | policy and Gateway glue kinds (write); `EnvoyFilter` not in the Istio root namespace unless `glueNamespaces` lists it |
+//! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, ConfigMaps (read, create; update and delete only `fastwaf-controller-state` and `fastwaf-license-state`), ReferenceGrants (create; update, patch and delete only `fastwaf-glue`, `fastwaf-glue-2`, ...), with `watchNamespaces` also the data-plane glue kinds |
+//! | Role `fastwaf-controller-license` | controller namespace | the license Secret by name and ConfigMap update and delete for the accepted Enterprise subsets (only for an edition that evaluates licenses) |
+//!
+//! The accepted Enterprise subsets (`fastwaf-ee-accepted-<policy uid>`) cannot be named in
+//! RBAC: their names follow policy uids. The controller creates them, and updates or deletes
+//! only ConfigMaps it found by the `fastwaf.franshub.io/state=accepted-subset` label.
 
+use fastwaf_glue::reference_grant_names;
 use serde_json::{Value, json};
+
+use crate::entitlements::LICENSE_STATE_CONFIG_MAP;
+use crate::leader::STATE_CONFIG_MAP;
 
 /// Name of the controller's ClusterRole, Roles and ServiceAccount.
 pub const NAME: &str = "fastwaf-controller";
+
+/// Glue kinds written only in the controller namespace (data-plane health objects).
+pub const DATA_PLANE_GLUE_KINDS: [&str; 2] = ["DestinationRule", "BackendConfigPolicy"];
+
+/// Where a controller writes glue.
+///
+/// Cluster-wide (empty `watchNamespaces`): every namespace, through the ClusterRole. With
+/// `watchNamespaces`: policy and Gateway glue in [`GlueScope::namespaces`] (`glueNamespaces`,
+/// or `watchNamespaces` when that is empty), except `EnvoyFilter` in the Istio root namespace
+/// unless `glueNamespaces` lists it; data-plane glue ([`DATA_PLANE_GLUE_KINDS`]) in the
+/// controller namespace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlueScope {
+    /// `watchNamespaces`.
+    pub watch_namespaces: Vec<String>,
+    /// `glueNamespaces`.
+    pub glue_namespaces: Vec<String>,
+    /// Controller namespace.
+    pub controller_namespace: String,
+    /// `istio.rootNamespace`.
+    pub istio_root_namespace: String,
+}
+
+impl GlueScope {
+    /// True without `watchNamespaces`.
+    pub fn cluster_wide(&self) -> bool {
+        self.watch_namespaces.is_empty()
+    }
+
+    /// Namespaces that get policy and Gateway glue rights (empty when cluster-wide).
+    pub fn namespaces(&self) -> &[String] {
+        if self.cluster_wide() {
+            &[]
+        } else if self.glue_namespaces.is_empty() {
+            &self.watch_namespaces
+        } else {
+            &self.glue_namespaces
+        }
+    }
+
+    /// True when `EnvoyFilter` may be written in `namespace` (one of [`Self::namespaces`]).
+    pub fn envoy_filters_in(&self, namespace: &str) -> bool {
+        namespace != self.istio_root_namespace || !self.glue_namespaces.is_empty()
+    }
+
+    /// Namespaces glue of `kind` is listed and written in; `None` = cluster-wide.
+    pub fn namespaces_for(&self, kind: &str) -> Option<Vec<String>> {
+        if self.cluster_wide() {
+            return None;
+        }
+        if DATA_PLANE_GLUE_KINDS.contains(&kind) {
+            return Some(vec![self.controller_namespace.clone()]);
+        }
+        Some(
+            self.namespaces()
+                .iter()
+                .filter(|ns| kind != "EnvoyFilter" || self.envoy_filters_in(ns))
+                .cloned()
+                .collect(),
+        )
+    }
+}
 
 /// The subject the rules are bound to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,12 +98,18 @@ pub enum RbacSubject {
 /// What to generate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RbacOptions {
+    /// Name of the ClusterRole and Roles (and their bindings); default [`NAME`].
+    pub name: String,
     /// Controller namespace.
     pub namespace: String,
     /// Bound subject.
     pub subject: RbacSubject,
     /// `watchNamespaces` (empty: cluster-wide).
     pub watch_namespaces: Vec<String>,
+    /// `glueNamespaces` (empty: `watchNamespaces`).
+    pub glue_namespaces: Vec<String>,
+    /// `istio.rootNamespace`.
+    pub istio_root_namespace: String,
     /// License Secret name, for an edition that evaluates licenses.
     pub license_secret: Option<String>,
     /// Traefik `routeAttachment: patch` (HTTPRoute patch rights).
@@ -45,9 +123,12 @@ pub struct RbacOptions {
 impl Default for RbacOptions {
     fn default() -> Self {
         RbacOptions {
+            name: NAME.into(),
             namespace: "fastwaf-system".into(),
             subject: RbacSubject::ServiceAccount(NAME.into()),
             watch_namespaces: Vec::new(),
+            glue_namespaces: Vec::new(),
+            istio_root_namespace: "istio-system".into(),
             license_secret: None,
             traefik_patch: false,
             service_account: true,
@@ -56,8 +137,24 @@ impl Default for RbacOptions {
     }
 }
 
+impl RbacOptions {
+    /// The glue scope these options grant.
+    pub fn glue_scope(&self) -> GlueScope {
+        GlueScope {
+            watch_namespaces: self.watch_namespaces.clone(),
+            glue_namespaces: self.glue_namespaces.clone(),
+            controller_namespace: self.namespace.clone(),
+            istio_root_namespace: self.istio_root_namespace.clone(),
+        }
+    }
+}
+
 fn rule(groups: &[&str], resources: &[&str], verbs: &[&str]) -> Value {
     json!({"apiGroups": groups, "resources": resources, "verbs": verbs})
+}
+
+fn named_rule(groups: &[&str], resources: &[&str], names: &[String], verbs: &[&str]) -> Value {
+    json!({"apiGroups": groups, "resources": resources, "resourceNames": names, "verbs": verbs})
 }
 
 const READ: [&str; 3] = ["get", "list", "watch"];
@@ -65,6 +162,10 @@ const WRITE_ALL: [&str; 7] = [
     "get", "list", "watch", "create", "update", "patch", "delete",
 ];
 const GW: &str = "gateway.networking.k8s.io";
+const EG: &str = "gateway.envoyproxy.io";
+const KG: &str = "gateway.kgateway.dev";
+const ISTIO: &str = "networking.istio.io";
+const TRAEFIK: &str = "traefik.io";
 
 fn namespaced_watch_rules(traefik_patch: bool) -> Vec<Value> {
     let mut rules = vec![
@@ -82,6 +183,66 @@ fn namespaced_watch_rules(traefik_patch: bool) -> Vec<Value> {
         rules.push(rule(&[GW], &["httproutes"], &["patch"]));
     }
     rules
+}
+
+/// Policy and Gateway glue rules of one glue namespace.
+fn tenant_glue_rules(envoy_filters: bool) -> Vec<Value> {
+    let mut rules = vec![
+        rule(
+            &[EG],
+            &[
+                "envoyextensionpolicies",
+                "clienttrafficpolicies",
+                "backendtrafficpolicies",
+            ],
+            &WRITE_ALL,
+        ),
+        rule(
+            &[KG],
+            &["gatewayextensions", "trafficpolicies", "listenerpolicies"],
+            &WRITE_ALL,
+        ),
+    ];
+    if envoy_filters {
+        rules.push(rule(&[ISTIO], &["envoyfilters"], &WRITE_ALL));
+    }
+    rules.push(rule(&[TRAEFIK], &["middlewares"], &WRITE_ALL));
+    rules
+}
+
+/// Data-plane glue rules of the controller namespace.
+fn data_plane_glue_rules() -> Vec<Value> {
+    vec![
+        rule(&[KG], &["backendconfigpolicies"], &WRITE_ALL),
+        rule(&[ISTIO], &["destinationrules"], &WRITE_ALL),
+    ]
+}
+
+/// Glue rules of a cluster-wide controller.
+fn cluster_glue_rules() -> Vec<Value> {
+    vec![
+        rule(
+            &[EG],
+            &[
+                "envoyextensionpolicies",
+                "clienttrafficpolicies",
+                "backendtrafficpolicies",
+            ],
+            &WRITE_ALL,
+        ),
+        rule(
+            &[KG],
+            &[
+                "gatewayextensions",
+                "trafficpolicies",
+                "listenerpolicies",
+                "backendconfigpolicies",
+            ],
+            &WRITE_ALL,
+        ),
+        rule(&[ISTIO], &["envoyfilters", "destinationrules"], &WRITE_ALL),
+        rule(&[TRAEFIK], &["middlewares"], &WRITE_ALL),
+    ]
 }
 
 fn subject(o: &RbacOptions) -> Value {
@@ -109,55 +270,33 @@ fn role_binding(name: &str, ns: &str, o: &RbacOptions) -> Value {
 
 /// The RBAC objects.
 pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
+    let name = o.name.as_str();
+    let scope = o.glue_scope();
     let mut out = Vec::new();
     if o.service_account
-        && let RbacSubject::ServiceAccount(name) = &o.subject
+        && let RbacSubject::ServiceAccount(sa) = &o.subject
     {
         out.push(json!({"apiVersion": "v1", "kind": "ServiceAccount",
-                        "metadata": {"name": name, "namespace": o.namespace}}));
+                        "metadata": {"name": sa, "namespace": o.namespace}}));
     }
-    let mut cluster = vec![
-        rule(&[GW], &["gatewayclasses", "referencegrants"], &READ),
-        rule(
-            &["gateway.envoyproxy.io"],
-            &[
-                "envoyextensionpolicies",
-                "clienttrafficpolicies",
-                "backendtrafficpolicies",
-            ],
-            &WRITE_ALL,
-        ),
-        rule(
-            &["gateway.kgateway.dev"],
-            &[
-                "gatewayextensions",
-                "trafficpolicies",
-                "listenerpolicies",
-                "backendconfigpolicies",
-            ],
-            &WRITE_ALL,
-        ),
-        rule(
-            &["networking.istio.io"],
-            &["envoyfilters", "destinationrules"],
-            &WRITE_ALL,
-        ),
-        rule(&["traefik.io"], &["middlewares"], &WRITE_ALL),
-        json!({"apiGroups": [""], "resources": ["namespaces"], "resourceNames": ["kube-system"], "verbs": ["get"]}),
-        rule(&["events.k8s.io"], &["events"], &["create", "patch"]),
-    ];
-    if o.watch_namespaces.is_empty() {
+    let mut cluster = vec![rule(&[GW], &["gatewayclasses", "referencegrants"], &READ)];
+    if scope.cluster_wide() {
+        cluster.extend(cluster_glue_rules());
+    }
+    cluster.push(json!({"apiGroups": [""], "resources": ["namespaces"], "resourceNames": ["kube-system"], "verbs": ["get"]}));
+    cluster.push(rule(&["events.k8s.io"], &["events"], &["create", "patch"]));
+    if scope.cluster_wide() {
         cluster.extend(namespaced_watch_rules(o.traefik_patch));
     }
     out.push(
         json!({"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
-                    "metadata": {"name": NAME}, "rules": cluster}),
+                    "metadata": {"name": name}, "rules": cluster}),
     );
     out.push(json!({"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
-                    "metadata": {"name": NAME},
-                    "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": NAME},
+                    "metadata": {"name": name},
+                    "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": name},
                     "subjects": [subject(o)]}));
-    let watch_name = format!("{NAME}-watch");
+    let watch_name = format!("{name}-watch");
     for ns in &o.watch_namespaces {
         out.push(role(
             &watch_name,
@@ -166,38 +305,63 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
         ));
         out.push(role_binding(&watch_name, ns, o));
     }
-    out.push(role(
-        NAME,
-        &o.namespace,
-        vec![
-            rule(&["coordination.k8s.io"], &["leases"], &["create"]),
-            json!({"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
-                    "resourceNames": [o.lease_name], "verbs": ["get", "update"]}),
-            rule(&[""], &["pods"], &["list", "watch"]),
-            rule(
-                &[""],
-                &["configmaps"],
-                &["get", "list", "watch", "create", "update", "delete"],
-            ),
-            rule(
-                &[GW],
-                &["referencegrants"],
-                &["create", "update", "patch", "delete"],
-            ),
-        ],
-    ));
-    out.push(role_binding(NAME, &o.namespace, o));
-    if let Some(secret) = &o.license_secret {
-        let name = format!("{NAME}-license");
+    let glue_name = format!("{name}-glue");
+    for ns in scope.namespaces() {
         out.push(role(
-            &name,
+            &glue_name,
+            ns,
+            tenant_glue_rules(scope.envoy_filters_in(ns)),
+        ));
+        out.push(role_binding(&glue_name, ns, o));
+    }
+    let mut own = vec![
+        rule(&["coordination.k8s.io"], &["leases"], &["create"]),
+        named_rule(
+            &["coordination.k8s.io"],
+            &["leases"],
+            std::slice::from_ref(&o.lease_name),
+            &["get", "update"],
+        ),
+        rule(&[""], &["pods"], &["list", "watch"]),
+        rule(&[""], &["configmaps"], &["get", "list", "watch", "create"]),
+        named_rule(
+            &[""],
+            &["configmaps"],
+            &[
+                STATE_CONFIG_MAP.to_owned(),
+                LICENSE_STATE_CONFIG_MAP.to_owned(),
+            ],
+            &["update", "delete"],
+        ),
+        rule(&[GW], &["referencegrants"], &["create"]),
+        named_rule(
+            &[GW],
+            &["referencegrants"],
+            &reference_grant_names(),
+            &["update", "patch", "delete"],
+        ),
+    ];
+    if !scope.cluster_wide() {
+        own.extend(data_plane_glue_rules());
+    }
+    out.push(role(name, &o.namespace, own));
+    out.push(role_binding(name, &o.namespace, o));
+    if let Some(secret) = &o.license_secret {
+        let license = format!("{name}-license");
+        out.push(role(
+            &license,
             &o.namespace,
             vec![
-                json!({"apiGroups": [""], "resources": ["secrets"], "resourceNames": [secret],
-                        "verbs": ["get", "list", "watch"]}),
+                named_rule(
+                    &[""],
+                    &["secrets"],
+                    std::slice::from_ref(secret),
+                    &["get", "list", "watch"],
+                ),
+                rule(&[""], &["configmaps"], &["update", "delete"]),
             ],
         ));
-        out.push(role_binding(&name, &o.namespace, o));
+        out.push(role_binding(&license, &o.namespace, o));
     }
     out
 }
@@ -220,6 +384,14 @@ pub fn examples() -> Vec<(&'static str, RbacOptions)> {
             "controller-watch-namespaces.yaml",
             RbacOptions {
                 watch_namespaces: vec!["shop".into(), "infra".into()],
+                ..RbacOptions::default()
+            },
+        ),
+        (
+            "controller-glue-namespaces.yaml",
+            RbacOptions {
+                watch_namespaces: vec!["shop".into(), "infra".into(), "istio-system".into()],
+                glue_namespaces: vec!["infra".into(), "istio-system".into()],
                 ..RbacOptions::default()
             },
         ),
@@ -267,6 +439,159 @@ mod tests {
         assert!(!text.contains("configmaps"));
         let full = rbac_objects(&RbacOptions::default())[1].to_string();
         assert!(full.contains("fastwafpolicies"));
+    }
+
+    fn find<'a>(objs: &'a [Value], kind: &str, ns: &str, name: &str) -> Option<&'a Value> {
+        objs.iter().find(|v| {
+            v["kind"] == kind
+                && v["metadata"]["name"] == name
+                && v["metadata"]["namespace"].as_str().unwrap_or("-") == ns
+        })
+    }
+
+    #[test]
+    fn glue_rights_move_into_glue_namespaces() {
+        let o = RbacOptions {
+            watch_namespaces: vec!["shop".into(), "infra".into(), "istio-system".into()],
+            ..RbacOptions::default()
+        };
+        let objs = rbac_objects(&o);
+        let cr = find(&objs, "ClusterRole", "-", NAME).unwrap().to_string();
+        for kind in ["envoyextensionpolicies", "envoyfilters", "middlewares"] {
+            assert!(!cr.contains(kind), "{kind} in the ClusterRole");
+        }
+        let shop = find(&objs, "Role", "shop", "fastwaf-controller-glue")
+            .unwrap()
+            .to_string();
+        assert!(shop.contains("envoyextensionpolicies") && shop.contains("envoyfilters"));
+        assert!(!shop.contains("destinationrules") && !shop.contains("backendconfigpolicies"));
+        let root = find(&objs, "Role", "istio-system", "fastwaf-controller-glue")
+            .unwrap()
+            .to_string();
+        assert!(
+            !root.contains("envoyfilters"),
+            "derived glue namespaces never grant EnvoyFilter in the Istio root namespace"
+        );
+        assert!(
+            find(
+                &objs,
+                "RoleBinding",
+                "istio-system",
+                "fastwaf-controller-glue"
+            )
+            .is_some()
+        );
+        let own = find(&objs, "Role", "fastwaf-system", NAME)
+            .unwrap()
+            .to_string();
+        assert!(own.contains("destinationrules") && own.contains("backendconfigpolicies"));
+        let full = rbac_objects(&RbacOptions::default());
+        assert!(
+            find(&full, "ClusterRole", "-", NAME)
+                .unwrap()
+                .to_string()
+                .contains("envoyfilters")
+        );
+        assert!(
+            !full
+                .iter()
+                .any(|v| v["metadata"]["name"] == "fastwaf-controller-glue")
+        );
+        assert!(
+            !find(&full, "Role", "fastwaf-system", NAME)
+                .unwrap()
+                .to_string()
+                .contains("destinationrules")
+        );
+
+        let explicit = RbacOptions {
+            glue_namespaces: vec!["infra".into(), "istio-system".into()],
+            ..o
+        };
+        let objs = rbac_objects(&explicit);
+        assert!(find(&objs, "Role", "shop", "fastwaf-controller-glue").is_none());
+        assert!(find(&objs, "Role", "shop", "fastwaf-controller-watch").is_some());
+        assert!(
+            find(&objs, "Role", "istio-system", "fastwaf-controller-glue")
+                .unwrap()
+                .to_string()
+                .contains("envoyfilters")
+        );
+    }
+
+    #[test]
+    fn controller_namespace_writes_are_limited_to_owned_names() {
+        let objs = rbac_objects(&RbacOptions::default());
+        let own = find(&objs, "Role", "fastwaf-system", NAME).unwrap();
+        let rules = own["rules"].as_array().unwrap();
+        for r in rules {
+            let res = r["resources"][0].as_str().unwrap();
+            if !matches!(res, "configmaps" | "referencegrants") {
+                continue;
+            }
+            let verbs: Vec<&str> = r["verbs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let named = r.get("resourceNames").is_some();
+            for v in &verbs {
+                if matches!(*v, "update" | "patch" | "delete") {
+                    assert!(named, "{res} {v} without resourceNames");
+                }
+            }
+        }
+        let cm_names = &rules
+            .iter()
+            .find(|r| r["resources"][0] == "configmaps" && r.get("resourceNames").is_some())
+            .unwrap()["resourceNames"];
+        assert_eq!(
+            cm_names,
+            &json!(["fastwaf-controller-state", "fastwaf-license-state"])
+        );
+        let rg_names = rules
+            .iter()
+            .find(|r| r["resources"][0] == "referencegrants" && r.get("resourceNames").is_some())
+            .unwrap()["resourceNames"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(rg_names.len(), fastwaf_glue::MAX_REFERENCE_GRANTS);
+        assert_eq!(rg_names[0], "fastwaf-glue");
+        assert_eq!(rg_names[63], "fastwaf-glue-64");
+        let lic = rbac_objects(&RbacOptions {
+            license_secret: Some("fastwaf-license".into()),
+            ..RbacOptions::default()
+        });
+        let lic_role = find(&lic, "Role", "fastwaf-system", "fastwaf-controller-license")
+            .unwrap()
+            .to_string();
+        assert!(lic_role.contains("configmaps"), "accepted subsets need it");
+        assert!(!format!("{objs:?}").contains("fastwaf-controller-license"));
+    }
+
+    #[test]
+    fn glue_scope_per_kind() {
+        let scope = GlueScope {
+            watch_namespaces: vec!["shop".into(), "istio-system".into()],
+            glue_namespaces: Vec::new(),
+            controller_namespace: "fastwaf-system".into(),
+            istio_root_namespace: "istio-system".into(),
+        };
+        assert_eq!(
+            scope.namespaces_for("EnvoyFilter"),
+            Some(vec!["shop".to_owned()])
+        );
+        assert_eq!(
+            scope.namespaces_for("Middleware"),
+            Some(vec!["shop".to_owned(), "istio-system".to_owned()])
+        );
+        assert_eq!(
+            scope.namespaces_for("DestinationRule"),
+            Some(vec!["fastwaf-system".to_owned()])
+        );
+        assert_eq!(GlueScope::default().namespaces_for("EnvoyFilter"), None);
     }
 
     #[test]

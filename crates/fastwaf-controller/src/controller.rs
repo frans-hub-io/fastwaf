@@ -5,7 +5,9 @@
 //! it rebuilds the whole desired state from the caches on every change (debounced) and at
 //! least every `reconcile.resyncSeconds`, applies every glue object with server-side apply on
 //! every pass (so edits made outside the controller are reverted), deletes orphaned
-//! glue by label, pushes snapshots and writes status. A status tick refreshes `Programmed`
+//! glue that carries this installation's `fastwaf.franshub.io/installation` label, pushes
+//! snapshots and writes status. With `watchNamespaces` it lists and writes glue only in the
+//! namespaces of [`crate::rbac::GlueScope`]. A status tick refreshes `Programmed`
 //! while data-plane pods apply.
 //!
 //! Licensing (§8, ADR-22/23): the entitlement state comes from the `Entitlements` the binary
@@ -516,6 +518,35 @@ impl Ctl {
         out
     }
 
+    /// Lists glue of one kind where this controller has rights: cluster-wide, or in each
+    /// namespace of [`crate::rbac::GlueScope::namespaces_for`] (ReferenceGrants are read
+    /// cluster-wide in both modes). A failed list yields nothing for its namespace, so nothing
+    /// there is treated as orphaned.
+    async fn list_glue(&self, ar: &ApiResource, lp: &ListParams) -> Vec<DynamicObject> {
+        let scopes: Vec<Option<String>> = if ar.kind == "ReferenceGrant" {
+            vec![None]
+        } else {
+            match self.cfg.glue_scope().namespaces_for(&ar.kind) {
+                None => vec![None],
+                Some(v) => v.into_iter().map(Some).collect(),
+            }
+        };
+        let mut out = Vec::new();
+        for ns in scopes {
+            let api: Api<DynamicObject> = match &ns {
+                Some(ns) => Api::namespaced_with(self.client.clone(), ns, ar),
+                None => Api::all_with(self.client.clone(), ar),
+            };
+            match api.list(lp).await {
+                Ok(list) => out.extend(list.items),
+                Err(e) => {
+                    tracing::debug!(kind = %ar.kind, namespace = ?ns, error = %e, "listing glue failed")
+                }
+            }
+        }
+        out
+    }
+
     async fn enabled_kinds(&mut self) -> BTreeSet<GatewayKind> {
         if let (Some(at), set) = &self.enabled
             && at.elapsed() < Duration::from_secs(self.cfg.reconcile.resync_seconds.max(1))
@@ -898,11 +929,15 @@ impl Ctl {
             let Ok(cm) = serde_json::from_value::<ConfigMap>(body) else {
                 continue;
             };
-            let result = match api.replace(&name, &Default::default(), &cm).await {
-                Err(kube::Error::Api(e)) if e.code == 404 => {
-                    api.create(&Default::default(), &cm).await
+            let result = if accepted.contains_key(&p.uid) {
+                match api.replace(&name, &Default::default(), &cm).await {
+                    Err(kube::Error::Api(e)) if e.code == 404 => {
+                        api.create(&Default::default(), &cm).await
+                    }
+                    other => other,
                 }
-                other => other,
+            } else {
+                api.create(&Default::default(), &cm).await
             };
             match result {
                 Ok(_) => {
@@ -1046,10 +1081,8 @@ impl Ctl {
             let Some(ar) = res.get(&(av.to_owned(), k.to_owned())) else {
                 continue;
             };
-            let api: Api<DynamicObject> = Api::all_with(self.client.clone(), ar);
-            if let Ok(list) = api.list(&lp).await {
-                scan(list.items, ptr, listener, &mut out);
-            }
+            let items = self.list_glue(ar, &lp).await;
+            scan(items, ptr, listener, &mut out);
         }
         out
     }
@@ -1129,6 +1162,7 @@ impl Ctl {
             user: &user,
             env: &env,
             now,
+            max_tenant_body_bytes: self.cfg.max_tenant_body_bytes,
         };
         let compile_started = Instant::now();
         let mut plan = plan(&input, &mut self.resolver).await;
@@ -1228,29 +1262,24 @@ impl Ctl {
         )) {
             kinds.push(rg.clone());
         }
+        let installation = self.cfg.installation_id();
         let mut existing: HashMap<GlueKey, (Option<String>, Option<String>)> = HashMap::new();
         let lp = ListParams::default().labels(&format!(
-            "{}={}",
+            "{}={},{}={}",
             fastwaf_glue::names::LABEL_MANAGED_BY,
-            fastwaf_glue::names::MANAGED_BY
+            fastwaf_glue::names::MANAGED_BY,
+            fastwaf_glue::names::LABEL_INSTALLATION,
+            installation
         ));
-        let mut listed_ok: HashSet<(String, String)> = HashSet::new();
         for ar in &kinds {
-            let api: Api<DynamicObject> = Api::all_with(self.client.clone(), ar);
-            match api.list(&lp).await {
-                Ok(list) => {
-                    listed_ok.insert((ar.api_version.clone(), ar.kind.clone()));
-                    for mut o in list.items {
-                        o.types = Some(kube::core::TypeMeta {
-                            api_version: ar.api_version.clone(),
-                            kind: ar.kind.clone(),
-                        });
-                        let hash = o.annotations().get(GLUE_HASH_ANNOTATION).cloned();
-                        let version = o.metadata.resource_version.clone();
-                        existing.insert(object_key(&o), (hash, version));
-                    }
-                }
-                Err(e) => tracing::debug!(kind = %ar.kind, error = %e, "listing glue failed"),
+            for mut o in self.list_glue(ar, &lp).await {
+                o.types = Some(kube::core::TypeMeta {
+                    api_version: ar.api_version.clone(),
+                    kind: ar.kind.clone(),
+                });
+                let hash = o.annotations().get(GLUE_HASH_ANNOTATION).cloned();
+                let version = o.metadata.resource_version.clone();
+                existing.insert(object_key(&o), (hash, version));
             }
         }
         let uid_to_policy: HashMap<String, PolicyKey> = self
@@ -1264,6 +1293,10 @@ impl Ctl {
         let mut counts: BTreeMap<(String, String), i64> = BTreeMap::new();
         let objects = std::mem::take(&mut plan.glue_objects);
         for mut o in objects {
+            o.metadata.labels.get_or_insert_with(BTreeMap::new).insert(
+                fastwaf_glue::names::LABEL_INSTALLATION.to_owned(),
+                installation.clone(),
+            );
             let key = object_key(&o);
             desired.insert(key.clone());
             *counts
@@ -1331,7 +1364,7 @@ impl Ctl {
             plan.glue_objects.push(o);
         }
         for key in existing.keys() {
-            if desired.contains(key) || !listed_ok.contains(&(key.0.clone(), key.1.clone())) {
+            if desired.contains(key) {
                 continue;
             }
             let Some(ar) = res.get(&(key.0.clone(), key.1.clone())) else {

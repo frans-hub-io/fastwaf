@@ -1,7 +1,9 @@
 //! `fastwaf controller` configuration (contract §10.2).
 //!
 //! Keys beyond §10.2 (documented here, all optional): `leaderElection.retrySeconds`,
-//! `reconcile.debounceMillis`, `reconcile.resyncSeconds`, `reconcile.statusMillis`.
+//! `reconcile.debounceMillis`, `reconcile.resyncSeconds`, `reconcile.statusMillis`,
+//! `glueNamespaces`, `istio.rootNamespace`, `installationId`, `maxTenantBodyBytes`,
+//! `sources.fileSourcesSharedDirs`.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -13,6 +15,10 @@ use serde::{Deserialize, Serialize};
 
 /// Largest configuration file.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+/// Default `maxTenantBodyBytes` (4 MiB).
+pub const DEFAULT_MAX_TENANT_BODY_BYTES: u64 = 4 * 1024 * 1024;
+/// Smallest and largest `maxBodyBytes` the CRD accepts (1 KiB and 16 MiB).
+pub const BODY_BYTES_RANGE: std::ops::RangeInclusive<u64> = 1024..=16 * 1024 * 1024;
 /// Default configuration path.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/fastwaf/controller.yaml";
 
@@ -24,12 +30,24 @@ pub struct ControllerConfig {
     pub controller_name: String,
     /// Namespaces to watch; empty = cluster-wide.
     pub watch_namespaces: Vec<String>,
+    /// With `watchNamespaces`: the namespaces the controller writes policy and Gateway glue in
+    /// (empty = `watchNamespaces`). Only valid together with `watchNamespaces`. See
+    /// [`crate::rbac::GlueScope`].
+    pub glue_namespaces: Vec<String>,
+    /// Id written to the `fastwaf.franshub.io/installation` label of every glue object; orphan
+    /// cleanup deletes only glue with this id. Empty = the controller namespace.
+    pub installation_id: String,
+    /// Ceiling for the gateway-level buffer contribution of route-level policies when the
+    /// Gateway's own policy sets no `overrides.bodyLimits.maxBodyBytes` (bytes, 1 KiB–16 MiB).
+    pub max_tenant_body_bytes: u64,
     /// Data-plane Service and pods.
     pub data_plane: DataPlaneSettings,
     /// Gateway integrations.
     pub gateways: GatewaySwitches,
     /// Traefik attachment.
     pub traefik: TraefikSettings,
+    /// Istio settings.
+    pub istio: IstioSettings,
     /// Write `FastWafPolicyAffected` on targets.
     pub target_conditions: bool,
     /// Unmapped requests.
@@ -71,9 +89,13 @@ impl Default for ControllerConfig {
         ControllerConfig {
             controller_name: crate::crd::CONTROLLER_NAME.to_owned(),
             watch_namespaces: Vec::new(),
+            glue_namespaces: Vec::new(),
+            installation_id: String::new(),
+            max_tenant_body_bytes: DEFAULT_MAX_TENANT_BODY_BYTES,
             data_plane: DataPlaneSettings::default(),
             gateways: GatewaySwitches::default(),
             traefik: TraefikSettings::default(),
+            istio: IstioSettings::default(),
             target_conditions: true,
             unmapped: UnmappedSettings::default(),
             sources: SourceSettings::default(),
@@ -172,6 +194,23 @@ pub struct TraefikSettings {
     pub route_attachment: RouteAttachment,
 }
 
+/// `istio`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct IstioSettings {
+    /// The mesh root namespace (`meshConfig.rootNamespace`). With `watchNamespaces`, the
+    /// controller gets `EnvoyFilter` rights there only when `glueNamespaces` lists it.
+    pub root_namespace: String,
+}
+
+impl Default for IstioSettings {
+    fn default() -> Self {
+        IstioSettings {
+            root_namespace: "istio-system".to_owned(),
+        }
+    }
+}
+
 /// `unmapped`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -192,8 +231,12 @@ impl Default for UnmappedSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct SourceSettings {
-    /// Root of `file` sources.
+    /// Root of `file` sources. A policy reads `<fileRoot>/<its namespace>/...` and the
+    /// directories of [`SourceSettings::file_sources_shared_dirs`].
     pub file_root: PathBuf,
+    /// Subdirectories of `fileRoot` that policies of every namespace may read (single path
+    /// segments; default none).
+    pub file_sources_shared_dirs: Vec<String>,
     /// Largest spec document.
     pub max_spec_bytes: u64,
     /// Imports of large documents running at once.
@@ -204,6 +247,7 @@ impl Default for SourceSettings {
     fn default() -> Self {
         SourceSettings {
             file_root: PathBuf::from("/etc/fastwaf/specs"),
+            file_sources_shared_dirs: Vec::new(),
             max_spec_bytes: 8 * 1024 * 1024,
             max_concurrent_large_imports: 1,
         }
@@ -431,7 +475,59 @@ impl ControllerConfig {
         if !matches!(self.log_format.as_str(), "json" | "text") {
             return Err(err("logFormat", "must be json or text"));
         }
+        if !self.glue_namespaces.is_empty() && self.watch_namespaces.is_empty() {
+            return Err(err(
+                "glueNamespaces",
+                "needs watchNamespaces (a cluster-wide controller writes glue in every namespace)",
+            ));
+        }
+        for ns in self
+            .watch_namespaces
+            .iter()
+            .chain(&self.glue_namespaces)
+            .chain(std::iter::once(&self.istio.root_namespace))
+        {
+            if !is_dns_label(ns) {
+                return Err(err(
+                    "watchNamespaces/glueNamespaces/istio.rootNamespace",
+                    format!("{ns:?} is not a namespace name"),
+                ));
+            }
+        }
+        if !self.installation_id.is_empty() && !is_label_value(&self.installation_id) {
+            return Err(err("installationId", "must be a label value"));
+        }
+        if !BODY_BYTES_RANGE.contains(&self.max_tenant_body_bytes) {
+            return Err(err("maxTenantBodyBytes", "must be between 1Ki and 16Mi"));
+        }
+        for d in &self.sources.file_sources_shared_dirs {
+            if d.is_empty() || d == "." || d == ".." || d.contains(['/', '\\']) {
+                return Err(err(
+                    "sources.fileSourcesSharedDirs",
+                    format!("{d:?} must be one directory name under fileRoot"),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// The installation id: `installationId`, or the controller namespace when empty.
+    pub fn installation_id(&self) -> String {
+        if self.installation_id.is_empty() {
+            self.pod.namespace.clone()
+        } else {
+            self.installation_id.clone()
+        }
+    }
+
+    /// Where this controller writes glue (also what [`crate::rbac`] grants).
+    pub fn glue_scope(&self) -> crate::rbac::GlueScope {
+        crate::rbac::GlueScope {
+            watch_namespaces: self.watch_namespaces.clone(),
+            glue_namespaces: self.glue_namespaces.clone(),
+            controller_namespace: self.pod.namespace.clone(),
+            istio_root_namespace: self.istio.root_namespace.clone(),
+        }
     }
 
     /// Checks the downward-API identity (`run_controller` needs it).
@@ -468,6 +564,26 @@ impl ControllerConfig {
             .collect::<Vec<_>>()
             .join(",")
     }
+}
+
+fn is_dns_label(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+fn is_label_value(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        && b[0].is_ascii_alphanumeric()
+        && b[b.len() - 1].is_ascii_alphanumeric()
 }
 
 fn err(path: &str, e: impl std::fmt::Display) -> ConfigError {
@@ -521,5 +637,31 @@ logFormat: json
         assert_eq!(cfg.cve_packs.default, OnOff::Off);
         assert_eq!(cfg.cve_packs.config_map, "fastwaf-cve-packs");
         assert!(ControllerConfig::from_yaml(b"cvePacks: {default: maybe}").is_err());
+    }
+
+    #[test]
+    fn glue_scope_installation_and_tenant_keys() {
+        let cfg = ControllerConfig::default();
+        assert_eq!(cfg.max_tenant_body_bytes, 4 * 1024 * 1024);
+        assert_eq!(cfg.istio.root_namespace, "istio-system");
+        assert!(ControllerConfig::from_yaml(b"glueNamespaces: [infra]").is_err());
+        let mut cfg = ControllerConfig::from_yaml(
+            b"watchNamespaces: [shop, infra]\nglueNamespaces: [infra]\nmaxTenantBodyBytes: 1048576\nsources: {fileSourcesSharedDirs: [shared]}",
+        )
+        .unwrap();
+        cfg.pod.namespace = "fastwaf-system".into();
+        assert_eq!(cfg.installation_id(), "fastwaf-system");
+        assert_eq!(cfg.glue_scope().namespaces(), ["infra".to_owned()]);
+        assert_eq!(cfg.sources.file_sources_shared_dirs, ["shared".to_owned()]);
+        cfg.installation_id = "edge-a".into();
+        assert_eq!(cfg.installation_id(), "edge-a");
+        assert!(ControllerConfig::from_yaml(b"maxTenantBodyBytes: 100").is_err());
+        assert!(ControllerConfig::from_yaml(b"maxTenantBodyBytes: 33554432").is_err());
+        assert!(ControllerConfig::from_yaml(b"installationId: -bad").is_err());
+        assert!(ControllerConfig::from_yaml(b"watchNamespaces: [Shop]").is_err());
+        for bad in ["a/b", "..", ".", "''"] {
+            let y = format!("sources: {{fileSourcesSharedDirs: [{bad}]}}");
+            assert!(ControllerConfig::from_yaml(y.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

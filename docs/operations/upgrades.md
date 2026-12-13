@@ -10,6 +10,18 @@ helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values
 - Snapshot objects carry a format version; the data plane reads the current and the previous format, and the
   controller sends the highest format both sides support. Upgrade in any order within one minor.
 - Run one installation per cluster: the controller name and the cluster-scoped RBAC objects are fixed.
+- Glue objects carry `fastwaf.franshub.io/installation` (`controller.config.installationId`, default: the release
+  namespace), and the controller deletes leftover glue only when the label carries its own id. Glue from a release
+  without this label is re-labelled on the first reconcile; glue that is no longer wanted at that point keeps no label
+  and stays. List it with
+  `kubectl get <kind> -A -l 'app.kubernetes.io/managed-by=fastwaf,!fastwaf.franshub.io/installation'` and delete it.
+- `file` spec sources: a policy reads only paths that start with its namespace (`<namespace>/...`) or a directory in
+  `controller.config.sources.fileSourcesSharedDirs`. Mount each namespace's specs at `path: <namespace>` in
+  `controller.specVolumes` and update `file.path` in the policies, or list the existing directory as shared.
+- With `controller.config.watchNamespaces`, glue write rights are per namespace (`controller.config.glueNamespaces`,
+  default: the watched namespaces). List every namespace that holds a Gateway targeted by your policies.
+- Route-level policies raise a shared Gateway's buffer only up to `controller.config.maxTenantBodyBytes` (default
+  4 MiB) or the Gateway policy's `overrides.bodyLimits.maxBodyBytes`; see [Gateways](../gateways/index.md).
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
 
 ## CRD

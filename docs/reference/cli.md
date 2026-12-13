@@ -74,12 +74,17 @@ Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from 
 |---|---|---|
 | `controllerName` | `fastwaf.franshub.io/controller` | name in `status.ancestors[].controllerName` |
 | `watchNamespaces` | `[]` (cluster-wide) | also `FASTWAF_WATCH_NAMESPACES` (comma list) |
+| `glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces where the controller writes policy and Gateway glue (the chart grants write rights there only); rejected without `watchNamespaces` |
+| `installationId` | controller namespace | value of the `fastwaf.franshub.io/installation` label on glue; leftover glue is deleted only when it carries this id |
+| `maxTenantBodyBytes` | 4194304 (4 MiB) | ceiling for route-level contributions to a Gateway's buffer object when the Gateway's own policy sets no `overrides.bodyLimits.maxBodyBytes`; 1 KiB to 16 MiB |
 | `dataPlane.service`, `podSelector`, `grpcPort`, `httpPort`, `snapshotPort`, `adminPort`, `clusterDomain` | `fastwaf-dataplane`, `app.kubernetes.io/component=dataplane`, 9002, 8081, 9444, 9090, `cluster.local` | where glue points and which pods receive snapshots |
 | `gateways.envoyGateway`, `kgateway`, `istio`, `traefik` | `auto` | `auto`, `on`, `off` (quote `"off"` in YAML) |
 | `traefik.routeAttachment` | `manual` | `manual` or `patch` |
+| `istio.rootNamespace` | `istio-system` | Istio mesh root namespace; with `watchNamespaces`, `EnvoyFilter` rights there only when `glueNamespaces` lists it |
 | `targetConditions` | `true` | write `FastWafPolicyAffected` on Gateways |
 | `unmapped.action` | `baseline` | `baseline`, `failClosed` or `allow` for requests with no policy |
-| `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import |
+| `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import; a `file` source path starts with the policy's namespace (`<fileRoot>/<namespace>/...`) |
+| `sources.fileSourcesSharedDirs` | `[]` | directory names under `fileRoot` that policies of every namespace may read |
 | `cvePacks.configMap`, `default` | `fastwaf-cve-packs`, `on` | ConfigMap in the controller namespace with one CVE rule pack per key; `on` applies every pack to every policy and the baseline policy, `off` only through `virtualPatchRefs` (the chart sets both from `cvePacks.*`) |
 | `license.secretName`, `key` | `fastwaf-license`, `license.json` | Enterprise only |
 | `leaderElection.leaseName`, `leaseSeconds`, `renewSeconds`, `retrySeconds` | `fastwaf-controller`, 15, 10, 2 | `retry < renew < lease` |

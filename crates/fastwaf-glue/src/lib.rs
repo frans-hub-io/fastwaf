@@ -111,11 +111,32 @@ pub mod codes {
 pub const REFERENCE_GRANT_NAME: &str = "fastwaf-glue";
 /// Largest `spec.from` list of a ReferenceGrant (Gateway API v1.7 CRD `maxItems`).
 pub const REFERENCE_GRANT_MAX_FROM: usize = 16;
+/// Largest number of controller-managed ReferenceGrants ([`REFERENCE_GRANT_MAX_FROM`] entries
+/// each). The controller RBAC names exactly these objects ([`reference_grant_names`]).
+pub const MAX_REFERENCE_GRANTS: usize = 64;
+
+/// Name of the `index`-th (0-based) controller-managed ReferenceGrant: `fastwaf-glue`,
+/// `fastwaf-glue-2`, ...
+pub fn reference_grant_name(index: usize) -> String {
+    if index == 0 {
+        REFERENCE_GRANT_NAME.to_owned()
+    } else {
+        format!("{REFERENCE_GRANT_NAME}-{}", index + 1)
+    }
+}
+
+/// Every name [`reference_grants`] can produce, in order ([`MAX_REFERENCE_GRANTS`] names).
+pub fn reference_grant_names() -> Vec<String> {
+    (0..MAX_REFERENCE_GRANTS)
+        .map(reference_grant_name)
+        .collect()
+}
 
 /// The ReferenceGrants that let glue in other namespaces reference the data-plane Service.
 /// Entries from the data plane's own namespace are dropped, duplicates merged, and the list is
 /// split into objects of at most [`REFERENCE_GRANT_MAX_FROM`] entries: `fastwaf-glue`,
-/// `fastwaf-glue-2`, ... Empty when nothing crosses namespaces.
+/// `fastwaf-glue-2`, ... Empty when nothing crosses namespaces. Entries beyond
+/// [`MAX_REFERENCE_GRANTS`] objects are dropped (the controller logs a warning).
 pub fn reference_grants<I>(data_plane: &DataPlaneEndpoint, from: I) -> Vec<DynamicObject>
 where
     I: IntoIterator<Item = GrantFrom>,
@@ -126,13 +147,10 @@ where
         .collect();
     let all: Vec<GrantFrom> = set.into_iter().collect();
     all.chunks(REFERENCE_GRANT_MAX_FROM)
+        .take(MAX_REFERENCE_GRANTS)
         .enumerate()
         .map(|(i, chunk)| {
-            let name = if i == 0 {
-                REFERENCE_GRANT_NAME.to_owned()
-            } else {
-                format!("{REFERENCE_GRANT_NAME}-{}", i + 1)
-            };
+            let name = reference_grant_name(i);
             let from: Vec<_> = chunk
                 .iter()
                 .map(|f| json!({"group": f.group, "kind": f.kind, "namespace": f.namespace}))
@@ -248,5 +266,23 @@ mod tests {
         assert_eq!(grants[0].data["spec"]["from"].as_array().unwrap().len(), 16);
         assert_eq!(grants[1].data["spec"]["from"].as_array().unwrap().len(), 4);
         assert!(reference_grants(&dp, Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn reference_grants_stop_at_the_named_maximum() {
+        let dp = DataPlaneEndpoint::default();
+        let n = REFERENCE_GRANT_MAX_FROM * MAX_REFERENCE_GRANTS + 3;
+        let from = (0..n).map(|i| GrantFrom {
+            group: "gateway.envoyproxy.io".into(),
+            kind: "EnvoyExtensionPolicy".into(),
+            namespace: format!("ns{i:05}"),
+        });
+        let grants = reference_grants(&dp, from);
+        let names: Vec<String> = grants
+            .iter()
+            .map(|g| g.metadata.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, reference_grant_names());
+        assert_eq!(names[1], "fastwaf-glue-2");
     }
 }

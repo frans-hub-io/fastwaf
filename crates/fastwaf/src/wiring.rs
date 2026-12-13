@@ -53,7 +53,7 @@ impl Wiring {
             edition: crate::EDITION,
             registry: Arc::new(crate::community_registry),
             controller_plugins: Arc::new(|cfg: &ControllerConfig| {
-                ControllerPlugins::community(cfg.sources.file_root.clone())
+                ControllerPlugins::community_for(&cfg.sources)
             }),
             licensing: Arc::new(|_: &ControllerConfig| Licensing {
                 entitlements: Arc::new(CommunityEntitlements::new()),

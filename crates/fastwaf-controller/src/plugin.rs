@@ -290,6 +290,12 @@ pub trait PolicySource: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<FetchedDocument, SourceError>>;
     /// `None` = event driven (the controller watches the origin); otherwise re-fetch interval.
     fn refresh_interval(&self, spec: &SourceSpec) -> Option<Duration>;
+    /// Whether `policy` may read the document `spec` names. The resolver calls it on every
+    /// fetch, before its document cache, so a refusal also applies to cached documents.
+    /// Default: permitted.
+    fn permits(&self, _spec: &SourceSpec, _policy: &PolicyKey) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
 
 /// Plugin config object produced by a [`PolicyExtension`].
@@ -327,10 +333,25 @@ pub struct ControllerPlugins {
 }
 
 impl ControllerPlugins {
-    /// Community: ConfigMap, inline and file sources; the built-in glue generators.
+    /// Community: ConfigMap, inline and file sources; the built-in glue generators. `file`
+    /// sources read `<file_root>/<policy namespace>/...` only (no shared directories).
     pub fn community(file_root: impl Into<std::path::PathBuf>) -> Self {
+        Self::community_with_files(crate::sources::FileSource::new(file_root, Vec::new()))
+    }
+
+    /// [`ControllerPlugins::community`] with `file` sources from `sources.fileRoot` and
+    /// `sources.fileSourcesSharedDirs`.
+    pub fn community_for(sources: &crate::config::SourceSettings) -> Self {
+        Self::community_with_files(crate::sources::FileSource::new(
+            sources.file_root.clone(),
+            sources.file_sources_shared_dirs.clone(),
+        ))
+    }
+
+    /// [`ControllerPlugins::community`] with an explicit `file` source.
+    pub fn community_with_files(file: crate::sources::FileSource) -> Self {
         ControllerPlugins {
-            sources: crate::sources::community_sources(file_root),
+            sources: crate::sources::community_sources_with(file),
             glue: fastwaf_glue::community_generators(),
             extensions: Vec::new(),
         }

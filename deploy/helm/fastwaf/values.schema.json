@@ -105,6 +105,13 @@
           "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63}
         },
+        "glueNamespaces": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63}
+        },
+        "installationId": {"type": "string", "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$", "maxLength": 63},
+        "maxTenantBodyBytes": {"type": "integer", "minimum": 1024, "maximum": 16777216},
         "dataPlane": {
           "type": "object",
           "additionalProperties": false,
@@ -125,6 +132,11 @@
           "additionalProperties": false,
           "properties": {"routeAttachment": {"type": "string", "enum": ["manual", "patch"]}}
         },
+        "istio": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"rootNamespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63}}
+        },
         "targetConditions": {"type": "boolean"},
         "unmapped": {
           "type": "object",
@@ -136,6 +148,11 @@
           "additionalProperties": false,
           "properties": {
             "fileRoot": {"type": "string", "pattern": "^/"},
+            "fileSourcesSharedDirs": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[^/\\\\]+$", "not": {"enum": [".", ".."]}}
+            },
             "maxSpecBytes": {"type": "integer", "minimum": 1},
             "maxConcurrentLargeImports": {"type": "integer", "minimum": 1}
           }

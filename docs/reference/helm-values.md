@@ -25,8 +25,13 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `imagePullSecrets` | `[]` | |
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
 | `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
-| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `targetConditions`, `unmapped.action`, `sources`, `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
-| `controller.specVolumes` | `[]` | `{name, path, source}`: `source` is one Kubernetes volume source, mounted read-only at `<sources.fileRoot>/<path or name>` for `file` spec sources |
+| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
+| `controller.config.glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces that get glue write rights (policy namespaces and the namespaces of their Gateways); rejected without `watchNamespaces` |
+| `controller.config.istio.rootNamespace` | `istio-system` | Istio mesh root namespace; `envoyfilters` rights there only when `glueNamespaces` lists it |
+| `controller.config.installationId` | `""` (= release namespace) | value of the `fastwaf.franshub.io/installation` label on glue; leftover glue is deleted only with this id |
+| `controller.config.maxTenantBodyBytes` | `4194304` (4 MiB) | ceiling for how far a route-level policy raises the shared Gateway buffer (Envoy Gateway ClientTrafficPolicy, kgateway ListenerPolicy) when the Gateway's own policy sets no `overrides.bodyLimits.maxBodyBytes`; a route-level policy asking for more gets `Programmed=False`, reason `BufferLimitTooSmall`, and keeps its own body limit in the data plane |
+| `controller.config.sources.fileSourcesSharedDirs` | `[]` | directories under `fileRoot` that policies of every namespace may read (see `controller.specVolumes`) |
+| `controller.specVolumes` | `[]` | `{name, path, source}`: `source` is one Kubernetes volume source, mounted read-only at `<sources.fileRoot>/<path or name>` for `file` spec sources. A policy in namespace `shop` reads only paths that start with `shop/` (so mount the namespace's specs with `path: shop`) and the directories in `sources.fileSourcesSharedDirs` |
 | `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
 | `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
@@ -89,6 +94,20 @@ Turn packs off for the installation:
 - `cvePacks.default: false` stops applying the packs by default (policies can still reference
   them with `virtualPatchRefs`);
 - `cvePacks.install: false` renders no ConfigMap and applies no pack by default.
+
+To use a newer pack than the chart ships, without upgrading FastWAF, set `cvePacks.source: external`: the chart
+then renders no ConfigMap and the controller reads the one you create under `cvePacks.configMapName`, filled from a
+[rule pack release](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/releases.md#rule-pack-releases):
+
+```sh
+tar -xzf fastwaf-rules-1.2.0.tar.gz
+kubectl -n fastwaf-system create configmap fastwaf-cve-packs \
+  --from-file=fastwaf-rules-1.2.0/cve --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Switching from `chart` to `external` makes Helm delete the ConfigMap it rendered before, and no pack applies until
+the new one exists: create it before the upgrade under another name and switch `cvePacks.configMapName` in the same
+upgrade. `cvePacks.source: chart` (the default) renders the shipped packs.
 
 Turn packs off for one policy (a more specific level replaces the value, Gateway `overrides` win):
 
@@ -214,13 +233,24 @@ binding. The controller RBAC is the set its envtest exercises:
 
 | Scope | Rules |
 |---|---|
-| ClusterRole | Gateway API gatewayclasses, gateways, httproutes, grpcroutes, referencegrants get/list/watch; gateways/status patch; httproutes patch only with `controller.config.traefik.routeAttachment: patch` |
-| ClusterRole | fastwafpolicies get/list/watch, fastwafpolicies/status patch |
-| ClusterRole | configmaps get/list/watch (per-namespace Roles instead when `controller.config.watchNamespaces` is set) |
-| ClusterRole | glue objects get/list/watch/create/update/patch/delete, per gateway unless `controller.config.gateways.<gateway>` is `off`: Envoy Gateway envoyextensionpolicies, clienttrafficpolicies, backendtrafficpolicies; kgateway gatewayextensions, trafficpolicies, listenerpolicies, backendconfigpolicies; Istio envoyfilters, destinationrules; Traefik middlewares |
-| ClusterRole | namespaces get on `kube-system` only (cluster id); events.k8s.io events create/patch |
-| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); referencegrants create/update/patch/delete; configmaps create and get/update/patch on `fastwaf-controller-state` |
-| Role, Enterprise only | secrets get on the license Secret name; configmaps update/patch/delete (Enterprise state) |
+| ClusterRole | Gateway API gatewayclasses and referencegrants get/list/watch; namespaces get on `kube-system` only (cluster id); events.k8s.io events create/patch |
+| ClusterRole, only without `watchNamespaces` | gateways, httproutes, grpcroutes, fastwafpolicies and configmaps get/list/watch; gateways/status and fastwafpolicies/status patch; httproutes patch only with `traefik.routeAttachment: patch`; glue objects (below) |
+| Role `fastwaf-controller-watch`, each of `watchNamespaces` | the same read and status rules, per namespace |
+| Role `fastwaf-controller-glue`, each glue namespace (with `watchNamespaces`) | policy and Gateway glue objects (below) without the data-plane kinds; `envoyfilters` is left out in `istio.rootNamespace` unless `glueNamespaces` lists it |
+| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); configmaps get/list/watch/create, update/delete only on `fastwaf-controller-state` and `fastwaf-license-state`; referencegrants create, update/patch/delete only on `fastwaf-glue`, `fastwaf-glue-2` … `fastwaf-glue-64`; with `watchNamespaces` also the data-plane glue kinds (kgateway backendconfigpolicies, Istio destinationrules) |
+| Role, Enterprise only | secrets get/list/watch on the license Secret name; configmaps update/delete (the accepted Enterprise subsets `fastwaf-ee-accepted-<policy uid>` cannot be named in RBAC; the controller only updates or deletes ConfigMaps it finds by the `fastwaf.franshub.io/state=accepted-subset` label) |
+
+Glue objects are get/list/watch/create/update/patch/delete, per gateway unless
+`controller.config.gateways.<gateway>` is `off`: Envoy Gateway envoyextensionpolicies,
+clienttrafficpolicies, backendtrafficpolicies; kgateway gatewayextensions, trafficpolicies,
+listenerpolicies, backendconfigpolicies; Istio envoyfilters, destinationrules; Traefik middlewares.
+
+With `controller.config.watchNamespaces`, glue is written in the namespaces of policies and of
+the Gateways they target. `controller.config.glueNamespaces` lists them (default: the watched
+namespaces); a namespace missing from it gets no write rights, and policies whose glue belongs
+there report `ApplyFailed`. Every glue object carries `fastwaf.franshub.io/installation`
+(`controller.config.installationId`, default: the release namespace); the controller deletes
+leftover glue only when the label carries its own id.
 
 ## Monitoring
 
@@ -241,3 +271,8 @@ Set `crds.install: false` when CRDs are managed elsewhere.
 Rolling upgrades keep capacity (`maxUnavailable: 0`); the controller and the data plane may differ
 by one minor version during an upgrade. Run one installation per cluster: the controller name and
 the cluster-scoped RBAC objects are fixed.
+
+Glue written before the `fastwaf.franshub.io/installation` label existed is re-labelled on the
+first reconcile after an upgrade. Glue that is no longer wanted when the upgraded controller
+starts keeps no label and is not removed automatically; find it with
+`kubectl get <kind> -A -l 'app.kubernetes.io/managed-by=fastwaf,!fastwaf.franshub.io/installation'`.

@@ -96,7 +96,7 @@ Allow Prometheus to scrape both components with `networkPolicy.metricsFrom` if y
 |---|---|
 | `networkPolicy.gatewaySelectors` | required, see above |
 | `controller.config.gateways.<gateway>` | `"off"` for gateways you do not use (removes their RBAC) |
-| `controller.config.watchNamespaces` | limit the controller to some namespaces |
+| `controller.config.watchNamespaces` | limit the controller to some namespaces; glue write rights then follow `controller.config.glueNamespaces` (default: the same namespaces) |
 | `dataplane.replicas`, `dataplane.resources` | see [Sizing](../operations/sizing.md) |
 | `metrics.serviceMonitor.enabled`, `metrics.prometheusRule.enabled` | monitoring |
 | `edition`, `license.existingSecret` | Enterprise, see [Editions](../editions.md) |

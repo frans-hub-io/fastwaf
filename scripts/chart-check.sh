@@ -112,6 +112,9 @@ reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.
 reject "CVE pack without a shipped file" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
 reject "CVE pack source neither chart nor external" -f "$chart/ci/default-values.yaml" --set cvePacks.source=other
 reject "CVE pack default neither on nor off" -f "$chart/ci/default-values.yaml" --set cvePacks.default=maybe
+reject "glue namespaces without watch namespaces" --set 'controller.config.glueNamespaces={infra}'
+reject "tenant body ceiling above 16Mi" --set controller.config.maxTenantBodyBytes=33554432
+reject "shared file directory with a slash" --set 'controller.config.sources.fileSourcesSharedDirs={a/b}'
 
 echo "== security defaults"
 "$python" "$root/scripts/chart-policy-check.py" "$out"/*.yaml
@@ -136,6 +139,12 @@ controller:
   config:
     watchNamespaces: [shop, infra]
 YAML
+cat > "$rbac_values/glue-namespaces.yaml" <<'YAML'
+controller:
+  config:
+    watchNamespaces: [shop, infra, istio-system]
+    glueNamespaces: [infra, istio-system]
+YAML
 check_rbac() {
   local name="$1" generated="$2"
   shift 2
@@ -147,6 +156,7 @@ check_rbac() {
 check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml"
 check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml"
 check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml"
+check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml"
 
 echo "== schemas"
 if [ ! -d "$k8s_schemas/v$k8s_version-standalone-strict" ]; then

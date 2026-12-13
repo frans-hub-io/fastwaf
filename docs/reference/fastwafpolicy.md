@@ -184,7 +184,7 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
 | `openapi.sources[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].file` | object |  |  |  | File under the controller's spec root. |
-| `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. |
+| `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. The first segment is the policy's namespace (`<namespace>/<file>`) or a directory shared with every namespace by the controller configuration (`sources.fileSourcesSharedDirs`). |
 | `openapi.sources[].git` | object |  |  |  | Git source (Enterprise). |
 | `openapi.sources[].inline` | string |  |  | maxLength 262144 | Inline document (≤ 256 KiB). |
 | `openapi.sources[].matchHosts` | boolean |  |  |  | Match `:authority` against the spec's server hosts (default false). |

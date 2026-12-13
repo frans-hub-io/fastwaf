@@ -69,6 +69,9 @@ pub struct PlanInput<'a> {
     pub env: &'a FetchEnv,
     /// Now.
     pub now: DateTime<Utc>,
+    /// Ceiling for route-level contributions to a Gateway's buffer when the Gateway's own policy
+    /// sets no `overrides.bodyLimits.maxBodyBytes` (`maxTenantBodyBytes`).
+    pub max_tenant_body_bytes: u64,
 }
 
 /// Traefik patch mode: Middlewares (and rule selections) to attach per HTTPRoute.
@@ -151,6 +154,33 @@ fn route_ref(r: &RouteKey) -> ParentReference {
     }
 }
 
+/// One effective policy's share of a Gateway's gateway-level glue.
+#[derive(Clone, Debug)]
+struct GatewayContribution {
+    /// The most specific contributor.
+    blame: PolicyKey,
+    /// The most specific route-level contributor that sets `bodyLimits.maxBodyBytes`.
+    tenant_body: Option<PolicyKey>,
+    /// Gateway-facing settings.
+    settings: GlueSettings,
+}
+
+/// True when the serving generation of `key` sets `bodyLimits.maxBodyBytes` in `defaults` or
+/// `overrides`.
+fn sets_max_body(resolutions: &BTreeMap<PolicyKey, PolicyResolution>, key: &PolicyKey) -> bool {
+    let Some(rp) = resolutions.get(key).and_then(|r| r.serving.as_ref()) else {
+        return false;
+    };
+    [&rp.spec.defaults, &rp.spec.overrides]
+        .into_iter()
+        .flatten()
+        .any(|s| {
+            s.body_limits
+                .as_ref()
+                .is_some_and(|b| b.max_body_bytes.is_some())
+        })
+}
+
 struct Planner<'a, 'r> {
     input: &'a PlanInput<'a>,
     resolver: &'r mut Resolver,
@@ -159,8 +189,10 @@ struct Planner<'a, 'r> {
     settings: BTreeMap<(PolicyKey, GatewayKind), Vec<GlueSettings>>,
     /// First effective digest per (policy, gateway kind) and overall.
     primary: BTreeMap<(PolicyKey, Option<GatewayKind>), Digest>,
-    /// Glue settings of effective policies per Gateway.
-    per_gateway: BTreeMap<NsName, Vec<(PolicyKey, GlueSettings)>>,
+    /// Glue settings of effective policies per Gateway: the most specific contributor (blamed
+    /// for the settings), the most specific route-level contributor that sets
+    /// `bodyLimits.maxBodyBytes` (if any), and the settings.
+    per_gateway: BTreeMap<NsName, Vec<GatewayContribution>>,
     failed: BTreeSet<Vec<(Level, PolicyKey)>>,
     kinds: HashMap<NsName, Result<Arc<dyn GlueGenerator>, Issue>>,
 }
@@ -335,10 +367,23 @@ impl Planner<'_, '_> {
         if let Some(g) = &anchor.gateway
             && let Some((_, p)) = eff.chain.last()
         {
+            let tenant_body = eff
+                .chain
+                .iter()
+                .rev()
+                .find(|(l, k)| {
+                    matches!(l, Level::Route | Level::RouteRule)
+                        && sets_max_body(self.input.resolutions, k)
+                })
+                .map(|(_, k)| k.clone());
             self.per_gateway
                 .entry(g.clone())
                 .or_default()
-                .push((p.clone(), eff.glue.clone()));
+                .push(GatewayContribution {
+                    blame: p.clone(),
+                    tenant_body,
+                    settings: eff.glue.clone(),
+                });
         }
     }
 
@@ -348,6 +393,21 @@ impl Planner<'_, '_> {
         self.contribute(&anchor, &chain, &eff);
         Some(eff)
     }
+}
+
+/// `overrides.bodyLimits.maxBodyBytes` of the policy attached to the whole Gateway `g`, when
+/// it serves and sets one: the Gateway owner's ceiling for route-level buffer contributions.
+fn gateway_body_ceiling(input: &PlanInput<'_>, g: &NsName) -> Option<u64> {
+    let key = input.analysis.winners.get(&AttachKey::Gateway(g.clone()))?;
+    let rp = input.resolutions.get(key)?.serving.as_ref()?;
+    rp.spec
+        .overrides
+        .as_ref()?
+        .body_limits
+        .as_ref()?
+        .max_body_bytes
+        .as_ref()?
+        .bytes()
 }
 
 fn ancestors_of(a: &Analysis, policy: &PolicyKey) -> BTreeMap<ParentReference, Vec<TargetResult>> {
@@ -946,11 +1006,37 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             pl.plan.glue_objects.extend(out.objects);
             continue;
         }
-        let max_body = contributions
-            .iter()
-            .map(|(_, s)| s.max_body_bytes)
-            .max()
-            .unwrap_or(1024 * 1024);
+        let (ceiling, ceiling_source) = match gateway_body_ceiling(input, g) {
+            Some(c) => (
+                c,
+                "overrides.bodyLimits.maxBodyBytes of the Gateway's policy",
+            ),
+            None => (
+                input.max_tenant_body_bytes,
+                "the controller's maxTenantBodyBytes",
+            ),
+        };
+        let mut buffered: Vec<u64> = Vec::with_capacity(contributions.len());
+        for c in &contributions {
+            let s = &c.settings;
+            if let Some(tenant) = &c.tenant_body
+                && s.max_body_bytes > ceiling
+            {
+                pl.issue(
+                    tenant,
+                    gateway_ref(g, None),
+                    "BufferLimitTooSmall",
+                    format!(
+                        "maxBodyBytes {} is above the ceiling {} for route-level policies on Gateway {}/{} ({}); the Gateway buffer is not raised above it for this policy, so larger bodies may be rejected by the gateway",
+                        s.max_body_bytes, ceiling, g.0, g.1, ceiling_source
+                    ),
+                );
+                buffered.push(ceiling);
+            } else {
+                buffered.push(s.max_body_bytes);
+            }
+        }
+        let max_body = buffered.into_iter().max().unwrap_or(1024 * 1024);
         let user_listener = input.user.listener.get(g).cloned();
         let gin = GatewayGlueInput {
             namespace: g.0.clone(),
@@ -967,10 +1053,11 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                     .any(|w| w.code == fastwaf_glue::codes::BUFFER_LIMIT_TOO_SMALL)
                 {
                     let limit = user_listener.as_ref().and_then(|u| u.buffer_limit_bytes);
-                    for (p, s) in &contributions {
+                    for c in &contributions {
+                        let s = &c.settings;
                         if limit.is_none_or(|l| s.max_body_bytes > l) {
                             pl.issue(
-                                p,
+                                &c.blame,
                                 gateway_ref(g, None),
                                 "BufferLimitTooSmall",
                                 format!(
@@ -986,15 +1073,20 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                     .iter()
                     .filter(|w| w.code != fastwaf_glue::codes::BUFFER_LIMIT_TOO_SMALL)
                 {
-                    for (p, _) in &contributions {
-                        pl.warn(p, w.to_string());
+                    for c in &contributions {
+                        pl.warn(&c.blame, w.to_string());
                     }
                 }
                 pl.plan.glue_objects.extend(out.objects);
             }
             Err(e) => {
-                for (p, _) in &contributions {
-                    pl.issue(p, gateway_ref(g, None), e.condition_reason(), e.to_string());
+                for c in &contributions {
+                    pl.issue(
+                        &c.blame,
+                        gateway_ref(g, None),
+                        e.condition_reason(),
+                        e.to_string(),
+                    );
                 }
             }
         }
@@ -1005,6 +1097,18 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 .glue_objects
                 .extend(generator.generate_data_plane(&input.data_plane).objects);
         }
+    }
+    let granted: BTreeSet<&GrantFrom> = grants
+        .iter()
+        .filter(|f| f.namespace != input.data_plane.namespace)
+        .collect();
+    let max = fastwaf_glue::REFERENCE_GRANT_MAX_FROM * fastwaf_glue::MAX_REFERENCE_GRANTS;
+    if granted.len() > max {
+        tracing::warn!(
+            entries = granted.len(),
+            max,
+            "more namespaces reference the data plane than the controller-managed ReferenceGrants hold; the rest are not granted"
+        );
     }
     pl.plan
         .glue_objects
@@ -1172,6 +1276,14 @@ mod tests {
     }
 
     async fn run(w: &World, traefik: RouteAttachment) -> (Plan, crate::build::Objects) {
+        run_with(w, traefik, crate::config::DEFAULT_MAX_TENANT_BODY_BYTES).await
+    }
+
+    async fn run_with(
+        w: &World,
+        traefik: RouteAttachment,
+        max_tenant_body_bytes: u64,
+    ) -> (Plan, crate::build::Objects) {
         let a = analyze(w);
         let rules = BuiltinRules::from_rule_set(RuleSet {
             name: "crs".into(),
@@ -1222,6 +1334,7 @@ mod tests {
             user: &user,
             env: &e,
             now: crate::now(),
+            max_tenant_body_bytes,
         };
         let plan = plan(&input, &mut r).await;
         (plan, r.take_objects())
@@ -1245,6 +1358,110 @@ mod tests {
             .collect();
         k.sort();
         k
+    }
+
+    fn body(limit: &str) -> PolicySettings {
+        PolicySettings {
+            body_limits: Some(BodyLimitsSpec {
+                max_body_bytes: Some(Quantity::Str(limit.into())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn eg_buffer(plan: &Plan) -> String {
+        plan.glue_objects
+            .iter()
+            .find(|o| o.types.as_ref().unwrap().kind == "ClientTrafficPolicy")
+            .map(|o| {
+                o.data["spec"]["connection"]["bufferLimit"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .unwrap()
+    }
+
+    fn buffer_issue(plan: &Plan, ns: &str, name: &str) -> Option<String> {
+        plan.issues
+            .get(&PolicyKey::new(ns, name))?
+            .values()
+            .flatten()
+            .find(|i| i.reason == "BufferLimitTooSmall")
+            .map(|i| i.message.clone())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn route_policies_do_not_raise_the_gateway_buffer_above_the_ceiling() {
+        let mut w = world_with(EG);
+        add_route(&mut w, "shop", "orders", &[None], true, EG);
+        let route = || vec![target("HTTPRoute", "orders", None)];
+
+        w.policies = vec![policy("shop", "orders-api", 1, route(), body("8Mi"))];
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(eg_buffer(&plan), "5Mi", "4Mi ceiling + 1Mi headroom");
+        let msg = buffer_issue(&plan, "shop", "orders-api").unwrap();
+        assert!(msg.contains("ceiling 4194304"), "{msg}");
+        assert!(msg.contains("maxTenantBodyBytes"), "{msg}");
+        let rb = &plan.bindings.routes[0];
+        assert_eq!(
+            ir(&objects, &rb.policy).body.max_body_bytes,
+            8 * 1024 * 1024,
+            "the data-plane body limit stays as the policy says"
+        );
+
+        let (plan, _) = run_with(&w, RouteAttachment::Manual, 1024 * 1024).await;
+        assert_eq!(eg_buffer(&plan), "2Mi");
+
+        w.policies = vec![policy("shop", "orders-api", 1, route(), body("2Mi"))];
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(eg_buffer(&plan), "3Mi");
+        assert!(buffer_issue(&plan, "shop", "orders-api").is_none());
+
+        w.policies = vec![
+            policy(
+                "infra",
+                "edge",
+                1,
+                vec![target("Gateway", "public", None)],
+                body("8Mi"),
+            ),
+            policy(
+                "shop",
+                "orders-api",
+                2,
+                route(),
+                PolicySettings {
+                    mode: Some(ModeSpec::Monitor),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(
+            eg_buffer(&plan),
+            "9Mi",
+            "the Gateway owner's own limit is not capped"
+        );
+        assert!(buffer_issue(&plan, "shop", "orders-api").is_none());
+
+        let mut edge = policy(
+            "infra",
+            "edge",
+            1,
+            vec![target("Gateway", "public", None)],
+            PolicySettings::default(),
+        );
+        edge.spec.overrides = Some(body("12Mi"));
+        w.policies = vec![edge, policy("shop", "orders-api", 2, route(), body("16Mi"))];
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(
+            eg_buffer(&plan),
+            "13Mi",
+            "the Gateway override is the ceiling"
+        );
+        assert!(buffer_issue(&plan, "shop", "orders-api").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

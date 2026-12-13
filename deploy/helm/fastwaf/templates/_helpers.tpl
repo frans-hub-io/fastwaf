@@ -214,6 +214,10 @@ seccompProfile:
 {{- if and $as.enabled (gt (int $as.minReplicas) (int $as.maxReplicas)) -}}
 {{- fail "dataplane.autoscaling.minReplicas must not exceed maxReplicas" -}}
 {{- end -}}
+{{- $ctl := .Values.controller.config | default dict -}}
+{{- if and (dig "glueNamespaces" (list) $ctl) (not (dig "watchNamespaces" (list) $ctl)) -}}
+{{- fail "controller.config.glueNamespaces needs controller.config.watchNamespaces" -}}
+{{- end -}}
 {{- if and (ne .Values.edition "enterprise") .Values.license.existingSecret -}}
 {{- fail "license.existingSecret is used only with edition: enterprise" -}}
 {{- end -}}
