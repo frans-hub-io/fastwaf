@@ -85,6 +85,7 @@ grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.1.1@sha256:1111' "$c" ||
 grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
 t="$out/console-trial.yaml"
 grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"
+grep -q -- '- name: PGUSER$' "$t" || fail "the trial database probes do not connect as the trial login (pg_isready would log a missing role on every probe)"
 grep -q '^kind: Namespace$' "$t" || fail "console.createNamespace did not render the Namespace"
 if grep -q '^kind: Job$' "$t"; then fail "the trial database renders a migration Job (it migrates in an init container)"; fi
 if grep -q '"events":.*"engine"' "$t"; then fail "store.events is rendered for the PostgreSQL engine"; fi

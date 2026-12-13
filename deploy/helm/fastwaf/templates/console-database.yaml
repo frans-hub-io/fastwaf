@@ -72,6 +72,11 @@ spec:
                 secretKeyRef:
                   name: {{ $t.existingSecret }}
                   key: password
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $t.existingSecret }}
+                  key: username
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           ports:
