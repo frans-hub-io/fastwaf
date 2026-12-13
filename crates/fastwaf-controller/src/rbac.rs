@@ -10,6 +10,7 @@
 //! | Role `fastwaf-controller-glue` | each glue namespace ([`GlueScope::namespaces`]) | policy and Gateway glue kinds (write); `EnvoyFilter` not in the Istio root namespace unless `glueNamespaces` lists it |
 //! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, ConfigMaps (read, create; update and delete only `fastwaf-controller-state`, `fastwaf-license-state` and `fastwaf-entitlements`), ReferenceGrants (create; update, patch and delete only `fastwaf-glue`, `fastwaf-glue-2`, ...), with `watchNamespaces` also the data-plane glue kinds |
 //! | Role `fastwaf-controller-license` | controller namespace | the license Secret by name and ConfigMap update and delete for the accepted Enterprise subsets (only for an edition that evaluates licenses) |
+//! | Role `fastwaf-controller-sources` | controller namespace | `get` on the credential Secrets of remote spec sources by name (`sources.remote.credentialSecrets`; only for an edition that evaluates licenses) |
 //!
 //! The accepted Enterprise subsets (`fastwaf-ee-accepted-<policy uid>`) cannot be named in
 //! RBAC: their names follow policy uids. The controller creates them, and updates or deletes
@@ -113,6 +114,9 @@ pub struct RbacOptions {
     pub istio_root_namespace: String,
     /// License Secret name, for an edition that evaluates licenses.
     pub license_secret: Option<String>,
+    /// Credential Secrets of remote spec sources (`sources.remote.credentialSecrets`); only
+    /// with `license_secret` (an edition that has remote sources).
+    pub source_secrets: Vec<String>,
     /// Traefik `routeAttachment: patch` (HTTPRoute patch rights).
     pub traefik_patch: bool,
     /// Emit the ServiceAccount (for [`RbacSubject::ServiceAccount`]).
@@ -131,6 +135,7 @@ impl Default for RbacOptions {
             glue_namespaces: Vec::new(),
             istio_root_namespace: "istio-system".into(),
             license_secret: None,
+            source_secrets: Vec::new(),
             traefik_patch: false,
             service_account: true,
             lease_name: NAME.into(),
@@ -364,6 +369,15 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
             ],
         ));
         out.push(role_binding(&license, &o.namespace, o));
+        if !o.source_secrets.is_empty() {
+            let sources = format!("{name}-sources");
+            out.push(role(
+                &sources,
+                &o.namespace,
+                vec![named_rule(&[""], &["secrets"], &o.source_secrets, &["get"])],
+            ));
+            out.push(role_binding(&sources, &o.namespace, o));
+        }
     }
     out
 }
@@ -401,6 +415,14 @@ pub fn examples() -> Vec<(&'static str, RbacOptions)> {
             "controller-license-secret.yaml",
             RbacOptions {
                 license_secret: Some("fastwaf-license".into()),
+                ..RbacOptions::default()
+            },
+        ),
+        (
+            "controller-source-secrets.yaml",
+            RbacOptions {
+                license_secret: Some("fastwaf-license".into()),
+                source_secrets: vec!["spec-registry".into(), "spec-git".into()],
                 ..RbacOptions::default()
             },
         ),

@@ -67,6 +67,8 @@ pub struct ControllerMetrics {
     pub fail_open_extensions: Family<FailOpenLabels, Gauge>,
     /// `fastwaf_controller_source_fetch_total`.
     pub source_fetch: Family<KindResultLabels, Counter>,
+    /// `fastwaf_controller_source_fetch_duration_seconds` (remote sources).
+    pub source_fetch_duration: Family<KindLabels, Histogram, HistFn>,
     /// `fastwaf_controller_leader`.
     pub leader: Gauge,
     /// `fastwaf_license_state`.
@@ -91,6 +93,7 @@ impl ControllerMetrics {
         let push_bytes = Counter::default();
         let glue_objects = Family::default();
         let source_fetch = Family::default();
+        let source_fetch_duration = Family::new_with_constructor(reconcile_buckets as HistFn);
         let fail_open_extensions = Family::default();
         let leader = Gauge::default();
         let license_state = Family::default();
@@ -143,6 +146,11 @@ impl ControllerMetrics {
             source_fetch.clone(),
         );
         registry.register(
+            base(m::CONTROLLER_SOURCE_FETCH_DURATION_SECONDS),
+            "Remote spec source fetch duration",
+            source_fetch_duration.clone(),
+        );
+        registry.register(
             base(m::CONTROLLER_LEADER),
             "1 when this replica leads",
             leader.clone(),
@@ -181,6 +189,7 @@ impl ControllerMetrics {
             glue_objects,
             fail_open_extensions,
             source_fetch,
+            source_fetch_duration,
             leader,
             license_state,
             license_expiry,

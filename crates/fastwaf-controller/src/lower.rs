@@ -344,6 +344,36 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             d.auth_missing,
         );
     }
+    if let Some(o) = &s.openapi
+        && let Some(actions) = &o.violation_actions
+    {
+        for (k, v) in actions {
+            let pointer = format!("/openapi/violationActions/{k}");
+            match (
+                fastwaf_core::ViolationClass::parse(k),
+                fastwaf_ir::ViolationAction::parse(v),
+            ) {
+                (Some(class), Some(action)) => {
+                    ir.violation_actions.insert(class, action);
+                }
+                (None, _) => cx.errors.push(bad(
+                    &pointer,
+                    format!(
+                        "unknown violation class {k:?} (one of {})",
+                        fastwaf_core::ViolationClass::ALL
+                            .iter()
+                            .map(|c| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )),
+                (_, None) => cx.errors.push(bad(
+                    &pointer,
+                    format!("unknown action {v:?} (block, log or ignore)"),
+                )),
+            }
+        }
+    }
     for (i, r) in s.static_rules.iter().flatten().enumerate() {
         let p = format!("/staticRules/{i}");
         let mut m = StaticMatchIr::default();
@@ -675,6 +705,56 @@ mod tests {
         let s = PolicySettings::default();
         let l = lower(&input(&s)).unwrap();
         assert_eq!(l.ir, PolicyIr::with_defaults(Digest::sha256(b"rules")));
+    }
+
+    #[test]
+    fn violation_actions_lower_by_class() {
+        let mut s = PolicySettings {
+            openapi: Some(crate::crd::OpenApiSpec {
+                violation_actions: Some(std::collections::BTreeMap::from([
+                    ("undefinedEndpoint".to_owned(), "block".to_owned()),
+                    ("authMissing".to_owned(), "ignore".to_owned()),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(
+            l.ir.violation_actions,
+            std::collections::BTreeMap::from([
+                (
+                    fastwaf_core::ViolationClass::UndefinedEndpoint,
+                    fastwaf_ir::ViolationAction::Block
+                ),
+                (
+                    fastwaf_core::ViolationClass::AuthMissing,
+                    fastwaf_ir::ViolationAction::Ignore
+                ),
+            ])
+        );
+        let json = String::from_utf8(fastwaf_ir::to_canonical_vec(&l.ir).unwrap()).unwrap();
+        assert!(
+            json.contains(
+                r#""violationActions":{"authMissing":"ignore","undefinedEndpoint":"block"}"#
+            ),
+            "{json}"
+        );
+        let plain = String::from_utf8(
+            fastwaf_ir::to_canonical_vec(&PolicyIr::with_defaults(Digest::sha256(b"rules")))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !plain.contains("violationActions"),
+            "digests of policies without actions stay the same"
+        );
+        s.openapi.as_mut().unwrap().violation_actions = Some(std::collections::BTreeMap::from([(
+            "unknownClass".to_owned(),
+            "block".to_owned(),
+        )]));
+        let e = lower(&input(&s)).unwrap_err();
+        assert!(e[0].message.contains("unknown violation class"), "{e:?}");
     }
 
     #[test]

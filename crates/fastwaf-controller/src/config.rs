@@ -3,7 +3,7 @@
 //! Keys beyond §10.2 (documented here, all optional): `leaderElection.retrySeconds`,
 //! `reconcile.debounceMillis`, `reconcile.resyncSeconds`, `reconcile.statusMillis`,
 //! `glueNamespaces`, `istio.rootNamespace`, `installationId`, `maxTenantBodyBytes`,
-//! `sources.fileSourcesSharedDirs`.
+//! `sources.fileSourcesSharedDirs`, `sources.remote.*` (Enterprise remote sources).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -241,6 +241,8 @@ pub struct SourceSettings {
     pub max_spec_bytes: u64,
     /// Imports of large documents running at once.
     pub max_concurrent_large_imports: usize,
+    /// Remote sources (`url`, `git`, `oci`; Enterprise, ignored by Community).
+    pub remote: RemoteSourceSettings,
 }
 
 impl Default for SourceSettings {
@@ -250,6 +252,48 @@ impl Default for SourceSettings {
             file_sources_shared_dirs: Vec::new(),
             max_spec_bytes: 8 * 1024 * 1024,
             max_concurrent_large_imports: 1,
+            remote: RemoteSourceSettings::default(),
+        }
+    }
+}
+
+/// `sources.remote`: how the controller fetches `url`, `git` and `oci` sources (Enterprise).
+/// Only the controller fetches; the data plane never does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct RemoteSourceSettings {
+    /// Allow `http://` URLs and plain-HTTP registries (default false: HTTPS only).
+    pub allow_http: bool,
+    /// Address ranges remote sources may connect to although they are private, loopback,
+    /// link-local or otherwise not public (default none: such addresses are refused).
+    #[serde(rename = "allowedCIDRs")]
+    pub allowed_cidrs: Vec<String>,
+    /// Secrets in the controller namespace that remote sources may use for credentials (the
+    /// chart grants `get` on exactly these names).
+    pub credential_secrets: Vec<String>,
+    /// Connect timeout in seconds.
+    pub connect_timeout_seconds: u64,
+    /// Timeout of one fetch (all requests of it) in seconds.
+    pub timeout_seconds: u64,
+    /// Refresh interval when a source sets none, in seconds.
+    pub default_refresh_seconds: u64,
+    /// Shortest refresh interval a source may set, in seconds.
+    pub min_refresh_seconds: u64,
+    /// Largest Git pack a fetch may download, in bytes.
+    pub max_git_pack_bytes: u64,
+}
+
+impl Default for RemoteSourceSettings {
+    fn default() -> Self {
+        RemoteSourceSettings {
+            allow_http: false,
+            allowed_cidrs: Vec::new(),
+            credential_secrets: Vec::new(),
+            connect_timeout_seconds: 10,
+            timeout_seconds: 60,
+            default_refresh_seconds: 300,
+            min_refresh_seconds: 30,
+            max_git_pack_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -499,6 +543,37 @@ impl ControllerConfig {
         }
         if !BODY_BYTES_RANGE.contains(&self.max_tenant_body_bytes) {
             return Err(err("maxTenantBodyBytes", "must be between 1Ki and 16Mi"));
+        }
+        let remote = &self.sources.remote;
+        for c in &remote.allowed_cidrs {
+            if c.parse::<ipnet::IpNet>().is_err() && c.parse::<std::net::IpAddr>().is_err() {
+                return Err(err(
+                    "sources.remote.allowedCIDRs",
+                    format!("{c:?} is not a CIDR"),
+                ));
+            }
+        }
+        for n in &remote.credential_secrets {
+            if n.is_empty() || n.len() > 253 || !n.split('.').all(is_dns_label) {
+                return Err(err(
+                    "sources.remote.credentialSecrets",
+                    format!("{n:?} is not a Secret name"),
+                ));
+            }
+        }
+        if remote.connect_timeout_seconds == 0 || remote.timeout_seconds == 0 {
+            return Err(err(
+                "sources.remote",
+                "connectTimeoutSeconds and timeoutSeconds must be at least 1",
+            ));
+        }
+        if remote.min_refresh_seconds == 0
+            || remote.default_refresh_seconds < remote.min_refresh_seconds
+        {
+            return Err(err(
+                "sources.remote",
+                "minRefreshSeconds must be at least 1 and defaultRefreshSeconds at least minRefreshSeconds",
+            ));
         }
         for d in &self.sources.file_sources_shared_dirs {
             if d.is_empty() || d == "." || d == ".." || d.contains(['/', '\\']) {

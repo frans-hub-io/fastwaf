@@ -1,6 +1,7 @@
 //! Pipeline tests (contract §4.1, FW-R10..R13, ADR-08): a small policy and `ApiModel` built in
 //! the test, driven through `Phases` from headers to body chunks to the verdict.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,7 +18,7 @@ use fastwaf_ir::{
     Additional, ApiModel, ApiSpec, ArrayC, FastwafExt, Format, JsonLiteral, Method, NumberC,
     NumericBound, ObjectC, Operation, OversizeAction, Param, ParamIn, PatternId, PolicyIr,
     RequestBodyIr, RuleSet, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr,
-    ServerBinding, SpecVersion, StringC, Style, TypeSet,
+    ServerBinding, SpecVersion, StringC, Style, TypeSet, ViolationAction,
 };
 
 fn node(s: Schema) -> SchemaNode {
@@ -1012,4 +1013,56 @@ fn route_trie_bindings() {
     );
     assert_eq!(id("GET", "tenants.example.com", "/t"), None);
     assert_eq!(id("PROPFIND", "api.example.com", "/users/1"), None);
+}
+
+#[test]
+fn violation_actions_override_the_mode_per_class() {
+    let p = policy_with(|ir| {
+        ir.violation_actions = BTreeMap::from([
+            (ViolationClass::UndefinedParameter, ViolationAction::Block),
+            (ViolationClass::UndefinedEndpoint, ViolationAction::Block),
+            (ViolationClass::TypeMismatch, ViolationAction::Log),
+            (ViolationClass::AuthMissing, ViolationAction::Ignore),
+            (ViolationClass::ContentType, ViolationAction::Block),
+        ]);
+        ir.violation_scores.undefined_parameter = 0;
+    });
+    let o = drive(&p, req("GET", "/v1/orders/1?debug=1"));
+    assert_eq!(o.verdict.action, Action::Block, "{:?}", classes(&o));
+    assert_eq!(o.verdict.reason, Reason::OpenapiViolation);
+    assert_eq!(o.tx.detail(), Some("openapi.violationAction"));
+    let o = drive(&p, req("GET", "/v1/nothing/here"));
+    assert_eq!(
+        o.verdict.action,
+        Action::Block,
+        "block applies even where enforce-known does not treat the class as a violation"
+    );
+    assert_eq!(
+        classes(&o),
+        vec![(ViolationClass::UndefinedEndpoint, "operation:".into(), 5)]
+    );
+    let o = drive(&p, req("GET", "/v1/orders/abc"));
+    assert_eq!(o.verdict.action, Action::Log);
+    assert_eq!(
+        classes(&o),
+        vec![(ViolationClass::TypeMismatch, "type:orderId".into(), 0)]
+    );
+    let o = drive(&p, req("GET", "/v1/orders/1").without_key());
+    assert_eq!(o.verdict.action, Action::Allow);
+    assert!(classes(&o).is_empty());
+    let o = drive(
+        &p,
+        req("POST", "/v1/orders").chunks("text/plain", &[b"hello"]),
+    );
+    assert_eq!(o.verdict.action, Action::Block);
+    assert_eq!(o.verdict.reason, Reason::ContentTypeMismatch);
+
+    let p = policy_with(|ir| {
+        ir.mode = Mode::Monitor;
+        ir.violation_actions =
+            BTreeMap::from([(ViolationClass::UndefinedEndpoint, ViolationAction::Block)]);
+    });
+    let o = drive(&p, req("GET", "/v1/nothing"));
+    assert_eq!(o.verdict.action, Action::Log, "monitor never blocks");
+    assert_eq!(o.verdict.would_be, Some(Action::Block));
 }

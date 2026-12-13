@@ -225,6 +225,10 @@ pub struct SourceCtx {
     pub limits: SourceLimits,
     /// ReferenceGrants.
     pub grants: Arc<ReferenceGrantIndex>,
+    /// The last good document of this source, for sources that keep it
+    /// ([`PolicySource::keeps_last_good`]): a fetch may revalidate it (`If-None-Match` with
+    /// its `version`) and return it with a new `fetched_at` when the origin did not change.
+    pub previous: Option<FetchedDocument>,
 }
 
 /// A fetched document.
@@ -240,8 +244,12 @@ pub struct FetchedDocument {
     pub origin: String,
     /// When.
     pub fetched_at: DateTime<Utc>,
-    /// Version of the origin when known (ConfigMap `resourceVersion`, file mtime).
+    /// Version of the origin when known (ConfigMap `resourceVersion`, file mtime, commit,
+    /// manifest digest, `ETag`).
     pub version: Option<String>,
+    /// The key that verified the document's signature, when the source checks one
+    /// (`ecdsa-p256 sha256:<key digest>`).
+    pub verified_by: Option<String>,
 }
 
 /// Why a fetch failed; maps to a `ResolvedRefs=False` reason.
@@ -295,6 +303,14 @@ pub trait PolicySource: Send + Sync + 'static {
     /// Default: permitted.
     fn permits(&self, _spec: &SourceSpec, _policy: &PolicyKey) -> Result<(), SourceError> {
         Ok(())
+    }
+    /// Remote sources: when a fetch fails (other than [`SourceError::NotPermitted`]), the
+    /// resolver keeps serving the last good document, reports the error in
+    /// `status.openapi[].lastError` and retries with backoff; fetches are scheduled by
+    /// [`PolicySource::refresh_interval`] with jitter, and the document cache is per policy
+    /// namespace. Default: false.
+    fn keeps_last_good(&self) -> bool {
+        false
     }
 }
 

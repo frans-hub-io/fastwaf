@@ -62,6 +62,7 @@ use fastwaf_core::{
 };
 use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
+    ViolationAction,
 };
 use fastwaf_rules::clock::thread_cpu_time;
 use fastwaf_rules::{
@@ -781,6 +782,8 @@ impl Transaction {
         let Some(policy) = self.policy.as_ref() else {
             return;
         };
+        let action = policy.ir.violation_actions.get(&class).copied();
+        let block_status = policy.ir.block_response.status;
         let s = &policy.ir.violation_scores;
         let base = match class {
             ViolationClass::UndefinedEndpoint => s.undefined_endpoint,
@@ -791,11 +794,22 @@ impl Transaction {
             ViolationClass::ContentType => s.content_type,
             ViolationClass::AuthMissing => s.auth_missing,
         };
-        let score = match (self.mode, class) {
-            (Mode::EnforceKnown, ViolationClass::UndefinedEndpoint) => return,
-            (Mode::Monitor, ViolationClass::UndefinedEndpoint) => 0,
-            (Mode::Monitor | Mode::EnforceKnown, ViolationClass::UndefinedParameter) => 0,
-            _ => base,
+        let score = match (action, self.mode, class) {
+            (Some(ViolationAction::Ignore), _, _) => return,
+            (Some(ViolationAction::Log), _, _) => 0,
+            (Some(ViolationAction::Block), _, _) => {
+                let reason = if class == ViolationClass::ContentType {
+                    Reason::ContentTypeMismatch
+                } else {
+                    Reason::OpenapiViolation
+                };
+                self.set_hard(reason, block_status, "openapi.violationAction");
+                base
+            }
+            (None, Mode::EnforceKnown, ViolationClass::UndefinedEndpoint) => return,
+            (None, Mode::Monitor, ViolationClass::UndefinedEndpoint) => 0,
+            (None, Mode::Monitor | Mode::EnforceKnown, ViolationClass::UndefinedParameter) => 0,
+            (None, _, _) => base,
         };
         let score = if self.scored_classes.contains(&class) {
             0

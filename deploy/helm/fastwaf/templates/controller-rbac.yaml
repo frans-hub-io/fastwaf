@@ -163,6 +163,41 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "fastwaf.controllerName" . }}
     namespace: {{ .Release.Namespace }}
+{{- $sourceSecrets := dig "sources" "remote" "credentialSecrets" list (.Values.controller.config | default dict) }}
+{{- if $sourceSecrets }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}-sources
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      {{- range $sourceSecrets }}
+      - {{ . | quote }}
+      {{- end }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastwaf.controllerName" . }}-sources
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastwaf.controllerName" . }}-sources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}
 {{- range $ns := $watchNamespaces }}
 ---

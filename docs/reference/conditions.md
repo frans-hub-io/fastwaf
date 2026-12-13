@@ -36,6 +36,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | `LicenseRequired` | the policy uses an Enterprise field without entitlement, or changed one while the license is frozen | see [Editions](../editions.md) |
 | `RefNotFound`, `RefNotPermitted` | a ConfigMap, rule set or CVE rule pack reference is missing, or a cross-namespace reference lacks a `ReferenceGrant` | create the object or the grant |
 | `SourceFetchFailed`, `SpecInvalid` | the OpenAPI source could not be read, or its content could not be imported, or a CVE rule pack was rejected (the last good pack keeps applying) | check `status.warnings`; limits: [positive model](../concepts/positive-model.md) |
+| (warning `policy.sourceStale`, condition unchanged) | an Enterprise remote source (`url`, `git`, `oci`) failed to fetch, verify or match its pin; its last good document keeps serving | check `status.openapi[].lastError`; see [remote sources](../concepts/remote-sources.md#refresh-failures-and-status) |
 | `Pending` | the snapshot is not yet applied everywhere | wait; if it persists, check `fastwaf_controller_dataplanes` |
 | `ApplyFailed` | one or more data-plane pods rejected the snapshot; the message gives the count and the first error code | data-plane logs; the pods keep the last good snapshot |
 | `NoDataPlane` | there is no data-plane pod | check the Deployment and the pod selector |

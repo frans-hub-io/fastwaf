@@ -44,6 +44,8 @@ const FAIL_OPEN_EXT_PROC: &str =
     "fastwaf_controller_fail_open_extensions{gateway=\"kgateway\",filter=\"ext_proc\"}";
 const ORDERS_URL: &str = "https://example.com/specs/orders.json";
 const ORDERS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
+const REMOTE_URL: &str = "https://specs.example.com/orders.json";
+const ORDERS_SPEC_V2: &str = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"2"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}},"/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"ok"}}}}}}"#;
 
 struct Env {
     cluster: Cluster,
@@ -259,9 +261,11 @@ async fn policy_uid(e: &Env, ns: &str, name: &str) -> String {
 
 fn ee_setup(ent: Arc<TestEntitlements>, docs: &UrlDocs, clock: &TestClock) -> Setup {
     let mut plugins = ControllerPlugins::community(std::env::temp_dir());
-    plugins
-        .sources
-        .push(Arc::new(TestUrlSource { docs: docs.clone() }));
+    plugins.sources.push(Arc::new(TestUrlSource {
+        docs: docs.clone(),
+        keep_last_good: false,
+        fetches: Arc::default(),
+    }));
     plugins.extensions.push(Arc::new(NoopExtension));
     let clock = clock.clone();
     Setup {
@@ -2338,7 +2342,180 @@ async fn envtest_suite() {
     );
 
     x.stop().await;
+    Box::pin(remote_sources(&e, &ee_sink, &clock)).await;
     ee_sink.stop(&c).await;
+}
+
+/// Remote sources that keep their last good document (a stand-in for the Enterprise
+/// fetchers) and `violationActions`, with a valid license for both features.
+async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    let remote_docs: UrlDocs = Arc::new(Mutex::new(HashMap::new()));
+    remote_docs
+        .lock()
+        .unwrap()
+        .insert(REMOTE_URL.into(), Some(ORDERS_SPEC.as_bytes().to_vec()));
+    let fetches: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let remote_ent = Arc::new(TestEntitlements::default());
+    let mut remote_plugins = ControllerPlugins::community(std::env::temp_dir());
+    remote_plugins.sources.push(Arc::new(TestUrlSource {
+        docs: remote_docs.clone(),
+        keep_last_good: true,
+        fetches: fetches.clone(),
+    }));
+    let remote_clock = clock.clone();
+    let x = Controller::start_with(
+        &cc,
+        "ctl-ee-remote",
+        RouteAttachment::Manual,
+        Setup {
+            plugins: remote_plugins,
+            entitlements: remote_ent.clone(),
+            license_state: Some(remote_ent),
+            clock: Some(Arc::new(move || remote_clock.now())),
+            tune: None,
+        },
+    )
+    .await;
+
+    step!(
+        "remote sources refresh on their interval, keep the last good document and report their state; violationActions reach the data plane",
+        {
+            clock.set("2027-06-01T00:00:00Z");
+            license_secret(
+                e,
+                Some(&TestEntitlements::license(
+                    "lic-test-2",
+                    &["openapi.remoteSources", "openapi.violationActions"],
+                    "2030-01-01T00:00:00Z",
+                )),
+            )
+            .await;
+            gateway(e, "public-eg", "eg").await;
+            route(e, "orders", "public-eg", EG, &["main"], None).await;
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                json!({"openapi": {"sources": [{"name": "orders", "url": {"url": REMOTE_URL}, "refreshInterval": "2s"}],
+                                   "violationActions": {"undefinedEndpoint": "block", "undefinedParameter": "log"}}}),
+            )
+            .await;
+            wait_condition(
+                &c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                "Accepted",
+                "True",
+                "Accepted",
+            )
+            .await;
+            let (_, ir, _, _) =
+                eventually("the sink has the remote model and the actions", || async {
+                    let (d, ir, ep, seq) = sink_route_policy(ee_sink, "orders")?;
+                    (ir.api.is_some() && !ir.violation_actions.is_empty())
+                        .then_some((d, ir, ep, seq))
+                })
+                .await;
+            assert_eq!(
+                ir.violation_actions,
+                std::collections::BTreeMap::from([
+                    (
+                        fastwaf_core::ViolationClass::UndefinedEndpoint,
+                        fastwaf_ir::ViolationAction::Block
+                    ),
+                    (
+                        fastwaf_core::ViolationClass::UndefinedParameter,
+                        fastwaf_ir::ViolationAction::Log
+                    ),
+                ])
+            );
+            let first_api = ir.api.unwrap();
+            let st = eventually("the source state is in the status", || async {
+                let p = policy(&c, "shop", "orders-api").await?;
+                let o = p.status?.openapi.first().cloned()?;
+                (o.fetched_at.is_some() && o.next_refresh_at.is_some()).then_some(o)
+            })
+            .await;
+            assert!(st.revision.is_some(), "{st:?}");
+            assert!(st.last_error.is_none(), "{st:?}");
+            let before = fetches.load(std::sync::atomic::Ordering::Relaxed);
+            eventually(
+                "the refresh interval (2s) schedules fetches between resyncs",
+                || async {
+                    (fetches.load(std::sync::atomic::Ordering::Relaxed) >= before + 2).then_some(())
+                },
+            )
+            .await;
+
+            remote_docs
+                .lock()
+                .unwrap()
+                .insert(REMOTE_URL.into(), Some(ORDERS_SPEC_V2.as_bytes().to_vec()));
+            let second_api = eventually(
+                "a changed document is picked up without a policy change",
+                || async {
+                    let (_, ir, _, _) = sink_route_policy(ee_sink, "orders")?;
+                    ir.api.filter(|a| *a != first_api)
+                },
+            )
+            .await;
+
+            remote_docs.lock().unwrap().insert(REMOTE_URL.into(), None);
+            let failed = eventually(
+                "the fetch error is reported while the last good copy serves",
+                || async {
+                    let p = policy(&c, "shop", "orders-api").await?;
+                    let st = p.status?;
+                    let o = st.openapi.first().cloned()?;
+                    let warned = st
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains("serving the last good document"));
+                    (o.last_error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("unreachable"))
+                        && warned)
+                        .then_some(o)
+                },
+            )
+            .await;
+            assert_eq!(
+                failed.digest,
+                Digest::sha256(ORDERS_SPEC_V2.as_bytes()).to_string()
+            );
+            let (st, reason, _, _) = condition(&c, "shop", "orders-api", "public-eg", RESOLVED)
+                .await
+                .unwrap();
+            assert_eq!((st.as_str(), reason.as_str()), ("True", "ResolvedRefs"));
+            let (_, ir, _, _) = sink_route_policy(ee_sink, "orders").unwrap();
+            assert_eq!(
+                ir.api,
+                Some(second_api),
+                "the last good model keeps serving"
+            );
+
+            remote_docs
+                .lock()
+                .unwrap()
+                .insert(REMOTE_URL.into(), Some(ORDERS_SPEC_V2.as_bytes().to_vec()));
+            eventually(
+                "the error clears after the next successful fetch",
+                || async {
+                    let p = policy(&c, "shop", "orders-api").await?;
+                    let o = p.status?.openapi.first().cloned()?;
+                    o.last_error.is_none().then_some(())
+                },
+            )
+            .await;
+            cleanup(e).await;
+            license_secret(e, None).await;
+        }
+    );
+    x.stop().await;
 }
 
 /// A controller with `watchNamespaces` under the namespaced RBAC: glue in the watched

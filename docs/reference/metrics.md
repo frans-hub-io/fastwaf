@@ -58,7 +58,8 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_controller_push_bytes_total` | counter | |
 | `fastwaf_controller_glue_objects` | gauge | gateway, kind |
 | `fastwaf_controller_fail_open_extensions` | gauge: gateway extensions that FastWAF did not write and that send traffic to the data plane fail-open (reason `GatewayFailOpen`) | gateway (`kgateway`), filter (`ext_proc`, `ext_authz`) |
-| `fastwaf_controller_source_fetch_total` | counter | kind, result |
+| `fastwaf_controller_source_fetch_total` | counter: policy resolutions (`kind` `policy`, `result` `ok`, `error`, `invalid`) and remote spec source fetches (Enterprise; `kind` `url`, `git`, `oci`, `result` `ok`, `unchanged`, `error`) | kind, result |
+| `fastwaf_controller_source_fetch_duration_seconds` | histogram: remote spec source fetches (Enterprise) | kind |
 
 ## Both and Enterprise
 

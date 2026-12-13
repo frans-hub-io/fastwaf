@@ -25,12 +25,13 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `imagePullSecrets` | `[]` | |
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
 | `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
-| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
+| `controller.config` | `{}` | controller configuration, validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`, `remote`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
 | `controller.config.glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces that get glue write rights (policy namespaces and the namespaces of their Gateways); rejected without `watchNamespaces` |
 | `controller.config.istio.rootNamespace` | `istio-system` | Istio mesh root namespace; `envoyfilters` rights there only when `glueNamespaces` lists it |
 | `controller.config.installationId` | `""` (= release namespace) | value of the `fastwaf.franshub.io/installation` label on glue; leftover glue is deleted only with this id |
 | `controller.config.maxTenantBodyBytes` | `4194304` (4 MiB) | ceiling for how far a route-level policy raises the shared Gateway buffer (Envoy Gateway ClientTrafficPolicy, kgateway ListenerPolicy) when the Gateway's own policy sets no `overrides.bodyLimits.maxBodyBytes`; a route-level policy asking for more gets `Programmed=False`, reason `BufferLimitTooSmall`, and keeps its own body limit in the data plane |
 | `controller.config.sources.fileSourcesSharedDirs` | `[]` | directories under `fileRoot` that policies of every namespace may read (see `controller.specVolumes`) |
+| `controller.config.sources.remote` | see [remote sources](../concepts/remote-sources.md#controller-configuration) | Enterprise `url`, `git` and `oci` sources: `allowHttp`, `allowedCIDRs`, `credentialSecrets`, timeouts, refresh bounds, `maxGitPackBytes`. With `edition: enterprise`, `credentialSecrets` renders the Role `fastwaf-controller-sources` with `get` on exactly these Secrets in the release namespace |
 | `controller.specVolumes` | `[]` | `{name, path, source}`: `source` is one Kubernetes volume source, mounted read-only at `<sources.fileRoot>/<path or name>` for `file` spec sources. A policy in namespace `shop` reads only paths that start with `shop/` (so mount the namespace's specs with `path: shop`) and the directories in `sources.fileSourcesSharedDirs` |
 | `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
 | `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
@@ -295,7 +296,7 @@ Controller:
   example Cilium's `kube-apiserver` entity) may need a CNI-specific policy instead;
 - egress to DNS (`networkPolicy.dnsSelector`, default kube-dns in `kube-system`; set it when the
   cluster DNS pods carry other labels or run in another namespace), to data-plane pods on 9444,
-  `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
+  `otelEgress` and `controllerExtraEgress` (for Enterprise URL, Git or OCI sources).
 
 With the console (Enterprise):
 
