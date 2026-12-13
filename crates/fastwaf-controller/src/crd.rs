@@ -383,7 +383,8 @@ pub enum BlockContentTypeSpec {
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)", "message": "oversizeAction allowUninspected requires oversizeComment"},
-    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1Ki and 16Mi"}
+    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1Ki and 16Mi"},
+    {"rule": "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))", "message": "allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*"}
 ]))]
 pub struct BodyLimitsSpec {
     /// Largest inspected body, 1Ki–16Mi (default 1Mi).
@@ -402,6 +403,13 @@ pub struct BodyLimitsSpec {
     /// Decompression.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decompression: Option<DecompressionSpec>,
+    /// Media ranges a request body's `Content-Type` must match when no OpenAPI operation
+    /// declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
+    /// Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 32))]
+    #[schemars(inner(length(min = 3, max = 255)))]
+    pub allowed_content_types: Option<Vec<String>>,
 }
 
 /// Body mode.
@@ -507,6 +515,23 @@ pub struct JsonLimitsSpec {
     /// One string in bytes (default 1Mi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_string_bytes: Option<Quantity>,
+    /// Objects with keys that are equal under case folding (`role` and `Role`): `ignore`,
+    /// `score` or `reject`. Default `reject` in `strict` mode, `score` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_variant_keys: Option<CaseVariantKeysSpec>,
+}
+
+/// Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
+/// `reject`. Default `reject` in `strict` mode, `score` otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CaseVariantKeysSpec {
+    /// Not checked.
+    Ignore,
+    /// A scored finding.
+    Score,
+    /// A parse error.
+    Reject,
 }
 
 /// `limits.multipart`.

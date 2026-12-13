@@ -108,6 +108,20 @@ Turn packs off for the installation:
   them with `virtualPatchRefs`);
 - `cvePacks.install: false` renders no ConfigMap and applies no pack by default.
 
+To use a newer pack than the chart ships, without upgrading FastWAF, set `cvePacks.source: external`: the chart
+then renders no ConfigMap and the controller reads the one you create under `cvePacks.configMapName`, filled from a
+[rule pack release](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/releases.md#rule-pack-releases):
+
+```sh
+tar -xzf fastwaf-rules-1.2.0.tar.gz
+kubectl -n fastwaf-system create configmap fastwaf-cve-packs \
+  --from-file=fastwaf-rules-1.2.0/cve --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Switching from `chart` to `external` makes Helm delete the ConfigMap it rendered before, and no pack applies until
+the new one exists: create it before the upgrade under another name and switch `cvePacks.configMapName` in the same
+upgrade. `cvePacks.source: chart` (the default) renders the shipped packs.
+
 Turn packs off for one policy (a more specific level replaces the value, Gateway `overrides` win):
 
 ```yaml

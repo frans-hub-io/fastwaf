@@ -72,6 +72,7 @@ Body limits.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `bodyLimits` | object |  |  |  |  |
+| `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole. |
 | `bodyLimits.bodyMode` | string |  |  | one of: `bufferedPartial`, `streamed` | Body mode. |
 | `bodyLimits.decompression` | object |  |  |  | Decompression. |
 | `bodyLimits.decompression.maxBytes` | int or string |  |  |  | Largest decompressed size (default 8Mi). |
@@ -87,6 +88,7 @@ Validation rules (CEL, evaluated by the API server):
 |---|---|---|
 | `bodyLimits` | `!has(self.oversizeAction) \|\| self.oversizeAction != 'allowUninspected' \|\| (has(self.oversizeComment) && self.oversizeComment.size() > 0)` | oversizeAction allowUninspected requires oversizeComment |
 | `bodyLimits` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
+| `bodyLimits` | `!has(self.allowedContentTypes) \|\| self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `bodyLimits.decompression` | `!has(self.maxBytes) \|\| (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))` | maxBytes must be a positive integer or quantity |
 
 ### exclusions
@@ -127,6 +129,7 @@ Header, argument, JSON and multipart limits.
 |---|---|---|---|---|---|
 | `limits` | object |  |  |  |  |
 | `limits.json` | object |  |  |  | JSON limits. |
+| `limits.json.caseVariantKeys` | string |  |  | one of: `ignore`, `score`, `reject` | Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or `reject`. Default `reject` in `strict` mode, `score` otherwise. |
 | `limits.json.maxArrayLength` | integer (int64) |  |  | min 1; max 10000000 | Array length (default 10000). |
 | `limits.json.maxDepth` | integer (int64) |  |  | min 1; max 256 | Nesting depth, 1–256 (default 32). |
 | `limits.json.maxKeysPerObject` | integer (int64) |  |  | min 1; max 1000000 | Keys per object (default 1000). |

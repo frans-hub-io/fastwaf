@@ -6,18 +6,21 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
-use fastwaf_core::{BlockContentType, Diagnostic, Digest, Mode, RateLimitIr, RateLimitKey};
+use fastwaf_core::{
+    BlockContentType, Diagnostic, Digest, MediaRange, Mode, RateLimitIr, RateLimitKey,
+};
 use fastwaf_glue::GlueSettings;
 use fastwaf_ir::{
-    BodyMode, DecompressionMode, ExclusionIr, FailureMode, Family, HeaderMatchIr, HeaderMatchType,
-    MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType, PolicyIr, PolicyOrigin,
-    RegexEngine, RuleIr, RuleSeverity, StaticAction, StaticMatchIr, StaticRuleIr, VirtualPatchIr,
+    BodyMode, CaseVariantKeys, DecompressionMode, ExclusionIr, FailureMode, Family, HeaderMatchIr,
+    HeaderMatchType, MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType, PolicyIr,
+    PolicyOrigin, RegexEngine, RuleIr, RuleSeverity, StaticAction, StaticMatchIr, StaticRuleIr,
+    VirtualPatchIr,
 };
 
 use crate::crd::{
-    BlockContentTypeSpec, BodyModeSpec, DecompressionModeSpec, FailureModeSpec, ModeSpec,
-    OversizeActionSpec, PatchStageSpec, PolicySettings, Quantity, SeveritySpec, StaticActionSpec,
-    parse_duration_ms,
+    BlockContentTypeSpec, BodyModeSpec, CaseVariantKeysSpec, DecompressionModeSpec,
+    FailureModeSpec, ModeSpec, OversizeActionSpec, PatchStageSpec, PolicySettings, Quantity,
+    SeveritySpec, StaticActionSpec, parse_duration_ms,
 };
 use crate::packs::{ResolvedPack, lower_packs};
 
@@ -164,6 +167,17 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                 OversizeAction::AllowUninspected
             }
         };
+        if let Some(types) = &b.allowed_content_types {
+            for (i, t) in types.iter().enumerate() {
+                if MediaRange::parse(t).is_err() || t.contains(';') {
+                    cx.errors.push(bad(
+                        &format!("/bodyLimits/allowedContentTypes/{i}"),
+                        "not a media range (type/subtype, type/*, type/*+suffix or */*)",
+                    ));
+                }
+            }
+            ir.body.allowed_content_types = types.iter().map(|t| t.to_ascii_lowercase()).collect();
+        }
         if let Some(d) = &b.decompression {
             ir.body.decompression.mode = match d.mode {
                 None | Some(DecompressionModeSpec::Decompress) => DecompressionMode::Decompress,
@@ -214,6 +228,11 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                 "/limits/json/maxStringBytes",
                 d.json.max_string_bytes,
             );
+            ir.limits.json.case_variant_keys = j.case_variant_keys.map(|k| match k {
+                CaseVariantKeysSpec::Ignore => CaseVariantKeys::Ignore,
+                CaseVariantKeysSpec::Score => CaseVariantKeys::Score,
+                CaseVariantKeysSpec::Reject => CaseVariantKeys::Reject,
+            });
         }
         if let Some(m) = &l.multipart {
             ir.limits.multipart.max_parts = cx.int(
@@ -709,6 +728,66 @@ mod tests {
         ] {
             assert!(pointers.contains(&want), "{want} missing in {pointers:?}");
         }
+    }
+
+    #[test]
+    fn content_types_and_case_variant_keys_lower() {
+        let s = PolicySettings {
+            body_limits: Some(crate::crd::BodyLimitsSpec {
+                allowed_content_types: Some(vec![
+                    "Application/JSON".into(),
+                    "application/*+json".into(),
+                    "text/*".into(),
+                ]),
+                ..Default::default()
+            }),
+            limits: Some(crate::crd::LimitsSpec {
+                json: Some(crate::crd::JsonLimitsSpec {
+                    case_variant_keys: Some(CaseVariantKeysSpec::Ignore),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(
+            l.ir.body.allowed_content_types,
+            ["application/json", "application/*+json", "text/*"]
+        );
+        assert_eq!(
+            l.ir.limits.json.case_variant_keys,
+            Some(CaseVariantKeys::Ignore)
+        );
+        let none = lower(&input(&PolicySettings::default())).unwrap();
+        assert!(none.ir.body.allowed_content_types.is_empty());
+        assert_eq!(none.ir.limits.json.case_variant_keys, None);
+    }
+
+    #[test]
+    fn bad_content_types_have_pointers() {
+        let s = PolicySettings {
+            body_limits: Some(crate::crd::BodyLimitsSpec {
+                allowed_content_types: Some(vec![
+                    "text/plain".into(),
+                    "json".into(),
+                    "text/plain; charset=utf-8".into(),
+                    "*/json".into(),
+                ]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let errs = lower(&input(&s)).unwrap_err();
+        let pointers: Vec<&str> = errs.iter().filter_map(|d| d.pointer.as_deref()).collect();
+        assert_eq!(
+            pointers,
+            [
+                "/bodyLimits/allowedContentTypes/1",
+                "/bodyLimits/allowedContentTypes/2",
+                "/bodyLimits/allowedContentTypes/3"
+            ]
+        );
     }
 
     #[test]

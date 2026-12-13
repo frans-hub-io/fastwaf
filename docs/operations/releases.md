@@ -9,6 +9,7 @@ transparency log), so you can check where an artifact came from before you run i
 | Container image | `docker.io/franshub/fastwaf`, `ghcr.io/frans-hub-io/fastwaf` | cosign signature on the image index; SBOM attestations (SPDX, CycloneDX) on each platform image; build provenance |
 | Helm chart | `oci://ghcr.io/frans-hub-io/charts/fastwaf` | cosign signature; build provenance |
 | Rule pack | GitHub release asset `fastwaf-rules-<version>.tar.gz` | `.sha256` file, cosign bundle `.sigstore.json`, build provenance |
+| Rule pack, own release | GitHub release `rules-v<version>`, `oci://ghcr.io/frans-hub-io/fastwaf-rules` | same files as above; cosign signature and build provenance on the OCI artifact |
 | Static binaries | GitHub release assets `fastwaf_<version>_linux_<arch>.tar.gz` | listed in `SHA256SUMS`, which is signed |
 | SBOMs | GitHub release assets `sbom-*.json` | listed in `SHA256SUMS` |
 
@@ -107,6 +108,65 @@ cosign verify-blob \
 The archive is reproducible: it holds sorted entries with zero timestamps and owners, so the same sources give the
 same checksum. The packs inside are the ones the chart installs as the `fastwaf-cve-packs` ConfigMap; see
 [CVE rule packs](../concepts/cve-packs.md) for how they apply and how to turn them off.
+
+## Rule pack releases
+
+The CVE rule packs are also released on their own, apart from the binary and the chart, so a new pack reaches
+you without a FastWAF upgrade. A rule pack release is the tag `rules-vMAJOR.MINOR.PATCH` (for example `rules-v1.2.0`);
+its version is independent of the FastWAF version. Each one has
+
+- a GitHub release with `fastwaf-rules-<version>.tar.gz`, its `.sha256` and its `.sigstore.json` bundle;
+- the OCI artifact `ghcr.io/frans-hub-io/fastwaf-rules:<version>` with the same archive, signed with cosign and carrying
+  build provenance.
+
+The signing identity is the workflow `rules-release.yml` at the tag. Verify the archive as above with another identity:
+
+```sh
+RULES_VERSION=1.2.0
+RULES_IDENTITY="https://github.com/frans-hub-io/fastwaf/.github/workflows/rules-release.yml@refs/tags/rules-v${RULES_VERSION}"
+
+sha256sum -c fastwaf-rules-${RULES_VERSION}.tar.gz.sha256
+
+cosign verify-blob \
+  --bundle fastwaf-rules-${RULES_VERSION}.tar.gz.sigstore.json \
+  --certificate-identity "$RULES_IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  fastwaf-rules-${RULES_VERSION}.tar.gz
+```
+
+To verify and fetch the OCI artifact instead:
+
+```sh
+cosign verify \
+  --certificate-identity "$RULES_IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/frans-hub-io/fastwaf-rules:${RULES_VERSION}
+
+oras pull ghcr.io/frans-hub-io/fastwaf-rules:${RULES_VERSION}
+```
+
+### Use a newer pack with an installed chart
+
+The chart ships the packs of its own version. To run a newer pack without upgrading the binary or the chart, let
+the chart leave the pack ConfigMap alone and fill it from the release. This works offline once the archive is on a
+machine that can reach the cluster, because the controller only reads the ConfigMap:
+
+```sh
+tar -xzf fastwaf-rules-${RULES_VERSION}.tar.gz
+
+kubectl -n fastwaf-system create configmap fastwaf-cve-packs \
+  --from-file=fastwaf-rules-${RULES_VERSION}/cve \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Set `cvePacks.source: external` for the chart (at install, or in the upgrade that switches over) so Helm does not
+render or overwrite `fastwaf-cve-packs`; everything else about the packs (applied by default, per-policy opt-out,
+`cvePacks.default`, `cvePacks.referenceGrantNamespaces`) stays as it was. The ConfigMap name is
+`cvePacks.configMapName`. The controller picks up changes to the ConfigMap. A pack that does not parse keeps
+the last good version in force, and the policy status shows which version applies
+(`status.virtualPatchPacks`). Switching `source` from `chart` to `external` makes Helm delete the ConfigMap it
+rendered before, so no pack applies until the new one exists: create it before the upgrade under another name and switch
+`cvePacks.configMapName` in the same upgrade. To go back to the packs shipped with the chart, set `cvePacks.source: chart`.
 
 ## Binaries and the checksum file
 

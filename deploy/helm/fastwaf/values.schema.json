@@ -449,6 +449,7 @@
       "additionalProperties": false,
       "properties": {
         "install": {"type": "boolean", "description": "Render the shipped CVE rule packs into a ConfigMap in the release namespace."},
+        "source": {"type": "string", "enum": ["chart", "external"], "description": "chart renders the shipped packs into the ConfigMap; external renders no ConfigMap and uses the one you create under configMapName (for example from a newer rule pack release)."},
         "configMapName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 253},
         "default": {
           "description": "Apply every pack of the ConfigMap to every policy and to the baseline policy (policies opt out with virtualPatchDefaults: false or virtualPatchOverrides).",
