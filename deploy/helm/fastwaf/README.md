@@ -226,10 +226,14 @@ Controller:
 - egress to the API server on `kubeApiPorts` (443, 6443): to `kubeApiCIDRs` when set, otherwise
   to any address on those ports. Set the CIDRs to the endpoint addresses of the `kubernetes`
   Service (`kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`).
-  CNIs that model the API server as a special entity (for example Cilium's `kube-apiserver`
-  entity) may need a CNI-specific policy instead;
-- egress to DNS (`networkPolicy.dnsSelector`, default kube-dns in `kube-system`), to data-plane
-  pods on 9444, `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
+  NetworkPolicy matches the port of those endpoints, after Service translation, not the
+  Service port 443: when the endpoint slice shows another port (some distributions and virtual
+  clusters serve the API on 8443), add it to `kubeApiPorts`, or the controller cannot reach the
+  API and logs connection errors. CNIs that model the API server as a special entity (for
+  example Cilium's `kube-apiserver` entity) may need a CNI-specific policy instead;
+- egress to DNS (`networkPolicy.dnsSelector`, default kube-dns in `kube-system`; set it when the
+  cluster DNS pods carry other labels or run in another namespace), to data-plane pods on 9444,
+  `otelEgress` and `controllerExtraEgress` (for Enterprise URL or Git sources).
 
 The CNI must enforce NetworkPolicy; on clusters without enforcement the policies are inert.
 
