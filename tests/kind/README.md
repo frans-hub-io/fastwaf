@@ -54,6 +54,7 @@ latency smoke numbers.
 | `KEEP_CLUSTER` | `0` | `1` keeps the cluster for debugging (delete it yourself) |
 | `LATENCY_QPS`, `LATENCY_DURATION`, `LATENCY_CONNECTIONS` | `200`, `30s`, `8` | latency smoke |
 | `FASTWAF_HELM_ARGS` | empty | extra arguments for `helm install fastwaf` |
+| `GATEWAY_TLS` | `0` | `1` installs the chart with `tls.gateway.enabled=true` (Helm mode; for `istio` and `traefik` the client Secret is also created in `shop`) and, for `eg`, Envoy Gateway with `config.envoyGateway.extensionApis.enableBackend=true`; adds the gateway TLS scenarios |
 
 `DOCKER_HOST` and other Docker settings are taken from the environment.
 
@@ -70,6 +71,22 @@ upgrade with one echoed frame and a handshake blocked by FastWAF; unmapped route
 under light load; policy update under load without dropped requests; data plane scaled to zero
 (fail closed) and the request id on the gateway's own 5xx; `FastWafPolicyAffected` on the Gateway
 across the gateway controller's status writes (§12 G2); policy delete removes the glue.
+
+Client address, for every gateway and with the default configuration: a request with a spoofed
+`X-Forwarded-For: 198.51.100.77` is blocked and its audit event has a `request.clientIp` other than
+198.51.100.77 and `request.clientIpSource` `peer` (`client-ip-spoof`).
+
+With `GATEWAY_TLS=1` the same scenarios run with mTLS between the gateway and the data plane
+(so clean traffic is allowed and attacks are blocked over TLS), plus, from a probe pod that the
+NetworkPolicy lets through and that carries the gateway client certificate: handshake with the
+client certificate completes (`gt-mtls-ok`); no client certificate on 8081 and on 9002 is refused
+(`gt-no-client-cert`, `gt-no-client-cert-9002`); plain-text connections to 8081 and 9002 are
+refused (`gt-plaintext-8081`, `gt-plaintext-9002`); the data-plane handshake counters show `ok`,
+`no_client_cert` and `plaintext` results (`gt-metrics-ok`, `gt-metrics-refused`); the clean and the
+SQLi scenarios passed (`gt-inspected`). With `eg` the active health check on the data-plane
+cluster is dropped when gateway TLS is on, so `eg-health` is reported as INFO. Whether the
+`kgateway` BackendConfigPolicy TLS applies to the extension's gRPC cluster is checked by
+`allow` and `sqli-query` passing in this mode.
 
 Per gateway:
 

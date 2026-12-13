@@ -142,6 +142,8 @@ pub struct Metrics {
     pub peer_rpc: Family<PeerRpcLabels, Counter>,
     /// `fastwaf_build_info`.
     pub build_info: Family<BuildLabels, Gauge>,
+    /// Gateway TLS and client-address metrics.
+    pub trust: TrustMetrics,
     applied_at: Mutex<Option<Instant>>,
 }
 
@@ -339,6 +341,7 @@ impl Metrics {
                 role: "dataplane",
             })
             .set(1);
+        let trust = TrustMetrics::register(&mut registry);
         Metrics {
             registry,
             requests,
@@ -372,6 +375,7 @@ impl Metrics {
             audit_dropped,
             peer_rpc,
             build_info,
+            trust,
             applied_at: Mutex::new(None),
         }
     }
@@ -489,5 +493,112 @@ impl Drop for ActiveGuard<'_> {
                 adapter: self.adapter,
             })
             .dec();
+    }
+}
+
+labels!(TlsHandshakeLabels { listener: &'static str, result: &'static str });
+labels!(ClientIpSourceLabels { gateway: &'static str, source: &'static str });
+labels!(GatewayLabels { gateway: &'static str });
+
+/// Gateway TLS (FW-R93) and client-address metrics (contract §7.9, §9.1).
+pub struct TrustMetrics {
+    /// `fastwaf_gateway_tls_handshakes_total`.
+    pub handshakes: Family<TlsHandshakeLabels, Counter>,
+    /// `fastwaf_gateway_tls_reloads_total`.
+    pub reloads: Family<ResultLabels, Counter>,
+    /// `fastwaf_gateway_tls_cert_expiry_timestamp_seconds`.
+    pub cert_expiry: Gauge,
+    /// `fastwaf_client_ip_source_total`.
+    pub client_ip_source: Family<ClientIpSourceLabels, Counter>,
+    /// `fastwaf_client_ip_shared_peer_total`.
+    pub client_ip_shared_peer: Family<GatewayLabels, Counter>,
+}
+
+impl TrustMetrics {
+    fn register(registry: &mut Registry) -> Self {
+        let t = TrustMetrics {
+            handshakes: Family::default(),
+            reloads: Family::default(),
+            cert_expiry: Gauge::default(),
+            client_ip_source: Family::default(),
+            client_ip_shared_peer: Family::default(),
+        };
+        registry.register(
+            base(m::GATEWAY_TLS_HANDSHAKES_TOTAL),
+            "TLS handshakes on the gateway listeners by listener and result",
+            t.handshakes.clone(),
+        );
+        registry.register(
+            base(m::GATEWAY_TLS_RELOADS_TOTAL),
+            "Reloads of the gateway TLS files by result",
+            t.reloads.clone(),
+        );
+        registry.register(
+            m::GATEWAY_TLS_CERT_EXPIRY_TIMESTAMP_SECONDS,
+            "notAfter of the served gateway TLS certificate (Unix seconds)",
+            t.cert_expiry.clone(),
+        );
+        registry.register(
+            base(m::CLIENT_IP_SOURCE_TOTAL),
+            "Requests by gateway and where the client address came from",
+            t.client_ip_source.clone(),
+        );
+        registry.register(
+            base(m::CLIENT_IP_SHARED_PEER_TOTAL),
+            "Requests from a private peer with forwarding headers FastWAF did not use",
+            t.client_ip_shared_peer.clone(),
+        );
+        t
+    }
+}
+
+impl Metrics {
+    /// Counts one gateway TLS handshake.
+    pub fn gateway_tls_handshake(
+        &self,
+        listener: crate::config::TlsListener,
+        result: crate::gateway_tls::HandshakeResult,
+    ) {
+        self.trust
+            .handshakes
+            .get_or_create(&TlsHandshakeLabels {
+                listener: listener.as_str(),
+                result: result.as_str(),
+            })
+            .inc();
+    }
+
+    /// Counts one reload of the gateway TLS files (`ok` or `error`).
+    pub fn gateway_tls_reload(&self, result: &'static str) {
+        self.trust
+            .reloads
+            .get_or_create(&ResultLabels { result })
+            .inc();
+    }
+
+    /// Counts where one request's client address came from.
+    pub fn client_ip(
+        &self,
+        gateway: fastwaf_core::GatewayKind,
+        source: Option<&fastwaf_core::ClientIpSource>,
+        shared_peer: bool,
+    ) {
+        if let Some(src) = source {
+            self.trust
+                .client_ip_source
+                .get_or_create(&ClientIpSourceLabels {
+                    gateway: gateway.as_str(),
+                    source: src.label(),
+                })
+                .inc();
+        }
+        if shared_peer {
+            self.trust
+                .client_ip_shared_peer
+                .get_or_create(&GatewayLabels {
+                    gateway: gateway.as_str(),
+                })
+                .inc();
+        }
     }
 }

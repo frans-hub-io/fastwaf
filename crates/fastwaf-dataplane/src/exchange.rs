@@ -20,9 +20,9 @@ use fastwaf_core::names::labels;
 use fastwaf_core::{
     Action, AdapterKind, AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote,
     AuditOrigin, AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse,
-    BodyChunk, BodyFlavor, DecisionKey, Enforcement, Finding, FindingKind, Findings, GatewayKind,
-    HeaderList, Mode, PendingOutcome, Phases, Reason, RequestHead, RequestId, RouteKind,
-    SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
+    BodyChunk, BodyFlavor, ClientIpSource, DecisionKey, Enforcement, Finding, FindingKind,
+    Findings, GatewayKind, HeaderList, Mode, PendingOutcome, Phases, Reason, RequestHead,
+    RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
 use fastwaf_ir::FailureMode;
@@ -123,8 +123,12 @@ pub struct Facts {
     pub host: String,
     /// Raw path, normalized for the audit event when the engine did not.
     pub raw_path: Vec<u8>,
-    /// Client IP.
+    /// Client IP (resolved, contract §7.9).
     pub client_ip: Option<IpAddr>,
+    /// Where the client IP came from.
+    pub client_ip_source: Option<ClientIpSource>,
+    /// Private peer with forwarding headers FastWAF did not use ([`crate::client_ip`]).
+    pub client_ip_shared_peer: bool,
     /// Media type of `content-type`, without parameters.
     pub content_type: Option<String>,
     /// The gateway's `x-request-id` when it is a printable token (≤ 128 bytes).
@@ -177,6 +181,8 @@ impl Facts {
             host: lossy(head.authority),
             raw_path: head.path_and_query.to_vec(),
             client_ip: head.client_ip,
+            client_ip_source: head.client_ip.map(|_| ClientIpSource::Peer),
+            client_ip_shared_peer: false,
             content_type,
             gateway_request_id: head
                 .gateway_request_id
@@ -356,6 +362,18 @@ impl Exchange {
             },
             binding_ref,
         );
+        if facts.client_ip_source.is_some() {
+            shared.client_ip_stats.record(
+                gateway,
+                binding.reference.as_deref(),
+                facts.client_ip_shared_peer,
+            );
+            shared.metrics.client_ip(
+                gateway,
+                facts.client_ip_source.as_ref(),
+                facts.client_ip_shared_peer,
+            );
+        }
         let mut ex = Exchange {
             shared,
             adapter,
@@ -1113,6 +1131,7 @@ impl Record {
                 route,
                 operation_id,
                 client_ip: self.facts.client_ip,
+                client_ip_source: self.facts.client_ip_source.clone(),
                 content_type: self.facts.content_type.clone(),
                 body_bytes: self.body_bytes,
                 query_names: tx

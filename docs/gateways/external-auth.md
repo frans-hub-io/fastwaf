@@ -44,6 +44,34 @@ filters:
 - Let the gateway send its `x-request-id` to the authorization service where it can (Envoy: `allowed_headers`), so
   the audit event carries the gateway's request id.
 
+## Client IP
+
+With `ExternalAuth` the data plane sees what the gateway sends in the forward-auth call. Which headers that includes,
+and whether the gateway replaces `X-Forwarded-For`, depends on the gateway; test it. FastWAF reads the client address
+from the call as follows ([Client IP](../concepts/client-ip.md)):
+
+- By default, the last `X-Forwarded-For` entry is the gateway's peer and the client headers are not trusted.
+- Behind a load balancer or CDN, list its range in `clientIp.trustedProxies` (or `trustedHops`) for the
+  `external-auth` kind, and choose the header the proxy always overwrites:
+
+```yaml
+dataplane:
+  config:
+    clientIp:
+      gateways:
+        external-auth:
+          header: xForwardedFor
+          trustedProxies: [198.51.100.0/24]
+```
+
+On a gateway built on Envoy, configure the gateway's own client IP detection instead (see the Envoy-based gateway
+pages), and keep `allowed_headers` so the gateway forwards `X-Forwarded-For`.
+
+## TLS to the data plane
+
+The filter is yours, so TLS to port 8081 is yours too. See
+[TLS between the gateway and the data plane](../operations/gateway-tls.md#gateway-api-externalauth).
+
 ## Forward-auth contract
 
 | Item | Behaviour |

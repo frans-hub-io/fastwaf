@@ -23,7 +23,8 @@
 //! 5. When every object is present, the snapshot is built in `spawn_blocking`, one apply at a
 //!    time per pod, and swapped into the [`EngineStore`]; the pod answers `Applied`.
 //! 6. `Fetch` returns cached objects as chunks; an object not cached is answered with an
-//!    empty last chunk ([`crate::codec::unavailable_chunk`]). `Ping` gets `Pong`.
+//!    empty last chunk ([`crate::codec::unavailable_chunk`]). `Ping` gets `Pong` (filled by
+//!    [`SinkConfig::pong`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -90,6 +91,9 @@ pub struct ApplyEvent {
 /// Callback for apply outcomes. Runs on the stream task; keep it short.
 pub type ApplyObserver = Arc<dyn Fn(&ApplyEvent) + Send + Sync>;
 
+/// Builds the `Pong` answer (the pod's observations). Runs on the stream task; keep it short.
+pub type PongSource = Arc<dyn Fn() -> Pong + Send + Sync>;
+
 /// Data-plane identity and limits for the sink.
 #[derive(Clone)]
 pub struct SinkConfig {
@@ -111,6 +115,8 @@ pub struct SinkConfig {
     pub compile_limits: CompileLimits,
     /// Called after every offer outcome (apply, no-op, refusal, delivery failure).
     pub observer: Option<ApplyObserver>,
+    /// Fills `Pong` answers; `None` answers an empty `Pong`.
+    pub pong: Option<PongSource>,
 }
 
 impl std::fmt::Debug for SinkConfig {
@@ -124,6 +130,7 @@ impl std::fmt::Debug for SinkConfig {
             .field("cache_bytes", &self.cache_bytes)
             .field("registry", &self.registry)
             .field("observer", &self.observer.is_some())
+            .field("pong", &self.pong.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -145,6 +152,7 @@ impl SinkConfig {
             registry: PluginRegistry::new(),
             compile_limits: CompileLimits::default(),
             observer: None,
+            pong: None,
         }
     }
 }
@@ -700,7 +708,16 @@ impl Session {
                 }
                 Flow::Continue
             }
-            Some(In::Ping(_)) => self.send(Out::Pong(Pong {})).await,
+            Some(In::Ping(_)) => {
+                let pong = self
+                    .shared
+                    .config
+                    .pong
+                    .as_ref()
+                    .map(|f| f())
+                    .unwrap_or_default();
+                self.send(Out::Pong(pong)).await
+            }
             Some(In::Hello(_)) => Flow::End(Some(Status::invalid_argument("Hello sent twice"))),
             None => Flow::End(Some(Status::invalid_argument("empty message"))),
         }

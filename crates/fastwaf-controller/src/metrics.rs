@@ -38,6 +38,10 @@ labels!(BuildLabels { version: &'static str, edition: &'static str, role: &'stat
 
 type HistFn = fn() -> Histogram;
 
+/// `fastwaf_controller_client_ip_suspect_bindings` (gauge), see
+/// [`fastwaf_core::names::metrics::CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS`].
+pub use fastwaf_core::names::metrics::CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS;
+
 fn reconcile_buckets() -> Histogram {
     Histogram::new([
         0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
@@ -65,6 +69,8 @@ pub struct ControllerMetrics {
     /// `fastwaf_controller_fail_open_extensions` (user gateway extensions that send traffic to
     /// the data plane fail-open).
     pub fail_open_extensions: Family<FailOpenLabels, Gauge>,
+    /// [`CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS`].
+    pub client_ip_suspect_bindings: Gauge,
     /// `fastwaf_controller_source_fetch_total`.
     pub source_fetch: Family<KindResultLabels, Counter>,
     /// `fastwaf_controller_leader`.
@@ -92,6 +98,7 @@ impl ControllerMetrics {
         let glue_objects = Family::default();
         let source_fetch = Family::default();
         let fail_open_extensions = Family::default();
+        let client_ip_suspect_bindings = Gauge::default();
         let leader = Gauge::default();
         let license_state = Family::default();
         let license_expiry = Gauge::<f64, AtomicU64>::default();
@@ -138,6 +145,11 @@ impl ControllerMetrics {
             fail_open_extensions.clone(),
         );
         registry.register(
+            CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS,
+            "Bindings whose requests come from a shared private gateway peer with forwarding headers FastWAF does not use",
+            client_ip_suspect_bindings.clone(),
+        );
+        registry.register(
             base(m::CONTROLLER_SOURCE_FETCH_TOTAL),
             "Spec source fetches",
             source_fetch.clone(),
@@ -180,6 +192,7 @@ impl ControllerMetrics {
             push_bytes,
             glue_objects,
             fail_open_extensions,
+            client_ip_suspect_bindings,
             source_fetch,
             leader,
             license_state,
@@ -222,6 +235,7 @@ mod tests {
                 filter: "ext_proc",
             })
             .set(1);
+        mt.client_ip_suspect_bindings.set(2);
         let text = mt.encode();
         for name in [
             "fastwaf_controller_reconcile_total",
@@ -229,6 +243,7 @@ mod tests {
             "fastwaf_policies{state=\"accepted\"} 2",
             "fastwaf_build_info{version=",
             "fastwaf_controller_fail_open_extensions{gateway=\"kgateway\",filter=\"ext_proc\"} 1",
+            "fastwaf_controller_client_ip_suspect_bindings 2",
         ] {
             assert!(text.contains(name), "{name} missing:\n{text}");
         }

@@ -1,0 +1,37 @@
+edition: community
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+controller:
+  replicas: 1
+  config:
+    gateways:
+      envoyGateway: auto
+      kgateway: auto
+      istio: auto
+      traefik: auto
+dataplane:
+  replicas: 1
+  config:
+    clientIp:
+      trustedProxies:
+        - 203.0.113.0/24
+      trustedHops: 1
+      header: xForwardedFor
+      gateways:
+        traefik:
+          header: custom
+          customHeader: cf-connecting-ip
+tls:
+  internal:
+    mode: helm
+  gateway:
+    enabled: true
+    mode: helm
+    clientSecretNamespaces:
+      - istio-ingress
+      - shop
+    envoyGateway:
+      backend: true

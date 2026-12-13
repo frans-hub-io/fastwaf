@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub struct DataPlaneConfig {
     /// Listen addresses.
     pub listen: ListenConfig,
-    /// TLS (gateway TLS is not available in this build; `tls.snapshot` is the sink's mTLS).
+    /// TLS: `tls.gateway` towards gateways (9002/8081), `tls.snapshot` the internal listener.
     pub tls: TlsConfig,
     /// gRPC server settings (9002).
     pub grpc: GrpcConfig,
@@ -30,6 +30,8 @@ pub struct DataPlaneConfig {
     pub audit: AuditConfig,
     /// Test mode (FW-R83).
     pub test_mode: TestModeConfig,
+    /// Client address resolution behind proxies (contract §7.9).
+    pub client_ip: ClientIpConfig,
     /// Shutdown.
     pub shutdown: ShutdownConfig,
     /// Log format.
@@ -51,6 +53,7 @@ impl Default for DataPlaneConfig {
             evaluation: EvaluationConfig::default(),
             audit: AuditConfig::default(),
             test_mode: TestModeConfig::default(),
+            client_ip: ClientIpConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
             plugins: BTreeMap::new(),
@@ -93,18 +96,222 @@ pub struct TlsConfig {
     pub snapshot: SnapshotTlsConfig,
 }
 
-/// `tls.gateway`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `tls.gateway`: TLS on the request listeners, with client certificates (FW-R93).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct GatewayTlsConfig {
-    /// Serve 9002/8081 over TLS.
+    /// Serve the listeners in `listeners` over TLS.
     pub enabled: bool,
-    /// Certificate file.
+    /// Certificate chain (PEM, leaf first).
     pub cert_file: Option<PathBuf>,
-    /// Key file.
+    /// Private key (PEM).
     pub key_file: Option<PathBuf>,
-    /// Client CA file (mTLS).
+    /// CA certificates (PEM) that verify client certificates; set = client certificates are
+    /// requested.
     pub client_ca_file: Option<PathBuf>,
+    /// With `clientCaFile`: whether a client certificate is required.
+    pub client_auth: ClientAuth,
+    /// Exact `dNSName` SANs accepted on client certificates; empty = any certificate the CA
+    /// verifies.
+    pub client_sans: Vec<String>,
+    /// Listeners served over TLS.
+    pub listeners: Vec<TlsListener>,
+    /// Poll interval of the files in seconds.
+    pub reload_seconds: u64,
+    /// Time a client gets to finish the handshake, in seconds.
+    pub handshake_timeout_seconds: u64,
+}
+
+impl Default for GatewayTlsConfig {
+    fn default() -> Self {
+        GatewayTlsConfig {
+            enabled: false,
+            cert_file: None,
+            key_file: None,
+            client_ca_file: None,
+            client_auth: ClientAuth::Required,
+            client_sans: Vec::new(),
+            listeners: vec![TlsListener::Grpc, TlsListener::Http],
+            reload_seconds: 10,
+            handshake_timeout_seconds: 10,
+        }
+    }
+}
+
+impl GatewayTlsConfig {
+    /// Whether `listener` serves TLS.
+    pub fn serves(&self, listener: TlsListener) -> bool {
+        self.enabled && self.listeners.contains(&listener)
+    }
+}
+
+/// `tls.gateway.clientAuth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClientAuth {
+    /// A client certificate the CA verifies is required.
+    Required,
+    /// Connections without a client certificate are accepted; a presented certificate must
+    /// verify.
+    Optional,
+}
+
+/// A request listener (`tls.gateway.listeners`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TlsListener {
+    /// ext_proc and ext_authz (`listen.grpc`).
+    Grpc,
+    /// Forward-auth (`listen.http`).
+    Http,
+}
+
+impl TlsListener {
+    /// Metric label value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TlsListener::Grpc => "grpc",
+            TlsListener::Http => "http",
+        }
+    }
+}
+
+/// `clientIp`: how the client address is resolved behind proxies (contract §7.9). The keys
+/// outside `gateways` apply to every gateway kind without its own entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ClientIpConfig {
+    /// The rule for gateway kinds without an entry in `gateways`.
+    #[serde(flatten)]
+    pub default: ClientIpRule,
+    /// Rules per gateway kind, replacing the default for that kind.
+    pub gateways: BTreeMap<GatewayKind, ClientIpRule>,
+}
+
+/// One client-address rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ClientIpRule {
+    /// CIDRs (or single addresses) of the proxies in front of the gateway.
+    pub trusted_proxies: Vec<String>,
+    /// Hops trusted by position, counting the gateway's peer as the first (Envoy
+    /// `xff_num_trusted_hops`).
+    pub trusted_hops: u8,
+    /// Header that carries the chain or the client address.
+    pub header: ForwardHeader,
+    /// Header name with `header: custom` (lowercase), e.g. `cf-connecting-ip`.
+    pub custom_header: String,
+    /// The gateway listener receives PROXY protocol (labels the peer source only).
+    pub proxy_protocol: bool,
+}
+
+impl Default for ClientIpRule {
+    fn default() -> Self {
+        ClientIpRule {
+            trusted_proxies: Vec::new(),
+            trusted_hops: 0,
+            header: ForwardHeader::XForwardedFor,
+            custom_header: String::new(),
+            proxy_protocol: false,
+        }
+    }
+}
+
+/// `clientIp.header`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForwardHeader {
+    /// `X-Forwarded-For` (comma-separated chain).
+    XForwardedFor,
+    /// `Forwarded` (RFC 7239), the `for=` parameters.
+    Forwarded,
+    /// `X-Real-IP` (one address).
+    XRealIp,
+    /// `customHeader` (one address).
+    Custom,
+}
+
+/// Largest `clientIp.trustedProxies` list.
+pub const MAX_TRUSTED_PROXIES: usize = 64;
+/// Largest `clientIp.trustedHops`.
+pub const MAX_TRUSTED_HOPS: u8 = 16;
+
+impl ClientIpRule {
+    fn validate(&self, path: &str) -> Result<(), ConfigError> {
+        if self.trusted_proxies.len() > MAX_TRUSTED_PROXIES {
+            return Err(err(
+                &format!("{path}.trustedProxies"),
+                format!("at most {MAX_TRUSTED_PROXIES} entries"),
+            ));
+        }
+        for (i, c) in self.trusted_proxies.iter().enumerate() {
+            let p = format!("{path}.trustedProxies[{i}]");
+            let net = parse_cidr(c).ok_or_else(|| err(&p, "not a CIDR or an IP address"))?;
+            if net.prefix_len() == 0 {
+                return Err(err(&p, "would trust every client"));
+            }
+        }
+        if self.trusted_hops > MAX_TRUSTED_HOPS {
+            return Err(err(
+                &format!("{path}.trustedHops"),
+                format!("must be 0 to {MAX_TRUSTED_HOPS}"),
+            ));
+        }
+        let custom = self.custom_header.as_str();
+        match self.header {
+            ForwardHeader::Custom => {
+                let token = !custom.is_empty()
+                    && custom.len() <= 64
+                    && custom
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !token {
+                    return Err(err(
+                        &format!("{path}.customHeader"),
+                        "with header: custom, a lowercase header name of letters, digits and '-'",
+                    ));
+                }
+                if matches!(
+                    custom,
+                    "x-forwarded-for"
+                        | "forwarded"
+                        | "host"
+                        | "x-forwarded-host"
+                        | "x-forwarded-uri"
+                ) {
+                    return Err(err(
+                        &format!("{path}.customHeader"),
+                        "not a single-address header",
+                    ));
+                }
+            }
+            _ if !custom.is_empty() => {
+                return Err(err(
+                    &format!("{path}.customHeader"),
+                    "only used with header: custom",
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The parsed `trustedProxies` (validated).
+    pub fn trusted_networks(&self) -> Vec<ipnet::IpNet> {
+        self.trusted_proxies
+            .iter()
+            .filter_map(|c| parse_cidr(c))
+            .collect()
+    }
+}
+
+/// Parses a CIDR or a single address (as a host network).
+pub fn parse_cidr(s: &str) -> Option<ipnet::IpNet> {
+    let s = s.trim();
+    s.parse::<ipnet::IpNet>()
+        .ok()
+        .or_else(|| s.parse::<std::net::IpAddr>().ok().map(ipnet::IpNet::from))
+        .map(|n| n.trunc())
 }
 
 /// `tls.snapshot`.
@@ -421,11 +628,13 @@ impl DataPlaneConfig {
 
     /// Checks values the types cannot express.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.tls.gateway.enabled {
-            return Err(err(
-                "tls.gateway.enabled",
-                "gateway TLS is not available in this build",
-            ));
+        self.validate_gateway_tls()?;
+        self.client_ip.default.validate("clientIp")?;
+        for (kind, rule) in &self.client_ip.gateways {
+            if *kind == GatewayKind::Unknown {
+                return Err(err("clientIp.gateways", "unknown is not a gateway kind"));
+            }
+            rule.validate(&format!("clientIp.gateways.{}", kind.as_str()))?;
         }
         if self.grpc.max_message_bytes <= 16 * 1024 * 1024 {
             return Err(err(
@@ -520,6 +729,47 @@ impl DataPlaneConfig {
     }
 }
 
+impl DataPlaneConfig {
+    fn validate_gateway_tls(&self) -> Result<(), ConfigError> {
+        let g = &self.tls.gateway;
+        if g.reload_seconds == 0 || g.reload_seconds > 3600 {
+            return Err(err("tls.gateway.reloadSeconds", "must be 1 to 3600"));
+        }
+        if g.handshake_timeout_seconds == 0 || g.handshake_timeout_seconds > 60 {
+            return Err(err(
+                "tls.gateway.handshakeTimeoutSeconds",
+                "must be 1 to 60",
+            ));
+        }
+        if g.client_sans.len() > 16 || g.client_sans.iter().any(|s| s.trim().is_empty()) {
+            return Err(err("tls.gateway.clientSans", "at most 16 non-empty names"));
+        }
+        if !g.enabled {
+            return Ok(());
+        }
+        if g.cert_file.is_none() || g.key_file.is_none() {
+            return Err(err(
+                "tls.gateway",
+                "certFile and keyFile are required when enabled",
+            ));
+        }
+        if g.listeners.is_empty() {
+            return Err(err("tls.gateway.listeners", "must name grpc, http or both"));
+        }
+        let mut seen = Vec::new();
+        for l in &g.listeners {
+            if seen.contains(l) {
+                return Err(err("tls.gateway.listeners", "duplicate listener"));
+            }
+            seen.push(*l);
+        }
+        if g.client_ca_file.is_none() && !g.client_sans.is_empty() {
+            return Err(err("tls.gateway.clientSans", "requires clientCaFile"));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +811,50 @@ logFormat: json
     }
 
     #[test]
+    fn gateway_tls_and_client_ip_parse() {
+        let cfg = DataPlaneConfig::from_yaml(
+            br#"
+tls:
+  gateway: {enabled: true, certFile: /t/tls.crt, keyFile: /t/tls.key, clientCaFile: /t/ca.crt,
+            clientAuth: optional, clientSans: [gw.example.com], listeners: [http], reloadSeconds: 2}
+clientIp:
+  trustedProxies: [198.51.100.0/24, 203.0.113.7, "2001:db8::/32"]
+  trustedHops: 1
+  gateways:
+    traefik: {header: custom, customHeader: cf-connecting-ip, trustedProxies: [203.0.113.0/24]}
+    envoy-gateway: {proxyProtocol: true}
+"#,
+        )
+        .unwrap();
+        let g = &cfg.tls.gateway;
+        assert!(g.serves(TlsListener::Http) && !g.serves(TlsListener::Grpc));
+        assert_eq!(g.client_auth, ClientAuth::Optional);
+        assert_eq!(
+            cfg.client_ip.default.trusted_networks(),
+            vec![
+                "198.51.100.0/24".parse().unwrap(),
+                "203.0.113.7/32".parse().unwrap(),
+                "2001:db8::/32".parse().unwrap()
+            ]
+        );
+        assert_eq!(cfg.client_ip.default.trusted_hops, 1);
+        let t = &cfg.client_ip.gateways[&GatewayKind::Traefik];
+        assert_eq!(t.header, ForwardHeader::Custom);
+        assert_eq!(t.custom_header, "cf-connecting-ip");
+        assert!(cfg.client_ip.gateways[&GatewayKind::EnvoyGateway].proxy_protocol);
+        assert_eq!(
+            parse_cidr("198.51.100.9/24"),
+            "198.51.100.0/24".parse().ok()
+        );
+        assert!(
+            !DataPlaneConfig::default()
+                .tls
+                .gateway
+                .serves(TlsListener::Grpc)
+        );
+    }
+
+    #[test]
     fn snapshot_source_selection() {
         let dir = DataPlaneConfig::from_yaml(b"snapshot: {dir: /tmp/snap}").unwrap();
         assert_eq!(dir.snapshot.source(), SourceKind::Dir);
@@ -579,6 +873,23 @@ logFormat: json
             b"adapters: {order: [traefik]}",
             b"adapters: {order: [istio, istio]}",
             b"tls: {gateway: {enabled: true}}",
+            b"tls: {gateway: {enabled: true, certFile: /c, keyFile: /k, listeners: []}}",
+            b"tls: {gateway: {enabled: true, certFile: /c, keyFile: /k, listeners: [grpc, grpc]}}",
+            b"tls: {gateway: {enabled: true, certFile: /c, keyFile: /k, clientSans: [a]}}",
+            b"tls: {gateway: {reloadSeconds: 0}}",
+            b"tls: {gateway: {clientAuth: maybe}}",
+            b"clientIp: {trustedProxies: [0.0.0.0/0]}",
+            b"clientIp: {trustedProxies: ['::/0']}",
+            b"clientIp: {trustedProxies: [nonsense]}",
+            b"clientIp: {trustedHops: 17}",
+            b"clientIp: {header: custom}",
+            b"clientIp: {header: custom, customHeader: CF-Connecting-IP}",
+            b"clientIp: {header: custom, customHeader: x-forwarded-for}",
+            b"clientIp: {customHeader: cf-connecting-ip}",
+            b"clientIp: {gateways: {unknown: {}}}",
+            b"clientIp: {gateways: {nginx: {}}}",
+            b"clientIp: {gateways: {traefik: {gateways: {}}}}",
+            b"clientIp: {unknownKey: 1}",
             b"snapshot: {noSnapshotAction: maybe}",
             b"listen: {grpc: nowhere}",
             b"http: {maxBodyBytes: 0}",

@@ -6,6 +6,7 @@ use std::time::Duration;
 use fastwaf_core::{BindingKey, Diagnostic, RouteKind};
 use fastwaf_ir::BodyMode;
 use kube::core::DynamicObject;
+use serde::{Deserialize, Serialize};
 
 /// Gateway API group.
 pub const GATEWAY_API_GROUP: &str = "gateway.networking.k8s.io";
@@ -25,6 +26,41 @@ pub struct DataPlaneEndpoint {
     pub admin_port: u16,
     /// Cluster DNS domain (`cluster.local`), used where the gateway needs a fully qualified name.
     pub cluster_domain: String,
+    /// TLS from gateways to the data plane (`dataPlane.tls`); `None` = plaintext.
+    pub tls: Option<DataPlaneTls>,
+}
+
+/// How Istio gateways reach the data plane over TLS (`dataPlane.tls.istioMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IstioTlsMode {
+    /// FastWAF's own TLS: `DestinationRule` `MUTUAL` with the client Secret (`SIMPLE` without a
+    /// client certificate).
+    #[default]
+    Mutual,
+    /// Mesh mTLS: `DestinationRule` `ISTIO_MUTUAL`; the data plane is a mesh member and serves
+    /// its gRPC listener without FastWAF TLS.
+    IstioMutual,
+}
+
+/// TLS from gateways to the data-plane listeners (contract §7.3; controller `dataPlane.tls`).
+/// Secrets are names in the data-plane namespace unless a generator says otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataPlaneTls {
+    /// Name the data-plane certificate carries; sent as SNI and verified as SAN
+    /// (`<service>.<namespace>.svc` by default).
+    pub server_name: String,
+    /// Secret with `ca.crt` that verifies the data-plane certificate.
+    pub ca_secret: String,
+    /// Secret with `tls.crt`, `tls.key` and `ca.crt`: the gateway client certificate and the CA.
+    pub client_secret: String,
+    /// Gateways present the client certificate.
+    pub client_certificate: bool,
+    /// Envoy Gateway `Backend` in the data-plane namespace that carries the TLS settings;
+    /// `None` = reference the Service (TLS from a user `BackendTLSPolicy`).
+    pub envoy_gateway_backend: Option<String>,
+    /// Istio mode.
+    pub istio_mode: IstioTlsMode,
 }
 
 impl Default for DataPlaneEndpoint {
@@ -36,6 +72,7 @@ impl Default for DataPlaneEndpoint {
             http_port: 8081,
             admin_port: 9090,
             cluster_domain: "cluster.local".to_owned(),
+            tls: None,
         }
     }
 }
@@ -54,11 +91,21 @@ impl DataPlaneEndpoint {
         format!("outbound|{}||{}", self.grpc_port, self.fqdn())
     }
 
-    /// Forward-auth address for a glue object (`http://<svc>.<ns>.svc:<port>/v1/check/<ns>/<name>`).
+    /// `<service>.<namespace>.svc`: the default TLS server name and the forward-auth host.
+    pub fn service_host(&self) -> String {
+        format!("{}.{}.svc", self.service, self.namespace)
+    }
+
+    /// Forward-auth address for a glue object
+    /// (`http[s]://<svc>.<ns>.svc:<port>/v1/check/<ns>/<name>`, `https` with gateway TLS).
     pub fn forward_auth_address(&self, namespace: &str, name: &str) -> String {
+        let scheme = if self.tls.is_some() { "https" } else { "http" };
         format!(
-            "http://{}.{}.svc:{}/v1/check/{}/{}",
-            self.service, self.namespace, self.http_port, namespace, name
+            "{scheme}://{}:{}/v1/check/{}/{}",
+            self.service_host(),
+            self.http_port,
+            namespace,
+            name
         )
     }
 }

@@ -53,6 +53,64 @@ Per Gateway that has at least one policy at any level:
 
 Both are skipped, with a warning, when you already have such a policy for the Gateway.
 
+## Client IP
+
+By default FastWAF uses the address of the connection that Envoy accepted. Behind a load balancer or CDN, set Envoy's
+client IP detection on the Gateway; FastWAF then reads the result from `source.address` and reports the source
+`gateway` (or `peer` when the address was not replaced). Background and the algorithm:
+[Client IP](../concepts/client-ip.md).
+
+Use a `ClientTrafficPolicy` with `clientIPDetection`. Set **one** of `numTrustedHops` and `trustedCIDRs` for
+`xForwardedFor`:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata: {name: edge, namespace: infra}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: edge}
+  connection:
+    bufferLimit: 5Mi
+  clientIPDetection:
+    xForwardedFor:
+      trustedCIDRs: [198.51.100.0/24]
+```
+
+```yaml
+  clientIPDetection:
+    xForwardedFor:
+      numTrustedHops: 1
+```
+
+A CDN header that the CDN always overwrites works too:
+
+```yaml
+  clientIPDetection:
+    customHeader:
+      name: cf-connecting-ip
+      failClosed: true
+```
+
+For a load balancer that sends PROXY protocol, enable it on the listener (the load balancer must send it on every
+connection):
+
+```yaml
+  proxyProtocol: {}
+```
+
+FastWAF writes its own `ClientTrafficPolicy` (`fastwaf-<gateway>`) only when the Gateway has none. If you need client
+IP detection, put it into your own `ClientTrafficPolicy` together with the buffer limit this page asks for
+(`connection.bufferLimit` at least the largest `maxBodyBytes` plus 1 MiB), and the request id setting
+(`headers.requestID: Generate`) if you rely on the generated one.
+
+Then leave `clientIp` in the FastWAF configuration empty for this gateway. Do not trust hops by count in both places.
+
+## TLS to the data plane
+
+Envoy Gateway can call the data plane over mutual TLS through a `Backend`; see
+[TLS between the gateway and the data plane](../operations/gateway-tls.md#envoy-gateway).
+
 ## Limitations
 
 - `GRPCRoute` targets are not supported yet (`GatewayUnsupported`); the route name format for gRPC routes is not confirmed.

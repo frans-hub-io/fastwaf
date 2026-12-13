@@ -17,6 +17,13 @@
 //! before copying the data plane's values (§12 T1, confirmed on kind), so a client-sent
 //! `X-Fastwaf-Tags` never reaches the backend even when the data plane answers no tags.
 //!
+//! Gateway TLS (`DataPlaneEndpoint::tls`): the address is `https://<svc>.<ns>.svc:<port>/...`
+//! and `forwardAuth.tls` names the client Secret as `caSecret` (its `ca.crt` verifies the data
+//! plane) and as `certSecret` (omitted without a client certificate). Traefik reads both from
+//! the Middleware's namespace, so the Secret must exist in every route namespace that gets a
+//! Middleware, and it verifies the address host; a different configured server name is not used
+//! ([`codes::TLS_SERVER_NAME_IGNORED`]).
+//!
 //! Attachment is manual by default (the user adds the [`extension_ref_filter`] to route rules);
 //! in patch mode the controller server-side applies [`attachment_patch`] to the HTTPRoute.
 
@@ -205,10 +212,23 @@ impl GlueGenerator for TraefikGlue {
                 "bodyMode streamed: Traefik ForwardAuth buffers the body up to maxBodySize",
             ));
         }
+        let dp = &input.data_plane;
+        if let Some(tls) = &dp.tls
+            && tls.server_name != dp.service_host()
+        {
+            out.warnings.push(Diagnostic::warning(
+                codes::TLS_SERVER_NAME_IGNORED,
+                format!(
+                    "gateway TLS: Traefik ForwardAuth verifies the address host {}; the configured server name {} is not used",
+                    dp.service_host(),
+                    tls.server_name
+                ),
+            ));
+        }
         let response_headers = [REQUEST_ID_HEADER, TAGS_HEADER];
         for ns in namespaces {
             let mut forward_auth = json!({
-                "address": input.data_plane.forward_auth_address(&ns, &input.glue_name),
+                "address": dp.forward_auth_address(&ns, &input.glue_name),
                 "trustForwardHeader": false,
                 "authResponseHeaders": response_headers,
                 "authResponseHeadersRegex": STRIP_REGEX,
@@ -216,6 +236,13 @@ impl GlueGenerator for TraefikGlue {
             if s.request_body {
                 forward_auth["forwardBody"] = json!(true);
                 forward_auth["maxBodySize"] = json!(s.max_body_bytes);
+            }
+            if let Some(tls) = &dp.tls {
+                let mut t = json!({"caSecret": tls.client_secret});
+                if tls.client_certificate {
+                    t["certSecret"] = json!(tls.client_secret);
+                }
+                forward_auth["tls"] = t;
             }
             out.objects.push(policy_object(
                 policy,

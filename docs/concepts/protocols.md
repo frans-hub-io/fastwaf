@@ -16,7 +16,8 @@ HTTP/3 requests are all decided the same way.
   no message fields. What applies to gRPC is the path (`/<package>.<Service>/<Method>`), the headers and metadata,
   static rules, limits and rate limits: deny or allow methods with static rules on the path.
 - The gateway terminates TLS. FastWAF sees decrypted requests; the traffic between gateway and data plane is
-  inside the cluster and limited by NetworkPolicy (TLS on the gateway-to-data-plane ports is not available in 0.1).
+  inside the cluster, limited by NetworkPolicy and, when enabled, protected with mutual TLS
+  ([TLS between the gateway and the data plane](../operations/gateway-tls.md)).
 
 ## Request bodies
 

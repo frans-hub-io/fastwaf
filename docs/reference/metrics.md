@@ -43,6 +43,11 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_snapshot_bytes` | gauge | kind |
 | `fastwaf_controller_connected` | gauge 1 or 0 | whether the data-plane pod has a live controller stream |
 | `fastwaf_audit_dropped_total` | counter | exporter |
+| `fastwaf_gateway_tls_handshakes_total` | counter | listener (`grpc`, `http`), result (`ok`, `ok_no_client_cert`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `san_mismatch`, `peer_alert`, `timeout`, `protocol`, `io`); handshakes on the gateway-facing listeners when `tls.gateway.enabled`, see [gateway TLS](../operations/gateway-tls.md#metrics) |
+| `fastwaf_gateway_tls_reloads_total` | counter | result (`ok`, `error`) |
+| `fastwaf_gateway_tls_cert_expiry_timestamp_seconds` | gauge: `notAfter` of the served gateway certificate | |
+| `fastwaf_client_ip_source_total` | counter: how the client address was resolved, see [Client IP](../concepts/client-ip.md) | gateway, source (`peer`, `proxy_protocol`, `gateway`, `xff`, `forwarded`, `header`) |
+| `fastwaf_client_ip_shared_peer_total` | counter: requests that look like a shared peer (private peer, forwarding headers not used) | gateway |
 | `fastwaf_peer_rpc_total` | counter | method (a declared method path, else `other`), identity (`controller`, `console`, `none`), result (`ok`, `denied`): every call on the internal listener and its authorization outcome |
 
 ## Controller
@@ -58,6 +63,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_controller_push_bytes_total` | counter | |
 | `fastwaf_controller_glue_objects` | gauge | gateway, kind |
 | `fastwaf_controller_fail_open_extensions` | gauge: gateway extensions that FastWAF did not write and that send traffic to the data plane fail-open (reason `GatewayFailOpen`) | gateway (`kgateway`), filter (`ext_proc`, `ext_authz`) |
+| `fastwaf_controller_client_ip_suspect_bindings` | gauge: bindings whose requests mostly come from a shared peer with unused forwarding headers (condition `ClientIP`, reason `ProxyHeadersIgnored`) | |
 | `fastwaf_controller_source_fetch_total` | counter | kind, result |
 
 ## Both and Enterprise

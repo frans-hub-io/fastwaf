@@ -43,14 +43,15 @@ use fastwaf_core::names::{
     RESERVED_HEADER_PREFIX, TAGS_HEADER,
 };
 use fastwaf_core::{
-    Action, AdapterKind, BindingResolution, HeaderList, RequestHead, RequestId, RequestIdSource,
-    Step, StreamEnd, Verdict,
+    Action, AdapterKind, BindingResolution, GatewayKind, HeaderList, RequestHead, RequestId,
+    RequestIdSource, Step, StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::client_ip::PeerKind;
 use crate::exchange::{Exchange, Facts, no_snapshot_status};
 use crate::mapping::{ExtProcContext, MappingInput, Resolved, attribute_str, resolve};
 use crate::metrics::{ActiveGuard, AdapterLabels, ParserLabels, UnmappedLabels};
@@ -485,23 +486,33 @@ async fn on_headers(
     let gateway_id = parsed.headers.first(REQUEST_ID_HEADER.as_bytes());
     let (rid, source) = RequestId::adopt_or_generate(gateway_id);
     let websocket = is_bodyless_websocket(&parsed);
-    let client_ip = attribute_str(ctx.attributes, "source.address")
+    let peer = attribute_str(ctx.attributes, "source.address")
         .ok()
         .flatten()
         .and_then(parse_source_address);
+    let client = shared.client_ip.resolve(
+        resolved
+            .as_ref()
+            .map_or(GatewayKind::Unknown, |r| r.gateway),
+        PeerKind::Envoy,
+        peer,
+        &parsed.headers,
+    );
     let mut head = RequestHead {
         method: &parsed.method,
         path_and_query: &parsed.path,
         authority: &parsed.authority,
         scheme: &parsed.scheme,
         headers: &parsed.headers,
-        client_ip,
+        client_ip: client.ip,
         gateway_request_id: gateway_id
             .filter(|v| v.len() <= RequestHead::MAX_GATEWAY_REQUEST_ID_LEN),
         trace_parent: parsed.headers.first(b"traceparent"),
         end_of_stream: h.end_of_stream,
     };
-    let facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+    let mut facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+    facts.client_ip_source = client.source;
+    facts.client_ip_shared_peer = client.shared_peer;
     let mut ex = Exchange::begin(
         Arc::clone(shared),
         AdapterKind::ExtProc,

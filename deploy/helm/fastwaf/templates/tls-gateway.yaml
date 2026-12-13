@@ -1,0 +1,175 @@
+{{- if .Values.tls.gateway.enabled }}
+{{- $g := .Values.tls.gateway -}}
+{{- $mode := include "fastwaf.gatewayTlsMode" . -}}
+{{- $dnsNames := include "fastwaf.gatewayTlsDnsNames" . | fromJsonArray -}}
+{{- $clientNamespaces := concat (list .Release.Namespace) (include "fastwaf.gatewayClientNamespaces" . | fromJsonArray) -}}
+{{- if eq $mode "certManager" }}
+{{- $cm := $g.certManager -}}
+{{- $issuerRef := $cm.issuerRef -}}
+{{- if not $issuerRef }}
+{{- $issuerRef = dict "name" "fastwaf-gateway-ca" "kind" "Issuer" "group" "cert-manager.io" }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-gateway-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fastwaf-gateway-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: fastwaf-gateway-ca
+  secretName: fastwaf-gateway-ca
+  duration: {{ $cm.caDuration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: fastwaf-gateway-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: fastwaf-gateway-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: fastwaf-gateway-ca
+---
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fastwaf-dataplane-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "dataplane") | nindent 4 }}
+spec:
+  secretName: {{ include "fastwaf.gatewayTlsSecret" . }}
+  commonName: {{ include "fastwaf.dataplaneSan" . }}
+  dnsNames:
+    {{- toYaml $dnsNames | nindent 4 }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $issuerRef | nindent 4 }}
+{{- range $ns := $clientNamespaces }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $g.clientSecretName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ $g.clientSecretName }}
+  commonName: fastwaf-gateway-client
+  dnsNames:
+    - fastwaf-gateway-client
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages:
+    - digital signature
+    - client auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $issuerRef | nindent 4 }}
+{{- end }}
+{{- else if eq $mode "helm" }}
+{{- $h := $g.helm -}}
+{{- $ns := .Release.Namespace -}}
+{{- $now := now | unixEpoch | int64 -}}
+{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
+{{- $caSecret := lookup "v1" "Secret" $ns "fastwaf-gateway-ca" | default dict -}}
+{{- $caData := $caSecret.data | default dict -}}
+{{- $caAnn := ($caSecret.metadata | default dict).annotations | default dict -}}
+{{- $caNotAfter := index $caAnn "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
+{{- $caCrt := "" -}}
+{{- $caKey := "" -}}
+{{- if and (index $caData "tls.crt") (index $caData "tls.key") (gt $caNotAfter $renewAt) -}}
+{{- $caCrt = index $caData "tls.crt" -}}
+{{- $caKey = index $caData "tls.key" -}}
+{{- else -}}
+{{- $newCa := genCAWithKey "fastwaf-gateway-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
+{{- $caCrt = $newCa.Cert | b64enc -}}
+{{- $caKey = $newCa.Key | b64enc -}}
+{{- $caNotAfter = add $now (mul (int $h.caValidityDays) 86400) -}}
+{{- end -}}
+{{- $ca := buildCustomCert $caCrt $caKey -}}
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-gateway-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $caNotAfter | quote }}
+data:
+  tls.crt: {{ $caCrt }}
+  tls.key: {{ $caKey }}
+{{- $leaves := list (dict "name" (include "fastwaf.gatewayTlsSecret" .) "ns" $ns "san" $dnsNames "cn" (include "fastwaf.dataplaneSan" .) "component" "dataplane") }}
+{{- range $clientNamespaces }}
+{{- $leaves = append $leaves (dict "name" $g.clientSecretName "ns" . "san" (list "fastwaf-gateway-client") "cn" "fastwaf-gateway-client" "component" "gateway") }}
+{{- end }}
+{{- range $leaf := $leaves }}
+{{- $s := lookup "v1" "Secret" $leaf.ns $leaf.name | default dict -}}
+{{- $d := $s.data | default dict -}}
+{{- $ann := ($s.metadata | default dict).annotations | default dict -}}
+{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
+{{- $crt := "" -}}
+{{- $key := "" -}}
+{{- if and (index $d "tls.crt") (index $d "tls.key") (eq (index $d "ca.crt" | default "") $caCrt) (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") ($leaf.san | join ",")) (gt $notAfter $renewAt) -}}
+{{- $crt = index $d "tls.crt" -}}
+{{- $key = index $d "tls.key" -}}
+{{- else -}}
+{{- $cert := genSignedCertWithKey $leaf.cn nil $leaf.san (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
+{{- $crt = $cert.Cert | b64enc -}}
+{{- $key = $cert.Key | b64enc -}}
+{{- $notAfter = add $now (mul (int $h.certValidityDays) 86400) -}}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: {{ $leaf.name }}
+  namespace: {{ $leaf.ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" $ "component" $leaf.component) | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $notAfter | quote }}
+    fastwaf.franshub.io/dns-names: {{ $leaf.san | join "," | quote }}
+data:
+  tls.crt: {{ $crt }}
+  tls.key: {{ $key }}
+  ca.crt: {{ $caCrt }}
+{{- end }}
+{{- end }}
+{{- end }}

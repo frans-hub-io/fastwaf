@@ -72,6 +72,58 @@ controller:
 `patch` mode needs the extra RBAC the chart renders only for it. GitOps tools may fight over `rules` (an atomic list),
 which is why `manual` is the default.
 
+## Client IP
+
+ForwardAuth does not pass the client's address chain to FastWAF. Verified on Traefik 3.7.20 with
+`trustForwardHeader: false`:
+
+- `X-Forwarded-For` is replaced by one entry: Traefik's direct peer (after PROXY protocol on the entry point, if used).
+  The client's `X-Forwarded-For` chain and `X-Real-Ip` do not reach FastWAF.
+- `Forwarded`, `CF-Connecting-IP`, `True-Client-IP` and other headers are passed as the client, or the proxy in front,
+  sent them.
+
+So behind a load balancer or CDN FastWAF sees the proxy's address unless you choose one of these
+([Client IP](../concepts/client-ip.md)):
+
+1. **PROXY protocol on the entry point**, when the load balancer can send it. Traefik then takes the real address as
+   its peer and sends it to FastWAF:
+
+    ```yaml
+    entryPoints:
+      websecure:
+        address: ":8443"
+        proxyProtocol:
+          trustedIPs: [198.51.100.0/24]
+    ```
+
+    Set `clientIp.gateways.traefik.proxyProtocol: true` so the audit log says `proxy-protocol`.
+
+2. **A header that the load balancer or CDN always overwrites**, trusted only from that proxy:
+
+    ```yaml
+    dataplane:
+      config:
+        clientIp:
+          gateways:
+            traefik:
+              header: custom
+              customHeader: cf-connecting-ip
+              trustedProxies: [203.0.113.0/24]
+    ```
+
+    The header is believed only when Traefik's peer is inside `trustedProxies`. A header a client can set on its own
+    must not be used.
+
+`forwardedHeaders.trustedIPs` on the entry point does not help FastWAF: it controls what Traefik keeps for the
+backend, and the forward-auth call carries only Traefik's peer. Never set `trustForwardHeader: true` on the
+middleware: a trusted proxy could then pass a client-chosen `X-Forwarded-Uri`, and FastWAF would inspect a different
+request line than the backend receives.
+
+## TLS to the data plane
+
+The controller can write an `https` address and `forwardAuth.tls`; see
+[TLS between the gateway and the data plane](../operations/gateway-tls.md#traefik).
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |

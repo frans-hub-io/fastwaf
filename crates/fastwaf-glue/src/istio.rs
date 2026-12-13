@@ -11,7 +11,11 @@
 //!
 //! Route-level policies are `GatewayUnsupported` until §12 I1 confirms Istio's route names.
 //! Per installation: a `DestinationRule` with passive outlier detection on the data-plane host
-//! (Istio has no active health checks).
+//! (Istio has no active health checks). With gateway TLS (`DataPlaneEndpoint::tls`) the same
+//! `DestinationRule` carries `trafficPolicy.tls` ([`destination_rule_tls`]): `MUTUAL` (or
+//! `SIMPLE` without a client certificate) with `credentialName` = the client Secret, which Istio
+//! resolves in the namespace of each gateway proxy, so the Secret must exist in every Istio
+//! gateway namespace; or `ISTIO_MUTUAL` when the data plane is a mesh member.
 
 use std::collections::BTreeMap;
 
@@ -21,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::names::{managed_labels, object, policy_object, truncate_name};
 use crate::types::{
-    ApiResourceRef, DataPlaneEndpoint, GlueError, GlueInput, GlueOutput, GlueSettings, TargetKind,
-    TargetRef,
+    ApiResourceRef, DataPlaneEndpoint, DataPlaneTls, GlueError, GlueInput, GlueOutput,
+    GlueSettings, IstioTlsMode, TargetKind, TargetRef,
 };
 use crate::units::{buffer_for, proto_duration};
 use crate::{GlueGenerator, codes, validate};
@@ -115,8 +119,33 @@ pub fn ext_proc_filter(
     json!({"name": "envoy.filters.http.ext_proc", "typed_config": config})
 }
 
-/// Installation-level `DestinationRule`: passive outlier detection on the data-plane host.
+/// `trafficPolicy.tls` of the installation-level `DestinationRule` with gateway TLS.
+pub fn destination_rule_tls(tls: &DataPlaneTls) -> Value {
+    match tls.istio_mode {
+        IstioTlsMode::IstioMutual => json!({"mode": "ISTIO_MUTUAL"}),
+        IstioTlsMode::Mutual => json!({
+            "mode": if tls.client_certificate { "MUTUAL" } else { "SIMPLE" },
+            "credentialName": tls.client_secret,
+            "sni": tls.server_name,
+            "subjectAltNames": [tls.server_name],
+        }),
+    }
+}
+
+/// Installation-level `DestinationRule`: passive outlier detection on the data-plane host, and
+/// the upstream TLS settings with gateway TLS.
 pub fn destination_rule(dp: &DataPlaneEndpoint) -> kube::core::DynamicObject {
+    let mut traffic = json!({"outlierDetection": {
+        "splitExternalLocalOriginErrors": true,
+        "consecutiveLocalOriginFailures": 5,
+        "consecutiveGatewayErrors": 5,
+        "interval": "5s",
+        "baseEjectionTime": "30s",
+        "maxEjectionPercent": 50,
+    }});
+    if let Some(tls) = &dp.tls {
+        traffic["tls"] = destination_rule_tls(tls);
+    }
     object(
         DESTINATION_RULE_API_VERSION,
         "DestinationRule",
@@ -124,17 +153,7 @@ pub fn destination_rule(dp: &DataPlaneEndpoint) -> kube::core::DynamicObject {
         DESTINATION_RULE_NAME,
         managed_labels(),
         None,
-        json!({"spec": {
-            "host": dp.fqdn(),
-            "trafficPolicy": {"outlierDetection": {
-                "splitExternalLocalOriginErrors": true,
-                "consecutiveLocalOriginFailures": 5,
-                "consecutiveGatewayErrors": 5,
-                "interval": "5s",
-                "baseEjectionTime": "30s",
-                "maxEjectionPercent": 50,
-            }},
-        }}),
+        json!({"spec": {"host": dp.fqdn(), "trafficPolicy": traffic}}),
     )
 }
 

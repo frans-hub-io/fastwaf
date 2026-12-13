@@ -157,14 +157,70 @@ pub struct AuditRequest {
     pub route: Option<String>,
     /// Matched operation id.
     pub operation_id: Option<String>,
-    /// Client IP.
+    /// Client IP: the resolved client address (contract §7.9).
     pub client_ip: Option<IpAddr>,
+    /// Where [`AuditRequest::client_ip`] came from; omitted without a client IP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_ip_source: Option<ClientIpSource>,
     /// Request content type.
     pub content_type: Option<String>,
     /// Body bytes seen.
     pub body_bytes: u64,
     /// Query parameter names (no values).
     pub query_names: Vec<String>,
+}
+
+/// Where the client address of a request came from (contract §7.9). Serialized as `peer`,
+/// `proxy-protocol`, `gateway`, `xff[n]`, `forwarded[n]` or a lowercase header name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ClientIpSource {
+    /// The address the gateway reports for its downstream connection.
+    Peer,
+    /// The peer address, which the gateway took from PROXY protocol (declared in the
+    /// configuration; FastWAF cannot see the PROXY header itself).
+    ProxyProtocol,
+    /// The gateway replaced the address with its own client IP detection (Envoy trusted hops,
+    /// trusted CIDRs or a custom header).
+    Gateway,
+    /// `X-Forwarded-For`, `n` trusted hops left of the peer (n >= 1).
+    XForwardedFor(u8),
+    /// `Forwarded` (RFC 7239) `for=`, `n` trusted hops left of the peer (n >= 1).
+    Forwarded(u8),
+    /// A single-value header (`x-real-ip`, `cf-connecting-ip`, ...), lowercase.
+    Header(std::sync::Arc<str>),
+}
+
+impl ClientIpSource {
+    /// Bounded metric label: `peer`, `proxy_protocol`, `gateway`, `xff`, `forwarded`, `header`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            ClientIpSource::Peer => "peer",
+            ClientIpSource::ProxyProtocol => "proxy_protocol",
+            ClientIpSource::Gateway => "gateway",
+            ClientIpSource::XForwardedFor(_) => "xff",
+            ClientIpSource::Forwarded(_) => "forwarded",
+            ClientIpSource::Header(_) => "header",
+        }
+    }
+}
+
+impl std::fmt::Display for ClientIpSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientIpSource::Peer => f.write_str("peer"),
+            ClientIpSource::ProxyProtocol => f.write_str("proxy-protocol"),
+            ClientIpSource::Gateway => f.write_str("gateway"),
+            ClientIpSource::XForwardedFor(n) => write!(f, "xff[{n}]"),
+            ClientIpSource::Forwarded(n) => write!(f, "forwarded[{n}]"),
+            ClientIpSource::Header(h) => f.write_str(h),
+        }
+    }
+}
+
+impl Serialize for ClientIpSource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// Decision in the audit event.
@@ -208,6 +264,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn client_ip_source_strings() {
+        for (s, text, label) in [
+            (ClientIpSource::Peer, "peer", "peer"),
+            (
+                ClientIpSource::ProxyProtocol,
+                "proxy-protocol",
+                "proxy_protocol",
+            ),
+            (ClientIpSource::Gateway, "gateway", "gateway"),
+            (ClientIpSource::XForwardedFor(2), "xff[2]", "xff"),
+            (ClientIpSource::Forwarded(1), "forwarded[1]", "forwarded"),
+            (
+                ClientIpSource::Header("cf-connecting-ip".into()),
+                "cf-connecting-ip",
+                "header",
+            ),
+        ] {
+            assert_eq!(s.to_string(), text);
+            assert_eq!(s.label(), label);
+            assert_eq!(serde_json::to_value(&s).unwrap(), text);
+        }
+    }
+
+    #[test]
     fn serializes_contract_field_names() {
         let ev = AuditEvent {
             schema: crate::names::AUDIT_SCHEMA,
@@ -229,6 +309,7 @@ mod tests {
                 route: Some("/orders".into()),
                 operation_id: Some("createOrder".into()),
                 client_ip: Some("203.0.113.10".parse().unwrap()),
+                client_ip_source: Some(ClientIpSource::XForwardedFor(1)),
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec![],
@@ -255,6 +336,8 @@ mod tests {
         assert_eq!(v["gateway"], "envoy-gateway");
         assert_eq!(v["binding"]["ref"], "httproute/shop/orders/rule/0");
         assert_eq!(v["request"]["operationId"], "createOrder");
+        assert_eq!(v["request"]["clientIp"], "203.0.113.10");
+        assert_eq!(v["request"]["clientIpSource"], "xff[1]");
         assert_eq!(v["decision"]["mode"], "enforce-known");
         assert_eq!(v["decision"]["reason"], "signature_score");
         assert_eq!(v["durationMicros"], 412);

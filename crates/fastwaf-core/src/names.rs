@@ -103,6 +103,17 @@ pub mod metrics {
     pub const AUDIT_DROPPED_TOTAL: &str = "fastwaf_audit_dropped_total";
     /// counter: method, identity, result (internal listener, per-call authorization).
     pub const PEER_RPC_TOTAL: &str = "fastwaf_peer_rpc_total";
+    /// counter: listener, result (gateway TLS on 9002/8081).
+    pub const GATEWAY_TLS_HANDSHAKES_TOTAL: &str = "fastwaf_gateway_tls_handshakes_total";
+    /// counter: result (gateway TLS file reloads).
+    pub const GATEWAY_TLS_RELOADS_TOTAL: &str = "fastwaf_gateway_tls_reloads_total";
+    /// gauge: notAfter of the served gateway TLS certificate.
+    pub const GATEWAY_TLS_CERT_EXPIRY_TIMESTAMP_SECONDS: &str =
+        "fastwaf_gateway_tls_cert_expiry_timestamp_seconds";
+    /// counter: gateway, source (where the client address came from).
+    pub const CLIENT_IP_SOURCE_TOTAL: &str = "fastwaf_client_ip_source_total";
+    /// counter: gateway (private peer with forwarding headers FastWAF did not use).
+    pub const CLIENT_IP_SHARED_PEER_TOTAL: &str = "fastwaf_client_ip_shared_peer_total";
     /// counter: kind, result.
     pub const CONTROLLER_RECONCILE_TOTAL: &str = "fastwaf_controller_reconcile_total";
     /// histogram: kind, result.
@@ -121,6 +132,9 @@ pub mod metrics {
     pub const CONTROLLER_GLUE_OBJECTS: &str = "fastwaf_controller_glue_objects";
     /// gauge: gateway, filter.
     pub const CONTROLLER_FAIL_OPEN_EXTENSIONS: &str = "fastwaf_controller_fail_open_extensions";
+    /// gauge: bindings whose client address looks shared (contract §7.9).
+    pub const CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS: &str =
+        "fastwaf_controller_client_ip_suspect_bindings";
     /// counter: kind, result.
     pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
     /// gauge 1/0.

@@ -22,8 +22,15 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
 ## Internal TLS
 
 Controller to data plane traffic is mutually authenticated TLS. Prefer cert-manager with your own issuer in
-production; protect the Secrets that hold the keys (restrict `get` on Secrets in `fastwaf-system`). Gateway-to-data-plane
-TLS is not available in 0.1, so rely on NetworkPolicy and, where you run one, your mesh.
+production; protect the Secrets that hold the keys (restrict `get` on Secrets in `fastwaf-system`). The gateway-to-data-plane
+connection can be protected with mutual TLS as well; see [TLS between the gateway and the data plane](gateway-tls.md).
+Keep NetworkPolicy on in either case.
+
+## Client address
+
+Rate limits, CIDR rules and the audit log use one resolved client address. FastWAF never trusts client-sent
+forwarding headers unless you name the proxies that write them. Configure this in one place, and check
+`request.clientIpSource` in the audit log after a change. See [Client IP](../concepts/client-ip.md).
 
 ## Internal listener identities
 

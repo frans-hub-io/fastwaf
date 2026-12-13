@@ -27,7 +27,8 @@ use crate::proto::controller_message::Msg as Out;
 use crate::proto::data_plane_message::Msg as In;
 use crate::proto::snapshot_sink_client::SnapshotSinkClient;
 use crate::proto::{
-    ApplyError, ControllerMessage, DataPlaneMessage, Fetch, Hello, HelloAck, Offer, Ping,
+    ApplyError, ClientIpObservation, ControllerMessage, DataPlaneMessage, Fetch, Hello, HelloAck,
+    Offer, Ping,
 };
 use crate::tls::ClientTls;
 
@@ -148,6 +149,10 @@ pub struct PodStatus {
     pub objects_sent: u64,
     /// Digests the pod asked for in its last `Need`.
     pub last_need: Vec<Digest>,
+    /// Client-address observations of the pod's last `Pong` (its observation window), with
+    /// the time they arrived (readers ignore old ones: the pod answers a `Ping` every
+    /// [`PusherConfig::ping_interval`]).
+    pub client_ip: Option<(Instant, Vec<ClientIpObservation>)>,
 }
 
 /// `Programmed` for one policy contribution (§5.4).
@@ -789,7 +794,9 @@ async fn session(
                     let _ = job.reply.send(job.found);
                 }
             }
-            Some(In::Pong(_)) => {}
+            Some(In::Pong(p)) => {
+                lock(status).client_ip = Some((Instant::now(), p.client_ip));
+            }
             Some(In::HelloAck(_)) | None => return err("unexpected message"),
         }
     }

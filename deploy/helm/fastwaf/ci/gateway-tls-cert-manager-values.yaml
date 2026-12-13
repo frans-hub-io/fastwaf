@@ -1,0 +1,26 @@
+edition: community
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+controller:
+  replicas: 1
+dataplane:
+  replicas: 1
+tls:
+  internal:
+    mode: certManager
+  gateway:
+    enabled: true
+    mode: certManager
+    clientAuth: optional
+    listeners:
+      - http
+    clientSecretNamespaces:
+      - shop
+    certManager:
+      issuerRef:
+        name: org-ca
+        kind: ClusterIssuer
+        group: cert-manager.io

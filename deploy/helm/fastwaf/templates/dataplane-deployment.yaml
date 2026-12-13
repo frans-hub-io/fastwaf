@@ -104,6 +104,11 @@ spec:
             - name: peer-ca
               mountPath: /etc/fastwaf/peer-ca
               readOnly: true
+            {{- if .Values.tls.gateway.enabled }}
+            - name: gateway-tls
+              mountPath: /etc/fastwaf/gateway-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -119,6 +124,12 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- if .Values.tls.gateway.enabled }}
+        - name: gateway-tls
+          secret:
+            secretName: {{ include "fastwaf.gatewayTlsSecret" . }}
+            defaultMode: 0440
+        {{- end }}
       topologySpreadConstraints:
         {{- include "fastwaf.topologySpread" (dict "root" . "component" "dataplane") | nindent 8 }}
       {{- with $d.nodeSelector }}

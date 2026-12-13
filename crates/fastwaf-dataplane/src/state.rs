@@ -7,6 +7,7 @@ use fastwaf_snapshot::{EngineSnapshot, EngineStore};
 use tokio::sync::Semaphore;
 
 use crate::audit::AuditSink;
+use crate::client_ip::{ClientIpResolver, ClientIpStats};
 use crate::config::DataPlaneConfig;
 use crate::limiter::EvalLimiter;
 use crate::mapping::GatewayAdapter;
@@ -58,6 +59,10 @@ pub struct Shared {
     pub limiter: EvalLimiter,
     /// Readiness.
     pub readiness: Readiness,
+    /// Client address resolution (`clientIp`).
+    pub client_ip: ClientIpResolver,
+    /// Client address observations for the controller.
+    pub client_ip_stats: Arc<ClientIpStats>,
 }
 
 impl Shared {

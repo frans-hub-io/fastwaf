@@ -1904,6 +1904,10 @@ async fn envtest_suite() {
         d.stop().await;
     });
 
+    step!("gateway TLS glue is accepted by the API server", {
+        Box::pin(gateway_tls_glue(&e)).await;
+    });
+
     Box::pin(scoped_installation(&e, &sink)).await;
 
     sink.stop(&c).await;
@@ -2741,6 +2745,193 @@ async fn user_extension_fail_open(
 
 /// Grants and pins are checked on cached documents, revoking a grant takes effect, edited glue
 /// is restored, and the CRD rejects ConfigMap names that are not DNS subdomains.
+/// `dataPlane.tls` on: a controller writes TLS glue for Envoy Gateway (a `Backend` reference
+/// and its ReferenceGrant entry), kgateway (`BackendConfigPolicy.tls`), Istio
+/// (`DestinationRule` `MUTUAL`) and Traefik (`https` address, `forwardAuth.tls`), and the API
+/// server accepts every object (CRD schemas and CEL rules). The variants this configuration
+/// does not produce (kgateway `simpleTLS`, Istio `SIMPLE` and `ISTIO_MUTUAL`) and the chart's
+/// `Backend` shape are applied directly.
+async fn gateway_tls_glue(e: &Env) {
+    use fastwaf_controller::ControllerConfig;
+    use fastwaf_controller::config::DataPlaneTlsSettings;
+    use fastwaf_glue::{DataPlaneEndpoint, DataPlaneTls, IstioTlsMode};
+
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    let server_name = format!("fastwaf-dataplane.{CONTROLLER_NS}.svc");
+    apply(
+        &c,
+        json!({"apiVersion": "gateway.envoyproxy.io/v1alpha1", "kind": "Backend",
+               "metadata": {"name": "fastwaf-dataplane", "namespace": CONTROLLER_NS},
+               "spec": {"type": "KubernetesService",
+                        "kubernetesService": {"name": "fastwaf-dataplane", "port": 9002},
+                        "tls": {"caCertificateRefs": [{"group": "", "kind": "Secret", "name": "fastwaf-gateway-ca"}],
+                                "sni": server_name,
+                                "clientCertificateRef": {"name": "fastwaf-gateway-client"},
+                                "alpnProtocols": ["h2"]}}}),
+    )
+    .await;
+    let setup = Setup {
+        tune: Some(Arc::new(|cfg: &mut ControllerConfig| {
+            cfg.data_plane.tls = DataPlaneTlsSettings {
+                enabled: true,
+                ca_secret: "fastwaf-gateway-ca".into(),
+                client_secret: "fastwaf-gateway-client".into(),
+                envoy_gateway_backend: "fastwaf-dataplane".into(),
+                ..DataPlaneTlsSettings::default()
+            };
+        })),
+        ..Setup::community()
+    };
+    let t = Controller::start_with(&cc, "ctl-tls", RouteAttachment::Manual, setup).await;
+
+    gateway(e, "public-eg", "eg").await;
+    route(e, "orders", "public-eg", EG, &["main"], None).await;
+    fwp(e, "shop", "orders-api", route_target("orders"), json!({})).await;
+    gateway(e, "public-kg", "kgateway").await;
+    route(e, "catalog", "public-kg", KG, &["main"], None).await;
+    fwp(e, "shop", "catalog-api", route_target("catalog"), json!({})).await;
+    gateway(e, "public-istio", "istio").await;
+    fwp(
+        e,
+        "infra",
+        "edge-istio",
+        gw_target("public-istio"),
+        json!({}),
+    )
+    .await;
+    gateway(e, "public-traefik", "traefik").await;
+    route(e, "cart", "public-traefik", TRAEFIK, &["main"], None).await;
+    fwp(e, "shop", "cart-api", route_target("cart"), json!({})).await;
+
+    eventually("EnvoyExtensionPolicy references the Backend", || async {
+        let eep = get(
+            &c,
+            "gateway.envoyproxy.io/v1alpha1",
+            "EnvoyExtensionPolicy",
+            "shop",
+            "fastwaf-orders-api",
+        )
+        .await?;
+        let entry = &eep.data["spec"]["extProc"][0];
+        (entry["backendRefs"][0]["kind"] == "Backend"
+            && entry["backendSettings"]["healthCheck"]
+                .get("active")
+                .is_none())
+        .then_some(())
+    })
+    .await;
+    eventually("ReferenceGrant allows the Backend", || async {
+        let rg = get(
+            &c,
+            "gateway.networking.k8s.io/v1beta1",
+            "ReferenceGrant",
+            CONTROLLER_NS,
+            "fastwaf-glue",
+        )
+        .await?;
+        rg.data["spec"]["to"]
+            .as_array()?
+            .iter()
+            .any(|t| t["kind"] == "Backend" && t["name"] == "fastwaf-dataplane")
+            .then_some(())
+    })
+    .await;
+    eventually("BackendConfigPolicy carries TLS", || async {
+        let bcp = get(
+            &c,
+            "gateway.kgateway.dev/v1alpha1",
+            "BackendConfigPolicy",
+            CONTROLLER_NS,
+            "fastwaf-dataplane",
+        )
+        .await?;
+        (bcp.data["spec"]["tls"]["secretRef"]["name"] == "fastwaf-gateway-client").then_some(())
+    })
+    .await;
+    eventually("DestinationRule carries MUTUAL TLS", || async {
+        let dr = get(
+            &c,
+            "networking.istio.io/v1",
+            "DestinationRule",
+            CONTROLLER_NS,
+            "fastwaf-dataplane",
+        )
+        .await?;
+        (dr.data["spec"]["trafficPolicy"]["tls"]["mode"] == "MUTUAL").then_some(())
+    })
+    .await;
+    eventually("Middleware calls the data plane over https", || async {
+        let mw = get(
+            &c,
+            "traefik.io/v1alpha1",
+            "Middleware",
+            "shop",
+            "fastwaf-cart-api",
+        )
+        .await?;
+        let fa = &mw.data["spec"]["forwardAuth"];
+        (fa["address"].as_str()?.starts_with("https://")
+            && fa["tls"]["certSecret"] == "fastwaf-gateway-client")
+            .then_some(())
+    })
+    .await;
+    for (ns, name) in [
+        ("shop", "orders-api"),
+        ("shop", "catalog-api"),
+        ("shop", "cart-api"),
+    ] {
+        let p = policy(&c, ns, name).await.expect("policy");
+        let status = p.status.unwrap_or_default();
+        for a in &status.ancestors {
+            assert!(
+                a.conditions
+                    .iter()
+                    .all(|c| !(c.r#type == PROGRAMMED && c.reason == "ApplyFailed")),
+                "{ns}/{name}: {:?}",
+                a.conditions
+            );
+        }
+    }
+
+    let variant = |client_certificate: bool, istio_mode: IstioTlsMode| DataPlaneEndpoint {
+        namespace: CONTROLLER_NS.into(),
+        tls: Some(DataPlaneTls {
+            server_name: format!("fastwaf-dataplane.{CONTROLLER_NS}.svc"),
+            ca_secret: "fastwaf-gateway-ca".into(),
+            client_secret: "fastwaf-gateway-client".into(),
+            client_certificate,
+            envoy_gateway_backend: None,
+            istio_mode,
+        }),
+        ..DataPlaneEndpoint::default()
+    };
+    let checks = [
+        fastwaf_glue::kgateway::backend_config_policy(&variant(false, IstioTlsMode::Mutual)),
+        fastwaf_glue::istio::destination_rule(&variant(false, IstioTlsMode::Mutual)),
+        fastwaf_glue::istio::destination_rule(&variant(true, IstioTlsMode::IstioMutual)),
+    ];
+    for (i, o) in checks.into_iter().enumerate() {
+        let mut v = serde_json::to_value(&o).unwrap();
+        let name = format!("fastwaf-tls-check-{i}");
+        v["metadata"]["name"] = json!(name);
+        let av = v["apiVersion"].as_str().unwrap().to_owned();
+        let kind = v["kind"].as_str().unwrap().to_owned();
+        apply(&c, v).await;
+        delete(&c, &av, &kind, CONTROLLER_NS, &name).await;
+    }
+
+    cleanup(e).await;
+    t.stop().await;
+    for (av, kind) in [
+        ("gateway.kgateway.dev/v1alpha1", "BackendConfigPolicy"),
+        ("networking.istio.io/v1", "DestinationRule"),
+        ("gateway.envoyproxy.io/v1alpha1", "Backend"),
+    ] {
+        delete(&c, av, kind, CONTROLLER_NS, "fastwaf-dataplane").await;
+    }
+}
+
 async fn refs_rechecked_and_glue_restored(e: &Env) {
     let c = e.cluster.client.clone();
     let eep_api = "gateway.envoyproxy.io/v1alpha1";

@@ -5,7 +5,7 @@
 //! |---|---|
 //! | Routes | `ANY /v1/check/{namespace}/{name}` and `ANY /v1/check/{namespace}/{name}/{*original}` |
 //! | Binding | glue entry `{namespace, name}` of gateway kind `traefik` or `external-auth`; none → 404 problem |
-//! | `xForwardedHeaders` | `X-Forwarded-Method`, `-Uri`, `-Host`, `-Proto` and the last `X-Forwarded-For` hop; any missing or repeated → 400 problem; FastWAF generates the request id |
+//! | `xForwardedHeaders` | `X-Forwarded-Method`, `-Uri`, `-Host`, `-Proto` and the last `X-Forwarded-For` hop (the gateway's peer, resolved further with `clientIp`, [`crate::client_ip`]); any missing or repeated → 400 problem; FastWAF generates the request id |
 //! | `pathSuffix` | method of the call, path `/{original}` + query of the call, host from `Host`; `X-Forwarded-Uri` is never read; the gateway's `x-request-id` is adopted |
 //! | Headers inspected | all others, minus the `X-Forwarded-*` set above (and, for `xForwardedHeaders`, the call's own `Host`, which names the data plane) |
 //! | Body | as received, at most `http.maxBodyBytes`; more → the policy's oversize action |
@@ -39,6 +39,7 @@ use fastwaf_core::{
 use fastwaf_ir::ForwardSource;
 use tokio_stream::StreamExt;
 
+use crate::client_ip::{PeerKind, Resolution};
 use crate::exchange::{Exchange, Facts};
 use crate::ext_proc::note_resolution;
 use crate::mapping::{
@@ -227,6 +228,27 @@ pub fn line_from_suffix(
     }
 }
 
+/// Resolves the client address of a call (contract §7.9): the line's address is the gateway's
+/// peer (the last `X-Forwarded-For` entry); it is replaced by the resolved client address.
+fn resolve_client(
+    shared: &Shared,
+    gateway: GatewayKind,
+    line: &mut ForwardedLine,
+    h: &HeaderMap,
+) -> Resolution {
+    let r = shared
+        .client_ip
+        .resolve(gateway, PeerKind::ForwardAuth, line.client_ip, h);
+    line.client_ip = r.ip;
+    r
+}
+
+fn with_client(mut facts: Facts, r: Resolution) -> Facts {
+    facts.client_ip_source = r.source;
+    facts.client_ip_shared_peer = r.shared_peer;
+    facts
+}
+
 fn header_list(h: &HeaderMap, drop_forwarded: bool) -> HeaderList {
     let mut list = HeaderList::new();
     for (name, value) in h {
@@ -346,7 +368,7 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             } else {
                 RequestId::generate()
             };
-            let line = if suffix_call {
+            let mut line = if suffix_call {
                 Some(line_from_suffix(
                     parts.method.as_str().as_bytes(),
                     cp.suffix,
@@ -356,25 +378,31 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             } else {
                 line_from_forwarded(&parts.headers)
             };
+            let client = line
+                .as_mut()
+                .map(|l| resolve_client(&shared, GatewayKind::Unknown, l, &parts.headers));
             let headers = header_list(&parts.headers, !suffix_call);
-            let facts = match &line {
-                Some(l) => Facts::from_head(
-                    &RequestHead {
-                        method: &l.method,
-                        path_and_query: &l.path_and_query,
-                        authority: &l.authority,
-                        scheme: &l.scheme,
-                        headers: &headers,
-                        client_ip: l.client_ip,
-                        gateway_request_id: gateway_id.filter(|v| {
-                            suffix_call && v.len() <= RequestHead::MAX_GATEWAY_REQUEST_ID_LEN
-                        }),
-                        trace_parent: headers.first(b"traceparent"),
-                        end_of_stream: true,
-                    },
-                    shared.cfg.test_mode.ftw_markers,
+            let facts = match (&line, client) {
+                (Some(l), Some(client)) => with_client(
+                    Facts::from_head(
+                        &RequestHead {
+                            method: &l.method,
+                            path_and_query: &l.path_and_query,
+                            authority: &l.authority,
+                            scheme: &l.scheme,
+                            headers: &headers,
+                            client_ip: l.client_ip,
+                            gateway_request_id: gateway_id.filter(|v| {
+                                suffix_call && v.len() <= RequestHead::MAX_GATEWAY_REQUEST_ID_LEN
+                            }),
+                            trace_parent: headers.first(b"traceparent"),
+                            end_of_stream: true,
+                        },
+                        shared.cfg.test_mode.ftw_markers,
+                    ),
+                    client,
                 ),
-                None => Facts {
+                _ => Facts {
                     accept: accept.clone(),
                     method: parts.method.as_str().chars().take(32).collect(),
                     ..Facts::default()
@@ -411,7 +439,7 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
         ForwardSource::XForwardedHeaders => RequestId::generate(),
         ForwardSource::PathSuffix => RequestId::adopt_or_generate(gateway_id).0,
     };
-    let line = match source {
+    let mut line = match source {
         ForwardSource::XForwardedHeaders => match line_from_forwarded(&parts.headers) {
             Some(l) => l,
             None => return bad_request(&shared, &rid, accept.as_deref()),
@@ -423,6 +451,10 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             &parts.headers,
         ),
     };
+    let gateway = resolved
+        .as_ref()
+        .map_or(GatewayKind::Unknown, |r| r.gateway);
+    let client = resolve_client(&shared, gateway, &mut line, &parts.headers);
     let headers = header_list(&parts.headers, source == ForwardSource::XForwardedHeaders);
     let at = Instant::now();
     let deadline = at + Duration::from_secs(shared.cfg.http.request_timeout_seconds);
@@ -448,7 +480,10 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
         trace_parent: headers.first(b"traceparent"),
         end_of_stream: data.is_empty() && !overflow,
     };
-    let facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+    let facts = with_client(
+        Facts::from_head(&head, shared.cfg.test_mode.ftw_markers),
+        client,
+    );
     let mut ex = Exchange::begin(
         Arc::clone(&shared),
         AdapterKind::ForwardAuth,

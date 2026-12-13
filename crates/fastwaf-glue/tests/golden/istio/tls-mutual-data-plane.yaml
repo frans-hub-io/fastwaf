@@ -1,0 +1,23 @@
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: fastwaf
+  name: fastwaf-dataplane
+  namespace: fastwaf-system
+spec:
+  host: fastwaf-dataplane.fastwaf-system.svc.cluster.local
+  trafficPolicy:
+    outlierDetection:
+      baseEjectionTime: 30s
+      consecutiveGatewayErrors: 5
+      consecutiveLocalOriginFailures: 5
+      interval: 5s
+      maxEjectionPercent: 50
+      splitExternalLocalOriginErrors: true
+    tls:
+      credentialName: fastwaf-gateway-client
+      mode: MUTUAL
+      sni: fastwaf-dataplane.fastwaf-system.svc
+      subjectAltNames:
+      - fastwaf-dataplane.fastwaf-system.svc

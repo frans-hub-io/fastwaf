@@ -2139,6 +2139,7 @@ mod tests {
             delivery: &delivery,
             now: "2026-12-13T00:00:00Z".into(),
             installed_packs: false,
+            client_ip: &crate::clientip::ClientIpReport::default(),
         };
         let status = crate::status::policy_status(&w.policies[0], &input);
         let c = status.ancestors[0]

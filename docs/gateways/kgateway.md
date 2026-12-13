@@ -53,6 +53,49 @@ The fail mode and the response header mode are written explicitly because kgatew
 `failure_mode_allow: true` and `SEND` for response headers. Leaving them out makes the WAF fail open and costs about 22 %
 of throughput on simple GET requests in measurements.
 
+## Client IP
+
+By default FastWAF uses the address of the connection that Envoy accepted. Behind a load balancer or CDN, configure
+client IP detection on the `ListenerPolicy`; FastWAF reads the result from `source.address`
+([Client IP](../concepts/client-ip.md)). Use **one** of the trusted-hops and trusted-CIDRs settings:
+
+```yaml
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: ListenerPolicy
+metadata: {name: edge, namespace: infra}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: edge}
+  default:
+    perConnectionBufferLimitBytes: 5242880
+    httpSettings:
+      xffNumTrustedHops: 1
+      useRemoteAddress: true
+```
+
+```yaml
+  default:
+    httpSettings:
+      xffTrustedCIDRs: [198.51.100.0/24]
+      useRemoteAddress: true
+```
+
+For PROXY protocol:
+
+```yaml
+  default:
+    proxyProtocol: {}
+```
+
+When you write a `ListenerPolicy` yourself, the controller does not write its own (warning `glue.userPolicyPresent`).
+Carry over the buffer limit and the request id settings from [What the controller generates](#what-the-controller-generates).
+Leave `clientIp` in the FastWAF configuration empty for this gateway; do not trust hops by count in both places.
+
+## TLS to the data plane
+
+kgateway uses a `BackendConfigPolicy` for TLS to the data plane. This is not yet verified on kind for the ext_proc
+cluster; see [TLS between the gateway and the data plane](../operations/gateway-tls.md#kgateway).
+
 ## Limitations
 
 - kgateway's `ext_proc` has no shadow mode: `shadow: true` runs inline in monitor mode (with a warning).

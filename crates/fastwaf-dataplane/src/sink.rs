@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use fastwaf_core::BoxFut;
+use fastwaf_snapshot::sink::PongSource;
 use fastwaf_snapshot::tls::{DEFAULT_RELOAD_INTERVAL, TlsMaterial};
 use fastwaf_snapshot::{
     ApplyEvent, ConsoleTrust, PeerExtra, PeerServerConfig, PeerTrust, SinkConfig,
@@ -74,6 +75,7 @@ pub struct SinkSnapshotSource {
     serve_sink: bool,
     extras: Vec<PeerExtra>,
     metrics: Option<Arc<Metrics>>,
+    pong: Option<PongSource>,
 }
 
 impl std::fmt::Debug for SinkSnapshotSource {
@@ -131,6 +133,7 @@ impl SinkSnapshotSource {
             serve_sink,
             extras,
             metrics,
+            pong: None,
         })
     }
 
@@ -142,6 +145,12 @@ impl SinkSnapshotSource {
     /// Changes the certificate file poll interval (default 60 s).
     pub fn with_reload_interval(mut self, interval: Duration) -> Self {
         self.reload_interval = interval;
+        self
+    }
+
+    /// Answers every `Ping` with a `Pong` from `pong` (the pod's client-address observations).
+    pub fn with_pong(mut self, pong: PongSource) -> Self {
+        self.pong = Some(pong);
         self
     }
 
@@ -159,6 +168,7 @@ impl SinkSnapshotSource {
             recorder.set_controller_connected(true);
             recorder.record(event);
         }));
+        config.pong = self.pong.clone();
         config
     }
 }

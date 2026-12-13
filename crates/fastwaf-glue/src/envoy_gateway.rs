@@ -9,6 +9,14 @@
 //! answers 413 before the WAF, spike) and making the request id visible on every response, and a
 //! `BackendTrafficPolicy` replacing bodies of gateway-generated 5xx with a generic body carrying
 //! the request id (ADR-34).
+//!
+//! Gateway TLS (`DataPlaneEndpoint::tls`): with a data-plane `Backend` name the `extProc`
+//! entry references that `Backend` (`gateway.envoyproxy.io/Backend`, rendered by the chart with
+//! the CA, SNI, client certificate and ALPN `h2`; EG needs `extensionApis.enableBackend`), and
+//! the controller-managed ReferenceGrant also allows it. Without one the entry keeps the Service
+//! reference and warns ([`codes::TLS_SERVICE_BACKEND`]). Either way the active health check on
+//! the plaintext admin port is dropped, because Envoy would run it over the cluster's TLS
+//! transport socket; passive outlier detection stays ([`codes::TLS_ACTIVE_HEALTH_DROPPED`]).
 
 use std::collections::BTreeSet;
 
@@ -87,10 +95,12 @@ impl Default for EnvoyGatewayGlue {
     }
 }
 
-/// `extProc[].backendSettings.healthCheck` for the data-plane backend.
+/// `extProc[].backendSettings.healthCheck` for the data-plane backend. With gateway TLS only
+/// the passive part is written (the active check targets the plaintext admin port).
 pub fn health_check(dp: &DataPlaneEndpoint) -> Value {
-    json!({
-        "active": {
+    let mut hc = json!({});
+    if dp.tls.is_none() {
+        hc["active"] = json!({
             "type": "HTTP",
             "http": {"path": "/readyz", "protocol": "HTTP1", "expectedStatuses": [200]},
             "overrides": {"port": dp.admin_port},
@@ -98,16 +108,57 @@ pub fn health_check(dp: &DataPlaneEndpoint) -> Value {
             "timeout": "1s",
             "healthyThreshold": 1,
             "unhealthyThreshold": 3,
-        },
-        "passive": {
+        });
+    }
+    hc["passive"] = passive_health_check();
+    hc
+}
+
+fn passive_health_check() -> Value {
+    json!({
             "splitExternalLocalOriginErrors": true,
             "consecutiveLocalOriginFailures": 5,
             "consecutiveGatewayErrors": 5,
             "interval": "5s",
             "baseEjectionTime": "30s",
             "maxEjectionPercent": 50,
-        },
     })
+}
+
+/// The `extProc[].backendRefs` entry: the data-plane `Backend` with gateway TLS and a
+/// `Backend` name, otherwise the Service's gRPC port.
+pub fn backend_ref(dp: &DataPlaneEndpoint) -> Value {
+    match dp
+        .tls
+        .as_ref()
+        .and_then(|t| t.envoy_gateway_backend.as_ref())
+    {
+        Some(backend) => {
+            json!({"group": GROUP, "kind": "Backend", "name": backend, "namespace": dp.namespace})
+        }
+        None => json!({"name": dp.service, "namespace": dp.namespace, "port": dp.grpc_port}),
+    }
+}
+
+fn tls_warnings(dp: &DataPlaneEndpoint, health_checks: bool, warnings: &mut Vec<Diagnostic>) {
+    let Some(tls) = &dp.tls else {
+        return;
+    };
+    if tls.envoy_gateway_backend.is_none() {
+        warnings.push(Diagnostic::warning(
+            codes::TLS_SERVICE_BACKEND,
+            format!(
+                "gateway TLS without an Envoy Gateway Backend: Service {}/{} is referenced; TLS needs a user BackendTLSPolicy and EnvoyProxy backendTLS.clientCertificateRef, else the data plane must accept connections without a client certificate",
+                dp.namespace, dp.service
+            ),
+        ));
+    }
+    if health_checks {
+        warnings.push(Diagnostic::warning(
+            codes::TLS_ACTIVE_HEALTH_DROPPED,
+            "gateway TLS: no active health check on the plaintext data-plane admin port (Envoy would run it over TLS); passive outlier detection only",
+        ));
+    }
 }
 
 fn body_mode_name(mode: BodyMode) -> &'static str {
@@ -148,8 +199,9 @@ pub fn ext_proc_entry(
         }
         processing["response"] = response;
     }
+    tls_warnings(dp, health_checks, warnings);
     let mut entry = json!({
-        "backendRefs": [{"name": dp.service, "namespace": dp.namespace, "port": dp.grpc_port}],
+        "backendRefs": [backend_ref(dp)],
         "failOpen": s.fail_open,
         "messageTimeout": k8s_duration(s.message_timeout),
         "processingMode": processing,

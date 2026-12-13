@@ -13,6 +13,7 @@ pub fn now() -> chrono::DateTime<chrono::Utc> {
 }
 pub mod analyze;
 pub mod build;
+pub mod clientip;
 pub mod config;
 pub mod controller;
 pub mod failopen;
