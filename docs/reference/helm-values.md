@@ -39,7 +39,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
 | `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `logFormat` |
 | `dataplane.autoscaling.enabled` | `true` | the autoscaler owns the replica count; `false` uses `dataplane.replicas` |
-| `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](../operations/sizing.md#autoscaling) |
+| `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/sizing.md#autoscaling) |
 | `dataplane.autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
 | `dataplane.autoscaling.targetCPUUtilizationPercentage` | `70` | mode `cpu`; in the other modes only with `cpuBackstop: true`. Relative to the CPU request, so up to 1000 is accepted |
 | `dataplane.autoscaling.targetMemoryUtilizationPercentage` | `0` | `0` disables the memory metric (every mode) |
@@ -120,7 +120,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key`, so all replicas mask client addresses alike |
 | `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
-| `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | reserved for the data-plane decision stream; no effect yet |
+| `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
 | `console.git`, `approvals`, `writeNamespaces`, `hub`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
@@ -253,7 +253,9 @@ settings when its merge-code version differs from the `mergeCodeVersion` there. 
 Console identity on the internal port 9444 (`console.tls.mode`): the collector presents a client certificate from a
 CA dedicated to the console (Secret `fastwaf-console-collector-tls` in the console namespace); the public CA
 certificate goes to ConfigMap `fastwaf-console-ca` in the release namespace for the data plane, and the data-plane
-serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. `helm` generates both and keeps them across
+serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. The data-plane pods mount
+`fastwaf-console-ca`, accept the collector SAN on 9444 (`tls.snapshot.console`) and turn on the decision stream
+(`plugins.decision-stream`, sized by `console.ingest`). `helm` generates both certificates and keeps them across
 upgrades (renewal inside `renewBeforeDays`, the previous CA stays in the bundle); `certManager` keeps a
 chart-generated CA key pair in Secret `fastwaf-console-ca` behind a CA Issuer in the console namespace that issues
 the collector Certificate; `existing` takes your Secret and CA bundle. The console's ServiceAccount has no access to
@@ -334,7 +336,7 @@ controller references the Service and warns that TLS must come from a `BackendTL
 (CIDRs, at most 64), `trustedHops` (0 to 16), `header` (`xForwardedFor`, `forwarded`, `xRealIp`,
 `custom` with `customHeader`), `proxyProtocol` and per-gateway overrides under `gateways`
 (`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`). By default no client-supplied header is
-trusted. See [client IP](../concepts/client-ip.md).
+trusted. See [client IP](../../../docs/concepts/client-ip.md).
 
 ## NetworkPolicy
 

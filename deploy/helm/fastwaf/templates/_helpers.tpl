@@ -203,8 +203,29 @@ true
     "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt" "controllerSan" (include "fastwaf.controllerSan" .)))
   "snapshot" (dict "source" "sink")
 -}}
+{{- if include "fastwaf.consoleEnabled" . -}}
+{{- $_ := set $forced.tls.snapshot "console" (dict "caFile" "/etc/fastwaf/console-ca/ca.crt" "san" (include "fastwaf.consoleCollectorSan" .)) -}}
+{{- $in := .Values.console.ingest -}}
+{{- $stream := dict "enabled" true "perPodEventsPerSecond" (int $in.perPodEventsPerSecond) "ringBytes" (include "fastwaf.bytes" $in.ringBytes | int64) -}}
+{{- $_ := set $forced "plugins" (dict "decision-stream" $stream) -}}
+{{- end -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}
 {{- toPrettyJson $cfg -}}
+{{- end -}}
+
+{{- define "fastwaf.bytes" -}}
+{{- if kindIs "string" . -}}
+{{- $m := regexFindAll "^([0-9]+)(Ki|Mi|Gi)?$" . 1 -}}
+{{- if not $m -}}
+{{- fail (printf "%s is not a byte size (an integer, optionally with Ki, Mi or Gi)" .) -}}
+{{- end -}}
+{{- $n := regexFind "^[0-9]+" . | int64 -}}
+{{- $unit := trimPrefix (toString $n) . -}}
+{{- $mul := get (dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824) $unit -}}
+{{- mul $n $mul -}}
+{{- else -}}
+{{- . | int64 -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "fastwaf.podSecurityContext" -}}
