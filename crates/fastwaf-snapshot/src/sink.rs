@@ -349,6 +349,11 @@ impl SnapshotSinkService {
         lock(&self.shared.cache).used()
     }
 
+    /// The controller SAN this sink requires.
+    pub fn controller_san(&self) -> &str {
+        &self.shared.config.controller_san
+    }
+
     /// Number of open `Sync` streams.
     pub fn open_streams(&self) -> usize {
         lock(&self.shared.streams).len()

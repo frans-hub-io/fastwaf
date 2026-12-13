@@ -413,7 +413,11 @@ async fn wrong_client_identity_is_rejected() {
     assert_ne!(wrong_ca.code(), Code::Ok);
     assert_eq!(pod.service.store().stats().generation, 0);
     assert_eq!(pod.service.open_streams(), 0);
-    assert!(pod.service.stats().refused >= 2);
+    assert_eq!(
+        pod.service.stats().streams,
+        0,
+        "denied by the per-call authorization before the service"
+    );
     raw(pod.addr, 1).await;
 }
 

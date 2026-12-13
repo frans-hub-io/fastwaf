@@ -4,13 +4,15 @@
 //!   validates them, then polls their modification times (default every 60 s) and publishes a
 //!   new [`TlsMaterial`] when they change; a half-written or invalid set is ignored and retried
 //!   on the next poll, the previous material stays in use.
-//! - [`serve_sink`] runs the data-plane server: TLS 1.2/1.3 with a required client certificate
-//!   signed by the CA. Every `Sync` stream is then authorized by
-//!   [`crate::sink::SnapshotSinkService`]: the client certificate must carry a `dNSName`
-//!   subject alternative name exactly equal to the configured controller SAN (no wildcard
-//!   match, see [`dns_sans`]). On a material change new connections use the new certificate
-//!   and CA; when the CA changed, open streams are closed and the controller reconnects with
-//!   the new trust. A stream also ends when the client certificate reaches its `notAfter`.
+//! - [`serve_peer`] runs the data-plane internal listener (9444): TLS 1.2/1.3 with a required
+//!   client certificate signed by one of the configured client CAs (the controller CA and, when
+//!   configured, the console CA). Every call is then authorized per method by identity
+//!   ([`crate::peer`]): the chain must verify against the CA of the identity the method is
+//!   declared for, and the leaf must carry that identity's exact `dNSName` SAN (no wildcard
+//!   match, see [`dns_sans`]). [`serve_sink`] is the same listener with the `SnapshotSink` only.
+//!   On a material change new connections use the new certificate and CAs; when an identity's
+//!   CA changed, the open streams of that identity are closed and reconnect with the new trust.
+//!   A `Sync` stream also ends when the client certificate reaches its `notAfter`.
 //! - [`ClientTls`] builds the controller's endpoints: the server certificate is verified
 //!   against the CA for the configured server name, and the client presents its certificate.
 //!   Each connection attempt uses the latest material.
@@ -32,7 +34,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig};
 
+use tonic::service::{Routes, RoutesBuilder};
+
 use crate::codec::MAX_MESSAGE_BYTES;
+use crate::peer::{
+    ConsoleTrust, MethodTable, PeerAuth, PeerAuthService, PeerIdentity, PeerRpcObserver, PeerTrust,
+};
+use crate::proto::SYNC_PATH;
 use crate::proto::snapshot_sink_server::SnapshotSinkServer;
 use crate::sink::SnapshotSinkService;
 
@@ -376,13 +384,79 @@ impl SinkServerConfig {
     }
 }
 
-/// A running `SnapshotSink` server.
+/// Settings of the internal listener with every identity and service (contract §15.5).
+#[derive(Clone)]
+pub struct PeerServerConfig {
+    /// Server certificate, key, and the controller CA.
+    pub files: TlsFiles,
+    /// Certificate file poll interval.
+    pub reload_interval: Duration,
+    /// Exact SAN of the controller certificate.
+    pub controller_san: String,
+    /// The console identity; `None` = disabled.
+    pub console: Option<ConsoleTrust>,
+    /// Called with every authorization outcome.
+    pub observer: Option<PeerRpcObserver>,
+}
+
+impl std::fmt::Debug for PeerServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerServerConfig")
+            .field("files", &self.files)
+            .field("reload_interval", &self.reload_interval)
+            .field("controller_san", &self.controller_san)
+            .field("console", &self.console)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PeerServerConfig {
+    /// The controller identity only, default poll interval.
+    pub fn new(files: TlsFiles, controller_san: impl Into<String>) -> Self {
+        PeerServerConfig {
+            files,
+            reload_interval: DEFAULT_RELOAD_INTERVAL,
+            controller_san: controller_san.into(),
+            console: None,
+            observer: None,
+        }
+    }
+}
+
+/// Called when the trust of an identity changes (its CA file changed): the service closes the
+/// open streams of that identity so they reconnect under the new CA.
+pub type TrustChanged = Arc<dyn Fn(PeerIdentity) + Send + Sync>;
+
+/// Adds a plugin's gRPC services to the listener's routes.
+pub type AddRoutes = Arc<dyn Fn(&mut RoutesBuilder) + Send + Sync>;
+
+/// Services a plugin adds to the internal listener, with the identity allowed on each method.
+#[derive(Clone)]
+pub struct PeerExtra {
+    /// Method paths and the identity allowed to call each; every other path is denied.
+    pub methods: Vec<(&'static str, PeerIdentity)>,
+    /// Adds the gRPC services (called once when the listener starts).
+    pub add_routes: AddRoutes,
+    /// Called when an identity's CA changed.
+    pub on_trust_change: Option<TrustChanged>,
+}
+
+impl std::fmt::Debug for PeerExtra {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerExtra")
+            .field("methods", &self.methods)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A running internal listener.
 #[derive(Debug)]
 pub struct SinkServer {
     local_addr: SocketAddr,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
     material: watch::Receiver<Arc<TlsMaterial>>,
+    auth: Arc<PeerAuth>,
 }
 
 impl SinkServer {
@@ -396,6 +470,11 @@ impl SinkServer {
         self.material.borrow().generation
     }
 
+    /// The authorization state (method table and trust in force).
+    pub fn auth(&self) -> &Arc<PeerAuth> {
+        &self.auth
+    }
+
     /// Stops accepting, ends every open `Sync` stream with `UNAVAILABLE` and waits for the
     /// accept loop to stop. The service refuses new streams afterwards (pod shutdown).
     pub async fn shutdown(self) {
@@ -406,56 +485,181 @@ impl SinkServer {
 
 fn generation(
     material: &TlsMaterial,
-    service: &SnapshotSinkService,
+    auth: &Arc<PeerAuth>,
+    routes: &Routes,
     shutdown: &CancellationToken,
 ) -> Result<mpsc::Sender<io::Result<TcpStream>>, TlsError> {
+    let roots = Certificate::from_pem(auth.trust().roots_pem());
     let tls = ServerTlsConfig::new()
         .identity(material.identity())
-        .client_ca_root(material.ca())
+        .client_ca_root(roots)
         .timeout(HANDSHAKE_TIMEOUT);
-    let mut builder = Server::builder()
+    let server = Server::builder()
         .tls_config(tls)
         .map_err(|e| TlsError::Transport(e.to_string()))?
         .http2_keepalive_interval(Some(KEEPALIVE))
         .max_concurrent_streams(Some(16));
-    let router = builder.add_service(
-        SnapshotSinkServer::new(service.clone())
-            .max_decoding_message_size(MAX_MESSAGE_BYTES)
-            .max_encoding_message_size(MAX_MESSAGE_BYTES),
-    );
+    let svc = PeerAuthService::new(routes.clone().prepare(), Arc::clone(auth));
     let (tx, rx) = mpsc::channel(64);
     let stop = shutdown.clone();
     tokio::spawn(async move {
-        if let Err(e) = router
-            .serve_with_incoming_shutdown(ReceiverStream::new(rx), stop.cancelled_owned())
+        if let Err(e) = server
+            .serve_with_incoming_shutdown(svc, ReceiverStream::new(rx), stop.cancelled_owned())
             .await
         {
-            tracing::warn!(error = %e, "snapshot server generation stopped with an error");
+            tracing::warn!(error = %e, "internal server generation stopped with an error");
         }
     });
     Ok(tx)
 }
 
-/// Serves `service` on `listener` with mTLS. The certificate files are polled every
-/// `config.reload_interval`.
+/// Loads and polls a CA file; the receiver always holds the latest PEM that parses.
+fn watch_ca(
+    path: PathBuf,
+    interval: Duration,
+) -> Result<(watch::Receiver<Arc<Vec<u8>>>, JoinHandle<()>), TlsError> {
+    let stamp = |p: &Path| {
+        std::fs::metadata(p)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())))
+    };
+    let mut seen = stamp(&path);
+    let first = read(&path)?;
+    check_certs(&path, &first)?;
+    let (tx, rx) = watch::channel(Arc::new(first));
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = tx.closed() => return,
+                () = tokio::time::sleep(interval) => {}
+            }
+            let now = stamp(&path);
+            if now == seen {
+                continue;
+            }
+            match read(&path).and_then(|pem| check_certs(&path, &pem).map(|()| pem)) {
+                Ok(pem) => {
+                    seen = now;
+                    tracing::info!(file = %path.display(), "reloaded CA file");
+                    tx.send_replace(Arc::new(pem));
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "CA file changed but does not load; keeping the previous one")
+                }
+            }
+        }
+    });
+    Ok((rx, task))
+}
+
+/// Serves `service` on `listener` with mTLS, the controller identity only. The certificate files
+/// are polled every `config.reload_interval`.
 pub async fn serve_sink(
     service: SnapshotSinkService,
     listener: TcpListener,
     config: SinkServerConfig,
 ) -> Result<SinkServer, TlsError> {
+    let san = service.controller_san().to_owned();
+    let mut peer = PeerServerConfig::new(config.files, san);
+    peer.reload_interval = config.reload_interval;
+    serve_peer(Some(service), Vec::new(), listener, peer).await
+}
+
+/// Serves the internal listener: the `SnapshotSink` (when `sink` is set) and the plugin services
+/// in `extras`, every call authorized per method by identity ([`crate::peer`]). Certificate and
+/// CA files are polled every `config.reload_interval`; a change of an identity's CA closes the
+/// open streams of that identity.
+pub async fn serve_peer(
+    sink: Option<SnapshotSinkService>,
+    extras: Vec<PeerExtra>,
+    listener: TcpListener,
+    config: PeerServerConfig,
+) -> Result<SinkServer, TlsError> {
     ensure_crypto_provider();
     let local_addr = listener
         .local_addr()
         .map_err(|e| TlsError::Transport(e.to_string()))?;
+    let mut methods = MethodTable::new();
+    let mut builder = Routes::builder();
+    if let Some(service) = &sink {
+        methods
+            .declare(SYNC_PATH, PeerIdentity::Controller)
+            .map_err(TlsError::Transport)?;
+        builder.add_service(
+            SnapshotSinkServer::new(service.clone())
+                .max_decoding_message_size(MAX_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_MESSAGE_BYTES),
+        );
+    }
+    for extra in &extras {
+        for (path, identity) in &extra.methods {
+            methods
+                .declare(path, *identity)
+                .map_err(TlsError::Transport)?;
+        }
+        (extra.add_routes)(&mut builder);
+    }
+    let routes = builder.routes();
     let (mut material, _poller) = watch_tls(config.files.clone(), config.reload_interval)?;
-    let shutdown = CancellationToken::new();
+    let mut console_ca = match &config.console {
+        Some(c) => Some(watch_ca(c.ca_file.clone(), config.reload_interval)?),
+        None => None,
+    };
     let first = Arc::clone(&material.borrow_and_update());
-    let mut current = generation(&first, &service, &shutdown)?;
+    let trust_config = config.clone();
+    let trust_from = move |ca: &[u8], console: Option<&[u8]>| {
+        let config = &trust_config;
+        PeerTrust::from_pem(
+            (&config.files.ca, ca),
+            &config.controller_san,
+            config
+                .console
+                .as_ref()
+                .zip(console)
+                .map(|(c, pem)| (c.ca_file.as_path(), pem, c.san.as_str())),
+        )
+    };
+    let console_pem = console_ca
+        .as_mut()
+        .map(|(rx, _)| Arc::clone(&rx.borrow_and_update()));
+    let auth = Arc::new(PeerAuth::new(
+        trust_from(&first.ca_pem, console_pem.as_deref().map(Vec::as_slice))?,
+        methods,
+        config.observer.clone(),
+    ));
+    let shutdown = CancellationToken::new();
+    let mut current = generation(&first, &auth, &routes, &shutdown)?;
     let mut trusted = first.ca_pem.clone();
+    let mut console_trusted = console_pem;
     let observed = material.clone();
     let stop = shutdown.clone();
+    let task_auth = Arc::clone(&auth);
+    let sink_close = sink.clone();
+    let notify = move |identity: PeerIdentity| {
+        if identity == PeerIdentity::Controller
+            && let Some(s) = &sink
+        {
+            let closed = s.close_streams();
+            tracing::info!(
+                closed,
+                "controller CA changed; open snapshot streams closed"
+            );
+        }
+        for extra in &extras {
+            if let Some(f) = &extra.on_trust_change {
+                f(identity);
+            }
+        }
+    };
     let task = tokio::spawn(async move {
+        let auth = task_auth;
         loop {
+            let console_changed = async {
+                match console_ca.as_mut() {
+                    Some((rx, _)) => rx.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 () = stop.cancelled() => break,
                 changed = material.changed() => {
@@ -463,23 +667,53 @@ pub async fn serve_sink(
                         break;
                     }
                     let next = Arc::clone(&material.borrow_and_update());
-                    match generation(&next, &service, &stop) {
+                    let ca_changed = next.ca_pem != trusted;
+                    if ca_changed {
+                        match trust_from(&next.ca_pem, console_trusted.as_deref().map(Vec::as_slice)) {
+                            Ok(t) => auth.set_trust(t),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "new controller CA rejected; keeping the previous TLS material");
+                                continue;
+                            }
+                        }
+                    }
+                    match generation(&next, &auth, &routes, &stop) {
                         Ok(tx) => {
                             current = tx;
-                            if next.ca_pem != trusted {
+                            if ca_changed {
                                 trusted.clone_from(&next.ca_pem);
-                                let closed = service.close_streams();
-                                tracing::info!(closed, "client CA changed; open snapshot streams closed");
+                                notify(PeerIdentity::Controller);
                             }
                         }
                         Err(e) => tracing::warn!(error = %e, "new TLS material rejected; keeping the previous one"),
+                    }
+                }
+                ok = console_changed => {
+                    if !ok {
+                        continue;
+                    }
+                    let Some((rx, _)) = console_ca.as_mut() else { continue };
+                    let pem = Arc::clone(&rx.borrow_and_update());
+                    match trust_from(&trusted, Some(&pem)) {
+                        Ok(t) => {
+                            auth.set_trust(t);
+                            let material = Arc::clone(&material.borrow());
+                            match generation(&material, &auth, &routes, &stop) {
+                                Ok(tx) => current = tx,
+                                Err(e) => tracing::warn!(error = %e, "rebuilding the listener for the new console CA failed"),
+                            }
+                            console_trusted = Some(pem);
+                            notify(PeerIdentity::Console);
+                            tracing::info!("console CA changed; open console streams closed");
+                        }
+                        Err(e) => tracing::warn!(error = %e, "new console CA rejected; keeping the previous one"),
                     }
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let _ = stream.set_nodelay(true);
                         if current.send(Ok(stream)).await.is_err() {
-                            tracing::warn!("snapshot server generation is gone");
+                            tracing::warn!("internal server generation is gone");
                         }
                     }
                     Err(e) => {
@@ -489,13 +723,16 @@ pub async fn serve_sink(
                 },
             }
         }
-        service.close_all();
+        if let Some(s) = &sink_close {
+            s.close_all();
+        }
     });
     Ok(SinkServer {
         local_addr,
         shutdown,
         task,
         material: observed,
+        auth,
     })
 }
 

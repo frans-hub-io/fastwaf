@@ -6,7 +6,8 @@
 //! delivery protocol (§5.2): the hand-written `fastwaf.snapshot.v1` messages and gRPC service
 //! ([`proto`]), the object codec ([`codec`]) and cache ([`cache`]), snapshot building
 //! ([`apply`]), the data-plane [`SnapshotSinkService`] with its [`SinkSource`] hook ([`sink`]),
-//! the controller-side [`SnapshotPusher`] ([`pusher`]) and the internal mTLS ([`tls`]).
+//! the controller-side [`SnapshotPusher`] ([`pusher`]), the internal mTLS ([`tls`]) and the
+//! per-RPC authorization of the internal listener by identity ([`peer`]).
 //!
 //! Dependency direction (§2.1): `core` ← `ir` ← `openapi`, `rules` ← `engine` ← `snapshot` ←
 //! `dataplane`. This crate may depend on `fastwaf-core`, `fastwaf-ir` and (from night 3)
@@ -20,6 +21,7 @@ pub mod cache;
 pub mod codec;
 pub mod engine;
 pub mod manifest;
+pub mod peer;
 pub mod proto;
 pub mod pusher;
 pub mod sink;
@@ -31,10 +33,16 @@ pub use manifest::{
     MANIFEST_FORMAT, MAX_OBJECT_BYTES, MAX_OBJECTS, Manifest, ObjectKind, ObjectRef,
     SUPPORTED_MANIFEST_FORMATS, SUPPORTED_OBJECT_FORMATS,
 };
+pub use peer::{
+    ConsoleTrust, MethodTable, PeerAuth, PeerIdentity, PeerRpc, PeerRpcObserver, PeerTrust,
+};
 pub use pusher::{PodEndpoint, PodStatus, Programmed, PublishError, PusherConfig, SnapshotPusher};
 pub use sink::{
     ApplyEvent, ApplyObserver, MAX_EPOCH_STEP, SinkConfig, SinkSource, SinkStats,
     SnapshotSinkService,
 };
 pub use store::{Admission, Bindings, Snapshot, Store, StoreStats};
-pub use tls::{ClientTls, SinkServer, SinkServerConfig, TlsError, TlsFiles, serve_sink};
+pub use tls::{
+    AddRoutes, ClientTls, PeerExtra, PeerServerConfig, SinkServer, SinkServerConfig, TlsError,
+    TlsFiles, TrustChanged, serve_peer, serve_sink,
+};
