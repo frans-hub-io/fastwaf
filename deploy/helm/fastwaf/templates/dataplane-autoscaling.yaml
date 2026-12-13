@@ -31,7 +31,6 @@ spec:
   {{- end }}
   advanced:
     horizontalPodAutoscalerConfig:
-      name: {{ include "fastwaf.dataplaneName" . }}
       behavior:
         {{- toYaml $as.behavior | nindent 8 }}
   triggers:

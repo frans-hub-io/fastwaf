@@ -146,7 +146,8 @@ dataplane:
 ```
 
 The chart renders a `ScaledObject` (and no HorizontalPodAutoscaler of its own; KEDA creates one named
-`fastwaf-dataplane`) with the trigger `saturation`: the query above as an `AverageValue` metric with the target
+`keda-hpa-fastwaf-dataplane`, so switching between modes never leaves KEDA deleting the chart's HPA) with the
+trigger `saturation`: the query above as an `AverageValue` metric with the target
 `saturation.target`. If Prometheus cannot be read three times in a row, KEDA keeps the current replica count
 (`fallback`, behavior `currentReplicasIfHigher`). `cpuBackstop: true` adds a CPU trigger; it needs metrics-server and counts against the
 CPU request, so set `targetCPUUtilizationPercentage` near the limit. Prometheus with authentication: create a KEDA

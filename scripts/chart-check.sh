@@ -127,6 +127,9 @@ grep -q '\* clamp(histogram_quantile(0.95, sum by (le) (rate(fastwaf_admission_d
 [ "$(grep -c 'type: prometheus$' "$as_out/keda.yaml")" -eq 2 ] || fail "mode keda renders other than the saturation and the enabled WAF-time triggers"
 grep -q 'fastwaf_request_duration_seconds_bucket' "$as_out/keda.yaml" || fail "the WAF-time trigger is not rendered when enabled"
 grep -q 'behavior: currentReplicasIfHigher' "$as_out/keda.yaml" || fail "mode keda has no fallback"
+if grep -A1 'horizontalPodAutoscalerConfig:' "$as_out/keda.yaml" | grep -q 'name:'; then
+  fail "the KEDA HPA takes the chart HPA's name: switching from keda to cpu would let KEDA delete the new HPA"
+fi
 grep -q 'type: cpu$' "$as_out/keda.yaml" || fail "cpuBackstop did not add a CPU trigger"
 as_render -f "$chart/ci/keda-values.yaml" --set dataplane.autoscaling.cpuBackstop=false \
   --set dataplane.autoscaling.admissionDelay.enabled=false > "$as_out/keda-saturation-only.yaml"
