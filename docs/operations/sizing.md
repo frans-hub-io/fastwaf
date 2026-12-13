@@ -73,6 +73,35 @@ latency of each request close to its own CPU time; a growing `fastwaf_eval_queue
 `fastwaf_eval_rejected_total` means the pods need more CPU or replicas. Give the data plane whole CPUs as limits
 (for example `1` or `2`); a fractional limit is rounded up to the next slot.
 
+## Rate limits and replicas
+
+[Local rate limits](../concepts/pipeline.md#rate-limits) count in each data-plane pod: the pods share no counters.
+The gateway spreads requests over the pods, so with N replicas one client can get up to N times `requests` per
+`period` through, and N times `burst` at once. How close it gets to N times depends on the gateway: Envoy balances
+each ext_proc stream over the data-plane pods, so a client sending many requests reaches about N times quickly;
+Traefik reuses its connections to the forward-auth address, so a client may stay on fewer pods.
+
+Size a limit for the replicas you normally run: to allow a client about R requests per period in total, set
+`requests` (and `burst`) to R divided by the replica count, rounded up. Autoscaling changes the effective limit with
+the replica count: sized for the minimum replicas, the limit is looser when the data plane scales out; sized for the
+maximum, it is stricter while fewer pods run. A new pod starts with empty counters and a removed pod's counters are
+gone; the other pods keep theirs. Where the exact number matters (a login endpoint, a paid quota), pin the data-plane
+replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise distributed limiter
+(later release) counts across pods.
+
+`route` limits multiply the same way: a route limit of 1000 per second lets about 1000 per second through each pod.
+
+Memory: each limit keeps at most 65,536 keys per pod at about 40 bytes each (under 3 MiB per limit at the cap);
+`route` limits need one key per binding. `fastwaf_rate_limit_keys` shows the keys held, and a rising
+`fastwaf_rate_limit_evictions_total` means a table was full while its keys were still counting (an evicted key
+starts again with a full burst). IPv6 clients count by their /64 prefix, so rotating addresses inside a prefix
+neither escapes a limit nor fills the table.
+
+CPU: a policy without rate limits pays nothing. Each limit costs about 0.1 µs per request (a keyed hash, a short lock
+on one of 16 shards); three limits added about 0.3 µs to a headers-only GET in the engine benchmark, under 3 % of
+its cost with the base rules and under 1 % with the CRS. Run the latency harness with
+`FASTWAF_LATENCY_RATE_LIMITS=1` to measure on your hardware.
+
 ## Limits you can tune
 
 | Setting | Default | Notes |
@@ -88,6 +117,7 @@ latency of each request close to its own CPU time; a growing `fastwaf_eval_queue
 | Concurrent evaluations per pod | CPUs of the pod (`evaluation.maxConcurrent`) | the rest wait in a queue of 256 (`maxQueued`) for up to 100 ms (`queueTimeoutMillis`), then get `overloaded` |
 | OpenAPI sources per policy | 16 | |
 | Exclusions, static rules, virtual patches per policy | 512, 256, 256 | |
+| Rate limits per policy, keys per limit and pod | 16, 65,536 | the least recently seen keys go first when a table is full |
 | CVE rule packs per policy, rules per pack, pack rules per policy | 16, 256, 1024 | |
 
 ## Controller
