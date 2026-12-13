@@ -350,6 +350,7 @@ impl OfflineDocs {
             origin,
             fetched_at: crate::now(),
             version: None,
+            verified_by: None,
         }
     }
 }

@@ -45,6 +45,22 @@ pub enum ViolationClass {
 }
 
 impl ViolationClass {
+    /// Every class.
+    pub const ALL: [ViolationClass; 7] = [
+        ViolationClass::UndefinedEndpoint,
+        ViolationClass::UndefinedParameter,
+        ViolationClass::TypeMismatch,
+        ViolationClass::RequiredMissing,
+        ViolationClass::BodySchema,
+        ViolationClass::ContentType,
+        ViolationClass::AuthMissing,
+    ];
+
+    /// Parses the metric label / audit spelling.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+
     /// Metric label / audit spelling.
     pub fn as_str(self) -> &'static str {
         match self {

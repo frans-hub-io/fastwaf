@@ -186,15 +186,48 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].file` | object |  |  |  | File under the controller's spec root. |
 | `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. The first segment is the policy's namespace (`<namespace>/<file>`) or a directory shared with every namespace by the controller configuration (`sources.fileSourcesSharedDirs`). |
 | `openapi.sources[].git` | object |  |  |  | Git source (Enterprise). |
+| `openapi.sources[].git.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
+| `openapi.sources[].git.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `openapi.sources[].git.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `openapi.sources[].git.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].git.commit` | string |  |  | pattern `^[a-f0-9]{40}$` | Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without it, the commit is fetched directly. |
+| `openapi.sources[].git.path` | string | yes |  | minLength 1; maxLength 1024 | Path of the document in the repository. |
+| `openapi.sources[].git.ref` | string |  |  | minLength 1; maxLength 255; pattern `^[A-Za-z0-9._/-]+$` | Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`. |
+| `openapi.sources[].git.secretRef` | object |  |  |  | Credentials: a Secret with `username` and `password` (an access token as the password), or `token`. |
+| `openapi.sources[].git.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `openapi.sources[].git.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Repository URL over smart HTTP: `https://` (`http://` only when the controller allows it). |
 | `openapi.sources[].inline` | string |  |  | maxLength 262144 | Inline document (≤ 256 KiB). |
 | `openapi.sources[].matchHosts` | boolean |  |  |  | Match `:authority` against the spec's server hosts (default false). |
 | `openapi.sources[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Source name (unique in the list). |
 | `openapi.sources[].oci` | object |  |  |  | OCI source (Enterprise). |
-| `openapi.sources[].refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Refresh interval of remote sources (Enterprise). |
+| `openapi.sources[].oci.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
+| `openapi.sources[].oci.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `openapi.sources[].oci.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `openapi.sources[].oci.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].oci.digest` | string |  |  | pattern `^sha256:[a-f0-9]{64}$` | Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must hash to it (a tag in `reference` is then informational). |
+| `openapi.sources[].oci.file` | string |  |  | minLength 1; maxLength 255 | Layer to read: the one whose `org.opencontainers.image.title` annotation equals this name; default the only layer. |
+| `openapi.sources[].oci.plainHttp` | boolean |  |  |  | Plain HTTP to the registry (only when the controller allows `http`). |
+| `openapi.sources[].oci.reference` | string | yes |  | minLength 1; maxLength 1024; pattern `^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[a-f0-9]{64})?$` | Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both. |
+| `openapi.sources[].oci.secretRef` | object |  |  |  | Credentials: a Secret with `username` and `password`, or `token`. |
+| `openapi.sources[].oci.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `openapi.sources[].refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Refresh interval of remote sources (Enterprise; default 5m, at least the controller's `sources.remote.minRefreshSeconds`). |
 | `openapi.sources[].sha256` | string |  |  | pattern `^[a-f0-9]{64}$` | Expected sha256 of the document (hex). |
 | `openapi.sources[].signature` | object |  |  |  | Signature verification of remote sources (Enterprise). |
+| `openapi.sources[].signature.path` | string |  |  | minLength 1; maxLength 1024 | `git` sources: path of the detached signature in the repository (default `<path>.sig`). |
+| `openapi.sources[].signature.publicKeyRef` | object | yes |  |  | Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a ReferenceGrant. |
+| `openapi.sources[].signature.publicKeyRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `openapi.sources[].signature.publicKeyRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `openapi.sources[].signature.publicKeyRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].signature.url` | string |  |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | `url` sources: URL of the detached signature (default `<url>.sig`). |
 | `openapi.sources[].url` | object |  |  |  | URL source (Enterprise). |
-| `openapi.violationActions` | map[string]string |  |  |  | Action per violation class (Enterprise `openapi.violationActions`). |
+| `openapi.sources[].url.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a ReferenceGrant. |
+| `openapi.sources[].url.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
+| `openapi.sources[].url.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
+| `openapi.sources[].url.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
+| `openapi.sources[].url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `openapi.sources[].url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
+| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class (Enterprise `openapi.violationActions`): `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
 | `openapi.violationScores` | object |  |  |  | Score per violation class. |
 | `openapi.violationScores.authMissing` | integer (int64) |  |  | min 0; max 1000 | Authentication missing. |
 | `openapi.violationScores.bodySchema` | integer (int64) |  |  | min 0; max 1000 | Body schema. |
@@ -211,22 +244,24 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi.sources` | `self.all(a, self.exists_one(b, a.name == b.name))` | source names must be unique |
 | `openapi.sources[]` | `[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of configMapRef, inline, file, url, git, oci is required |
 | `openapi.sources[].file.path` | `!self.startsWith('/') && !self.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
+| `openapi.sources[].git` | `!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
+| `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
 ### rateLimits
 
-Local rate limits.
+Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `rateLimits` | []object |  |  | maxItems 16 |  |
-| `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Burst (default = requests). |
+| `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
 | `rateLimits[].distributed` | boolean |  |  |  | Distributed counting (Enterprise). |
 | `rateLimits[].identity` | string |  |  | minLength 1; maxLength 256 | JWT claim or API key header for identity keys (Enterprise). |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP`, `route`, `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
+| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
-| `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period. |
+| `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
 
 Validation rules (CEL, evaluated by the API server):
 
@@ -423,8 +458,13 @@ Validation rules (CEL, evaluated by the API server):
 | `ancestors[].controllerName` | string | yes |  |  | `fastwaf.franshub.io/controller`. |
 | `openapi` | []object |  |  | maxItems 16 | Imported OpenAPI sources. |
 | `openapi[].digest` | string | yes |  |  | Digest of the fetched document. |
+| `openapi[].fetchedAt` | string |  |  |  | Remote sources: last successful fetch or revalidation (RFC 3339). |
+| `openapi[].lastError` | string |  |  | maxLength 512 | Remote sources: the last fetch error while the last good document keeps serving. |
 | `openapi[].name` | string | yes |  |  | Source name. |
+| `openapi[].nextRefreshAt` | string |  |  |  | Remote sources: when the next fetch is due (RFC 3339). |
 | `openapi[].operations` | integer (int64) | yes |  |  | Imported operations. |
+| `openapi[].revision` | string |  |  |  | Remote sources: revision of the origin (commit, manifest digest or `ETag`). |
+| `openapi[].verifiedBy` | string |  |  |  | Remote sources: the key that verified the signature (`ecdsa-p256 sha256:...`). |
 | `openapi[].version` | string | yes |  |  | Spec version (`2.0`, `3.0.3`, `3.1.0`). |
 | `openapi[].warnings` | integer (int64) | yes |  |  | Import warnings. |
 | `virtualPatchPacks` | []object |  |  | maxItems 16 | CVE rule packs that apply, with their versions: the policy's own `virtualPatchRefs` and the packs installed with FastWAF (unless `virtualPatchDefaults: false`), minus `virtualPatchOverrides.disabledPacks`; packs in `virtualPatchOverrides.enforcedPacks` always apply. |

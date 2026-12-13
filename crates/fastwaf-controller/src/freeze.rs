@@ -600,7 +600,10 @@ mod tests {
     fn remote(name: &str, url: &str) -> OpenApiSourceSpec {
         OpenApiSourceSpec {
             name: name.into(),
-            url: Some(serde_json::json!({"url": url})),
+            url: Some(crate::crd::UrlSourceSpec {
+                url: url.to_owned(),
+                ..Default::default()
+            }),
             ..Default::default()
         }
     }
@@ -645,7 +648,7 @@ mod tests {
                             x.name,
                             x.url
                                 .as_ref()
-                                .and_then(|u| u["url"].as_str())
+                                .map(|u| u.url.as_str())
                                 .unwrap_or("community")
                         )
                     })

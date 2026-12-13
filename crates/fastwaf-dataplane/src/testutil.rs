@@ -58,11 +58,20 @@ pub(crate) fn snapshot_with(
     unmapped: UnmappedAction,
     failure: FailureMode,
 ) -> (EngineSnapshot, TestPolicies) {
+    snapshot_tuned(unmapped, failure, |_| {})
+}
+
+/// [`snapshot_with`] with `tune` applied to the `demo/orders-api` policy.
+pub(crate) fn snapshot_tuned(
+    unmapped: UnmappedAction,
+    failure: FailureMode,
+    tune: impl FnOnce(&mut PolicyIr),
+) -> (EngineSnapshot, TestPolicies) {
     let mut b = SnapshotBuilder::new();
     let rules = b.add_rule_set(&base_rules()).expect("rules");
-    let policy = b
-        .add_policy(&policy_ir(rules, "orders-api", Level::Route, failure))
-        .expect("policy");
+    let mut orders = policy_ir(rules, "orders-api", Level::Route, failure);
+    tune(&mut orders);
+    let policy = b.add_policy(&orders).expect("policy");
     let specific = b
         .add_policy(&policy_ir(rules, "orders-admin", Level::RouteRule, failure))
         .expect("policy");

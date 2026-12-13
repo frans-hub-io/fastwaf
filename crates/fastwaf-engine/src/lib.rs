@@ -15,6 +15,7 @@
 //! - [`multipart`]: the streaming `multipart/form-data` parser with part limits.
 //! - [`xml`]: the XML body parser (`quick-xml` events, no entity expansion, bounded) that
 //!   extracts element text and attribute values for signatures.
+//! - [`ratelimit`]: step 3 local rate limits (GCRA per key, bounded key tables per pod).
 //! - [`exclusions`]: step 8 exclusions.
 //! - [`policy`]: [`CompiledPolicy`] and [`compile_policy`] (signature rule sets from
 //!   `fastwaf-rules`, virtual patches, exclusions, body-level detectors).
@@ -35,6 +36,7 @@ pub mod multipart;
 pub mod normalize;
 pub mod pipeline;
 pub mod policy;
+pub mod ratelimit;
 pub mod schema;
 pub mod statics;
 pub mod xml;

@@ -131,9 +131,13 @@ impl LicenseStateStore for TestEntitlements {
 /// URL documents served by [`TestUrlSource`] (`None` = unreachable).
 pub type UrlDocs = Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>;
 
-/// A `url` spec source backed by a map (stands in for a remote source plugin).
+/// A `url` spec source backed by a map (stands in for a remote source plugin). With
+/// `keep_last_good` it behaves like the Enterprise remote sources (last good document on
+/// failure, refresh with backoff); `fetches` counts calls.
 pub struct TestUrlSource {
     pub docs: UrlDocs,
+    pub keep_last_good: bool,
+    pub fetches: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl PolicySource for TestUrlSource {
@@ -155,24 +159,35 @@ impl PolicySource for TestUrlSource {
                 .source
                 .url
                 .as_ref()
-                .and_then(|u| u["url"].as_str())
-                .unwrap_or_default()
-                .to_owned();
+                .map(|u| u.url.clone())
+                .unwrap_or_default();
+            self.fetches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let doc = self.docs.lock().unwrap().get(&url).cloned().flatten();
             let bytes = doc.ok_or_else(|| SourceError::Fetch(format!("{url} unreachable")))?;
+            let digest = Digest::sha256(&bytes);
             Ok(FetchedDocument {
-                digest: Digest::sha256(&bytes),
+                digest,
                 bytes: Bytes::from(bytes),
                 media_type: Some("application/json".into()),
                 origin: format!("url:{url}"),
                 fetched_at: fastwaf_controller::now(),
-                version: None,
+                version: Some(digest.to_hex()[..12].to_owned()),
+                verified_by: None,
             })
         })
     }
 
     fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
-        Some(Duration::from_millis(500))
+        Some(Duration::from_millis(if self.keep_last_good {
+            2000
+        } else {
+            500
+        }))
+    }
+
+    fn keeps_last_good(&self) -> bool {
+        self.keep_last_good
     }
 }
 

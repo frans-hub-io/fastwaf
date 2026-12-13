@@ -8,7 +8,7 @@ findings are added up and decided at the end.
 | 0 | headers | Parse the path and query; normalize the path; parse cookies; collect protocol facts | facts; hard errors with strict normalization |
 | 1 | headers | Static rules: deny (CIDR, method, path, header) blocks; allow skips steps 4 to 7 | `static_deny`, or inspection skipped |
 | 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `allow`; a pack rule with a `scope` runs only on matching requests | `virtual_patch` |
-| 3 | headers | Protocol checks, header limits, local rate limits | hard reasons |
+| 3 | headers | Protocol checks, header limits, then [local rate limits](#rate-limits) | hard reasons; `rate_limited` |
 | 4 | headers | Route match against the OpenAPI model; validate path, query, header and cookie parameters and security presence | violations (scored) |
 | 5 | headers | Signatures on header-side free-text fields | findings (scored) |
 | 5a | headers | Early blocking, if enabled and the score already reaches the threshold | block |
@@ -49,6 +49,42 @@ token set; values with CR, LF or NUL; more than one `content-type`; a `transfer-
 
 The content type decides the parser; it is never sniffed. A body that does not parse as its declared type is a
 `parse_error` (400), never silently allowed.
+
+## Rate limits
+
+`rateLimits` run at step 3, after the protocol checks and header limits and before route matching, parameter
+validation and signatures, so refusing a client that is over its limit costs almost nothing. A static `allow` does not
+skip them. A request that fails a protocol check or a header limit is not counted.
+
+- **Algorithm.** A token bucket per key (GCRA): a key may send `burst` requests at once (default: `requests`), and the
+  bucket refills at `requests` per `period` (default `1s`). A refused request does not use a token, so a client that
+  keeps sending while limited gets through again at the configured rate.
+- **Keys** (Community): `clientIP` is the [resolved client address](client-ip.md), never a client-sent header that the
+  data plane does not trust; `route` is the binding the request resolved to, the audit event's `binding.ref`: an HTTPRoute or
+  GRPCRoute rule on Envoy Gateway, otherwise the glue object (kgateway `TrafficPolicy`, Istio `EnvoyFilter`, Traefik
+  `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `clientIPAndRoute` is both. A `clientIP` or `clientIPAndRoute`
+  limit does not apply to a request without a client address. `jwtClaim` and `apiKey` are Enterprise.
+- **Scope.** Limits count per effective policy: routes whose effective policy differs (another policy merged on top)
+  count separately, even for a `clientIP` limit inherited from the Gateway. They count per data-plane pod: see
+  [Rate limits and replicas](../operations/sizing.md#rate-limits-and-replicas).
+- **Order.** Limits keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits, each group
+  in policy order. The first limit that refuses the request decides it, and the limits after it do not count it, so
+  one client over its own limit does not use up a route's shared budget.
+- **Outcome.** Reason `rate_limited`: 429 with `Retry-After`, the seconds until the key may send again, rounded up.
+  The block body follows `blockResponse` (a custom template gets `{status}` 429). In `monitor` mode or with `shadow`
+  the request passes and is logged with `wouldBe: block`; it still counts, so the log shows what enforcement would
+  do. The audit event carries the limit in `hard` (see [Audit log](../reference/audit-log.md#hard-rule-context)),
+  and `fastwaf_rate_limited_total` counts refusals by policy, limit and binding.
+- **State.** Counters live in the pod's memory. A pod restart starts them from zero, and so does a change to the
+  policy (any change gives a new effective policy); an unchanged policy keeps its counters across snapshot updates.
+  Each limit keeps at most 65,536 keys per pod; when the table is full the keys not seen for the longest time go
+  first, and an evicted key that was still counting starts again with a full burst
+  (`fastwaf_rate_limit_evictions_total`).
+
+Concurrency and body size: FastWAF has no per-route limit on requests in flight; the data plane bounds its own
+concurrent evaluations (`evaluation.maxConcurrent`) and sheds the rest under the failure mode, and connection and
+in-flight limits belong to the gateway (Envoy circuit breakers, Envoy Gateway `BackendTrafficPolicy.circuitBreaker`).
+Body size is limited per policy (`bodyLimits.maxBodyBytes`) and per operation (`x-fastwaf-max-body`).
 
 ## Request bodies
 

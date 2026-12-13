@@ -12,7 +12,7 @@ use fastwaf_ir::{FailureMode, UnmappedAction};
 use super::*;
 use crate::config::{DataPlaneConfig, NoSnapshotAction};
 use crate::mapping::Resolved;
-use crate::testutil::{shared, snapshot_with};
+use crate::testutil::{shared, snapshot_tuned, snapshot_with};
 
 #[derive(Clone, Copy)]
 enum Behaviour {
@@ -842,4 +842,123 @@ async fn large_body_evaluations_count_as_blocking_pool_busy_time() {
         text.contains("fastwaf_busy_seconds_total{pool=\"blocking\"} 0.0"),
         "{text}"
     );
+}
+
+fn orders_route(policy: fastwaf_core::Digest) -> Resolved {
+    Resolved {
+        resolution: BindingResolution::Bound {
+            key: BindingKey::Route {
+                kind: RouteKind::HttpRoute,
+                namespace: "demo".into(),
+                name: "orders".into(),
+                rule: None,
+            },
+            policy,
+        },
+        gateway: GatewayKind::EnvoyGateway,
+        forward_source: None,
+        glue_kind: None,
+        error: None,
+        named: Some(BindingKey::Route {
+            kind: RouteKind::HttpRoute,
+            namespace: "demo".into(),
+            name: "orders".into(),
+            rule: Some(0),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_answers_429_with_retry_after_audit_context_and_metrics() {
+    use fastwaf_core::{HardContext, RateLimitIr, RateLimitKey};
+    let (snap, p) = snapshot_tuned(UnmappedAction::Baseline, FailureMode::FailClosed, |ir| {
+        ir.rate_limits.push(RateLimitIr {
+            name: "per-client".into(),
+            key: RateLimitKey::ClientIp,
+            requests: 2,
+            period_ms: 60_000,
+            burst: 2,
+        });
+        ir.rate_limits.push(RateLimitIr {
+            name: "per-route".into(),
+            key: RateLimitKey::Route,
+            requests: 3,
+            period_ms: 60_000,
+            burst: 3,
+        });
+    });
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let resolved = orders_route(p.policy);
+    let headers = HeaderList::new();
+    let run = |ip: &'static str| {
+        let shared = Arc::clone(&shared);
+        let resolved = resolved.clone();
+        let headers = headers.clone();
+        async move {
+            let mut h = head(&headers, b"/api/orders/1", true);
+            h.client_ip = Some(ip.parse().expect("ip"));
+            let facts = Facts::from_head(&h, false);
+            let mut ex = Exchange::begin(
+                Arc::clone(&shared),
+                AdapterKind::ExtProc,
+                shared.snapshot(),
+                Some(&resolved),
+                RequestId::generate(),
+                facts,
+            );
+            let Step::Done(v) = ex.headers(&h, far()).await else {
+                panic!("expected a verdict");
+            };
+            ex.finish(StreamEnd::Completed);
+            v
+        }
+    };
+    assert_eq!(run("203.0.113.1").await.action, Action::Allow);
+    assert_eq!(run("203.0.113.1").await.action, Action::Allow);
+    let v = run("203.0.113.1").await;
+    assert_eq!(
+        (v.action, v.status, v.reason),
+        (Action::Block, 429, Reason::RateLimited)
+    );
+    let retry = v
+        .block
+        .as_ref()
+        .and_then(|b| b.headers.iter().find(|h| h.name.as_ref() == b"retry-after"))
+        .map(|h| String::from_utf8_lossy(&h.value).into_owned());
+    assert_eq!(retry.as_deref(), Some("30"));
+    let ev = capture.wait(1).await.remove(0);
+    let Some(HardContext::RateLimit(c)) = &ev.hard else {
+        panic!("no hard context: {ev:?}");
+    };
+    assert_eq!(c.name, "per-client");
+    assert_eq!(c.key_value, None);
+    assert_eq!(c.observed, 3);
+    let line = crate::audit::audit_line(&ev, std::time::SystemTime::now()).expect("line");
+    assert!(
+        line.contains(r#""hard":{"burst":2,"key":"clientIP","kind":"rateLimit","limit":2,"name":"per-client","observed":3,"retryAfterSeconds":30,"scope":"pod","windowSeconds":60.0}"#),
+        "{line}"
+    );
+
+    assert_eq!(run("203.0.113.2").await.action, Action::Allow);
+    let v = run("203.0.113.3").await;
+    assert_eq!(
+        v.reason,
+        Reason::RateLimited,
+        "the route used its 3 requests"
+    );
+    let events = capture.wait(2).await;
+    let Some(HardContext::RateLimit(c)) = &events[1].hard else {
+        panic!("no hard context");
+    };
+    assert_eq!(c.name, "per-route");
+    assert_eq!(c.key_value.as_deref(), Some("httproute/demo/orders/rule/0"));
+    let text = shared.metrics.encode();
+    for line in [
+        r#"fastwaf_rate_limited_total{policy="demo/orders-api",limit="per-client",binding="httproute/demo/orders/rule/0"} 1"#,
+        r#"fastwaf_rate_limited_total{policy="demo/orders-api",limit="per-route",binding="httproute/demo/orders/rule/0"} 1"#,
+        r#"fastwaf_requests_total{adapter="ext_proc",gateway="envoy-gateway",policy="demo/orders-api",action="block",reason="rate_limited",enforcement="enforced"} 2"#,
+        "# TYPE fastwaf_rate_limit_keys gauge",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
 }

@@ -30,7 +30,7 @@ pub mod shared;
 
 pub use audit::{
     AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote, AuditOrigin, AuditPolicy,
-    AuditRequest, ClientIpSource, SnapshotRef,
+    AuditRequest, ClientIpSource, HardContext, RateLimitContext, SnapshotRef,
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
 pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};

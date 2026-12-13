@@ -8,7 +8,8 @@ rejects the rest. FastWAF compiles your OpenAPI specifications into that descrip
 - Swagger 2.0, OpenAPI 3.0.x and 3.1.x, as YAML or JSON.
 - Several specifications per policy (up to 16); sources are a ConfigMap (up to 1 MiB, gzip allowed in `binaryData`),
   an inline document (up to 256 KiB) or a file under the controller's spec root (for large documents).
-  URL, Git and OCI sources are Enterprise features, see [Editions](../editions.md).
+  URL, Git and OCI sources, with refresh, pinning and signatures, are Enterprise features: see
+  [Remote specification sources](remote-sources.md).
 - An optional `sha256` pins the document you expect.
 - Local `$ref` only. Remote references are not fetched.
 
@@ -48,7 +49,32 @@ A declared query or cookie parameter that is not an exploded array and appears m
 
 Undeclared headers and cookies are never violations. Undeclared body properties follow the schema's
 `additionalProperties`. Violation scores are tunable per class with `openapi.violationScores` (0 to 1000,
-default 5, which equals the default threshold). Per-class actions (`violationActions`) are an Enterprise feature.
+default 5, which equals the default threshold).
+
+## Per-class actions (Enterprise)
+
+`openapi.violationActions` sets an action per violation class and overrides the mode's treatment of that class
+(feature `openapi.violationActions`):
+
+| Action | Effect |
+|---|---|
+| `block` | a violation of the class blocks the request on its own, whatever its score, also where the mode would not count it (for example `undefinedEndpoint` in `enforce-known`); the audit detail is `openapi.violationAction` |
+| `log` | the violation is logged with score 0 and never contributes to a block |
+| `ignore` | the violation is not recorded |
+
+Classes not listed keep the behaviour of the table above. In `monitor` mode nothing is blocked: a `block` action is
+logged as `wouldBe: block`. The keys are the class names of the table; anything else is rejected by the API server.
+
+```yaml
+openapi:
+  violationActions:
+    undefinedEndpoint: block    # enforce-known, but unknown endpoints are refused
+    undefinedParameter: log
+    authMissing: ignore         # credentials are checked by the gateway
+```
+
+Actions merge key by key across policy levels, like `violationScores`. The data plane of both editions honours them;
+the controller accepts them only with the license feature, and after expiry keeps the accepted actions frozen.
 
 ## Type-aware scanning
 

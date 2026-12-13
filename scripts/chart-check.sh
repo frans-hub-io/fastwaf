@@ -316,6 +316,13 @@ controller:
     traefik:
       routeAttachment: manual
 YAML
+cat > "$rbac_values/enterprise-sources.yaml" <<'YAML'
+controller:
+  config:
+    sources:
+      remote:
+        credentialSecrets: [spec-registry, spec-git]
+YAML
 cat > "$rbac_values/watch-namespaces.yaml" <<'YAML'
 controller:
   config:
@@ -337,6 +344,7 @@ check_rbac() {
 }
 check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml"
 check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml"
+check_rbac enterprise-sources controller-source-secrets.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" -f "$rbac_values/enterprise-sources.yaml"
 check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml"
 check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml"
 

@@ -123,6 +123,7 @@ pub fn config_map_document(
         origin: shown,
         fetched_at: crate::now(),
         version: cm.metadata.resource_version.clone(),
+        verified_by: None,
     })
 }
 
@@ -174,6 +175,7 @@ impl PolicySource for InlineSource {
                 origin: format!("inline:{}", spec.source.name),
                 fetched_at: crate::now(),
                 version: None,
+                verified_by: None,
             })
         })
     }
@@ -316,6 +318,7 @@ impl PolicySource for FileSource {
                 origin: format!("file:{}", f.path),
                 fetched_at: crate::now(),
                 version,
+                verified_by: None,
             })
         })
     }
@@ -411,6 +414,7 @@ mod tests {
             .unwrap(),
             limits: crate::plugin::SourceLimits::default(),
             grants: Arc::default(),
+            previous: None,
         };
         assert!(src.fetch(&spec("shop/a.json"), &ctx).await.is_ok());
         assert!(src.fetch(&spec("shared/a.json"), &ctx).await.is_ok());

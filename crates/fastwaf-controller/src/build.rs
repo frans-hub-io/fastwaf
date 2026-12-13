@@ -211,6 +211,70 @@ struct CachedDoc {
     refresh: Option<Duration>,
 }
 
+/// Fetch outcomes by `(kind, result)` and remote fetch durations by kind.
+pub type FetchCounts = (
+    Vec<((&'static str, &'static str), u64)>,
+    Vec<(&'static str, f64)>,
+);
+
+/// Fetch state of a source that keeps its last good document
+/// ([`crate::plugin::PolicySource::keeps_last_good`]).
+#[derive(Clone, Debug)]
+struct RemoteState {
+    /// No fetch before this instant (refresh interval with jitter, or backoff after errors).
+    next_attempt: Instant,
+    /// `next_attempt` as wall-clock time (status).
+    next_at: DateTime<Utc>,
+    /// Consecutive failures.
+    failures: u32,
+    /// The last error while failing.
+    last_error: Option<SourceError>,
+    /// Last time a policy used the source.
+    seen: Instant,
+}
+
+/// What [`Resolver::source_status`] reports for a remote source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteStatus {
+    /// When the next fetch is due.
+    pub next_at: Option<DateTime<Utc>>,
+    /// The last error while the last good document serves.
+    pub last_error: Option<String>,
+}
+
+/// First retry after a failed remote fetch; doubles per failure up to [`MAX_BACKOFF`] (never
+/// beyond the refresh interval).
+pub const FIRST_BACKOFF: Duration = Duration::from_secs(10);
+/// Longest retry delay after failed remote fetches.
+pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
+/// Remote fetch state unused for this long is dropped.
+const REMOTE_IDLE: Duration = Duration::from_secs(3600);
+
+/// Delay before retry number `failures` (1 = first failure).
+pub fn backoff(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    FIRST_BACKOFF.saturating_mul(1u32 << shift).min(MAX_BACKOFF)
+}
+
+/// `interval` plus up to 10 % jitter, derived from `seed` and the clock (so replicas and
+/// sources do not refresh in lockstep).
+pub fn with_jitter(interval: Duration, seed: &str) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_default();
+    let digest = Digest::sha256(format!("{seed}:{nanos}").as_bytes());
+    let bytes = digest.to_hex();
+    let n = u64::from_str_radix(&bytes[..8], 16).unwrap_or_default();
+    let max = interval.as_millis() / 10;
+    let extra = if max == 0 {
+        0
+    } else {
+        u64::try_from(u128::from(n) % max).unwrap_or_default()
+    };
+    interval + Duration::from_millis(extra)
+}
+
 type ImportKey = (Digest, String, Option<String>, bool, bool);
 type ImportResult = Result<Arc<Imported>, Vec<Diagnostic>>;
 type RulesResult = Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>>;
@@ -271,6 +335,12 @@ pub struct Resolver {
     wanted: BTreeMap<Digest, BTreeSet<PolicyKey>>,
     /// Parsed API models for policy extensions, by digest.
     parsed_api: HashMap<Digest, Arc<ApiModel>>,
+    /// Fetch state of remote sources, by [`remote_key`].
+    remote: HashMap<String, RemoteState>,
+    /// Fetch outcomes since the last [`Resolver::take_fetch_counts`], by (kind, result).
+    fetch_counts: BTreeMap<(&'static str, &'static str), u64>,
+    /// Remote fetch durations since the last [`Resolver::take_fetch_counts`], by kind.
+    fetch_seconds: Vec<(&'static str, f64)>,
 }
 
 /// Key of an API model in the §5.5 recovery index: sha256 over the canonical JSON of the
@@ -318,6 +388,17 @@ fn doc_key(spec: &SourceSpec) -> String {
             serde_json::to_string(s).unwrap_or_default()
         ),
     }
+}
+
+/// Cache key of a remote source: its kind, the reading policy's namespace (credentials, CA
+/// and key references are checked per namespace, so a document fetched for one namespace is
+/// never served to another) and the whole source entry.
+fn remote_key(spec: &SourceSpec, namespace: &str) -> String {
+    format!(
+        "{}:{namespace}:{}",
+        spec.kind.as_str(),
+        serde_json::to_string(&spec.source).unwrap_or_default()
+    )
 }
 
 /// DNS-1123 label (namespace).
@@ -430,6 +511,9 @@ impl Resolver {
             recovered: HashMap::new(),
             wanted: BTreeMap::new(),
             parsed_api: HashMap::new(),
+            remote: HashMap::new(),
+            fetch_counts: BTreeMap::new(),
+            fetch_seconds: Vec::new(),
         }
     }
 
@@ -475,6 +559,14 @@ impl Resolver {
         self.built_api.clear();
         self.wanted.clear();
         self.last_good.retain(|uid, _| live_uids.contains(uid));
+        let idle: HashSet<String> = self
+            .remote
+            .iter()
+            .filter(|(_, s)| s.seen.elapsed() > REMOTE_IDLE)
+            .map(|(k, _)| k.clone())
+            .collect();
+        self.remote.retain(|k, _| !idle.contains(k));
+        self.docs.retain(|k, _| !idle.contains(k));
         self.objects.insert(
             self.builtin.digest,
             (ObjectKind::Ruleset, Arc::clone(&self.builtin.bytes)),
@@ -508,8 +600,11 @@ impl Resolver {
                 )));
             }
         }
-        if let Some(source) = self.plugins.source(spec.kind) {
+        if let Some(source) = self.plugins.source(spec.kind).cloned() {
             source.permits(spec, policy)?;
+            if source.keeps_last_good() {
+                return self.fetch_remote(source, spec, policy, env).await;
+            }
         }
         let key = doc_key(spec);
         if let Some(c) = self.docs.get(&key) {
@@ -551,6 +646,7 @@ impl Resolver {
             client,
             limits: self.limits.clone(),
             grants: Arc::clone(&env.grants),
+            previous: None,
         };
         let doc = source.fetch(spec, &ctx).await?;
         self.docs.insert(
@@ -563,6 +659,151 @@ impl Resolver {
         );
         check_pin(spec, &doc)?;
         Ok(doc)
+    }
+
+    fn count_fetch(&mut self, kind: SourceKind, result: &'static str) {
+        *self
+            .fetch_counts
+            .entry((kind.as_str(), result))
+            .or_default() += 1;
+    }
+
+    /// Fetch outcomes by `(kind, result)` and remote fetch durations by kind since the last
+    /// call (`result`: `ok`, `unchanged`, `error`).
+    pub fn take_fetch_counts(&mut self) -> FetchCounts {
+        (
+            std::mem::take(&mut self.fetch_counts).into_iter().collect(),
+            std::mem::take(&mut self.fetch_seconds),
+        )
+    }
+
+    /// When the next remote source fetch is due (`None` without remote sources).
+    pub fn next_remote_due(&self) -> Option<Instant> {
+        self.remote.values().map(|s| s.next_attempt).min()
+    }
+
+    /// The fetch state of a remote source as read by a policy in `namespace`.
+    pub fn source_status(&self, spec: &SourceSpec, namespace: &str) -> Option<RemoteStatus> {
+        let st = self.remote.get(&remote_key(spec, namespace))?;
+        Some(RemoteStatus {
+            next_at: Some(st.next_at),
+            last_error: st.last_error.as_ref().map(ToString::to_string),
+        })
+    }
+
+    /// Fetches a source that keeps its last good document: at most once per refresh interval
+    /// (with jitter), with backoff after failures, serving the last good document while the
+    /// origin fails (never after `NotPermitted`).
+    async fn fetch_remote(
+        &mut self,
+        source: Arc<dyn crate::plugin::PolicySource>,
+        spec: &SourceSpec,
+        policy: &PolicyKey,
+        env: &FetchEnv,
+    ) -> Result<FetchedDocument, SourceError> {
+        let key = remote_key(spec, &policy.namespace);
+        let now = Instant::now();
+        let cached = self.docs.get(&key).map(|c| c.doc.clone());
+        if let Some(st) = self.remote.get_mut(&key) {
+            st.seen = now;
+            if now < st.next_attempt {
+                return match (cached, &st.last_error) {
+                    (Some(doc), _) => Ok(doc),
+                    (None, Some(e)) => Err(e.clone()),
+                    (None, None) => Err(SourceError::Fetch("not fetched yet".into())),
+                };
+            }
+        }
+        let client = match &env.client {
+            Some(c) => c.clone(),
+            None => kube::Client::try_from(kube::Config::new(
+                "http://127.0.0.1:1"
+                    .parse()
+                    .map_err(|_| SourceError::Fetch("client".into()))?,
+            ))
+            .map_err(|e| SourceError::Fetch(e.to_string()))?,
+        };
+        let ctx = SourceCtx {
+            policy: policy.clone(),
+            client,
+            limits: self.limits.clone(),
+            grants: Arc::clone(&env.grants),
+            previous: cached.clone(),
+        };
+        let refresh = source
+            .refresh_interval(spec)
+            .unwrap_or(Duration::from_secs(300))
+            .max(Duration::from_secs(1));
+        let result = source
+            .fetch(spec, &ctx)
+            .await
+            .and_then(|doc| check_pin(spec, &doc).map(|()| doc));
+        self.fetch_seconds
+            .push((spec.kind.as_str(), now.elapsed().as_secs_f64()));
+        let failures = self.remote.get(&key).map_or(0, |s| s.failures);
+        match result {
+            Ok(doc) => {
+                let unchanged = cached
+                    .as_ref()
+                    .is_some_and(|c| c.digest == doc.digest && c.version == doc.version);
+                self.count_fetch(spec.kind, if unchanged { "unchanged" } else { "ok" });
+                let wait = with_jitter(refresh, &key);
+                self.remote.insert(
+                    key.clone(),
+                    RemoteState {
+                        next_attempt: now + wait,
+                        next_at: crate::now()
+                            + chrono::Duration::from_std(wait).unwrap_or_default(),
+                        failures: 0,
+                        last_error: None,
+                        seen: now,
+                    },
+                );
+                self.docs.insert(
+                    key,
+                    CachedDoc {
+                        doc: doc.clone(),
+                        at: now,
+                        refresh: Some(refresh),
+                    },
+                );
+                Ok(doc)
+            }
+            Err(e) => {
+                self.count_fetch(spec.kind, "error");
+                let failures = failures.saturating_add(1);
+                let wait = with_jitter(backoff(failures).min(refresh), &key);
+                let keep = !matches!(e, SourceError::NotPermitted(_));
+                if !keep {
+                    self.docs.remove(&key);
+                }
+                tracing::warn!(
+                    policy = %format!("{}/{}", policy.namespace, policy.name),
+                    source = %spec.source.name,
+                    kind = spec.kind.as_str(),
+                    failures,
+                    retry_in_s = wait.as_secs(),
+                    error = %e,
+                    serving_last_good = keep && cached.is_some(),
+                    "remote spec source fetch failed"
+                );
+                self.remote.insert(
+                    key,
+                    RemoteState {
+                        next_attempt: now + wait,
+                        next_at: crate::now()
+                            + chrono::Duration::from_std(wait).unwrap_or_default(),
+                        failures,
+                        last_error: Some(e.clone()),
+                        seen: now,
+                    },
+                );
+                match cached {
+                    Some(doc) if keep => Ok(doc),
+                    _ => Err(e),
+                }
+            }
+        }
     }
 
     fn import_doc(
@@ -981,17 +1222,50 @@ impl Resolver {
                     .filter(|d| !d.is_error())
                     .cloned(),
             );
+            let remote = self.source_status(&spec, &reader.namespace);
+            if let Some(err) = remote.as_ref().and_then(|r| r.last_error.as_ref()) {
+                warnings.push(
+                    Diagnostic::warning(
+                        codes::POLICY_SOURCE_STALE,
+                        format!(
+                            "openapi source {}: {err}; serving the last good document fetched at {}",
+                            src.name,
+                            doc.fetched_at.format("%Y-%m-%dT%H:%M:%SZ")
+                        ),
+                    )
+                    .with_source("policy"),
+                );
+            }
             statuses.push(OpenApiStatus {
                 name: src.name.clone(),
                 digest: doc.digest.to_string(),
                 version: spec_version_label(imported.spec.version).to_owned(),
                 operations: i64::try_from(imported.spec.operations.len()).unwrap_or(i64::MAX),
                 warnings: i64::try_from(imported.diagnostics.len()).unwrap_or(i64::MAX),
+                fetched_at: remote
+                    .as_ref()
+                    .map(|_| doc.fetched_at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                revision: remote.as_ref().and(doc.version.clone()),
+                verified_by: remote.as_ref().and(doc.verified_by.clone()),
+                next_refresh_at: remote
+                    .as_ref()
+                    .and_then(|r| r.next_at)
+                    .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                last_error: remote
+                    .and_then(|r| r.last_error)
+                    .map(|e| e.chars().take(512).collect()),
             });
             specs.push(imported.spec.clone());
         }
         let api = if let Some(failed) = fetch_failed {
-            let Some(model) = self.recovery.get(&key).copied() else {
+            let permitted = !matches!(
+                &failed,
+                Resolution::RefsFailed {
+                    reason: "RefNotPermitted",
+                    ..
+                }
+            );
+            let Some(model) = self.recovery.get(&key).copied().filter(|_| permitted) else {
                 return Err(failed);
             };
             let Some(bytes) = self.recovered.get(&model).cloned() else {
@@ -1002,7 +1276,7 @@ impl Resolver {
                 warnings.push(Diagnostic::warning(
                     codes::POLICY_ENTERPRISE_FIELD,
                     format!(
-                        "{message}; serving the frozen API model {model} recovered from the data plane"
+                        "{message}; serving the API model {model} recovered from the data plane"
                     ),
                 ));
             }
@@ -1562,6 +1836,7 @@ mod tests {
                     origin: "configmap:infra/shared#openapi.json".into(),
                     fetched_at: crate::now(),
                     version: Some("7".into()),
+                    verified_by: None,
                 },
                 at: Instant::now(),
                 refresh: None,
@@ -1974,5 +2249,150 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(res.serving.is_none());
+    }
+
+    /// A remote source that answers from a script and counts its calls.
+    struct Scripted {
+        answers: Mutex<Vec<Result<&'static str, SourceError>>>,
+        calls: std::sync::atomic::AtomicUsize,
+        seen_previous: Mutex<Vec<bool>>,
+    }
+
+    impl crate::plugin::PolicySource for Scripted {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Url
+        }
+        fn feature(&self) -> Option<fastwaf_core::Feature> {
+            Some(fastwaf_core::Feature::OpenapiRemoteSources)
+        }
+        fn fetch<'a>(
+            &'a self,
+            _spec: &'a SourceSpec,
+            ctx: &'a SourceCtx,
+        ) -> fastwaf_core::BoxFut<'a, Result<FetchedDocument, SourceError>> {
+            Box::pin(async move {
+                self.calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.seen_previous
+                    .lock()
+                    .unwrap()
+                    .push(ctx.previous.is_some());
+                let text = self.answers.lock().unwrap().remove(0)?;
+                Ok(FetchedDocument {
+                    bytes: bytes::Bytes::from_static(text.as_bytes()),
+                    media_type: Some("application/json".into()),
+                    digest: Digest::sha256(text.as_bytes()),
+                    origin: "url:https://specs.example.com/a.json".into(),
+                    fetched_at: crate::now(),
+                    version: Some("\"v1\"".into()),
+                    verified_by: None,
+                })
+            })
+        }
+        fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
+            Some(Duration::from_secs(300))
+        }
+        fn keeps_last_good(&self) -> bool {
+            true
+        }
+    }
+
+    fn url_spec() -> SourceSpec {
+        SourceSpec::from_openapi(&OpenApiSourceSpec {
+            name: "orders".into(),
+            url: Some(crate::crd::UrlSourceSpec {
+                url: "https://specs.example.com/a.json".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn remote_sources_keep_the_last_good_document_per_namespace() {
+        let src = Arc::new(Scripted {
+            answers: Mutex::new(vec![
+                Ok(SPEC),
+                Err(SourceError::Fetch("connection refused".into())),
+                Ok(SPEC),
+                Err(SourceError::NotPermitted("secret not allowed".into())),
+            ]),
+            calls: Default::default(),
+            seen_previous: Mutex::default(),
+        });
+        let mut plugins = ControllerPlugins::community("/nonexistent");
+        plugins.sources.push(src.clone());
+        let mut r = Resolver::new(plugins, small_rules(), SourceLimits::default());
+        let shop = PolicyKey::new("shop", "orders");
+        let spec = url_spec();
+        let key = remote_key(&spec, "shop");
+        let calls = || src.calls.load(std::sync::atomic::Ordering::Relaxed);
+
+        let doc = r.fetch(&spec, &shop, &env()).await.unwrap();
+        assert_eq!(calls(), 1);
+        let st = r.source_status(&spec, "shop").unwrap();
+        assert!(st.last_error.is_none() && st.next_at.is_some());
+        assert!(r.next_remote_due().is_some());
+
+        r.fetch(&spec, &shop, &env()).await.unwrap();
+        assert_eq!(calls(), 1, "not fetched again before the refresh is due");
+
+        r.remote.get_mut(&key).unwrap().next_attempt = Instant::now();
+        let stale = r.fetch(&spec, &shop, &env()).await.unwrap();
+        assert_eq!(stale.digest, doc.digest, "the last good document serves");
+        assert_eq!(calls(), 2);
+        let st = r.source_status(&spec, "shop").unwrap();
+        assert!(st.last_error.unwrap().contains("connection refused"));
+        let wait = r.remote[&key].next_attempt - Instant::now();
+        assert!(wait <= FIRST_BACKOFF + FIRST_BACKOFF / 10, "{wait:?}");
+
+        let other = PolicyKey::new("payments", "orders");
+        r.fetch(&spec, &other, &env()).await.unwrap();
+        assert_eq!(calls(), 3, "another namespace never shares the cached copy");
+        assert!(
+            r.source_status(&spec, "payments")
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+
+        r.remote.get_mut(&key).unwrap().next_attempt = Instant::now();
+        let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
+        assert!(matches!(e, SourceError::NotPermitted(_)), "{e}");
+        assert!(
+            !r.docs.contains_key(&key),
+            "NotPermitted drops the cached copy"
+        );
+        let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
+        assert!(matches!(e, SourceError::NotPermitted(_)), "{e}");
+        assert_eq!(calls(), 4, "the error is kept until the retry is due");
+        assert_eq!(
+            *src.seen_previous.lock().unwrap(),
+            vec![false, true, false, true],
+            "the last good document is offered for revalidation"
+        );
+        let (counts, seconds) = r.take_fetch_counts();
+        assert!(counts.contains(&(("url", "error"), 2)), "{counts:?}");
+        assert!(counts.contains(&(("url", "ok"), 2)), "{counts:?}");
+        assert_eq!(seconds.len(), 4);
+    }
+
+    #[test]
+    fn backoff_and_jitter_are_bounded() {
+        assert_eq!(backoff(1), FIRST_BACKOFF);
+        assert_eq!(backoff(2), FIRST_BACKOFF * 2);
+        assert_eq!(backoff(40), MAX_BACKOFF);
+        for i in 0..50 {
+            let d = with_jitter(Duration::from_secs(100), &format!("k{i}"));
+            assert!(
+                d >= Duration::from_secs(100) && d < Duration::from_secs(110),
+                "{d:?}"
+            );
+        }
+        assert_eq!(
+            with_jitter(Duration::from_millis(5), "k"),
+            Duration::from_millis(5)
+        );
     }
 }

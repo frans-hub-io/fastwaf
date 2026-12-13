@@ -4,7 +4,7 @@
 
 Please report suspected vulnerabilities privately through GitHub's private vulnerability reporting:
 <https://github.com/frans-hub-io/fastwaf/security/advisories/new>.
-Do not open a public issue or pull request for a security problem.
+You can also write to <security@franshub.io>. Do not open a public issue or pull request for a security problem.
 
 Include the affected version, a description of the impact and, if you can, steps to reproduce.
 We acknowledge reports within 5 business days, investigate them, and coordinate a fix and a disclosure date with the

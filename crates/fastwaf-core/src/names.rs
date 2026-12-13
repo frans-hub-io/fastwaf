@@ -68,8 +68,13 @@ pub mod metrics {
     pub const INTERNAL_ERRORS_TOTAL: &str = "fastwaf_internal_errors_total";
     /// counter: gateway, reason.
     pub const UNMAPPED_REQUESTS_TOTAL: &str = "fastwaf_unmapped_requests_total";
-    /// counter: policy, limit.
+    /// counter: policy, limit, binding; requests over a local rate limit (enforced or not).
     pub const RATE_LIMITED_TOTAL: &str = "fastwaf_rate_limited_total";
+    /// gauge: keys held in the local rate-limit key tables of the process.
+    pub const RATE_LIMIT_KEYS: &str = "fastwaf_rate_limit_keys";
+    /// counter: keys dropped from a full local rate-limit key table while still counting
+    /// (their next request starts with a full burst).
+    pub const RATE_LIMIT_EVICTIONS_TOTAL: &str = "fastwaf_rate_limit_evictions_total";
     /// gauge: adapter.
     pub const STREAMS_ACTIVE: &str = "fastwaf_streams_active";
     /// counter: adapter, result.
@@ -151,6 +156,9 @@ pub mod metrics {
         "fastwaf_controller_client_ip_suspect_bindings";
     /// counter: kind, result.
     pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
+    /// histogram: kind (remote spec sources).
+    pub const CONTROLLER_SOURCE_FETCH_DURATION_SECONDS: &str =
+        "fastwaf_controller_source_fetch_duration_seconds";
     /// gauge 1/0.
     pub const CONTROLLER_LEADER: &str = "fastwaf_controller_leader";
     /// gauge (Enterprise).

@@ -166,6 +166,8 @@ pub struct Metrics {
     pub build_info: Family<BuildLabels, Gauge>,
     /// Gateway TLS and client-address metrics.
     pub trust: TrustMetrics,
+    /// Local rate-limit metrics.
+    pub rate_limits: crate::rate_metrics::RateLimitMetrics,
     applied_at: Mutex<Option<Instant>>,
 }
 
@@ -404,6 +406,7 @@ impl Metrics {
             })
             .set(1);
         let trust = TrustMetrics::register(&mut registry);
+        let rate_limits = crate::rate_metrics::RateLimitMetrics::register(&mut registry);
         Metrics {
             registry,
             requests,
@@ -446,6 +449,7 @@ impl Metrics {
             peer_rpc,
             build_info,
             trust,
+            rate_limits,
             applied_at: Mutex::new(None),
         }
     }

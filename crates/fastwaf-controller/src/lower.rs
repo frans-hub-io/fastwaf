@@ -344,6 +344,36 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             d.auth_missing,
         );
     }
+    if let Some(o) = &s.openapi
+        && let Some(actions) = &o.violation_actions
+    {
+        for (k, v) in actions {
+            let pointer = format!("/openapi/violationActions/{k}");
+            match (
+                fastwaf_core::ViolationClass::parse(k),
+                fastwaf_ir::ViolationAction::parse(v),
+            ) {
+                (Some(class), Some(action)) => {
+                    ir.violation_actions.insert(class, action);
+                }
+                (None, _) => cx.errors.push(bad(
+                    &pointer,
+                    format!(
+                        "unknown violation class {k:?} (one of {})",
+                        fastwaf_core::ViolationClass::ALL
+                            .iter()
+                            .map(|c| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )),
+                (_, None) => cx.errors.push(bad(
+                    &pointer,
+                    format!("unknown action {v:?} (block, log or ignore)"),
+                )),
+            }
+        }
+    }
     for (i, r) in s.static_rules.iter().flatten().enumerate() {
         let p = format!("/staticRules/{i}");
         let mut m = StaticMatchIr::default();
@@ -534,6 +564,26 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                 .push(bad(&format!("{p}/period"), "period must be at least 1ms"));
         }
         let burst: u32 = cx.int(r.burst, &format!("{p}/burst"), requests);
+        let ignored = |field: &str, why: &str| {
+            Diagnostic::warning(
+                codes::POLICY_RATE_LIMIT_IGNORED,
+                format!("rate limit {}: {field} is ignored: {why}", r.name),
+            )
+            .with_source("policy")
+            .with_pointer(format!("{p}/{field}"))
+        };
+        if r.identity.is_some() {
+            warnings.push(ignored(
+                "identity",
+                "it names the claim or header of jwtClaim and apiKey keys",
+            ));
+        }
+        if r.distributed == Some(true) {
+            warnings.push(ignored(
+                "distributed",
+                "this data plane has no distributed limiter, so each pod counts on its own",
+            ));
+        }
         ir.rate_limits.push(RateLimitIr {
             name: r.name.clone(),
             key,
@@ -678,6 +728,56 @@ mod tests {
     }
 
     #[test]
+    fn violation_actions_lower_by_class() {
+        let mut s = PolicySettings {
+            openapi: Some(crate::crd::OpenApiSpec {
+                violation_actions: Some(std::collections::BTreeMap::from([
+                    ("undefinedEndpoint".to_owned(), "block".to_owned()),
+                    ("authMissing".to_owned(), "ignore".to_owned()),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(
+            l.ir.violation_actions,
+            std::collections::BTreeMap::from([
+                (
+                    fastwaf_core::ViolationClass::UndefinedEndpoint,
+                    fastwaf_ir::ViolationAction::Block
+                ),
+                (
+                    fastwaf_core::ViolationClass::AuthMissing,
+                    fastwaf_ir::ViolationAction::Ignore
+                ),
+            ])
+        );
+        let json = String::from_utf8(fastwaf_ir::to_canonical_vec(&l.ir).unwrap()).unwrap();
+        assert!(
+            json.contains(
+                r#""violationActions":{"authMissing":"ignore","undefinedEndpoint":"block"}"#
+            ),
+            "{json}"
+        );
+        let plain = String::from_utf8(
+            fastwaf_ir::to_canonical_vec(&PolicyIr::with_defaults(Digest::sha256(b"rules")))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !plain.contains("violationActions"),
+            "digests of policies without actions stay the same"
+        );
+        s.openapi.as_mut().unwrap().violation_actions = Some(std::collections::BTreeMap::from([(
+            "unknownClass".to_owned(),
+            "block".to_owned(),
+        )]));
+        let e = lower(&input(&s)).unwrap_err();
+        assert!(e[0].message.contains("unknown violation class"), "{e:?}");
+    }
+
+    #[test]
     fn example_lowers() {
         let yaml = include_str!("../tests/data/orders-api.yaml");
         let p: crate::crd::FastWafPolicy = serde_saphyr::from_str(yaml).unwrap();
@@ -694,6 +794,81 @@ mod tests {
         let gs = glue_settings(&l.ir);
         assert_eq!(gs.max_body_bytes, 2 * 1024 * 1024);
         assert!(!gs.fail_open);
+    }
+
+    #[test]
+    fn rate_limits_lower_with_defaults_and_warnings() {
+        use crate::crd::RateLimitSpec;
+        let s = PolicySettings {
+            rate_limits: Some(vec![
+                RateLimitSpec {
+                    name: "per-client".into(),
+                    key: "clientIP".into(),
+                    requests: 10,
+                    ..Default::default()
+                },
+                RateLimitSpec {
+                    name: "per-route".into(),
+                    key: "route".into(),
+                    requests: 600,
+                    period: Some("1m".into()),
+                    burst: Some(50),
+                    identity: Some("sub".into()),
+                    distributed: Some(true),
+                },
+            ]),
+            ..Default::default()
+        };
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(
+            l.ir.rate_limits,
+            vec![
+                RateLimitIr {
+                    name: "per-client".into(),
+                    key: RateLimitKey::ClientIp,
+                    requests: 10,
+                    period_ms: 1000,
+                    burst: 10,
+                },
+                RateLimitIr {
+                    name: "per-route".into(),
+                    key: RateLimitKey::Route,
+                    requests: 600,
+                    period_ms: 60_000,
+                    burst: 50,
+                },
+            ]
+        );
+        let ptrs: Vec<(&str, Option<&str>)> = l
+            .warnings
+            .iter()
+            .map(|w| (w.code, w.pointer.as_deref()))
+            .collect();
+        assert_eq!(
+            ptrs,
+            vec![
+                (
+                    codes::POLICY_RATE_LIMIT_IGNORED,
+                    Some("/rateLimits/1/identity")
+                ),
+                (
+                    codes::POLICY_RATE_LIMIT_IGNORED,
+                    Some("/rateLimits/1/distributed")
+                ),
+            ]
+        );
+        let s = PolicySettings {
+            rate_limits: Some(vec![RateLimitSpec {
+                name: "per-user".into(),
+                key: "jwtClaim".into(),
+                requests: 10,
+                identity: Some("sub".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let errs = lower(&input(&s)).unwrap_err();
+        assert_eq!(errs[0].pointer.as_deref(), Some("/rateLimits/0/key"));
     }
 
     #[test]

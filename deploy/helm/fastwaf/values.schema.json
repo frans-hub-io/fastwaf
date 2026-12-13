@@ -188,7 +188,25 @@
               "items": {"type": "string", "pattern": "^[^/\\\\]+$", "not": {"enum": [".", ".."]}}
             },
             "maxSpecBytes": {"type": "integer", "minimum": 1},
-            "maxConcurrentLargeImports": {"type": "integer", "minimum": 1}
+            "maxConcurrentLargeImports": {"type": "integer", "minimum": 1},
+            "remote": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "allowHttp": {"type": "boolean"},
+                "allowedCIDRs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "credentialSecrets": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253}
+                },
+                "connectTimeoutSeconds": {"type": "integer", "minimum": 1},
+                "timeoutSeconds": {"type": "integer", "minimum": 1},
+                "defaultRefreshSeconds": {"type": "integer", "minimum": 1},
+                "minRefreshSeconds": {"type": "integer", "minimum": 1},
+                "maxGitPackBytes": {"type": "integer", "minimum": 1}
+              }
+            }
           }
         },
         "leaderElection": {

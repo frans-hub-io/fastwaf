@@ -27,7 +27,9 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode (`failClosed`, `failOpen`, or `gateway` when the gateway applied its own fail mode: no snapshot with `noSnapshotAction: gateway`), reason |
 | `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (the message deadline passed during an evaluation and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
-| `fastwaf_rate_limited_total` | counter | policy, limit |
+| `fastwaf_rate_limited_total` | counter | policy, limit, binding (the audit `binding.ref`, `unmapped` without one); requests a local rate limit refused, also when monitor or shadow mode let them through |
+| `fastwaf_rate_limit_keys` | gauge | keys held in the pod's local rate-limit key tables |
+| `fastwaf_rate_limit_evictions_total` | counter | keys dropped from a full rate-limit key table while still counting (they start again with a full burst) |
 | `fastwaf_shed_total` | counter | adapter; requests shed over the data plane's own limits: no evaluation slot in time or the message deadline passed while the evaluation waited for CPU (reason `overloaded`), and gRPC streams over `grpc.maxStreams` (refused with `RESOURCE_EXHAUSTED`, the gateway applies its fail mode) |
 | `fastwaf_eval_slots` | gauge | concurrent evaluations allowed (`evaluation.maxConcurrent` or the detected CPUs) |
 | `fastwaf_eval_in_flight` | gauge | evaluations running |
@@ -69,7 +71,8 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_controller_glue_objects` | gauge | gateway, kind |
 | `fastwaf_controller_fail_open_extensions` | gauge: gateway extensions that FastWAF did not write and that send traffic to the data plane fail-open (reason `GatewayFailOpen`) | gateway (`kgateway`), filter (`ext_proc`, `ext_authz`) |
 | `fastwaf_controller_client_ip_suspect_bindings` | gauge: bindings whose requests mostly come from a shared peer with unused forwarding headers (condition `ClientIP`, reason `ProxyHeadersIgnored`) | |
-| `fastwaf_controller_source_fetch_total` | counter | kind, result |
+| `fastwaf_controller_source_fetch_total` | counter: policy resolutions (`kind` `policy`, `result` `ok`, `error`, `invalid`) and remote spec source fetches (Enterprise; `kind` `url`, `git`, `oci`, `result` `ok`, `unchanged`, `error`) | kind, result |
+| `fastwaf_controller_source_fetch_duration_seconds` | histogram: remote spec source fetches (Enterprise) | kind |
 
 ## Both and Enterprise
 
