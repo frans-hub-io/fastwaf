@@ -38,6 +38,7 @@ WAF time histogram, so under overload its p50 drops while the shed rate rises: r
 | `FastWafDataPlanesOutOfSync` | data planes are out of sync, failed or disconnected for 15 minutes |
 | `FastWafInternalPanics` | a request panic was caught in the last 10 minutes |
 | `FastWafShedding` | a data-plane pod has shed requests (`fastwaf_shed_total`: `overloaded` or the stream limit) without pause for `metrics.prometheusRule.sheddingFor` (default 5 minutes) |
+| `FastWafGatewayFailOpen` | for 15 minutes, a gateway extension not written by FastWAF calls the data plane fail-open while a covered policy is `failClosed` or no policy covers the traffic (`fastwaf_controller_fail_open_extensions`; see the `GatewayFailMode` condition) |
 | `FastWafPoliciesInvalid` | policies are invalid, conflicted, without target or without license for 15 minutes |
 
 Without the chart's PrometheusRule, the shedding alert as a plain Prometheus rule:

@@ -94,6 +94,14 @@ spec:
           annotations:
             summary: FastWAF data plane is shedding requests
             description: Data-plane pod {{ "{{ $labels.pod }}" }} sheds {{ "{{ $value | humanize }}" }} requests per second (reason overloaded or the stream limit); they follow the failure mode, so failClosed routes answer 503 and failOpen routes pass uninspected. Add CPU or replicas.
+        - alert: FastWafGatewayFailOpen
+          expr: max by (gateway, filter) (fastwaf_controller_fail_open_extensions{namespace="{{ $ns }}"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: A gateway extension sends traffic to FastWAF fail-open
+            description: Found {{ "{{ $value }}" }} {{ "{{ $labels.gateway }}" }} {{ "{{ $labels.filter }}" }} extension(s) not written by FastWAF call the data plane with failOpen while a covered policy is failClosed or no policy covers the traffic; requests pass uninspected when the data plane is unavailable. See the GatewayFailMode condition on the affected policies.
         - alert: FastWafPoliciesInvalid
           expr: max(fastwaf_policies{namespace="{{ $ns }}", state=~"invalid|conflicted|target_not_found|license_required"}) > 0
           for: 15m
