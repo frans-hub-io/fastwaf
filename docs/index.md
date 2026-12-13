@@ -1,8 +1,9 @@
 # FastWAF
 
 FastWAF is a web application firewall for Kubernetes clusters that use the
-[Gateway API](https://gateway-api.sigs.k8s.io/). It is written in Rust and protects HTTP and gRPC
-traffic in front of your services without a sidecar per workload.
+[Gateway API](https://gateway-api.sigs.k8s.io/). It is written in Rust and protects HTTP traffic
+in front of your services without a sidecar per workload. gRPC calls are covered at the path, header and limit
+level; messages are not decoded. See [what FastWAF does not inspect](concepts/limits.md).
 
 Your gateway (Envoy Gateway, kgateway, Istio or Traefik) calls the FastWAF data plane for every
 request. The data plane decides: allow, log or block. A controller turns `FastWafPolicy` objects
@@ -21,7 +22,7 @@ into the gateway configuration and into compiled policy snapshots.
   route or a route rule, and let more specific policies refine it.
 - **Safe by default.** The data plane has no Kubernetes API access and no egress. Failure mode is closed.
   Blocks are 4xx responses that name neither the rule nor the product, with one request id everywhere.
-- **Observable.** Prometheus metrics, JSON audit log, OpenTelemetry-ready, a Grafana dashboard and alerts.
+- **Observable.** Prometheus metrics, JSON audit log, the W3C trace id in audit events, a Grafana dashboard and alerts. OTLP export is not part of 0.1.
 
 ## Where to start
 
@@ -32,6 +33,7 @@ into the gateway configuration and into compiled policy snapshots.
 | Use my gateway | [Gateways](gateways/index.md) |
 | Look up a field | [FastWafPolicy reference](reference/fastwafpolicy.md) |
 | Run it in production | [Sizing](operations/sizing.md), [Upgrades](operations/upgrades.md), [Observability](operations/observability.md) |
+| Know what is not covered | [What FastWAF does not inspect](concepts/limits.md) |
 | Compare editions | [Editions](editions.md) |
 
 ## Status

@@ -38,7 +38,7 @@ Both are the same binary and image, started with a different subcommand, and run
 |---|---|---|
 | Replicas | 2 by default, one leader | 2 by default, all serve |
 | Talks to Kubernetes API | yes | no (no service account token) |
-| Egress | API server, DNS, data-plane pods | none (optional telemetry export only) |
+| Egress | API server, DNS, data-plane pods | none |
 | Job | watches `FastWafPolicy`, Gateways, routes, ConfigMaps; resolves OpenAPI sources; merges and compiles policies; writes gateway glue and status; pushes snapshots; evaluates the Enterprise license | inspects requests; applies snapshots atomically; serves metrics and health |
 
 Only the leader writes to the API and pushes snapshots; followers keep their caches warm and serve health only.
@@ -64,8 +64,9 @@ the objects a data-plane pod does not already have, so changing one exclusion do
 ## No egress for the data plane
 
 The data plane never fetches specifications or rules, and it never contacts the Kubernetes API. All it needs is
-pushed to it. The chart NetworkPolicy denies its egress; the only optional exception is an OpenTelemetry
-collector you configure. Specifications, rule files and license material are untrusted input and are
+pushed to it. The chart NetworkPolicy denies its egress; the only optional exception is the egress rule for a telemetry
+collector (`networkPolicy.otelEgress`), which is reserved: 0.1 does not export over OTLP.
+Specifications, rule files and license material are untrusted input and are
 validated by the controller with size, depth and node limits before they reach a snapshot.
 
 Readers connect to the data plane, never the other way round: the controller pushes snapshots to the internal

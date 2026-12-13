@@ -141,10 +141,13 @@ The request id also answers "which rules fired": the same document holds `fields
 
 ## Tracing
 
-Set `otel.endpoint` to an OTLP endpoint; the chart sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components. The audit
-event carries the W3C trace id when the request has one. If you use `networkPolicy.otelEgress`, the data plane gets
-an egress rule to the collector; this is the only egress the data plane may have. Export of traces and logs over OTLP
-is not fully implemented in 0.1; rely on metrics and the JSON audit log.
+OTLP export of traces and logs is **not implemented in 0.1**: the binaries do not send telemetry anywhere. The audit
+event carries the W3C trace id (`traceId`) when the request has a `traceparent` header, so you can correlate audit
+lines with your traces. Rely on metrics and the JSON audit log, shipped by your log collector.
+
+The chart values `otel.endpoint` and `networkPolicy.otelEgress` are reserved for a later release: `otel.endpoint` only
+sets `OTEL_EXPORTER_OTLP_ENDPOINT`, which nothing reads yet, and `otelEgress` adds an egress rule to a collector that
+nothing calls. Leave both empty in 0.1.
 
 ## Useful queries
 
