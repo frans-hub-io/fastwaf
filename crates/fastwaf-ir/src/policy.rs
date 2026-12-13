@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use fastwaf_core::{BlockContentType, Digest, Mode, PolicyKey, RateLimitIr};
+use fastwaf_core::{BlockContentType, Digest, Mode, PolicyKey, RateLimitIr, ViolationClass};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,10 @@ pub struct PolicyIr {
     pub api: Option<Digest>,
     /// Violation scores per class.
     pub violation_scores: ViolationScoresIr,
+    /// Action per violation class (`openapi.violationActions`); classes not listed are scored
+    /// by `violation_scores` and the mode. Omitted from the canonical JSON when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub violation_actions: BTreeMap<ViolationClass, ViolationAction>,
     /// Exclusions.
     pub exclusions: Vec<ExclusionIr>,
     /// Rate limits.
@@ -71,6 +75,7 @@ impl PolicyIr {
             signatures: SignatureIr::with_rule_set(rule_set),
             api: None,
             violation_scores: ViolationScoresIr::default(),
+            violation_actions: BTreeMap::new(),
             exclusions: Vec::new(),
             rate_limits: Vec::new(),
             timeouts: TimeoutsIr::default(),
@@ -558,6 +563,41 @@ impl SignatureIr {
             disabled_rules: BTreeSet::new(),
             type_aware: true,
             enabled: true,
+        }
+    }
+}
+
+/// `openapi.violationActions` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViolationAction {
+    /// A violation of the class blocks the request on its own (except in `monitor`, where it
+    /// is logged as a would-be block), whatever its score and the mode's default for the
+    /// class.
+    Block,
+    /// Logged with score 0: never contributes to a block.
+    Log,
+    /// Not recorded at all.
+    Ignore,
+}
+
+impl ViolationAction {
+    /// CRD spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ViolationAction::Block => "block",
+            ViolationAction::Log => "log",
+            ViolationAction::Ignore => "ignore",
+        }
+    }
+
+    /// Parses the CRD spelling.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "block" => Some(ViolationAction::Block),
+            "log" => Some(ViolationAction::Log),
+            "ignore" => Some(ViolationAction::Ignore),
+            _ => None,
         }
     }
 }

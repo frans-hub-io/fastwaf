@@ -151,6 +151,9 @@ pub mod metrics {
         "fastwaf_controller_client_ip_suspect_bindings";
     /// counter: kind, result.
     pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
+    /// histogram: kind (remote spec sources).
+    pub const CONTROLLER_SOURCE_FETCH_DURATION_SECONDS: &str =
+        "fastwaf_controller_source_fetch_duration_seconds";
     /// gauge 1/0.
     pub const CONTROLLER_LEADER: &str = "fastwaf_controller_leader";
     /// gauge (Enterprise).

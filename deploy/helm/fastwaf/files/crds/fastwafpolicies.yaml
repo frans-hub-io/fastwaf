@@ -422,8 +422,84 @@ spec:
                               type: object
                             git:
                               description: Git source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                commit:
+                                  description: |-
+                                    Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without
+                                    it, the commit is fetched directly.
+                                  nullable: true
+                                  pattern: ^[a-f0-9]{40}$
+                                  type: string
+                                path:
+                                  description: Path of the document in the repository.
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                                ref:
+                                  description: Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`.
+                                  maxLength: 255
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9._/-]+$
+                                  type: string
+                                secretRef:
+                                  description: |-
+                                    Credentials: a Secret with `username` and `password` (an access token as the password),
+                                    or `token`.
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                url:
+                                  description: |-
+                                    Repository URL over smart HTTP: `https://` (`http://` only when the controller allows
+                                    it).
+                                  maxLength: 2048
+                                  minLength: 1
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - path
+                              - url
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
+                              x-kubernetes-validations:
+                              - message: path must be relative and must not contain '..'
+                                rule: "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')"
                             inline:
                               description: Inline document (≤ 256 KiB).
                               maxLength: 262144
@@ -441,10 +517,81 @@ spec:
                               type: string
                             oci:
                               description: OCI source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                digest:
+                                  description: |-
+                                    Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must
+                                    hash to it (a tag in `reference` is then informational).
+                                  nullable: true
+                                  pattern: ^sha256:[a-f0-9]{64}$
+                                  type: string
+                                file:
+                                  description: |-
+                                    Layer to read: the one whose `org.opencontainers.image.title` annotation equals this
+                                    name; default the only layer.
+                                  maxLength: 255
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                plainHttp:
+                                  description: Plain HTTP to the registry (only when the controller allows `http`).
+                                  nullable: true
+                                  type: boolean
+                                reference:
+                                  description: "Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both."
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: >-
+                                    ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[a-f0-9]{64})?$
+                                  type: string
+                                secretRef:
+                                  description: "Credentials: a Secret with `username` and `password`, or `token`."
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                              required:
+                              - reference
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                             refreshInterval:
-                              description: Refresh interval of remote sources (Enterprise).
+                              description: |-
+                                Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
+                                `sources.remote.minRefreshSeconds`).
                               nullable: true
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
@@ -455,12 +602,109 @@ spec:
                               type: string
                             signature:
                               description: Signature verification of remote sources (Enterprise).
+                              nullable: true
+                              properties:
+                                path:
+                                  description: |-
+                                    `git` sources: path of the detached signature in the repository (default
+                                    `<path>.sig`).
+                                  maxLength: 1024
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                publicKeyRef:
+                                  description: >-
+                                    Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a
+                                    ReferenceGrant.
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                url:
+                                  description: "`url` sources: URL of the detached signature (default `<url>.sig`)."
+                                  maxLength: 2048
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - publicKeyRef
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                             url:
                               description: URL source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: |-
+                                    CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
+                                    ReferenceGrant.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                secretRef:
+                                  description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                url:
+                                  description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                  maxLength: 2048
+                                  minLength: 1
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - url
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                           required:
                           - name
                           type: object
@@ -476,12 +720,20 @@ spec:
                       violationActions:
                         additionalProperties:
                           type: string
-                        description: Action per violation class (Enterprise `openapi.violationActions`).
+                        description: |-
+                          Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+                          violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
+                          recorded). Classes not listed are scored.
+                        maxProperties: 7
                         nullable: true
                         type: object
                         x-kubernetes-validations:
                         - message: actions are block, log or ignore
                           rule: self.all(k, self[k] in ['block', 'log', 'ignore'])
+                        - message: "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"
+                          rule: >-
+                            self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch',
+                            'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])
                       violationScores:
                         description: Score per violation class.
                         nullable: true
@@ -1422,8 +1674,84 @@ spec:
                               type: object
                             git:
                               description: Git source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                commit:
+                                  description: |-
+                                    Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without
+                                    it, the commit is fetched directly.
+                                  nullable: true
+                                  pattern: ^[a-f0-9]{40}$
+                                  type: string
+                                path:
+                                  description: Path of the document in the repository.
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                                ref:
+                                  description: Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`.
+                                  maxLength: 255
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9._/-]+$
+                                  type: string
+                                secretRef:
+                                  description: |-
+                                    Credentials: a Secret with `username` and `password` (an access token as the password),
+                                    or `token`.
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                url:
+                                  description: |-
+                                    Repository URL over smart HTTP: `https://` (`http://` only when the controller allows
+                                    it).
+                                  maxLength: 2048
+                                  minLength: 1
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - path
+                              - url
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
+                              x-kubernetes-validations:
+                              - message: path must be relative and must not contain '..'
+                                rule: "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')"
                             inline:
                               description: Inline document (≤ 256 KiB).
                               maxLength: 262144
@@ -1441,10 +1769,81 @@ spec:
                               type: string
                             oci:
                               description: OCI source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                digest:
+                                  description: |-
+                                    Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must
+                                    hash to it (a tag in `reference` is then informational).
+                                  nullable: true
+                                  pattern: ^sha256:[a-f0-9]{64}$
+                                  type: string
+                                file:
+                                  description: |-
+                                    Layer to read: the one whose `org.opencontainers.image.title` annotation equals this
+                                    name; default the only layer.
+                                  maxLength: 255
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                plainHttp:
+                                  description: Plain HTTP to the registry (only when the controller allows `http`).
+                                  nullable: true
+                                  type: boolean
+                                reference:
+                                  description: "Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both."
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: >-
+                                    ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[a-f0-9]{64})?$
+                                  type: string
+                                secretRef:
+                                  description: "Credentials: a Secret with `username` and `password`, or `token`."
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                              required:
+                              - reference
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                             refreshInterval:
-                              description: Refresh interval of remote sources (Enterprise).
+                              description: |-
+                                Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
+                                `sources.remote.minRefreshSeconds`).
                               nullable: true
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
@@ -1455,12 +1854,109 @@ spec:
                               type: string
                             signature:
                               description: Signature verification of remote sources (Enterprise).
+                              nullable: true
+                              properties:
+                                path:
+                                  description: |-
+                                    `git` sources: path of the detached signature in the repository (default
+                                    `<path>.sig`).
+                                  maxLength: 1024
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                publicKeyRef:
+                                  description: >-
+                                    Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a
+                                    ReferenceGrant.
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                url:
+                                  description: "`url` sources: URL of the detached signature (default `<url>.sig`)."
+                                  maxLength: 2048
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - publicKeyRef
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                             url:
                               description: URL source (Enterprise).
+                              nullable: true
+                              properties:
+                                caConfigMapRef:
+                                  description: |-
+                                    CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
+                                    ReferenceGrant.
+                                  nullable: true
+                                  properties:
+                                    key:
+                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                    name:
+                                      description: ConfigMap name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                    namespace:
+                                      description: Namespace; default the policy's namespace.
+                                      maxLength: 63
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                secretRef:
+                                  description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                  nullable: true
+                                  properties:
+                                    name:
+                                      description: Secret name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                url:
+                                  description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                  maxLength: 2048
+                                  minLength: 1
+                                  pattern: ^https?://[^\s]+$
+                                  type: string
+                              required:
+                              - url
                               type: object
-                              x-kubernetes-preserve-unknown-fields: true
                           required:
                           - name
                           type: object
@@ -1476,12 +1972,20 @@ spec:
                       violationActions:
                         additionalProperties:
                           type: string
-                        description: Action per violation class (Enterprise `openapi.violationActions`).
+                        description: |-
+                          Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+                          violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
+                          recorded). Classes not listed are scored.
+                        maxProperties: 7
                         nullable: true
                         type: object
                         x-kubernetes-validations:
                         - message: actions are block, log or ignore
                           rule: self.all(k, self[k] in ['block', 'log', 'ignore'])
+                        - message: "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"
+                          rule: >-
+                            self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch',
+                            'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])
                       violationScores:
                         description: Score per violation class.
                         nullable: true
@@ -2178,13 +2682,34 @@ spec:
                     digest:
                       description: Digest of the fetched document.
                       type: string
+                    fetchedAt:
+                      description: "Remote sources: last successful fetch or revalidation (RFC 3339)."
+                      nullable: true
+                      type: string
+                    lastError:
+                      description: "Remote sources: the last fetch error while the last good document keeps serving."
+                      maxLength: 512
+                      nullable: true
+                      type: string
                     name:
                       description: Source name.
+                      type: string
+                    nextRefreshAt:
+                      description: "Remote sources: when the next fetch is due (RFC 3339)."
+                      nullable: true
                       type: string
                     operations:
                       description: Imported operations.
                       format: int64
                       type: integer
+                    revision:
+                      description: "Remote sources: revision of the origin (commit, manifest digest or `ETag`)."
+                      nullable: true
+                      type: string
+                    verifiedBy:
+                      description: "Remote sources: the key that verified the signature (`ecdsa-p256 sha256:...`)."
+                      nullable: true
+                      type: string
                     version:
                       description: Spec version (`2.0`, `3.0.3`, `3.1.0`).
                       type: string

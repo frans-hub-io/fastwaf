@@ -487,7 +487,10 @@ mod tests {
                     sources: Some(vec![
                         OpenApiSourceSpec {
                             name: "a".into(),
-                            url: Some(serde_json::json!({"url": "https://example.com/a.json"})),
+                            url: Some(crate::crd::UrlSourceSpec {
+                                url: "https://example.com/a.json".into(),
+                                ..Default::default()
+                            }),
                             ..Default::default()
                         },
                         OpenApiSourceSpec {

@@ -28,6 +28,18 @@ First public release, planned as 0.1.0.
   with fallback and optional WAF-time, request-rate and CPU triggers) or `prometheusAdapter` (HorizontalPodAutoscaler
   on a `Pods` metric, adapter rule in the sizing guide);
   scale-up is fast and scale-down slow by default (`dataplane.autoscaling.behavior`).
+- Enterprise remote specification sources: `openapi.sources[].url`, `git` and `oci` now have typed schemas, and the
+  controller exposes them to source plugins with refresh scheduling (interval with jitter, reconcile when a source is
+  due), backoff after failures, the last good document kept while an origin fails (dropped on `RefNotPermitted`), a
+  per-namespace document cache, recovery of the model from data-plane pods after a restart, new
+  `status.openapi[]` fields (`fetchedAt`, `revision`, `verifiedBy`, `nextRefreshAt`, `lastError`), the warning
+  `policy.sourceStale`, the metric `fastwaf_controller_source_fetch_duration_seconds` and per-kind results in
+  `fastwaf_controller_source_fetch_total`. Controller settings `sources.remote.*`; with `edition: enterprise` the
+  chart grants `get` on the Secrets listed in `sources.remote.credentialSecrets` (Role
+  `fastwaf-controller-sources`). The fetchers ship in the Enterprise image.
+- Per-class actions for OpenAPI violations, `openapi.violationActions` (`block`, `log`, `ignore`; Enterprise feature
+  `openapi.violationActions`): carried in the policy IR (omitted when empty, so existing policy digests do not
+  change) and enforced by the data plane; the API server rejects unknown classes.
 - Per-call authorization on the internal listener by identity: each method is declared for one identity, and a call
   passes only when the client chain verifies against that identity's own CA and the certificate carries its exact SAN.
   A second, optional identity for the Enterprise console (`tls.snapshot.console.caFile`, `tls.snapshot.console.san`)

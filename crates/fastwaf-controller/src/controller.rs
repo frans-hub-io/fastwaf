@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use fastwaf_core::{Digest, Feature, GatewayKind, PolicyKey, RouteKind};
+use fastwaf_core::{Digest, GatewayKind, PolicyKey, RouteKind};
 use fastwaf_glue::GlueGenerator;
 use fastwaf_snapshot::{ClientTls, Manifest, PodEndpoint, PusherConfig, SnapshotPusher, TlsFiles};
 use k8s_openapi::api::coordination::v1::Lease;
@@ -1206,16 +1206,15 @@ impl Ctl {
         } else {
             HashMap::new()
         };
-        let recovery: HashMap<Digest, Digest> =
-            if ent.freeze && !ent.grants(Feature::OpenapiRemoteSources) {
-                self.accepted
-                    .iter()
-                    .flatten()
-                    .flat_map(|(_, a)| a.recovery.iter().map(|(k, v)| (*k, *v)))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
+        let recovery: HashMap<Digest, Digest> = if licensed {
+            self.accepted
+                .iter()
+                .flatten()
+                .flat_map(|(_, a)| a.recovery.iter().map(|(k, v)| (*k, *v)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         self.resolver.set_recovery(recovery);
         let now = crate::now();
         let mut resolutions = self
@@ -1334,7 +1333,25 @@ impl Ctl {
                 .inc();
             resolutions.insert(p.key.clone(), r);
         }
+        self.record_fetches();
         resolutions
+    }
+
+    /// Moves the resolver's per-kind fetch outcomes and durations into the metrics.
+    fn record_fetches(&mut self) {
+        let (counts, seconds) = self.resolver.take_fetch_counts();
+        for ((kind, result), n) in counts {
+            self.metrics
+                .source_fetch
+                .get_or_create(&KindResultLabels { kind, result })
+                .inc_by(n);
+        }
+        for (kind, s) in seconds {
+            self.metrics
+                .source_fetch_duration
+                .get_or_create(&crate::metrics::KindLabels { kind })
+                .observe(s);
+        }
     }
 
     async fn apply_glue(&mut self, plan: &mut Plan) {
@@ -2279,7 +2296,7 @@ pub async fn run_controller_with(
                             result: "ok",
                         })
                         .inc();
-                    next_full = Instant::now() + resync;
+                    next_full = next_reconcile(resync, ctl.resolver.next_remote_due());
                     backoff = Duration::from_millis(500);
                     *failures.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                 }
@@ -2321,10 +2338,35 @@ pub async fn run_controller_with(
     Ok(())
 }
 
+/// When the next full reconcile runs after a successful one: after `resync`, or earlier when a
+/// remote spec source is due (at least one second from now).
+fn next_reconcile(resync: Duration, remote_due: Option<Instant>) -> Instant {
+    let now = Instant::now();
+    let full = now + resync;
+    match remote_due {
+        Some(due) => full.min(due.max(now + Duration::from_secs(1))),
+        None => full,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ManagedFieldsEntry, ObjectMeta, Time};
+
+    #[test]
+    fn remote_sources_bring_the_next_reconcile_forward() {
+        let resync = Duration::from_secs(60);
+        let now = Instant::now();
+        assert!(next_reconcile(resync, None) >= now + resync);
+        let soon = next_reconcile(resync, Some(now + Duration::from_secs(5)));
+        assert!(soon <= Instant::now() + Duration::from_secs(5));
+        let past = next_reconcile(resync, Some(now));
+        assert!(past >= now + Duration::from_secs(1));
+        assert!(
+            next_reconcile(resync, Some(now + Duration::from_secs(600))) <= Instant::now() + resync
+        );
+    }
 
     fn at(s: &str) -> Time {
         Time(s.parse().unwrap())

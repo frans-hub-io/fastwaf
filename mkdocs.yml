@@ -45,6 +45,7 @@ nav:
       - Architecture: concepts/architecture.md
       - Request pipeline: concepts/pipeline.md
       - Positive model from OpenAPI: concepts/positive-model.md
+      - Remote specification sources (Enterprise): concepts/remote-sources.md
       - Signatures and paranoia levels: concepts/signatures.md
       - CVE rule packs: concepts/cve-packs.md
       - Scoring: concepts/scoring.md

@@ -656,9 +656,15 @@ pub struct OpenApiSpec {
     /// Score per violation class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub violation_scores: Option<ViolationScoresSpec>,
-    /// Action per violation class (Enterprise `openapi.violationActions`).
+    /// Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+    /// violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
+    /// recorded). Classes not listed are scored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(k, self[k] in ['block', 'log', 'ignore'])", "message": "actions are block, log or ignore"}]))]
+    #[schemars(extend("maxProperties" = 7))]
+    #[schemars(extend("x-kubernetes-validations" = [
+        {"rule": "self.all(k, self[k] in ['block', 'log', 'ignore'])", "message": "actions are block, log or ignore"},
+        {"rule": "self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])", "message": "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"}
+    ]))]
     pub violation_actions: Option<BTreeMap<String, String>>,
 }
 
@@ -685,24 +691,21 @@ pub struct OpenApiSourceSpec {
     pub file: Option<FileSourceSpec>,
     /// URL source (Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub url: Option<serde_json::Value>,
+    pub url: Option<UrlSourceSpec>,
     /// Git source (Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub git: Option<serde_json::Value>,
+    pub git: Option<GitSourceSpec>,
     /// OCI source (Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub oci: Option<serde_json::Value>,
-    /// Refresh interval of remote sources (Enterprise).
+    pub oci: Option<OciSourceSpec>,
+    /// Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
+    /// `sources.remote.minRefreshSeconds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     pub refresh_interval: Option<String>,
     /// Signature verification of remote sources (Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub signature: Option<serde_json::Value>,
+    pub signature: Option<SourceSignatureSpec>,
     /// Base path override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 1024))]
@@ -715,6 +718,121 @@ pub struct OpenApiSourceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[a-f0-9]{64}$"))]
     pub sha256: Option<String>,
+}
+
+/// A Secret with credentials for a remote source. It lives in the controller namespace, must be
+/// listed in the controller's `sources.remote.credentialSecrets` and must name the policy's
+/// namespace in its `fastwaf.franshub.io/source-namespaces` annotation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSecretRef {
+    /// Secret name.
+    #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    ))]
+    pub name: String,
+}
+
+/// `openapi.sources[].url` (Enterprise).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UrlSourceSpec {
+    /// Document URL: `https://` (`http://` only when the controller allows it).
+    #[schemars(length(min = 1, max = 2048))]
+    #[schemars(regex(pattern = r"^https?://[^\s]+$"))]
+    pub url: String,
+    /// Credentials: a Secret with `token` (bearer) or `username` and `password` (basic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<SourceSecretRef>,
+    /// CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
+    /// ReferenceGrant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+}
+
+/// `openapi.sources[].git` (Enterprise).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')", "message": "path must be relative and must not contain '..'"}
+]))]
+pub struct GitSourceSpec {
+    /// Repository URL over smart HTTP: `https://` (`http://` only when the controller allows
+    /// it).
+    #[schemars(length(min = 1, max = 2048))]
+    #[schemars(regex(pattern = r"^https?://[^\s]+$"))]
+    pub url: String,
+    /// Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9._/-]+$"))]
+    pub reference: Option<String>,
+    /// Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without
+    /// it, the commit is fetched directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[a-f0-9]{40}$"))]
+    pub commit: Option<String>,
+    /// Path of the document in the repository.
+    #[schemars(length(min = 1, max = 1024))]
+    pub path: String,
+    /// Credentials: a Secret with `username` and `password` (an access token as the password),
+    /// or `token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<SourceSecretRef>,
+    /// CA bundle (PEM) trusted instead of the public roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+}
+
+/// `openapi.sources[].oci` (Enterprise).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OciSourceSpec {
+    /// Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both.
+    #[schemars(length(min = 1, max = 1024))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[a-f0-9]{64})?$"
+    ))]
+    pub reference: String,
+    /// Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must
+    /// hash to it (a tag in `reference` is then informational).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^sha256:[a-f0-9]{64}$"))]
+    pub digest: Option<String>,
+    /// Layer to read: the one whose `org.opencontainers.image.title` annotation equals this
+    /// name; default the only layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    pub file: Option<String>,
+    /// Plain HTTP to the registry (only when the controller allows `http`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_http: Option<bool>,
+    /// Credentials: a Secret with `username` and `password`, or `token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<SourceSecretRef>,
+    /// CA bundle (PEM) trusted instead of the public roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+}
+
+/// `openapi.sources[].signature` (Enterprise): the document must carry a valid signature by
+/// this public key, else the source keeps its last verified document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSignatureSpec {
+    /// Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a ReferenceGrant.
+    pub public_key_ref: ConfigMapKeyRef,
+    /// `url` sources: URL of the detached signature (default `<url>.sig`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 2048))]
+    #[schemars(regex(pattern = r"^https?://[^\s]+$"))]
+    pub url: Option<String>,
+    /// `git` sources: path of the detached signature in the repository (default
+    /// `<path>.sig`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 1024))]
+    pub path: Option<String>,
 }
 
 /// `openapi.sources[].file`.
@@ -1268,6 +1386,22 @@ pub struct OpenApiStatus {
     pub operations: i64,
     /// Import warnings.
     pub warnings: i64,
+    /// Remote sources: last successful fetch or revalidation (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    /// Remote sources: revision of the origin (commit, manifest digest or `ETag`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Remote sources: the key that verified the signature (`ecdsa-p256 sha256:...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_by: Option<String>,
+    /// Remote sources: when the next fetch is due (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_refresh_at: Option<String>,
+    /// Remote sources: the last fetch error while the last good document keeps serving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 512))]
+    pub last_error: Option<String>,
 }
 
 /// The CustomResourceDefinition.
