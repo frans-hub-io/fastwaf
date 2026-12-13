@@ -1,9 +1,13 @@
 //! `fastwaf check-config --role controller|dataplane`: reads the configuration file, the
 //! environment and (data plane) flags exactly as the role does at start-up, runs the same
 //! checks, and stops before binding a port or contacting the API server.
+//!
+//! An edition binary adds roles of its own subcommands with [`CheckConfigRole`] in
+//! [`crate::Wiring::check_config_roles`]; `--role` then accepts their names too.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, ValueEnum};
 use fastwaf_controller::ControllerConfig;
@@ -41,6 +45,55 @@ pub struct CheckConfigArgs {
     /// Print the effective configuration as JSON.
     #[arg(long)]
     pub print: bool,
+}
+
+/// The flags of `fastwaf check-config` handed to a [`CheckConfigRole`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckConfigRequest {
+    /// `--config` (or `FASTWAF_CONFIG`).
+    pub config: Option<PathBuf>,
+    /// `--no-files`.
+    pub no_files: bool,
+    /// `--print`.
+    pub print: bool,
+}
+
+/// Runs the checks of an edition's role; returns 0 when the role would start, 2 when not.
+pub type CheckConfigFn = Arc<dyn Fn(&CheckConfigRequest) -> ExitCode + Send + Sync>;
+
+/// A `--role` value an edition binary adds to `fastwaf check-config` (for a subcommand it adds
+/// with [`crate::cli::ExtraCommand`]).
+#[derive(Clone)]
+pub struct CheckConfigRole {
+    /// The `--role` value; must differ from `controller` and `dataplane`.
+    pub name: &'static str,
+    /// One line for the help text.
+    pub help: &'static str,
+    /// Runs the checks.
+    pub run: CheckConfigFn,
+}
+
+impl CheckConfigRole {
+    /// A role named `name`.
+    pub fn new(
+        name: &'static str,
+        help: &'static str,
+        run: impl Fn(&CheckConfigRequest) -> ExitCode + Send + Sync + 'static,
+    ) -> Self {
+        CheckConfigRole {
+            name,
+            help,
+            run: Arc::new(run),
+        }
+    }
+}
+
+impl std::fmt::Debug for CheckConfigRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckConfigRole")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Outcome of the checks: errors stop start-up, warnings do not.

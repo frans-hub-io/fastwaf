@@ -1,10 +1,20 @@
 //! Command line (contract §10.2, §10.4).
+//!
+//! Every edition parses with the Community [`Cli`]. An edition binary adds subcommands of its
+//! own through [`crate::Wiring::commands`] ([`ExtraCommand`]: a clap command and the function
+//! that runs it) and `check-config` roles through [`crate::Wiring::check_config_roles`].
+//! [`command`] builds the parser with them, so they appear in `--help`, get the same error
+//! handling and never shadow a Community subcommand; with none registered the parser is
+//! exactly [`Cli`].
 
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::builder::{PossibleValue, PossibleValuesParser};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fastwaf_core::ConfigError;
 use fastwaf_dataplane::DataPlaneConfig;
 use fastwaf_dataplane::config::LogFormat;
@@ -318,15 +328,156 @@ fn run_dataplane(args: &DataplaneArgs, wiring: &crate::Wiring) -> ExitCode {
     })
 }
 
+/// Runs an [`ExtraCommand`] with the matches of its subcommand.
+pub type ExtraCommandFn = Arc<dyn Fn(&ArgMatches) -> ExitCode + Send + Sync>;
+
+/// A subcommand an edition binary adds to the Community parser
+/// ([`crate::Wiring::commands`]).
+#[derive(Clone)]
+pub struct ExtraCommand {
+    /// The subcommand; its name is what follows `fastwaf` on the command line.
+    pub command: clap::Command,
+    /// Runs it with the matches of the subcommand (`ArgMatches` of `command`, so a derived
+    /// parser reads them with `FromArgMatches::from_arg_matches`).
+    pub run: ExtraCommandFn,
+}
+
+impl ExtraCommand {
+    /// A subcommand from a clap command and its runner.
+    pub fn new(
+        command: clap::Command,
+        run: impl Fn(&ArgMatches) -> ExitCode + Send + Sync + 'static,
+    ) -> Self {
+        ExtraCommand {
+            command,
+            run: Arc::new(run),
+        }
+    }
+
+    /// The subcommand name.
+    pub fn name(&self) -> &str {
+        self.command.get_name()
+    }
+}
+
+impl std::fmt::Debug for ExtraCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtraCommand")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The parser of a binary: [`Cli`] plus the wiring's extra subcommands and `check-config`
+/// roles.
+///
+/// # Panics
+///
+/// When an extra subcommand or role reuses a name the parser already has (a wiring error,
+/// caught by the edition's own tests).
+pub fn command(wiring: &crate::Wiring) -> clap::Command {
+    let mut cmd = Cli::command();
+    if !wiring.check_config_roles.is_empty() {
+        let mut values: Vec<PossibleValue> = crate::check_config::Role::value_variants()
+            .iter()
+            .filter_map(ValueEnum::to_possible_value)
+            .collect();
+        for role in &wiring.check_config_roles {
+            assert!(
+                !values.iter().any(|v| v.matches(role.name, false)),
+                "check-config role `{}` is already defined",
+                role.name
+            );
+            values.push(PossibleValue::new(role.name).help(role.help));
+        }
+        cmd = cmd.mut_subcommand("check-config", |c| {
+            c.mut_arg("role", |a| {
+                a.value_parser(PossibleValuesParser::new(values))
+            })
+        });
+    }
+    for extra in &wiring.commands {
+        assert!(
+            cmd.find_subcommand(extra.name()).is_none(),
+            "subcommand `{}` is already defined",
+            extra.name()
+        );
+        cmd = cmd.subcommand(extra.command.clone());
+    }
+    cmd
+}
+
+/// `fastwaf check-config` when the wiring adds roles (`--role` is then a string).
+fn check_config_with_roles(m: &ArgMatches, wiring: &crate::Wiring) -> ExitCode {
+    let role = m.get_one::<String>("role").cloned().unwrap_or_default();
+    let request = crate::check_config::CheckConfigRequest {
+        config: m.get_one::<PathBuf>("config").cloned(),
+        no_files: m.get_flag("no_files"),
+        print: m.get_flag("print"),
+    };
+    if let Some(extra) = wiring.check_config_roles.iter().find(|r| r.name == role) {
+        return (extra.run)(&request);
+    }
+    match <crate::check_config::Role as ValueEnum>::from_str(&role, false) {
+        Ok(role) => crate::check_config::run_check_config(&crate::check_config::CheckConfigArgs {
+            role,
+            config: request.config,
+            no_files: request.no_files,
+            print: request.print,
+        }),
+        Err(e) => {
+            eprintln!("--role: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// Entry point of the Community binary.
 pub fn main() -> ExitCode {
     main_with(&crate::Wiring::community())
 }
 
 /// Entry point of a binary with the given wiring (same subcommands and configuration for every
-/// edition).
+/// edition, plus the wiring's extra subcommands).
 pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
-    let cli = Cli::parse();
+    main_with_args(wiring, std::env::args_os())
+}
+
+/// [`main_with`] over explicit arguments (the first is the program name). Parse errors print
+/// clap's message and return 2; `--help` and `--version` print and return 0.
+pub fn main_with_args<I, T>(wiring: &crate::Wiring, args: I) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let matches = match command(wiring).try_get_matches_from(args) {
+        Ok(m) => m,
+        Err(e) => return clap_exit(&e),
+    };
+    if let Some((name, sub)) = matches.subcommand() {
+        if let Some(extra) = wiring.commands.iter().find(|c| c.name() == name) {
+            return (extra.run)(sub);
+        }
+        if name == "check-config" && !wiring.check_config_roles.is_empty() {
+            return check_config_with_roles(sub, wiring);
+        }
+    }
+    match Cli::from_arg_matches(&matches) {
+        Ok(cli) => run_cli(cli, wiring),
+        Err(e) => clap_exit(&e),
+    }
+}
+
+fn clap_exit(e: &clap::Error) -> ExitCode {
+    let _ = e.print();
+    if e.use_stderr() {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
     match cli.command {
         Command::Dataplane(args) => run_dataplane(&args, wiring),
         Command::Controller(args) => crate::controller_cmd::run_controller_wired(&args, wiring),
@@ -380,5 +531,227 @@ pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::check_config::{CheckConfigRequest, CheckConfigRole};
+
+    fn code(c: ExitCode) -> String {
+        format!("{c:?}")
+    }
+
+    fn names(cmd: &clap::Command) -> Vec<String> {
+        cmd.get_subcommands()
+            .map(|c| c.get_name().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn community_parser_is_unchanged() {
+        let w = crate::Wiring::community();
+        let mut built = command(&w);
+        let mut plain = Cli::command();
+        assert_eq!(names(&built), names(&plain));
+        assert_eq!(
+            built.render_long_help().to_string(),
+            plain.render_long_help().to_string()
+        );
+        let mut built_cc = built.find_subcommand_mut("check-config").unwrap().clone();
+        let mut plain_cc = plain.find_subcommand_mut("check-config").unwrap().clone();
+        assert_eq!(
+            built_cc.render_long_help().to_string(),
+            plain_cc.render_long_help().to_string()
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "no-such-command"])),
+            code(ExitCode::from(2))
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "--help"])),
+            code(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "crd"])),
+            code(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                ["fastwaf", "check-config", "--role", "console"]
+            )),
+            code(ExitCode::from(2)),
+            "Community has no console role"
+        );
+    }
+
+    type Seen = Arc<Mutex<Vec<String>>>;
+
+    fn edition(seen: &Seen) -> crate::Wiring {
+        let mut w = crate::Wiring::community();
+        let s = seen.clone();
+        w.commands.push(ExtraCommand::new(
+            clap::Command::new("console")
+                .about("Run the console")
+                .subcommand_required(false)
+                .arg(clap::Arg::new("config").long("config").global(true))
+                .subcommand(clap::Command::new("serve"))
+                .subcommand(clap::Command::new("migrate")),
+            move |m| {
+                let sub = m.subcommand_name().unwrap_or("serve").to_owned();
+                let cfg = m.get_one::<String>("config").cloned().unwrap_or_default();
+                s.lock().unwrap().push(format!("console {sub} {cfg}"));
+                ExitCode::from(7)
+            },
+        ));
+        let s = seen.clone();
+        w.check_config_roles.push(CheckConfigRole::new(
+            "console",
+            "`fastwaf console`",
+            move |r: &CheckConfigRequest| {
+                s.lock().unwrap().push(format!(
+                    "check {} {} {}",
+                    r.config
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                    r.no_files,
+                    r.print
+                ));
+                ExitCode::from(5)
+            },
+        ));
+        w
+    }
+
+    #[test]
+    fn extra_subcommand_joins_the_parser() {
+        let seen: Seen = Arc::default();
+        let w = edition(&seen);
+        let mut cmd = command(&w);
+        assert!(names(&cmd).contains(&"console".to_owned()));
+        let help = cmd.render_help().to_string();
+        assert!(
+            help.contains("console") && help.contains("Run the console"),
+            "{help}"
+        );
+        assert!(
+            help.contains("dataplane") && help.contains("controller"),
+            "{help}"
+        );
+
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                ["fastwaf", "console", "migrate", "--config", "/c.yaml"]
+            )),
+            code(ExitCode::from(7))
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "console"])),
+            code(ExitCode::from(7))
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "console", "bogus"])),
+            code(ExitCode::from(2)),
+            "the extra subcommand gets clap's errors"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["console migrate /c.yaml", "console serve "]
+        );
+    }
+
+    #[test]
+    fn extra_check_config_role() {
+        let seen: Seen = Arc::default();
+        let w = edition(&seen);
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                [
+                    "fastwaf",
+                    "check-config",
+                    "--role",
+                    "console",
+                    "--config",
+                    "/c.yaml",
+                    "--no-files"
+                ]
+            )),
+            code(ExitCode::from(5))
+        );
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                ["fastwaf", "check-config", "--role=console", "--print"]
+            )),
+            code(ExitCode::from(5))
+        );
+        let missing = std::env::temp_dir().join(format!(
+            "fastwaf-cli-missing-{}/controller.yaml",
+            std::process::id()
+        ));
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                [
+                    "fastwaf".into(),
+                    "check-config".into(),
+                    "--role".into(),
+                    "controller".into(),
+                    "--no-files".into(),
+                    "--config".into(),
+                    missing.into_os_string(),
+                ]
+            )),
+            code(ExitCode::from(2)),
+            "the Community roles still run their own checks"
+        );
+        assert_eq!(
+            code(main_with_args(
+                &w,
+                ["fastwaf", "check-config", "--role", "bogus"]
+            )),
+            code(ExitCode::from(2))
+        );
+        let mut cmd = command(&w);
+        let help = cmd
+            .find_subcommand_mut("check-config")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(
+            help.contains("controller") && help.contains("dataplane") && help.contains("console"),
+            "{help}"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["check /c.yaml true false", "check  false true"]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "subcommand `controller` is already defined")]
+    fn extra_subcommand_cannot_shadow_a_community_one() {
+        let mut w = crate::Wiring::community();
+        w.commands
+            .push(ExtraCommand::new(clap::Command::new("controller"), |_| {
+                ExitCode::SUCCESS
+            }));
+        let _ = command(&w);
+    }
+
+    #[test]
+    #[should_panic(expected = "check-config role `dataplane` is already defined")]
+    fn extra_role_cannot_shadow_a_community_one() {
+        let mut w = crate::Wiring::community();
+        w.check_config_roles
+            .push(CheckConfigRole::new("dataplane", "", |_| ExitCode::SUCCESS));
+        let _ = command(&w);
     }
 }
