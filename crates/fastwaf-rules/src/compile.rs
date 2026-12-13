@@ -456,7 +456,7 @@ pub(crate) fn syntax_config(limits: &CompileLimits) -> syntax::Config {
         .nest_limit(limits.regex_nest_limit)
 }
 
-fn meta_config(limits: &CompileLimits, patterns: usize, many: bool) -> meta::Config {
+pub(crate) fn meta_config(limits: &CompileLimits, patterns: usize, many: bool) -> meta::Config {
     let n = patterns.max(1);
     meta::Config::new()
         .match_kind(if many {
@@ -472,7 +472,7 @@ fn meta_config(limits: &CompileLimits, patterns: usize, many: bool) -> meta::Con
         .hybrid_cache_capacity(limits.regex_dfa_size_limit.saturating_mul(n.min(8)))
 }
 
-fn regex_diag(e: &meta::BuildError) -> (&'static str, String) {
+pub(crate) fn regex_diag(e: &meta::BuildError) -> (&'static str, String) {
     if e.size_limit().is_some() {
         (
             codes::RULE_REGEX_TOO_LARGE,

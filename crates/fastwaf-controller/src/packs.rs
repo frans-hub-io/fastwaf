@@ -732,6 +732,7 @@ mod tests {
             expires: None,
             stage: PatchStage::Count,
             rule: strapi().pack.rules[0].rule.clone(),
+            scope: None,
         });
         let (mut e, mut w) = (Vec::new(), Vec::new());
         lower_packs(

@@ -7,7 +7,7 @@ findings are added up and decided at the end.
 |---|---|---|---|
 | 0 | headers | Parse the path and query; normalize the path; parse cookies; collect protocol facts | facts; hard errors with strict normalization |
 | 1 | headers | Static rules: deny (CIDR, method, path, header) blocks; allow skips steps 4 to 7 | `static_deny`, or inspection skipped |
-| 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `allow` | `virtual_patch` |
+| 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `allow`; a pack rule with a `scope` runs only on matching requests | `virtual_patch` |
 | 3 | headers | Protocol checks, header limits, local rate limits | hard reasons |
 | 4 | headers | Route match against the OpenAPI model; validate path, query, header and cookie parameters and security presence | violations (scored) |
 | 5 | headers | Signatures on header-side free-text fields | findings (scored) |

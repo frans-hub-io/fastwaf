@@ -23,8 +23,9 @@
 //!
 //! Rules use the native format (`family` defaults to `custom`, `severity` to `critical`) plus
 //! the pack keys `advisories` (required), `reviewBy` (required, `YYYY-MM-DD`), `stage`
-//! (`block`, the default, or `count`) and `affects` (free text). Rule ids must start with
-//! `<metadata.name>-`, which keeps ids unique across packs.
+//! (`block`, the default, or `count`), `affects` (free text) and `scope` (`methods` and
+//! `paths`: the rule runs only on requests that match, see [`crate::scope`]). Rule ids must
+//! start with `<metadata.name>-`, which keeps ids unique across packs.
 //!
 //! What packs may not contain, because each of these can silently unprotect a user: `expires`
 //! (a pack rule stays until the pack drops it; a `reviewBy` date in the past is reported, the
@@ -37,13 +38,16 @@ use std::fmt;
 
 use fastwaf_core::diag::codes;
 use fastwaf_core::{CompileError, Diagnostic};
-use fastwaf_ir::{PatchStage, RegexEngine, RuleIr, VirtualPatchIr};
+use fastwaf_ir::{
+    PatchScopeIr, PatchStage, PathMatchIr, PathMatchType, RegexEngine, RuleIr, VirtualPatchIr,
+};
 use serde_json::{Map, Value};
 
-use crate::limits::LoadLimits;
+use crate::limits::{CompileLimits, LoadLimits};
 use crate::loader::{
     API_VERSION, check_tree, escape_pointer, parse_rule, parse_yaml, string_list, valid_name,
 };
+use crate::scope::CompiledScope;
 use crate::target::Target;
 
 /// `kind` of a CVE rule pack.
@@ -53,7 +57,7 @@ pub const MAX_PACK_RULES: usize = 256;
 /// Most advisory ids on one rule.
 pub const MAX_ADVISORIES: usize = 16;
 
-const PACK_RULE_KEYS: [&str; 4] = ["advisories", "reviewBy", "stage", "affects"];
+const PACK_RULE_KEYS: [&str; 5] = ["advisories", "reviewBy", "stage", "affects", "scope"];
 
 /// A loaded CVE rule pack.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +85,8 @@ pub struct PackRule {
     pub stage: PatchStage,
     /// Affected versions, free text.
     pub affects: Option<String>,
+    /// Request scope (methods, paths); the rule runs only on requests that match it.
+    pub scope: Option<PatchScopeIr>,
     /// Description, free text.
     pub description: Option<String>,
 }
@@ -195,6 +201,7 @@ impl PackRule {
             expires: None,
             stage: self.stage,
             rule,
+            scope: self.scope.clone(),
         }
     }
 }
@@ -458,6 +465,16 @@ fn parse_pack_rule(item: &Value, ptr: &str, prefix: &str) -> Result<PackRule, Ve
             }
         }
     }
+    let scope = match obj.get("scope") {
+        None => None,
+        Some(v) => match parse_scope(v, &format!("{ptr}/scope")) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                errs.extend(e);
+                None
+            }
+        },
+    };
     let rule = match parse_rule(&Value::Object(native), ptr) {
         Ok(r) => Some(r),
         Err(e) => {
@@ -492,9 +509,98 @@ fn parse_pack_rule(item: &Value, ptr: &str, prefix: &str) -> Result<PackRule, Ve
             review_by,
             stage,
             affects,
+            scope,
         }),
         _ => Err(errs),
     }
+}
+
+/// Parses `scope: {methods: [...], paths: [{type, value}, ...]}`. Methods are matched without
+/// regard to case and stored uppercase; a path entry's `type` is `PathPrefix` (the default),
+/// `Exact` or `RegularExpression`. Unknown keys, empty lists, bad methods and regular
+/// expressions that do not compile are errors.
+fn parse_scope(v: &Value, ptr: &str) -> Result<PatchScopeIr, Vec<RuleErr>> {
+    let mut errs: Vec<RuleErr> = Vec::new();
+    let mut bad = |at: String, msg: &str| {
+        errs.push((codes::RULE_INVALID, at, format!("{msg}; rule rejected")));
+    };
+    let Some(obj) = v.as_object() else {
+        bad(ptr.to_owned(), "scope must be a mapping");
+        return Err(errs);
+    };
+    let mut scope = PatchScopeIr::default();
+    for (k, val) in obj {
+        let at = format!("{ptr}/{}", escape_pointer(k));
+        match k.as_str() {
+            "methods" => match val.as_array() {
+                Some(list) if !list.is_empty() => {
+                    for (i, m) in list.iter().enumerate() {
+                        match m.as_str() {
+                            Some(m) => scope.methods.push(m.to_ascii_uppercase()),
+                            None => bad(format!("{at}/{i}"), "method must be a string"),
+                        }
+                    }
+                }
+                _ => bad(at, "methods must be a non-empty list"),
+            },
+            "paths" => match val.as_array() {
+                Some(list) if !list.is_empty() => {
+                    for (i, p) in list.iter().enumerate() {
+                        match parse_scope_path(p) {
+                            Ok(p) => scope.paths.push(p),
+                            Err((sub, msg)) => bad(format!("{at}/{i}{sub}"), msg),
+                        }
+                    }
+                }
+                _ => bad(at, "paths must be a non-empty list"),
+            },
+            _ => bad(at, "unknown scope field (methods, paths)"),
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    if let Err(e) = CompiledScope::compile(&scope, &CompileLimits::default()) {
+        return Err(e
+            .into_iter()
+            .map(|(code, sub, msg)| (code, format!("{ptr}{sub}"), msg))
+            .collect());
+    }
+    Ok(scope)
+}
+
+fn parse_scope_path(v: &Value) -> Result<PathMatchIr, (String, &'static str)> {
+    let obj = v
+        .as_object()
+        .ok_or((String::new(), "path must be a mapping {type, value}"))?;
+    if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "type" | "value")) {
+        return Err((
+            format!("/{}", escape_pointer(k)),
+            "unknown path field (type, value)",
+        ));
+    }
+    let r#type = match obj.get("type") {
+        None => PathMatchType::PathPrefix,
+        Some(t) => match t.as_str() {
+            Some("PathPrefix") => PathMatchType::PathPrefix,
+            Some("Exact") => PathMatchType::Exact,
+            Some("RegularExpression") => PathMatchType::RegularExpression,
+            _ => {
+                return Err((
+                    "/type".to_owned(),
+                    "type must be PathPrefix, Exact or RegularExpression",
+                ));
+            }
+        },
+    };
+    let value = obj
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or(("/value".to_owned(), "value must be a string"))?;
+    Ok(PathMatchIr {
+        r#type,
+        value: value.to_owned(),
+    })
 }
 
 fn valid_advisory(a: &str) -> bool {

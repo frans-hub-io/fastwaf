@@ -469,6 +469,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                 tags: vec!["virtual-patch".to_owned()],
                 engine: RegexEngine::Linear,
             },
+            scope: None,
         });
     }
     lower_packs(

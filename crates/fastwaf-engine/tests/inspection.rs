@@ -678,6 +678,7 @@ fn patch(id: &str, stage: PatchStage, targets: &[&str], op: Operator) -> Virtual
         expires: None,
         stage,
         rule,
+        scope: None,
     }
 }
 

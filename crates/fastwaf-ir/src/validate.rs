@@ -516,6 +516,11 @@ impl PolicyIr {
             if !ids.insert(p.id.as_str()) {
                 bad(&format!("/virtualPatches/{i}/id"), "duplicate id");
             }
+            if let Some(scope) = &p.scope {
+                for (ptr, msg) in scope.check() {
+                    bad(&format!("/virtualPatches/{i}/scope{ptr}"), msg);
+                }
+            }
         }
         if self.exclusions.len() > 512 {
             bad("/exclusions", "at most 512 exclusions");

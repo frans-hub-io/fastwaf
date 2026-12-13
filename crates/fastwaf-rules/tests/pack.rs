@@ -1,11 +1,11 @@
-//! CVE rule pack loader: the shipped packs, the pack keys, and every construct packs reject
-//! because it could silently unprotect a user (`expires`, `allow`, exclusions, target
-//! exclusions, `engine: backtrack`).
+//! CVE rule pack loader: the shipped packs, the pack keys (including `scope`), and every
+//! construct packs reject because it could silently unprotect a user (`expires`, `allow`,
+//! exclusions, target exclusions, `engine: backtrack`).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use fastwaf_ir::{Family, PatchStage, RuleSeverity};
+use fastwaf_ir::{Family, PatchStage, PathMatchType, RuleSeverity};
 use fastwaf_rules::{
     LoadLimits, LoadedPack, ReviewDate, load_rule_set_yaml, load_virtual_patch_pack_yaml,
 };
@@ -196,4 +196,130 @@ fn packs_and_rule_sets_do_not_mix() {
         "apiVersion: rules.fastwaf.franshub.io/v1\nkind: VirtualPatchPack\nmetadata: {name: demo, version: \"1\"}\nrules: []\n",
     );
     assert!(e.contains("metadata.product"), "{e}");
+}
+
+#[test]
+fn scope_is_parsed_and_lowered() {
+    let loaded = load(&pack(&format!(
+        "{RULE}    scope:\n      methods: [post, Put]\n      paths:\n        - {{value: /admin/}}\n        - {{type: Exact, value: /upload}}\n        - {{type: RegularExpression, value: '/api/[^/]+/export'}}\n"
+    )));
+    assert!(loaded.is_clean(), "{:?}", loaded.diagnostics);
+    let rule = &loaded.pack.rules[0];
+    let scope = rule.scope.as_ref().expect("scope");
+    assert_eq!(scope.methods, ["POST", "PUT"]);
+    let types: Vec<PathMatchType> = scope.paths.iter().map(|p| p.r#type).collect();
+    assert_eq!(
+        types,
+        [
+            PathMatchType::PathPrefix,
+            PathMatchType::Exact,
+            PathMatchType::RegularExpression
+        ]
+    );
+    let patch = rule.virtual_patch(&loaded.pack);
+    assert_eq!(patch.scope.as_ref(), Some(scope));
+    let methods_only = load(&pack(&format!("{RULE}    scope: {{methods: [DELETE]}}\n")));
+    assert!(methods_only.is_clean(), "{:?}", methods_only.diagnostics);
+    assert!(
+        methods_only.pack.rules[0]
+            .scope
+            .as_ref()
+            .unwrap()
+            .paths
+            .is_empty()
+    );
+    let unscoped = load(&pack(RULE));
+    assert!(unscoped.pack.rules[0].scope.is_none());
+    assert!(
+        unscoped.pack.virtual_patches(&BTreeSet::new())[0]
+            .scope
+            .is_none()
+    );
+}
+
+#[test]
+fn bad_scopes_are_rejected() {
+    for (extra, pointer, text) in [
+        ("    scope: [GET]\n", "/rules/0/scope", "mapping"),
+        ("    scope: {}\n", "/rules/0/scope", "methods or paths"),
+        (
+            "    scope: {methods: [GET], hosts: [example.com]}\n",
+            "/rules/0/scope/hosts",
+            "unknown scope field",
+        ),
+        (
+            "    scope: {methods: []}\n",
+            "/rules/0/scope/methods",
+            "non-empty",
+        ),
+        (
+            "    scope: {paths: []}\n",
+            "/rules/0/scope/paths",
+            "non-empty",
+        ),
+        (
+            "    scope: {methods: GET}\n",
+            "/rules/0/scope/methods",
+            "non-empty",
+        ),
+        (
+            "    scope: {methods: [\"GE T\"]}\n",
+            "/rules/0/scope/methods/0",
+            "HTTP method",
+        ),
+        (
+            "    scope: {methods: [7]}\n",
+            "/rules/0/scope/methods/0",
+            "string",
+        ),
+        (
+            "    scope: {paths: [{type: Prefix, value: /a}]}\n",
+            "/rules/0/scope/paths/0/type",
+            "PathPrefix, Exact or RegularExpression",
+        ),
+        (
+            "    scope: {paths: [{value: /a, not: true}]}\n",
+            "/rules/0/scope/paths/0/not",
+            "unknown path field",
+        ),
+        (
+            "    scope: {paths: [/admin]}\n",
+            "/rules/0/scope/paths/0",
+            "mapping",
+        ),
+        (
+            "    scope: {paths: [{value: admin}]}\n",
+            "/rules/0/scope/paths/0/value",
+            "start with /",
+        ),
+        (
+            "    scope: {paths: [{type: RegularExpression, value: '(open'}]}\n",
+            "/rules/0/scope/paths/0/value",
+            "regex does not compile",
+        ),
+        (
+            "    scope: {paths: [{type: RegularExpression, value: '/a(?=b)'}]}\n",
+            "/rules/0/scope/paths/0/value",
+            "regex does not compile",
+        ),
+    ] {
+        let e = rule_error(extra);
+        assert!(e.starts_with(&format!("{pointer} ")), "{extra}: {e}");
+        assert!(e.contains(text), "{extra}: {e}");
+    }
+    let many = format!("    scope: {{methods: [{}]}}\n", vec!["GET"; 17].join(", "));
+    assert!(rule_error(&many).contains("at most 16 methods"));
+}
+
+#[test]
+fn scope_is_a_pack_key_only() {
+    let set = load_rule_set_yaml(
+        b"apiVersion: rules.fastwaf.franshub.io/v1\nkind: RuleSet\nmetadata: {name: demo}\nrules:\n  - id: demo-1\n    family: generic\n    targets: [query.names]\n    match: {contains: x}\n    scope: {methods: [POST]}\n",
+        &LoadLimits::default(),
+    )
+    .unwrap();
+    assert!(
+        set.rule_set.rules.is_empty(),
+        "signature rules have no scope"
+    );
 }

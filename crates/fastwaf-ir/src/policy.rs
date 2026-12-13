@@ -427,6 +427,77 @@ pub struct VirtualPatchIr {
     pub stage: PatchStage,
     /// The rule (id, family and paranoia filled by the controller).
     pub rule: RuleIr,
+    /// Request scope (CVE rule packs): the rule runs only on requests that match it. Absent
+    /// means every request; the field is left out of the canonical JSON then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PatchScopeIr>,
+}
+
+/// Most entries in each list of a [`PatchScopeIr`].
+pub const MAX_SCOPE_ENTRIES: usize = 16;
+/// Longest path value of a [`PatchScopeIr`] in bytes.
+pub const MAX_SCOPE_PATH_BYTES: usize = 1024;
+
+/// The request scope of a virtual patch: a pre-filter on the request head that only narrows
+/// where the rule runs. Every listed dimension must match; within a list any entry matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchScopeIr {
+    /// Methods (uppercase); empty means any method.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
+    /// Path matches on the normalized path; empty means any path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathMatchIr>,
+}
+
+impl PatchScopeIr {
+    /// Shape checks: at least one dimension, 1 to [`MAX_SCOPE_ENTRIES`] entries per listed
+    /// dimension, methods of `[A-Z_-]{1,32}` (uppercase), path values of at most
+    /// [`MAX_SCOPE_PATH_BYTES`] bytes, `Exact` and `PathPrefix` values starting with `/`.
+    /// Returns `(pointer suffix, message)` pairs, empty when the scope is well formed. Regular
+    /// expressions are compiled by the rule engine, which reports those that do not compile.
+    pub fn check(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        if self.methods.is_empty() && self.paths.is_empty() {
+            out.push((String::new(), "scope must list methods or paths"));
+        }
+        if self.methods.len() > MAX_SCOPE_ENTRIES {
+            out.push(("/methods".to_owned(), "at most 16 methods"));
+        }
+        for (i, m) in self.methods.iter().enumerate() {
+            if !valid_scope_method(m) {
+                out.push((
+                    format!("/methods/{i}"),
+                    "method must be an uppercase HTTP method name of [A-Z_-]{1,32}",
+                ));
+            }
+        }
+        if self.paths.len() > MAX_SCOPE_ENTRIES {
+            out.push(("/paths".to_owned(), "at most 16 paths"));
+        }
+        for (i, p) in self.paths.iter().enumerate() {
+            if p.value.is_empty() || p.value.len() > MAX_SCOPE_PATH_BYTES {
+                out.push((
+                    format!("/paths/{i}/value"),
+                    "path value must be 1-1024 bytes",
+                ));
+            } else if p.r#type != PathMatchType::RegularExpression && !p.value.starts_with('/') {
+                out.push((
+                    format!("/paths/{i}/value"),
+                    "Exact and PathPrefix values must start with /",
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// True for an uppercase method name of `[A-Z_-]{1,32}`.
+pub fn valid_scope_method(m: &str) -> bool {
+    (1..=32).contains(&m.len())
+        && m.bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'-' || b == b'_')
 }
 
 /// Virtual patch stage.

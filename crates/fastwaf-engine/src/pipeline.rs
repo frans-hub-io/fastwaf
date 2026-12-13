@@ -2,8 +2,9 @@
 //! implementation.
 //!
 //! Headers: 0 parse and normalize; 1 static rules (deny → `static_deny`, allow → skip steps 4–7,
-//! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`); 3
-//! protocol checks and header limits; 4 route match, parameters, security presence; 5
+//! never protocol checks or limits); 2 virtual patches on head fields (own `ScanState`; patches
+//! whose scope the method and path do not match are left out of this request's selection, for
+//! step 7 too); 3 protocol checks and header limits; 4 route match, parameters, security presence; 5
 //! signatures on head fields (type-aware: constrained parameter values are not scanned; the raw
 //! targets `path.raw`, `query.raw`, `uri.raw` and `client.ip` are always fed as received; a
 //! request without a `host` header has its `:authority` fed as `host`); 5a early blocking.
@@ -57,8 +58,8 @@ use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
 };
 use fastwaf_rules::{
-    CompiledRuleSet as RulesSet, EvalError, Pair, RequestFields, RuleSelection, ScanBudget,
-    ScanState,
+    CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair, RequestFields,
+    RuleSelection, ScanBudget, ScanState,
 };
 
 use crate::api::{
@@ -419,6 +420,24 @@ fn typed_head_pairs<'a>(
     }
 }
 
+/// The virtual-patch selection for this request's scope facts (step 2): the method and the
+/// method-override header values, the normalized path and its alternate form.
+fn scope_selection(
+    policy: &CompiledPolicy,
+    head: &RequestHead<'_>,
+    path: Option<&NormalizedPath>,
+) -> Option<RuleSelection> {
+    let mut methods: Vec<&[u8]> = vec![head.method];
+    for name in METHOD_OVERRIDE_HEADERS {
+        methods.extend(head.headers.get_all(name.as_bytes()));
+    }
+    let canonical = path.map_or("/", |p| p.canonical.as_str());
+    let alternate = path.and_then(alternate_path);
+    let mut paths: Vec<&str> = vec![canonical];
+    paths.extend(alternate.as_deref());
+    policy.patches.scoped_selection(&methods, &paths)
+}
+
 /// Runs one rule set over `fields` into a fresh findings list.
 fn eval_rules(
     set: &RulesSet,
@@ -473,6 +492,8 @@ pub struct Transaction {
     call_started: Option<Instant>,
     sig_state: ScanState,
     patch_state: ScanState,
+    /// Virtual-patch selection narrowed by patch scopes at step 2 (`None`: every patch).
+    patch_selection: Option<RuleSelection>,
     verdict: Option<Verdict>,
 }
 
@@ -518,6 +539,7 @@ impl Transaction {
             call_started: None,
             sig_state: ScanState::new(),
             patch_state: ScanState::new(),
+            patch_selection: None,
             verdict: None,
         }
     }
@@ -949,6 +971,10 @@ impl Transaction {
         let Some((set, sel)) = policy.patches.parts() else {
             return false;
         };
+        if policy.patches.has_scopes() {
+            self.patch_selection = scope_selection(policy, head, self.path.as_ref());
+        }
+        let sel = self.patch_selection.as_ref().unwrap_or(sel);
         let (found, r) = {
             let pairs = all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref());
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
@@ -1070,6 +1096,7 @@ impl Transaction {
         };
         let mut patch_result = (Findings::new(), Ok(()));
         if let Some((set, sel)) = policy.patches.parts() {
+            let sel = self.patch_selection.as_ref().unwrap_or(sel);
             patch_result = eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget);
         }
         let mut sig_result = (Findings::new(), Ok(()));

@@ -8,6 +8,9 @@
 //! `disabledRules`; type-aware skipping of a declared typed parameter; very low and very high
 //! thresholds and paranoia levels; `x-fastwaf-skip-signatures`; a static `allow`), and each
 //! legitimate sample must pass. Only leaving the rule out (`virtualPatchOverrides`) skips it.
+//!
+//! A pack rule with a `scope` runs only on requests whose method and path match it: in scope it
+//! blocks under every knob as above, out of scope it does not fire (head and body targets).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fastwaf_core::{
-    Action, AdapterKind, GatewayKind, HeaderList, Mode, Phases, PluginRegistry, Reason,
+    Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, Mode, Phases, PluginRegistry, Reason,
     RequestHead, RequestId, Step, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
@@ -183,8 +186,25 @@ fn compile(
 }
 
 fn drive(policy: &Arc<CompiledPolicy>, request: &str) -> (Verdict, Transaction) {
+    drive_with(policy, request, &[], None)
+}
+
+/// Drives one request with extra headers and an optional body.
+fn drive_with(
+    policy: &Arc<CompiledPolicy>,
+    request: &str,
+    extra: &[(&str, &str)],
+    body: Option<&str>,
+) -> (Verdict, Transaction) {
     let (method, target) = request.split_once(' ').unwrap();
-    let headers = HeaderList::new();
+    let mut headers = HeaderList::new();
+    for (n, v) in extra {
+        headers.push(n.as_bytes().to_vec(), v.as_bytes().to_vec());
+    }
+    if let Some(b) = body {
+        headers.push(b"content-type".to_vec(), b"application/json".to_vec());
+        headers.push(b"content-length".to_vec(), b.len().to_string().into_bytes());
+    }
     let head = RequestHead {
         method: method.as_bytes(),
         path_and_query: target.as_bytes(),
@@ -194,7 +214,7 @@ fn drive(policy: &Arc<CompiledPolicy>, request: &str) -> (Verdict, Transaction) 
         client_ip: Some(CLIENT.parse().unwrap()),
         gateway_request_id: None,
         trace_parent: None,
-        end_of_stream: true,
+        end_of_stream: body.is_none(),
     };
     let meta = TxMeta {
         request_id: RequestId::parse(b"req-cve-1").unwrap(),
@@ -203,9 +223,17 @@ fn drive(policy: &Arc<CompiledPolicy>, request: &str) -> (Verdict, Transaction) 
         started: Instant::now(),
     };
     let mut tx = Transaction::new(policy.clone(), meta);
-    match tx.on_request_headers(&head) {
+    let mut step = tx.on_request_headers(&head);
+    if let (Some(b), Step::NeedBody) = (body, &step) {
+        step = tx.on_request_body(BodyChunk {
+            data: b.as_bytes(),
+            end_of_stream: true,
+            last_delivery: true,
+        });
+    }
+    match step {
         Step::Done(v) => (v, tx),
-        _ => panic!("{request}: not decided at the headers"),
+        _ => panic!("{request}: not decided"),
     }
 }
 
@@ -537,4 +565,162 @@ fn the_same_rules_as_signatures_would_be_muted() {
             assert_ne!(drive(&p, request).0.action, Action::Block, "{request}");
         }
     }
+}
+
+const SCOPED_PACK: &str = r#"apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata: {name: demo, version: "1", product: Demo}
+rules:
+  - id: demo-0001
+    advisories: [CVE-2026-00001]
+    reviewBy: "2027-01-31"
+    targets: [query.names]
+    transforms: [lowercase]
+    match: {beginsWith: "debug["}
+    scope:
+      methods: [POST]
+      paths:
+        - {value: /admin}
+        - {type: RegularExpression, value: '/api/[^/]+/export'}
+  - id: demo-0002
+    advisories: [CVE-2026-00002]
+    reviewBy: "2027-01-31"
+    targets: [body.names]
+    transforms: [lowercase]
+    match: {eq: "isadmin"}
+    scope:
+      methods: [PUT]
+      paths:
+        - {type: Exact, value: /api/users/me}
+"#;
+
+fn scoped_patches() -> Vec<VirtualPatchIr> {
+    let loaded = load_virtual_patch_pack_yaml(SCOPED_PACK.as_bytes(), &LoadLimits::default())
+        .expect("pack loads");
+    assert!(loaded.is_clean(), "{:?}", loaded.diagnostics);
+    let patches = loaded.pack.virtual_patches(&BTreeSet::new());
+    assert!(patches.iter().all(|p| p.scope.is_some()));
+    patches
+}
+
+fn fired(tx: &Transaction, rule: &str) -> bool {
+    tx.findings()
+        .iter()
+        .any(|f| f.rule.as_deref() == Some(rule))
+}
+
+#[test]
+fn scoped_rule_blocks_in_scope_under_every_tuning_knob() {
+    let attack: Vec<(String, String)> = [
+        "POST /admin?debug[sql]=1",
+        "POST /admin/settings?debug[sql]=1",
+        "POST /api/orders/export?debug[sql]=1",
+    ]
+    .iter()
+    .map(|r| ("demo-0001".to_owned(), (*r).to_owned()))
+    .collect();
+    let typed: Vec<String> = vec!["debug[sql]".into()];
+    for (name, knob) in knobs(&attack) {
+        for skip in [false, true] {
+            let policy = compile(scoped_patches(), Some(api(&typed, skip)), |ir| knob(ir));
+            for (rule, request) in &attack {
+                let what = format!("scoped / {name} / skip-signatures {skip} / {request}");
+                let (v, tx) = drive(&policy, request);
+                assert_patch_block(&v, &tx, rule, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn scoped_rule_does_not_fire_out_of_scope() {
+    let policy = compile(scoped_patches(), None, |ir| ir.signatures.enabled = false);
+    for request in [
+        "post /admin?debug[sql]=1",
+        "POST /ADMIN/Settings?debug[sql]=1",
+        "POST /admin/?debug[sql]=1",
+        "POST /admin;jsessionid=1/settings?debug[sql]=1",
+        "POST /api/Orders/EXPORT?debug[sql]=1",
+    ] {
+        let (v, tx) = drive(&policy, request);
+        assert_patch_block(&v, &tx, "demo-0001", request);
+    }
+    for request in [
+        "GET /admin?debug[sql]=1",
+        "PUT /admin/settings?debug[sql]=1",
+        "POST /public?debug[sql]=1",
+        "POST /administrator?debug[sql]=1",
+        "POST /x/admin?debug[sql]=1",
+        "POST /api/orders/export/all?debug[sql]=1",
+        "POST /admin?page=1",
+    ] {
+        let (v, tx) = drive(&policy, request);
+        assert_eq!(v.action, Action::Allow, "{request}: {:?}", tx.findings());
+        assert!(!fired(&tx, "demo-0001"), "{request}");
+    }
+    let (v, tx) = drive_with(
+        &policy,
+        "GET /admin?debug[sql]=1",
+        &[("x-http-method-override", "POST")],
+        None,
+    );
+    assert_patch_block(&v, &tx, "demo-0001", "method override header");
+}
+
+#[test]
+fn scope_applies_to_body_targets_too() {
+    let policy = compile(scoped_patches(), None, |ir| ir.signatures.enabled = false);
+    let body = r#"{"name":"a","isAdmin":true}"#;
+    let (v, tx) = drive_with(&policy, "PUT /api/users/me", &[], Some(body));
+    assert_patch_block(&v, &tx, "demo-0002", "in scope, body field");
+    for request in [
+        "POST /api/users/me",
+        "PUT /api/users/other",
+        "PUT /api/users",
+    ] {
+        let (v, tx) = drive_with(&policy, request, &[], Some(body));
+        assert_eq!(v.action, Action::Allow, "{request}: {:?}", tx.findings());
+        assert!(!fired(&tx, "demo-0002"), "{request}");
+    }
+}
+
+#[test]
+fn unscoped_copy_of_the_rule_fires_everywhere() {
+    let mut patches = scoped_patches();
+    for p in &mut patches {
+        p.scope = None;
+    }
+    let policy = compile(patches, None, |ir| ir.signatures.enabled = false);
+    for request in ["GET /admin?debug[sql]=1", "POST /public?debug[sql]=1"] {
+        let (v, tx) = drive(&policy, request);
+        assert_patch_block(&v, &tx, "demo-0001", request);
+    }
+}
+
+#[test]
+fn bad_scope_in_the_ir_fails_the_policy() {
+    let mut patches = scoped_patches();
+    patches[0].scope.as_mut().unwrap().paths[1].value = "/a(?=b)".into();
+    let mut store = ObjectStore::new();
+    let rules = store
+        .add_rule_set(
+            load_rule_set_yaml(BASE_RULES_YAML.as_bytes(), &LoadLimits::default())
+                .unwrap()
+                .rule_set,
+        )
+        .unwrap();
+    let mut ir = PolicyIr::with_defaults(rules);
+    ir.virtual_patches = patches;
+    let err = compile_policy(
+        &ir,
+        &store,
+        &PluginRegistry::new(),
+        &CompileLimits::default(),
+    )
+    .expect_err("an uncompilable scope fails the policy");
+    assert!(
+        err.iter()
+            .any(|d| d.pointer.as_deref() == Some("/virtualPatches/0/scope/paths/1/value")),
+        "{err:?}"
+    );
 }

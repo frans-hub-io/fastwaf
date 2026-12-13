@@ -61,6 +61,7 @@ fn sample_policy() -> PolicyIr {
             tags: vec![],
             engine: RegexEngine::Linear,
         },
+        scope: None,
     });
     p
 }
@@ -161,6 +162,49 @@ fn golden_canonical_bytes_and_digest() {
         origin.digest().unwrap().to_string(),
         "sha256:69eb946e261432c346be5f850a40f3676f8821ce3dfa53ae916c479b976e4ae2"
     );
+}
+
+#[test]
+fn patch_scope_is_left_out_when_absent_and_round_trips() {
+    let p = sample_policy();
+    let unscoped = p.canonical_bytes().unwrap();
+    assert!(
+        !String::from_utf8_lossy(&unscoped).contains("\"scope\""),
+        "an unscoped patch keeps its canonical bytes and digest"
+    );
+    let mut scoped = p.clone();
+    scoped.virtual_patches[0].scope = Some(PatchScopeIr {
+        methods: vec!["POST".into()],
+        paths: vec![PathMatchIr {
+            r#type: PathMatchType::PathPrefix,
+            value: "/admin".into(),
+        }],
+    });
+    let bytes = scoped.canonical_bytes().unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(
+        r#""scope":{"methods":["POST"],"paths":[{"type":"PathPrefix","value":"/admin"}]}"#
+    ));
+    assert_ne!(scoped.digest().unwrap(), p.digest().unwrap());
+    let back: PolicyIr = from_canonical_slice(&bytes).unwrap();
+    assert_eq!(back, scoped);
+    assert!(scoped.validate().is_empty(), "{:?}", scoped.validate());
+    scoped.virtual_patches[0].scope = Some(PatchScopeIr {
+        methods: vec!["post".into()],
+        paths: vec![],
+    });
+    let pointers: Vec<String> = scoped
+        .validate()
+        .into_iter()
+        .filter_map(|d| d.pointer)
+        .collect();
+    assert_eq!(pointers, ["/virtualPatches/0/scope/methods/0"]);
+    scoped.virtual_patches[0].scope = Some(PatchScopeIr::default());
+    let pointers: Vec<String> = scoped
+        .validate()
+        .into_iter()
+        .filter_map(|d| d.pointer)
+        .collect();
+    assert_eq!(pointers, ["/virtualPatches/0/scope"]);
 }
 
 #[test]

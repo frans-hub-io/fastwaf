@@ -23,7 +23,9 @@ use fastwaf_core::{
     MediaRange, PluginRegistry, Severity,
 };
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, RuleSet};
-use fastwaf_rules::{CompiledRuleSet as RulesSet, RuleFilter, RuleSelection, builtin_detectors};
+use fastwaf_rules::{
+    CompiledRuleSet as RulesSet, CompiledScope, RuleFilter, RuleSelection, builtin_detectors,
+};
 
 use crate::api::CompiledApi;
 pub use crate::exclusions::ExclusionIndex;
@@ -290,6 +292,8 @@ pub struct CompiledRules {
     set: Option<RulesSet>,
     selection: Option<RuleSelection>,
     patches: Vec<PatchInfo>,
+    /// Rule ids of the patches with a scope, and the compiled scopes.
+    scopes: Vec<(String, CompiledScope)>,
 }
 
 impl CompiledRules {
@@ -316,6 +320,26 @@ impl CompiledRules {
     /// Every patch.
     pub fn patches(&self) -> &[PatchInfo] {
         &self.patches
+    }
+
+    /// True when some patch has a scope.
+    pub fn has_scopes(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    /// The selection for one request: the all-rules selection without the patches whose
+    /// scope the request does not match (`methods`: the request method, then method-override
+    /// header values; `paths`: the normalized path, then its alternate form). `None` when every
+    /// patch applies.
+    pub fn scoped_selection(&self, methods: &[&[u8]], paths: &[&str]) -> Option<RuleSelection> {
+        let (set, base) = self.parts()?;
+        let mut out: Option<RuleSelection> = None;
+        for (id, scope) in &self.scopes {
+            if !scope.matches(methods, paths) {
+                out.get_or_insert_with(|| base.clone()).deactivate(set, id);
+            }
+        }
+        out
     }
 
     /// Tags of a patch rule.
@@ -402,6 +426,9 @@ fn compile_patches(
     let mut rules = Vec::new();
     let mut patches = Vec::new();
     let mut origin = Vec::new();
+    let mut scopes = Vec::new();
+    let mut scope_failed = false;
+    let rule_limits = limits.rule_limits();
     for (i, p) in ir.virtual_patches.iter().enumerate() {
         if p.expires.is_some_and(|e| e <= now) {
             diags.push(
@@ -418,6 +445,19 @@ fn compile_patches(
         if rule.id.is_empty() {
             rule.id = p.id.clone();
         }
+        if let Some(scope) = &p.scope {
+            match CompiledScope::compile(scope, &rule_limits) {
+                Ok(c) => scopes.push((rule.id.clone(), c)),
+                Err(errs) => {
+                    scope_failed = true;
+                    diags.extend(errs.into_iter().map(|(code, sub, msg)| {
+                        Diagnostic::error(code, msg)
+                            .with_source("policy")
+                            .with_pointer(format!("/virtualPatches/{i}/scope{sub}"))
+                    }));
+                }
+            }
+        }
         patches.push(PatchInfo {
             id: p.id.clone(),
             rule_id: rule.id.clone(),
@@ -427,7 +467,7 @@ fn compile_patches(
         origin.push(i);
         rules.push(rule);
     }
-    if rules.is_empty() {
+    if rules.is_empty() || scope_failed {
         return CompiledRules::default();
     }
     let set = RuleSet {
@@ -453,7 +493,7 @@ fn compile_patches(
         d.source = Some("policy".to_owned());
         d
     };
-    match RulesSet::compile(&set, detectors, &limits.rule_limits()) {
+    match RulesSet::compile(&set, detectors, &rule_limits) {
         Ok(out) => {
             let rejected: Vec<Diagnostic> = out.diagnostics.into_iter().map(remap).collect();
             let failed = rejected.iter().any(Diagnostic::is_error);
@@ -466,6 +506,7 @@ fn compile_patches(
                 set: Some(out.rule_set),
                 selection: Some(selection),
                 patches,
+                scopes,
             }
         }
         Err(e) => {

@@ -35,6 +35,9 @@ First public release, planned as 0.1.0.
 - CVE rule packs can be released on their own (`rules-v*` tags): a signed archive and an OCI artifact
   `ghcr.io/frans-hub-io/fastwaf-rules`. `cvePacks.source: external` lets the chart use a ConfigMap filled from such a
   release, so a newer pack needs no FastWAF upgrade.
+- CVE pack rules can be scoped to routes: `scope` with `methods` and `paths` (`PathPrefix`, `Exact` or
+  `RegularExpression` on the normalized path) is checked on the request head before the rule's operator, and a
+  request outside the scope skips the rule. A scope only narrows where a rule runs.
 - `FastWafPolicy` settings `bodyLimits.allowedContentTypes` (the media ranges a request body may have when no OpenAPI
   operation declares them) and `limits.json.caseVariantKeys` (`ignore`, `score` or `reject` for JSON objects with keys
   that differ only in case).

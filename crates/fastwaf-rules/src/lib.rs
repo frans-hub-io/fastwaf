@@ -35,6 +35,7 @@ pub mod pack;
 pub mod prefilter;
 #[cfg(feature = "profile")]
 pub mod profile;
+pub mod scope;
 pub mod target;
 pub mod transform;
 
@@ -52,6 +53,7 @@ pub use pack::{
     LoadedPack, PACK_KIND, PackRule, ReviewDate, VirtualPatchPack, load_virtual_patch_pack_yaml,
     pack_from_value,
 };
+pub use scope::{CompiledScope, METHOD_OVERRIDE_HEADERS};
 pub use target::{Target, TargetKind};
 pub use transform::{Transform, TransformBuffers, apply_chain, normalize_chain};
 

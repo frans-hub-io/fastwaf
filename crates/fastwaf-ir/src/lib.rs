@@ -43,9 +43,10 @@ pub use objects::{
 pub use policy::{
     AuditIr, BlockResponseIr, BodyIr, BodyMode, CaseVariantKeys, DecompressionIr,
     DecompressionMode, ExclusionIr, ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType,
-    JsonLimitsIr, Level, LimitsIr, MultipartLimitsIr, NormalizationIr, OversizeAction, PatchStage,
-    PathMatchIr, PathMatchType, PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr,
-    StaticRuleIr, TimeoutsIr, ViolationScoresIr, VirtualPatchIr,
+    JsonLimitsIr, Level, LimitsIr, MAX_SCOPE_ENTRIES, MAX_SCOPE_PATH_BYTES, MultipartLimitsIr,
+    NormalizationIr, OversizeAction, PatchScopeIr, PatchStage, PathMatchIr, PathMatchType,
+    PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
+    ViolationScoresIr, VirtualPatchIr, valid_scope_method,
 };
 pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{

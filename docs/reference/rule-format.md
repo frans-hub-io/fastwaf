@@ -162,9 +162,54 @@ rules:
 | `rules[].reviewBy` | required date `YYYY-MM-DD`; a date in the past is reported and the rule keeps applying |
 | `rules[].stage` | `block` (default) or `count` |
 | `rules[].affects` | affected versions, free text |
+| `rules[].scope` | optional `methods` and `paths`; the rule runs only on requests that match (see [Scope](#scope)) |
 | `rules[].family`, `severity` | default `custom` and `critical` |
 | other rule fields | as for rule sets above |
 
 Rejected in packs, each with a diagnostic, and a pack with any error is rejected as a whole: `expires`, `action`
 (packs never allow), `exclusions`, target exclusions (`!target`) and `engine: backtrack`. At most 256 rules per
 pack and 1024 pack rules per policy.
+
+### Scope
+
+`scope` limits a pack rule to some requests. It is a pre-filter on the request head, checked at step 2 before the
+rule's operator runs; a request outside the scope is not inspected by that rule at all, for head and body targets
+alike. A scope only narrows where the rule runs: it never changes what the rule matches, and it has no effect on
+other rules, exclusions or static rules.
+
+```yaml
+rules:
+  - id: demo-0001
+    advisories: [CVE-2026-00001]
+    reviewBy: "2027-06-30"
+    targets: [query.names]
+    transforms: [urlDecodeUni, lowercase]
+    match: {beginsWith: "debug["}
+    scope:
+      methods: [POST, PUT]
+      paths:
+        - {type: PathPrefix, value: /admin}
+        - {type: Exact, value: /api/import}
+        - {type: RegularExpression, value: '/api/[^/]+/export'}
+```
+
+| Field | Values |
+|---|---|
+| `scope.methods` | 1 to 16 HTTP method names (`[A-Za-z_-]`, at most 32 characters) |
+| `scope.paths` | 1 to 16 path matches; `type` is `PathPrefix` (the default), `Exact` or `RegularExpression`; `value` at most 1 KiB, and `PathPrefix` and `Exact` values start with `/` |
+
+Every listed dimension must match; within a list, any entry matches. At least one of `methods` and `paths` is
+required. Matching is deliberately broad, so that a request a backend would route to the protected endpoint is not
+left out of scope:
+
+- methods compare without regard to case, `GET` also covers `HEAD`, and the values of the method-override headers
+  `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` count as request methods;
+- paths match the normalized path (percent-decoded once, dot segments removed, repeated slashes merged) without
+  regard to ASCII case, and, for a path that some servers resolve differently (`;` path parameters, a backslash,
+  an encoded slash), also the form those servers see;
+- `PathPrefix` matches whole segments (`/admin` matches `/admin` and `/admin/users`, not `/administrator`), `Exact`
+  ignores one trailing slash, and `RegularExpression` must match the whole path. Regular expressions use the same
+  linear-time engine and limits as rule patterns.
+
+Unknown keys, empty lists, invalid method names and regular expressions that do not compile are errors, so the pack
+is rejected. Signature rule sets have no `scope` field.

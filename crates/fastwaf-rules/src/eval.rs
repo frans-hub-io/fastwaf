@@ -210,6 +210,24 @@ impl RuleSelection {
     fn is_active(&self, r: u32) -> bool {
         bit(&self.active, r)
     }
+
+    /// Switches off the rule `id` of `set` in this selection (a per-request narrowing, for
+    /// example a virtual patch whose scope the request does not match). Returns false when the
+    /// selection was made for another set or the set has no such rule.
+    pub fn deactivate(&mut self, set: &CompiledRuleSet, id: &str) -> bool {
+        if self.owner != set.id {
+            return false;
+        }
+        match set.index_of(id) {
+            Some(r) => {
+                if let Some(w) = self.active.get_mut((r / 64) as usize) {
+                    *w &= !(1u64 << (r % 64));
+                }
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 fn bit(words: &[u64], r: u32) -> bool {
