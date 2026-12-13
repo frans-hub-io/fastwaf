@@ -137,7 +137,7 @@ fastwaf <command> --policy FILE|DIR [--policy ...] [--spec [NAME=]FILE ...]
 
 | Flag | Meaning |
 |---|---|
-| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` and `ConfigMap` objects the policies use, and Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` or kgateway `ListenerPolicy` objects; other kinds are ignored with a note |
+| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` and `ConfigMap` objects the policies use, Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` objects, and kgateway `ListenerPolicy`, `GatewayExtension` and `TrafficPolicy` objects (your own extensions are checked for fail-open, see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions)); other kinds are ignored with a note |
 | `--spec` | an OpenAPI document standing in for an `openapi.sources[]` entry: `NAME=FILE` names the source; a bare `FILE` matches a source whose ConfigMap key, `file` path or name (the file stem) equals the file name. A policy that names no source gets every `--spec` file as a `file` source of `defaults` |
 | `--config` | controller configuration (data-plane Service, `traefik.routeAttachment`, `unmapped.action`, gateway switches, `cvePacks.default`); default: the built-in defaults. The environment is not read |
 | `--gateway-kind` | the kind of gateway that stand-in GatewayClasses get (default `envoy-gateway`) |
@@ -163,10 +163,12 @@ fastwaf compile --policy policy.yaml --spec orders.yaml [--snapshot-out ./snapsh
 ```
 
 Prints per policy the conditions the controller would write to `status.ancestors[]` (`Accepted`,
-`fastwaf.franshub.io/ResolvedRefs`, `fastwaf.franshub.io/Programmed`, and `VirtualPatchPacks` when packs apply), the
-imported OpenAPI sources, `status.warnings`, and every diagnostic of the policy (the status shows only the first error
-and a count), then the number of bindings and glue objects and the snapshot digest. `--json` prints one document with
-the full `status` of each policy, the diagnostics, the notes, the binding table and the glue object names.
+`fastwaf.franshub.io/ResolvedRefs`, `fastwaf.franshub.io/Programmed`, `VirtualPatchPacks` when packs apply, and
+`GatewayFailMode` when a kgateway `GatewayExtension` in the input sends the policy's traffic to the data plane
+fail-open), the imported OpenAPI sources, `status.warnings`, and every diagnostic of the policy (the status shows only
+the first error and a count), a warning per fail-open `GatewayExtension` in the input, then the number of bindings and glue objects
+and the snapshot digest. `--json` prints one document with the full `status` of each policy, the diagnostics, the
+notes, the binding table, the glue object names and `failOpenExtensions`.
 `--snapshot-out` writes the snapshot the data plane would receive; `fastwaf dataplane --snapshot-dir` loads it.
 
 Exit code 0 when every policy is accepted with resolved references, 1 when one is not (invalid settings, a missing
@@ -230,9 +232,10 @@ Prints, as YAML documents, the gateway objects the controller would write for th
 `EnvoyExtensionPolicy` and `ClientTrafficPolicy`, kgateway `GatewayExtension` and `TrafficPolicy`, Istio
 `EnvoyFilter`, Traefik `Middleware`, `ReferenceGrant`s), then the manual steps as comments: the `ExtensionRef` filter
 to add to each HTTPRoute rule in Traefik's default `manual` attachment mode, and the problems that keep
-`Programmed` false (for example a user `ClientTrafficPolicy` whose buffer is too small). A `--policy` value of the form
-`<namespace>/<name>` that is not an existing path selects the policy whose glue is printed; other values are input
-files.
+`Programmed` false (for example a user `ClientTrafficPolicy` whose buffer is too small), and every kgateway
+`GatewayExtension` in the input that sends traffic to the data plane fail-open (`# GatewayFailOpen ...`). A
+`--policy` value of the form `<namespace>/<name>` that is not an existing path selects the policy whose glue is
+printed; other values are input files.
 
 Exit code 0, 1 when a policy has errors, 2 for an input error or an unknown policy name.
 

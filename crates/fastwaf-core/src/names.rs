@@ -117,6 +117,8 @@ pub mod metrics {
     pub const CONTROLLER_PUSH_BYTES_TOTAL: &str = "fastwaf_controller_push_bytes_total";
     /// gauge: gateway, kind.
     pub const CONTROLLER_GLUE_OBJECTS: &str = "fastwaf_controller_glue_objects";
+    /// gauge: gateway, filter.
+    pub const CONTROLLER_FAIL_OPEN_EXTENSIONS: &str = "fastwaf_controller_fail_open_extensions";
     /// counter: kind, result.
     pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
     /// gauge 1/0.

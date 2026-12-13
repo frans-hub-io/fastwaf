@@ -137,6 +137,15 @@ pub fn compile_report(result: &OfflineResult) -> Value {
             "digest": result.manifest.digest.to_string(),
             "objects": result.manifest.objects.len(),
         },
+        "failOpenExtensions": result.plan.fail_open_extensions.iter().map(|f| json!({
+            "kind": "GatewayExtension",
+            "namespace": f.extension.namespace,
+            "name": f.extension.name,
+            "filter": f.extension.filter.field(),
+            "failOpen": f.extension.fail_open,
+            "policies": f.policies.keys().map(ToString::to_string).collect::<Vec<_>>(),
+            "message": f.message(),
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -179,6 +188,9 @@ fn print_text(result: &OfflineResult) {
         for d in diagnostics(result, k) {
             println!("  {}", diag_line(&d));
         }
+    }
+    for f in &result.plan.fail_open_extensions {
+        println!("warning: {}", f.message());
     }
     println!(
         "bindings: {} route, {} glue; glue objects: {}; snapshot {} ({} objects)",
@@ -319,6 +331,16 @@ pub fn glue_text(result: &OfflineResult, only: Option<&str>) -> Result<String, S
             }
         }
     }
+    for f in &result.plan.fail_open_extensions {
+        if only.is_some_and(|p| !f.policies.keys().any(|k| k.to_string() == p)) {
+            continue;
+        }
+        manual.push_str(&format!(
+            "# {} {}\n",
+            fastwaf_controller::failopen::REASON,
+            f.message()
+        ));
+    }
     if !manual.is_empty() {
         out.push_str("# Manual steps\n");
         out.push_str(&manual);
@@ -422,6 +444,57 @@ spec:
         let report = compile_report(&r);
         assert_eq!(report["ok"], true);
         assert_eq!(report["policies"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn glue_reports_user_extensions_that_fail_open() {
+        let text = format!(
+            "{POLICIES}---\n{}",
+            r#"apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata: {name: my-waf, namespace: shop}
+spec:
+  extProc:
+    failOpen: true
+    grpcService:
+      backendRef: {name: fastwaf-dataplane, namespace: fastwaf-system, port: 9002}
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata: {name: my-waf, namespace: shop}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
+  extProc:
+    extensionRef: {name: my-waf}
+"#
+        );
+        let mut input = OfflineInput::new(read_documents(&text).unwrap());
+        input.gateway_kind = fastwaf_core::GatewayKind::Kgateway;
+        input.builtin = Some(
+            BuiltinRules::from_rule_set(RuleSet {
+                name: "crs".into(),
+                version: "0".into(),
+                rules: vec![],
+            })
+            .unwrap(),
+        );
+        let r = crate::tooling::run_offline(input).unwrap();
+        let all = glue_text(&r, None).unwrap();
+        assert!(
+            all.contains("# GatewayFailOpen GatewayExtension shop/my-waf sends extProc"),
+            "{all}"
+        );
+        assert!(all.contains("FastWafPolicy shop/orders-api"), "{all}");
+        let other = glue_text(&r, Some("billing/billing-api")).unwrap();
+        assert!(!other.contains("GatewayFailOpen"), "{other}");
+        let report = compile_report(&r);
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["failOpenExtensions"][0]["name"], "my-waf");
+        assert_eq!(report["failOpenExtensions"][0]["failOpen"], true);
+        assert_eq!(
+            report["failOpenExtensions"][0]["policies"],
+            json!(["shop/orders-api"])
+        );
     }
 
     #[test]

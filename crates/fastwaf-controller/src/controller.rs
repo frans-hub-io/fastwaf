@@ -409,6 +409,8 @@ struct Ctl {
     last: Option<Last>,
     written: HashMap<String, FastWafPolicyStatus>,
     events: HashMap<String, BTreeMap<String, String>>,
+    /// Last Event message per fail-open user extension (`namespace/name`).
+    extension_events: HashMap<String, String>,
     ready_pods: BTreeSet<String>,
     license_state: Option<Arc<dyn LicenseStateStore>>,
     license_state_stored: Option<Option<Vec<u8>>>,
@@ -1022,7 +1024,71 @@ impl Ctl {
             let items = self.list_glue(ar, &lp).await;
             out.scan(items, ptr, listener);
         }
+        if enabled.contains(&GatewayKind::Kgateway) {
+            let installation = self.cfg.installation_id();
+            let lp =
+                ListParams::default().labels(&crate::failopen::not_own_selector(&installation));
+            let av = fastwaf_glue::kgateway::API_VERSION.to_owned();
+            if let Some(ar) = res.get(&(av.clone(), "GatewayExtension".to_owned())) {
+                let items = self.list_glue(ar, &lp).await;
+                out.kgateway.scan_extensions(items, &installation);
+            }
+            if let Some(ar) = res.get(&(av, "TrafficPolicy".to_owned())) {
+                let items = self.list_glue(ar, &lp).await;
+                out.kgateway.scan_traffic_policies(items, &installation);
+            }
+        }
         out
+    }
+
+    /// Reports user kgateway extensions that send traffic to the data plane fail-open: the
+    /// gauge, a log line and a Warning Event on the extension when its report changes.
+    async fn report_fail_open(&mut self, plan: &Plan) {
+        use fastwaf_glue::kgateway::ExtensionFilter;
+        for filter in ExtensionFilter::ALL {
+            let n = plan
+                .fail_open_extensions
+                .iter()
+                .filter(|f| f.extension.filter == filter)
+                .count();
+            self.metrics
+                .fail_open_extensions
+                .get_or_create(&crate::metrics::FailOpenLabels {
+                    gateway: GatewayKind::Kgateway.as_str(),
+                    filter: filter.label(),
+                })
+                .set(i64::try_from(n).unwrap_or(i64::MAX));
+        }
+        let mut current: HashMap<String, String> = HashMap::new();
+        for f in &plan.fail_open_extensions {
+            let e = &f.extension;
+            let id = format!("{}/{}", e.namespace, e.name);
+            let message = f.message();
+            current.insert(id.clone(), message.clone());
+            if self.extension_events.get(&id) == Some(&message) {
+                continue;
+            }
+            tracing::warn!(extension = %id, filter = e.filter.field(), "{message}");
+            let reference = ObjectReference {
+                api_version: Some(fastwaf_glue::kgateway::API_VERSION.into()),
+                kind: Some("GatewayExtension".into()),
+                name: Some(e.name.clone()),
+                namespace: Some(e.namespace.clone()),
+                uid: (!e.uid.is_empty()).then(|| e.uid.clone()),
+                ..ObjectReference::default()
+            };
+            let ev = Event {
+                type_: EventType::Warning,
+                reason: crate::failopen::REASON.into(),
+                note: Some(message.chars().take(1000).collect()),
+                action: "Check".into(),
+                secondary: None,
+            };
+            if let Err(err) = self.recorder.publish(&ev, &reference).await {
+                tracing::debug!(error = %err, "event publish failed");
+            }
+        }
+        self.extension_events = current;
     }
 
     async fn reconcile(&mut self) -> anyhow::Result<()> {
@@ -1115,6 +1181,7 @@ impl Ctl {
         if !self.leading() {
             return Ok(());
         }
+        self.report_fail_open(&plan).await;
         if lost.is_empty() {
             self.publish(&plan).await?;
         } else {
@@ -1599,7 +1666,10 @@ impl Ctl {
         let mut current: BTreeMap<String, String> = BTreeMap::new();
         for a in &status.ancestors {
             for c in &a.conditions {
-                if c.r#type == crate::status::ACCEPTED || c.r#type == crate::status::PROGRAMMED {
+                if c.r#type == crate::status::ACCEPTED
+                    || c.r#type == crate::status::PROGRAMMED
+                    || c.r#type == crate::status::GATEWAY_FAIL_MODE
+                {
                     let k = format!("{}|{}", c.r#type, a.ancestor_ref.name);
                     current.insert(k, format!("{}|{}|{}", c.status, c.reason, c.message));
                 }
@@ -1637,6 +1707,8 @@ impl Ctl {
                 note: Some(message.chars().take(1000).collect()),
                 action: if k.starts_with("Accepted") {
                     "Accept".into()
+                } else if k.starts_with(crate::status::GATEWAY_FAIL_MODE) {
+                    "Check".into()
                 } else {
                     "Program".into()
                 },
@@ -2050,6 +2122,7 @@ pub async fn run_controller_with(
         last: None,
         written: HashMap::new(),
         events: HashMap::new(),
+        extension_events: HashMap::new(),
         ready_pods: BTreeSet::new(),
         license_state: options.license_state.clone(),
         license_state_stored: None,

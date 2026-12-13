@@ -15,6 +15,7 @@ pub mod analyze;
 pub mod build;
 pub mod config;
 pub mod controller;
+pub mod failopen;
 pub mod leader;
 pub mod metrics;
 pub mod model;

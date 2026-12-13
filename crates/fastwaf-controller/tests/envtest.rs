@@ -38,6 +38,10 @@ const FWP: &str = "fastwaf.franshub.io/v1alpha1";
 const PROGRAMMED: &str = "fastwaf.franshub.io/Programmed";
 const RESOLVED: &str = "fastwaf.franshub.io/ResolvedRefs";
 const LICENSED: &str = "fastwaf.franshub.io/Licensed";
+const FAIL_MODE: &str = "fastwaf.franshub.io/GatewayFailMode";
+const KGW: &str = "gateway.kgateway.dev/v1alpha1";
+const FAIL_OPEN_EXT_PROC: &str =
+    "fastwaf_controller_fail_open_extensions{gateway=\"kgateway\",filter=\"ext_proc\"}";
 const ORDERS_URL: &str = "https://example.com/specs/orders.json";
 const ORDERS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
 
@@ -1547,6 +1551,13 @@ async fn envtest_suite() {
     });
 
     step!(
+        "a user GatewayExtension that calls the data plane fail-open is reported",
+        {
+            user_extension_fail_open(&e, &a, "my-waf", "catalog-api", "catalog", "public-kg").await;
+        }
+    );
+
+    step!(
         "Traefik manual attachment reports ExtensionRefMissing until the filter is added",
         {
             gateway(&e, "public-traefik", "traefik").await;
@@ -2377,6 +2388,26 @@ async fn scoped_installation(e: &Env, sink: &Sink) {
         }
     );
 
+    step!(
+        "watchNamespaces mode reports a fail-open user GatewayExtension",
+        {
+            gateway(e, "public-kg", "kgateway").await;
+            route(e, "catalog", "public-kg", KG, &["main"], None).await;
+            fwp(e, "shop", "catalog-api", route_target("catalog"), json!({})).await;
+            user_extension_fail_open(
+                e,
+                &s,
+                "my-waf-scoped",
+                "catalog-api",
+                "catalog",
+                "public-kg",
+            )
+            .await;
+            delete(&c, FWP, "FastWafPolicy", "shop", "catalog-api").await;
+            delete(&c, GW, "HTTPRoute", "shop", "catalog").await;
+        }
+    );
+
     step!("orphan cleanup leaves another installation's glue alone", {
         let eep = get(
             &c,
@@ -2502,6 +2533,119 @@ async fn scoped_installation(e: &Env, sink: &Sink) {
 
     s.stop().await;
     let _ = std::fs::remove_dir_all(&file_root);
+}
+
+/// A user `GatewayExtension` that sends `route`'s traffic to the data plane without `failOpen`
+/// (the CRD default makes it fail open) is reported on the policy (condition and warning), as
+/// Events on the extension and the policy, and in the metric, until it sets `failOpen: false`.
+async fn user_extension_fail_open(
+    e: &Env,
+    ctl: &Controller,
+    ext: &str,
+    name: &str,
+    route: &str,
+    gateway: &str,
+) {
+    let c = e.cluster.client.clone();
+    wait_condition(&c, "shop", name, gateway, PROGRAMMED, "True", "Programmed").await;
+    let glue_name = format!("fastwaf-{name}");
+    let glue = eventually("generated GatewayExtension", || {
+        get(&c, KGW, "GatewayExtension", "shop", &glue_name)
+    })
+    .await;
+    let backend = glue.data["spec"]["extProc"]["grpcService"]["backendRef"].clone();
+    let extension = |fail_open: Option<bool>| {
+        let mut ext_proc = json!({"grpcService": {"backendRef": backend.clone()}});
+        if let Some(f) = fail_open {
+            ext_proc["failOpen"] = f.into();
+        }
+        json!({"apiVersion": KGW, "kind": "GatewayExtension",
+               "metadata": {"name": ext, "namespace": "shop"},
+               "spec": {"extProc": ext_proc}})
+    };
+    apply(&c, extension(None)).await;
+    let stored = get(&c, KGW, "GatewayExtension", "shop", ext).await.unwrap();
+    assert_eq!(
+        stored.data["spec"]["extProc"]["failOpen"], true,
+        "the CRD defaults failOpen to true"
+    );
+    apply(
+        &c,
+        json!({"apiVersion": KGW, "kind": "TrafficPolicy",
+               "metadata": {"name": ext, "namespace": "shop"},
+               "spec": {"targetRefs": route_target(route), "extProc": {"extensionRef": {"name": ext}}}}),
+    )
+    .await;
+    let (_, _, _, msg) = wait_condition(
+        &c,
+        "shop",
+        name,
+        gateway,
+        FAIL_MODE,
+        "False",
+        "GatewayFailOpen",
+    )
+    .await;
+    assert!(
+        msg.contains(&format!(
+            "GatewayExtension shop/{ext} (TrafficPolicy shop/{ext})"
+        )),
+        "{msg}"
+    );
+    wait_condition(&c, "shop", name, gateway, PROGRAMMED, "True", "Programmed").await;
+    let warnings = policy(&c, "shop", name)
+        .await
+        .and_then(|p| p.status)
+        .map(|s| s.warnings)
+        .unwrap_or_default();
+    assert!(
+        warnings.iter().any(|w| w.starts_with(&format!(
+            "glue.userExtensionFailOpen: GatewayExtension shop/{ext} "
+        ))),
+        "{warnings:?}"
+    );
+    eventually("fail-open metric 1", || async {
+        (ctl.metric(FAIL_OPEN_EXT_PROC).await == 1.0).then_some(())
+    })
+    .await;
+    eventually("Events on the extension and the policy", || async {
+        let events =
+            kube::Api::<k8s_openapi::api::events::v1::Event>::namespaced(c.clone(), "shop")
+                .list(&kube::api::ListParams::default())
+                .await
+                .ok()?;
+        let has = |kind: &str, obj: &str| {
+            events.items.iter().any(|ev| {
+                ev.reason.as_deref() == Some("GatewayFailOpen")
+                    && ev.regarding.as_ref().is_some_and(|r| {
+                        r.kind.as_deref() == Some(kind) && r.name.as_deref() == Some(obj)
+                    })
+            })
+        };
+        (has("GatewayExtension", ext) && has("FastWafPolicy", name)).then_some(())
+    })
+    .await;
+    apply(&c, extension(Some(false))).await;
+    eventually("GatewayFailMode cleared", || async {
+        condition(&c, "shop", name, gateway, FAIL_MODE)
+            .await
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    eventually("fail-open metric 0", || async {
+        (ctl.metric(FAIL_OPEN_EXT_PROC).await == 0.0).then_some(())
+    })
+    .await;
+    delete(&c, KGW, "TrafficPolicy", "shop", ext).await;
+    delete(&c, KGW, "GatewayExtension", "shop", ext).await;
+    eventually("user extension deleted", || async {
+        get(&c, KGW, "GatewayExtension", "shop", ext)
+            .await
+            .is_none()
+            .then_some(())
+    })
+    .await;
 }
 
 /// Grants and pins are checked on cached documents, revoking a grant takes effect, edited glue

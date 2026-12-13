@@ -59,13 +59,50 @@ of throughput on simple GET requests in measurements.
 - A route-rule `sectionName` is not expressed: the `TrafficPolicy` covers the whole route (the data plane still applies the
   policy per effective merge). Reported as `glue.sectionNameWidened`.
 - Active health checks cannot target the data-plane admin port; only passive outlier detection is configured.
-- The controller emits a warning for any `GatewayExtension` that points at the FastWAF data plane without `failOpen`.
+
+## Your own GatewayExtensions
+
+kgateway sets `extProc.failOpen: true` when the field is left out. A `GatewayExtension` you write yourself that sends
+`ext_proc` to the data plane without `failOpen: false` lets requests through uninspected while the data plane is
+unreachable, or while a data-plane pod has no snapshot (`snapshot.noSnapshotAction: gateway`, the default). The
+controller checks for such extensions on every pass (at least every `reconcile.resyncSeconds`):
+
+- It reads the `GatewayExtension` and `TrafficPolicy` objects it did not write in the namespaces where it may read
+  gateway configuration: every namespace for a cluster-wide controller, the glue namespaces (`glueNamespaces`, or
+  `watchNamespaces`) otherwise. It needs no extra RBAC for this. Objects labelled with its own installation id are
+  its own glue and are skipped.
+- An extension is checked when its `extProc` or `extAuth` `grpcService.backendRef` is the data-plane Service
+  (name, namespace and gRPC port, 9002 by default). It is reported when it fails open (`extProc.failOpen` true or
+  left out; `extAuth.failOpen: true`, since kgateway's `extAuth` default is `false`) and a `TrafficPolicy` that
+  attaches it covers traffic whose effective FastWAF policy is `failClosed`, or no FastWAF policy covers that
+  traffic. A `failOpen: true` extension in front of routes whose policies are all `failOpen` is not reported.
+- The API server fills in the CRD default, so in a cluster an extension without the field reads as `failOpen: true`.
+  `fastwaf glue` and `fastwaf compile` read the files as written and report a missing `failOpen` in every case.
+
+Where it shows:
+
+- On each affected policy, for the Gateway concerned: condition `fastwaf.franshub.io/GatewayFailMode=False` with
+  reason `GatewayFailOpen`, and a `glue.userExtensionFailOpen` entry in `status.warnings`. `Programmed` is not changed.
+- A `Warning` Event with reason `GatewayFailOpen` on the `GatewayExtension` and on each affected policy.
+- The metric `fastwaf_controller_fail_open_extensions{gateway="kgateway",filter="ext_proc"}` (or `ext_authz`): the
+  number of reported extensions. Alert on it being above 0.
+- `fastwaf glue` lists it under the manual steps, and `fastwaf compile` prints it as a warning and in the JSON report
+  (`failOpenExtensions`), when the input files contain such a `GatewayExtension`.
+
+```sh
+kubectl get events -A --field-selector reason=GatewayFailOpen
+```
+
+Fix it by setting `failOpen: false` in the extension, or by attaching a `FastWafPolicy` to the route and letting the
+controller write the glue. Extensions attached with `targetSelectors` are reported without the policies they affect
+(the controller does not resolve label selectors). Extensions in namespaces the controller does not read are not
+checked.
 
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
 |---|---|
-| Attacks pass when the data plane is down | a `GatewayExtension` without `failOpen`; the controller warns about it |
+| Attacks pass when the data plane is down | a `GatewayExtension` of your own without `failOpen: false`; look for the `GatewayFailOpen` condition and Events, see [Your own GatewayExtensions](#your-own-gatewayextensions) |
 | `GatewayExtension` rejected for cross-namespace backend | `ReferenceGrant` `fastwaf-glue` missing or lists the wrong namespace; check the controller logs and `kubectl get referencegrant -n fastwaf-system` |
 | Requests `unmapped` | the route is not attached with the generated `TrafficPolicy`; `kubectl get trafficpolicy -n <ns>` and check its `targetRefs` and status |
 | 413 for bodies above 1 MiB | a user `ListenerPolicy` replaced the generated one; raise `perConnectionBufferLimitBytes` |

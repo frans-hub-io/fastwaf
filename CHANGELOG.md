@@ -57,6 +57,14 @@ First public release, planned as 0.1.0.
   without starting it.
 - The Grafana dashboard has a "Find request" row: a logs panel on an optional Loki data source that finds the audit
   events of a request id. The observability guide has Loki and Elasticsearch queries by request id.
+- The controller reports kgateway `GatewayExtension`s it did not write that send traffic to the data plane
+  fail-open: `failOpen: true` in front of `failClosed` policies, or no `failOpen` at all (kgateway's default is
+  `true`), so requests pass uninspected while the data plane is unreachable or a pod has no snapshot. Affected
+  policies get the condition `fastwaf.franshub.io/GatewayFailMode=False` (reason `GatewayFailOpen`) and a
+  `glue.userExtensionFailOpen` warning; the extension and the policies get a `Warning` Event; the new metric
+  `fastwaf_controller_fail_open_extensions` counts them. The controller reads these objects only where it already
+  may read gateway configuration (no RBAC change). `fastwaf glue` and `fastwaf compile` report such extensions
+  found in their input.
 
 ### Changed
 

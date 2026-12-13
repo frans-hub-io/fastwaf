@@ -27,6 +27,7 @@ use crate::build::{
 };
 use crate::config::RouteAttachment;
 use crate::crd::ParentReference;
+use crate::failopen::{Bound, FailOpenExtension};
 use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World, kind_str};
 
 /// A reason that keeps `fastwaf.franshub.io/Programmed` False for an ancestor.
@@ -46,6 +47,8 @@ pub struct UserPolicies {
     pub listener: BTreeMap<NsName, UserListenerPolicy>,
     /// Gateways with a user BackendTrafficPolicy.
     pub backend_traffic: BTreeSet<NsName>,
+    /// User kgateway `GatewayExtension`s and `TrafficPolicy` objects (fail-open check).
+    pub kgateway: crate::failopen::UserExtensions,
 }
 
 /// User-owned gateway-level kinds the controller reads: gateway kind, `apiVersion`, kind, JSON
@@ -179,6 +182,10 @@ pub struct Plan {
     pub route_patches: Vec<DynamicObject>,
     /// Gateways with at least one policy, by kind (target conditions, metrics).
     pub gateways: BTreeMap<NsName, Option<GatewayKind>>,
+    /// User kgateway extensions that send traffic to the data plane fail-open.
+    pub fail_open_extensions: Vec<FailOpenExtension>,
+    /// `GatewayFailMode` condition messages per policy and Gateway.
+    pub fail_mode: BTreeMap<PolicyKey, BTreeMap<NsName, Vec<String>>>,
 }
 
 impl Plan {
@@ -204,6 +211,8 @@ impl Plan {
             glue_objects: Vec::new(),
             route_patches: Vec::new(),
             gateways: BTreeMap::new(),
+            fail_open_extensions: Vec::new(),
+            fail_mode: BTreeMap::new(),
         }
     }
 }
@@ -1359,6 +1368,8 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         }
     }
 
+    fail_open_extensions(&mut pl).await;
+
     let baseline = pl.resolver.baseline(input.now);
     pl.plan.baseline = baseline;
     route_bindings.sort_by(|x, y| {
@@ -1383,6 +1394,83 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         },
     };
     pl.plan
+}
+
+/// Finds the user kgateway extensions that send traffic to the data plane fail-open
+/// ([`crate::failopen`]) and records them on the policies whose traffic they carry.
+async fn fail_open_extensions(pl: &mut Planner<'_, '_>) {
+    let input = pl.input;
+    let user = &input.user.kgateway;
+    for ext in user
+        .extensions
+        .iter()
+        .filter(|e| e.fails_open_to(&input.data_plane))
+    {
+        let tps: Vec<&fastwaf_glue::kgateway::UserTrafficPolicy> = user
+            .traffic_policies
+            .iter()
+            .filter(|t| t.attaches(&ext.namespace, &ext.name))
+            .collect();
+        let mut bound = Vec::new();
+        for tp in &tps {
+            for t in &tp.targets {
+                for anchor in
+                    crate::failopen::anchors(input.world, input.analysis, &tp.namespace, t)
+                {
+                    let Some(g) = anchor.gateway.clone() else {
+                        continue;
+                    };
+                    if pl.kind_of(&g) != Some(GatewayKind::Kgateway) {
+                        continue;
+                    }
+                    let chain = input.analysis.chain(&anchor);
+                    if chain.is_empty() {
+                        continue;
+                    }
+                    let Some(eff) = pl.effective(&chain).await else {
+                        continue;
+                    };
+                    bound.push(Bound {
+                        gateway: g,
+                        policies: eff.chain.iter().map(|(_, k)| k.clone()).collect(),
+                        fail_open: eff.glue.fail_open,
+                    });
+                }
+            }
+        }
+        let Some(policies) = crate::failopen::affected(ext, &bound) else {
+            continue;
+        };
+        let mut traffic_policies: Vec<NsName> = tps
+            .iter()
+            .map(|t| (t.namespace.clone(), t.name.clone()))
+            .collect();
+        traffic_policies.sort();
+        traffic_policies.dedup();
+        let finding = FailOpenExtension {
+            extension: ext.clone(),
+            traffic_policies,
+            selects_by_label: tps.iter().any(|t| t.selects_by_label),
+            policies,
+        };
+        let (warning, message) = (finding.warning(), finding.policy_message());
+        for (p, gws) in &finding.policies {
+            pl.warn(p, warning.clone());
+            for g in gws {
+                let list = pl
+                    .plan
+                    .fail_mode
+                    .entry(p.clone())
+                    .or_default()
+                    .entry(g.clone())
+                    .or_default();
+                if !list.contains(&message) {
+                    list.push(message.clone());
+                }
+            }
+        }
+        pl.plan.fail_open_extensions.push(finding);
+    }
 }
 
 /// Formats diagnostics for status messages.
@@ -1455,6 +1543,15 @@ mod tests {
         traefik: RouteAttachment,
         max_tenant_body_bytes: u64,
     ) -> (Plan, crate::build::Objects) {
+        run_user(w, traefik, max_tenant_body_bytes, &UserPolicies::default()).await
+    }
+
+    async fn run_user(
+        w: &World,
+        traefik: RouteAttachment,
+        max_tenant_body_bytes: u64,
+        user: &UserPolicies,
+    ) -> (Plan, crate::build::Objects) {
         let a = analyze(w);
         let rules = BuiltinRules::from_rule_set(RuleSet {
             name: "crs".into(),
@@ -1491,7 +1588,6 @@ mod tests {
             GatewayKind::Traefik,
         ]
         .into();
-        let user = UserPolicies::default();
         let e = env();
         let input = PlanInput {
             world: w,
@@ -1502,7 +1598,7 @@ mod tests {
             data_plane: DataPlaneEndpoint::default(),
             traefik,
             unmapped: UnmappedAction::Baseline,
-            user: &user,
+            user,
             env: &e,
             now: crate::now(),
             max_tenant_body_bytes,
@@ -1923,5 +2019,172 @@ mod tests {
         );
         let z = &plan.issues[&PolicyKey::new("infra", "z")];
         assert!(z.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
+    }
+
+    #[tokio::test]
+    async fn user_gateway_extensions_that_fail_open_are_reported() {
+        let mut w = crate::analyze::tests::world_with(KG);
+        add_route(&mut w, "shop", "orders", &[None], true, KG);
+        add_route(&mut w, "shop", "cart", &[None], true, KG);
+        w.policies = vec![
+            policy(
+                "shop",
+                "orders",
+                1,
+                vec![target("HTTPRoute", "orders", None)],
+                PolicySettings::default(),
+            ),
+            policy(
+                "shop",
+                "cart",
+                2,
+                vec![target("HTTPRoute", "cart", None)],
+                PolicySettings {
+                    failure_mode: Some(crate::crd::FailureModeSpec::FailOpen),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let obj = |v: serde_json::Value| -> DynamicObject { serde_json::from_value(v).unwrap() };
+        let ge = |name: &str, fail_open: Option<bool>, labels: serde_json::Value| {
+            let mut ext_proc = serde_json::json!({"grpcService": {"backendRef": {
+                "name": "fastwaf-dataplane", "namespace": "fastwaf-system", "port": 9002}}});
+            if let Some(f) = fail_open {
+                ext_proc["failOpen"] = f.into();
+            }
+            obj(serde_json::json!({
+                "apiVersion": "gateway.kgateway.dev/v1alpha1", "kind": "GatewayExtension",
+                "metadata": {"name": name, "namespace": "shop", "labels": labels},
+                "spec": {"extProc": ext_proc},
+            }))
+        };
+        let tp = |name: &str, ext: &str, route: &str| {
+            obj(serde_json::json!({
+                "apiVersion": "gateway.kgateway.dev/v1alpha1", "kind": "TrafficPolicy",
+                "metadata": {"name": name, "namespace": "shop"},
+                "spec": {
+                    "targetRefs": [{"group": GATEWAY_GROUP, "kind": "HTTPRoute", "name": route}],
+                    "extProc": {"extensionRef": {"name": ext}},
+                },
+            }))
+        };
+        let mut user = UserPolicies::default();
+        user.kgateway.scan_extensions(
+            [
+                ge("waf-open", Some(true), serde_json::json!({})),
+                ge("waf-closed", Some(false), serde_json::json!({})),
+                ge("waf-unused", Some(true), serde_json::json!({})),
+                ge(
+                    "fastwaf-orders",
+                    Some(true),
+                    serde_json::json!({fastwaf_glue::names::LABEL_INSTALLATION: "fastwaf-system"}),
+                ),
+            ],
+            "fastwaf-system",
+        );
+        user.kgateway.scan_traffic_policies(
+            [
+                tp("open-orders", "waf-open", "orders"),
+                tp("open-cart", "waf-open", "cart"),
+                tp("closed-orders", "waf-closed", "orders"),
+                tp("own", "fastwaf-orders", "orders"),
+            ],
+            "fastwaf-system",
+        );
+        let (plan, _) = run_user(
+            &w,
+            RouteAttachment::Manual,
+            crate::config::DEFAULT_MAX_TENANT_BODY_BYTES,
+            &user,
+        )
+        .await;
+        let found: Vec<&str> = plan
+            .fail_open_extensions
+            .iter()
+            .map(|f| f.extension.name.as_str())
+            .collect();
+        assert_eq!(found, vec!["waf-open", "waf-unused"]);
+        let open = &plan.fail_open_extensions[0];
+        let orders = PolicyKey::new("shop", "orders");
+        let gw: NsName = ("infra".into(), "public".into());
+        assert_eq!(open.policies.keys().collect::<Vec<_>>(), vec![&orders]);
+        assert_eq!(
+            open.traffic_policies,
+            vec![
+                ("shop".to_owned(), "open-cart".to_owned()),
+                ("shop".to_owned(), "open-orders".to_owned())
+            ]
+        );
+        assert!(plan.fail_open_extensions[1].policies.is_empty());
+        assert!(
+            plan.fail_open_extensions[1]
+                .message()
+                .contains("no TrafficPolicy")
+        );
+        assert_eq!(plan.fail_mode[&orders][&gw].len(), 1);
+        assert!(!plan.fail_mode.contains_key(&PolicyKey::new("shop", "cart")));
+        assert!(
+            plan.warnings[&orders]
+                .iter()
+                .any(|m| m.starts_with(fastwaf_glue::codes::USER_EXTENSION_FAIL_OPEN))
+        );
+        let a = analyze(&w);
+        let resolutions = BTreeMap::new();
+        let delivery = |_: &BTreeSet<Digest>| crate::status::DeliveryState::NoDataPlane;
+        let input = crate::status::StatusInput {
+            controller_name: "c",
+            analysis: &a,
+            resolutions: &resolutions,
+            plan: &plan,
+            delivery: &delivery,
+            now: "2026-12-13T00:00:00Z".into(),
+            installed_packs: false,
+        };
+        let status = crate::status::policy_status(&w.policies[0], &input);
+        let c = status.ancestors[0]
+            .conditions
+            .iter()
+            .find(|c| c.r#type == crate::status::GATEWAY_FAIL_MODE)
+            .expect("GatewayFailMode condition");
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("False", "GatewayFailOpen")
+        );
+        assert!(
+            c.message.contains("GatewayExtension shop/waf-open"),
+            "{}",
+            c.message
+        );
+        let cart = crate::status::policy_status(&w.policies[1], &input);
+        assert!(
+            cart.ancestors
+                .iter()
+                .flat_map(|a| &a.conditions)
+                .all(|c| c.r#type != crate::status::GATEWAY_FAIL_MODE)
+        );
+
+        let mut omitted = UserPolicies::default();
+        omitted.kgateway.scan_extensions(
+            [ge("waf-open", None, serde_json::json!({}))],
+            "fastwaf-system",
+        );
+        omitted
+            .kgateway
+            .scan_traffic_policies([tp("open-cart", "waf-open", "cart")], "fastwaf-system");
+        let (plan, _) = run_user(
+            &w,
+            RouteAttachment::Manual,
+            crate::config::DEFAULT_MAX_TENANT_BODY_BYTES,
+            &omitted,
+        )
+        .await;
+        assert_eq!(
+            plan.fail_open_extensions[0]
+                .policies
+                .keys()
+                .collect::<Vec<_>>(),
+            vec![&PolicyKey::new("shop", "cart")],
+            "an omitted failOpen is reported even for a failOpen policy"
+        );
     }
 }

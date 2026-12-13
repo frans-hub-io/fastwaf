@@ -21,6 +21,7 @@ kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancesto
 | `fastwaf.franshub.io/Licensed` (only on policies that use Enterprise fields) | True | `Licensed`, `LicenseExpiring`, `LicenseGracePeriod` |
 | `fastwaf.franshub.io/Licensed` | False | `LicenseRequired`, `LicenseExpired`, `LicenseInvalid`, `LicenseNotYetValid` |
 | `fastwaf.franshub.io/VirtualPatchPacks` (on policies with `virtualPatchRefs`, and on every policy while installed packs apply by default) | True | `Enabled`, `ReviewDue`, `AllDisabled` |
+| `fastwaf.franshub.io/GatewayFailMode` (only on Gateway ancestors where a gateway extension that FastWAF did not write sends the policy's traffic to the data plane fail-open) | False | `GatewayFailOpen` |
 
 `Programmed=True` means every data-plane pod that is Ready (or has a stream from the controller) has applied a snapshot that
 contains the current policy. The message says how many pods are at which sequence.
@@ -47,6 +48,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | `Enabled` | the CVE rule packs in the message apply | nothing |
 | `ReviewDue` | a CVE rule pack rule is past its `reviewBy` date; it keeps applying | update the pack (chart upgrade or a new ConfigMap) |
 | `AllDisabled` | every referenced CVE rule pack is in `virtualPatchOverrides.disabledPacks` | remove the reference or the override |
+| `GatewayFailOpen` | a kgateway `GatewayExtension` that FastWAF did not write sends this policy's traffic to the data plane with `failOpen: true` while the policy is `failClosed`, or without `failOpen` (kgateway's default is `true`); requests pass uninspected while the data plane is unreachable or a pod has no snapshot. The message names the extension and its `TrafficPolicy`; `Programmed` is not affected | set `failOpen: false` in the extension, or remove it and let the controller write the glue; see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions) |
 | `EnterpriseStateLost` | Enterprise state needed to keep applying a frozen subset could not be recovered | contact support; protection is not downgraded silently |
 
 ## Rejected and serving generations

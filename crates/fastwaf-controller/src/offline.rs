@@ -17,6 +17,9 @@
 //! - Routes count as accepted by every Gateway they name (no gateway controller wrote status).
 //! - Every gateway integration is on unless the configuration turns it `off`.
 //! - Nothing is delivered, so `Programmed` reports a pending delivery.
+//! - kgateway `GatewayExtension` and `TrafficPolicy` objects in the input are checked like the
+//!   controller checks the ones it reads ([`crate::failopen`]); an omitted `failOpen` stays
+//!   omitted (a cluster applies the CRD default).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -469,6 +472,8 @@ struct Inputs {
     grants: Vec<DynamicObject>,
     config_maps: BTreeMap<NsName, ConfigMap>,
     user: Vec<(usize, DynamicObject)>,
+    kgateway_extensions: Vec<DynamicObject>,
+    kgateway_traffic_policies: Vec<DynamicObject>,
 }
 
 fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, String> {
@@ -511,6 +516,16 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
                     serde_json::from_value(v).map_err(|e| format!("{}: {e}", shown()))?;
                 let ns = cm.metadata.namespace.clone().unwrap_or_default();
                 out.config_maps.insert((ns, name), cm);
+            }
+            (fastwaf_glue::kgateway::GROUP, "GatewayExtension")
+                if api_version == fastwaf_glue::kgateway::API_VERSION =>
+            {
+                out.kgateway_extensions.push(dyn_obj(v)?);
+            }
+            (fastwaf_glue::kgateway::GROUP, "TrafficPolicy")
+                if api_version == fastwaf_glue::kgateway::API_VERSION =>
+            {
+                out.kgateway_traffic_policies.push(dyn_obj(v)?);
             }
             _ => {
                 if let Some(k) = USER_POLICY_KINDS
@@ -1012,6 +1027,15 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
             user.scan([o.clone()], ptr, listener);
         }
     }
+    if enabled.contains(&GatewayKind::Kgateway) {
+        let installation = cfg.installation_id();
+        user.kgateway
+            .scan_extensions(inputs.kgateway_extensions.iter().cloned(), &installation);
+        user.kgateway.scan_traffic_policies(
+            inputs.kgateway_traffic_policies.iter().cloned(),
+            &installation,
+        );
+    }
     let glue: Vec<Arc<dyn GlueGenerator>> = plugins.glue.clone();
     let plan_with = |traefik: RouteAttachment| PlanInput {
         world: &world,
@@ -1119,6 +1143,60 @@ spec:
   defaults:
     mode: enforce-known
 "#;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn user_gateway_extensions_without_fail_open_are_reported() {
+        let text = format!(
+            "{POLICY}---\n{}",
+            r#"apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata: {name: my-waf, namespace: shop}
+spec:
+  type: ExtProc
+  extProc:
+    grpcService:
+      backendRef: {name: fastwaf-dataplane, namespace: fastwaf-system, port: 9002}
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata: {name: my-waf, namespace: shop}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
+  extProc:
+    extensionRef: {name: my-waf}
+"#
+        );
+        let mut i = input(&text);
+        i.gateway_kind = GatewayKind::Kgateway;
+        let r = run(i).await.unwrap();
+        assert!(
+            !r.notes.iter().any(|n| n.contains("ignored")),
+            "{:?}",
+            r.notes
+        );
+        assert_eq!(r.plan.fail_open_extensions.len(), 1);
+        let f = &r.plan.fail_open_extensions[0];
+        assert_eq!(f.extension.fail_open, None);
+        assert!(
+            f.policies
+                .contains_key(&PolicyKey::new("shop", "orders-api"))
+        );
+        let (_, status) = &r.statuses[0];
+        assert!(
+            status
+                .ancestors
+                .iter()
+                .flat_map(|a| &a.conditions)
+                .any(|c| c.r#type == crate::status::GATEWAY_FAIL_MODE
+                    && c.reason == crate::failopen::REASON)
+        );
+        assert!(r.failures().is_empty(), "a warning, not an error");
+
+        let mut eg = input(&text);
+        eg.config.gateways.kgateway = Switch::Off;
+        let r = run(eg).await.unwrap();
+        assert!(r.plan.fail_open_extensions.is_empty());
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_route_target_gets_stand_ins_and_a_binding() {

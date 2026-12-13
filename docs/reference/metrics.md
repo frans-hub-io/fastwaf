@@ -56,6 +56,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_controller_dataplanes` | gauge | state (`in_sync`, `out_of_sync`, `apply_failed`, `disconnected`) |
 | `fastwaf_controller_push_bytes_total` | counter | |
 | `fastwaf_controller_glue_objects` | gauge | gateway, kind |
+| `fastwaf_controller_fail_open_extensions` | gauge: gateway extensions that FastWAF did not write and that send traffic to the data plane fail-open (reason `GatewayFailOpen`) | gateway (`kgateway`), filter (`ext_proc`, `ext_authz`) |
 | `fastwaf_controller_source_fetch_total` | counter | kind, result |
 
 ## Both and Enterprise

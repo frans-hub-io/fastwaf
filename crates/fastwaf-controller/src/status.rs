@@ -24,6 +24,10 @@ pub const LICENSED: &str = "fastwaf.franshub.io/Licensed";
 /// installed with FastWAF): always `True`; reason `Enabled`, `ReviewDue` (a rule is past its
 /// `reviewBy` date and keeps applying) or `AllDisabled`.
 pub const VIRTUAL_PATCH_PACKS: &str = "fastwaf.franshub.io/VirtualPatchPacks";
+/// `fastwaf.franshub.io/GatewayFailMode` (only on Gateway ancestors where a kgateway
+/// `GatewayExtension` that FastWAF did not write sends the policy's traffic to the data plane
+/// fail-open): always `False`, reason [`crate::failopen::REASON`].
+pub const GATEWAY_FAIL_MODE: &str = "fastwaf.franshub.io/GatewayFailMode";
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
 /// Largest number of ancestors reported.
@@ -324,12 +328,29 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
         let licensed = res
             .and_then(|r| r.licensed.as_ref())
             .map(|(ok, reason, msg)| cond(LICENSED, *ok, reason, msg.clone(), generation));
+        let fail_mode = input
+            .plan
+            .fail_mode
+            .get(&p.key)
+            .filter(|_| anc.kind.as_deref() == Some("Gateway"))
+            .and_then(|m| m.get(&(anc.namespace.clone().unwrap_or_default(), anc.name.clone())))
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                cond(
+                    GATEWAY_FAIL_MODE,
+                    false,
+                    crate::failopen::REASON,
+                    m.join("; "),
+                    prog_gen,
+                )
+            });
         let conditions = [
             Some(accepted),
             Some(resolved),
             Some(programmed),
             licensed,
             packs_cond.clone(),
+            fail_mode,
         ]
         .into_iter()
         .flatten()

@@ -81,8 +81,12 @@ it was delayed, not expensive, since the data plane stops a request that used it
 
 Gateways have their own defaults, and they differ. Measured behaviour: Envoy Gateway fails closed by default,
 while kgateway generates `failure_mode_allow: true` when the field is omitted. The generated glue always writes
-the fail mode explicitly (`failOpen: false` unless the effective policy says otherwise), and the controller warns
-about any kgateway `GatewayExtension` that points at the FastWAF data plane without `failOpen`.
+the fail mode explicitly (`failOpen: false` unless the effective policy says otherwise). The controller also checks
+kgateway `GatewayExtension`s it did not write: one that sends traffic to the FastWAF data plane fail-open (with
+`failOpen: true` in front of `failClosed` policies, or without the field, which kgateway reads as `true`) is reported
+with the condition `fastwaf.franshub.io/GatewayFailMode=False` (reason `GatewayFailOpen`) on the affected policies,
+a `Warning` Event and the metric `fastwaf_controller_fail_open_extensions`. See
+[kgateway: your own GatewayExtensions](../gateways/kgateway.md#your-own-gatewayextensions).
 
 Traefik forward-auth cannot express fail-open: when the data plane is unreachable Traefik answers 500, and it returns
 the 503 of a data-plane pod without a snapshot to the client. Only budget, overload and internal failures in a pod

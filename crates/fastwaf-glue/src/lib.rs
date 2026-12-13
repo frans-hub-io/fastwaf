@@ -100,6 +100,10 @@ pub mod codes {
     /// `failureMode: failOpen` cannot be expressed: the gateway fails closed when the data plane is
     /// unreachable or has no snapshot yet.
     pub const FAIL_OPEN_UNSUPPORTED: &str = "glue.failOpenUnsupported";
+    /// A gateway extension the controller did not write sends the policy's traffic to the data
+    /// plane fail-open while the effective policy is fail-closed, or omits the fail mode where
+    /// the gateway's default is open (`GatewayFailOpen`).
+    pub const USER_EXTENSION_FAIL_OPEN: &str = "glue.userExtensionFailOpen";
     /// Response processing cannot be expressed on this gateway.
     pub const RESPONSE_UNSUPPORTED: &str = "glue.responseUnsupported";
     /// The body mode cannot be expressed on this gateway.

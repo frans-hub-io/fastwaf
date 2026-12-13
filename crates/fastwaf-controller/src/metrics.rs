@@ -33,6 +33,7 @@ labels!(GlueLabels {
     gateway: String,
     kind: String
 });
+labels!(FailOpenLabels { gateway: &'static str, filter: &'static str });
 labels!(BuildLabels { version: &'static str, edition: &'static str, role: &'static str });
 
 type HistFn = fn() -> Histogram;
@@ -61,6 +62,9 @@ pub struct ControllerMetrics {
     pub push_bytes: Counter,
     /// `fastwaf_controller_glue_objects`.
     pub glue_objects: Family<GlueLabels, Gauge>,
+    /// `fastwaf_controller_fail_open_extensions` (user gateway extensions that send traffic to
+    /// the data plane fail-open).
+    pub fail_open_extensions: Family<FailOpenLabels, Gauge>,
     /// `fastwaf_controller_source_fetch_total`.
     pub source_fetch: Family<KindResultLabels, Counter>,
     /// `fastwaf_controller_leader`.
@@ -87,6 +91,7 @@ impl ControllerMetrics {
         let push_bytes = Counter::default();
         let glue_objects = Family::default();
         let source_fetch = Family::default();
+        let fail_open_extensions = Family::default();
         let leader = Gauge::default();
         let license_state = Family::default();
         let license_expiry = Gauge::<f64, AtomicU64>::default();
@@ -126,6 +131,11 @@ impl ControllerMetrics {
             base(m::CONTROLLER_GLUE_OBJECTS),
             "Glue objects by Gateway and kind",
             glue_objects.clone(),
+        );
+        registry.register(
+            base(m::CONTROLLER_FAIL_OPEN_EXTENSIONS),
+            "Gateway extensions not written by FastWAF that send traffic to the data plane fail-open",
+            fail_open_extensions.clone(),
         );
         registry.register(
             base(m::CONTROLLER_SOURCE_FETCH_TOTAL),
@@ -169,6 +179,7 @@ impl ControllerMetrics {
             dataplanes,
             push_bytes,
             glue_objects,
+            fail_open_extensions,
             source_fetch,
             leader,
             license_state,
@@ -205,12 +216,19 @@ mod tests {
         mt.policies
             .get_or_create(&StateLabels { state: "accepted" })
             .set(2);
+        mt.fail_open_extensions
+            .get_or_create(&FailOpenLabels {
+                gateway: "kgateway",
+                filter: "ext_proc",
+            })
+            .set(1);
         let text = mt.encode();
         for name in [
             "fastwaf_controller_reconcile_total",
             "fastwaf_controller_leader 1",
             "fastwaf_policies{state=\"accepted\"} 2",
             "fastwaf_build_info{version=",
+            "fastwaf_controller_fail_open_extensions{gateway=\"kgateway\",filter=\"ext_proc\"} 1",
         ] {
             assert!(text.contains(name), "{name} missing:\n{text}");
         }
