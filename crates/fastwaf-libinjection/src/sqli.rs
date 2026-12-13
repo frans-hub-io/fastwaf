@@ -311,10 +311,11 @@ fn cstrcasecmp(a: &[u8], b: &[u8], n: usize) -> i32 {
 ///
 /// Upstream binary-searches with `cstrcasecmp`, which returns 0 exactly when
 /// the keyword has length `len` and equals `key[..len]` with `a`-`z`
-/// upper-cased. Keywords are upper-case ASCII without NUL and sorted in byte
-/// order (checked by a unit test), so an ordinary binary search over the
-/// upper-cased key finds the same entry. Keys longer than any keyword
-/// (31 bytes) never match.
+/// upper-cased. Keywords are upper-case ASCII without NUL and distinct
+/// (checked by a unit test), so an exact lookup of the upper-cased key finds
+/// the same entry; this port looks it up in a hash table built once from the
+/// keyword table ([`KeywordIndex`]). Keys longer than any keyword (31 bytes)
+/// never match.
 fn bsearch_keyword_type(key: &[u8], len: usize) -> u8 {
     let mut upper = [0u8; TOKEN_SIZE];
     if len >= TOKEN_SIZE || len > key.len() {
@@ -323,16 +324,63 @@ fn bsearch_keyword_type(key: &[u8], len: usize) -> u8 {
     for (dst, &src) in upper.iter_mut().zip(&key[..len]) {
         *dst = src.to_ascii_uppercase();
     }
-    let upper = &upper[..len];
-    match SQL_KEYWORDS.binary_search_by(|(word, _)| cmp_bytes(word, upper)) {
-        Ok(idx) => SQL_KEYWORDS[idx].1,
-        Err(_) => CHAR_NULL,
+    KeywordIndex::get().lookup(&upper[..len])
+}
+
+/// Open-addressing hash table over [`SQL_KEYWORDS`]: slot values are keyword
+/// indexes plus one (0 is an empty slot), probed linearly from the key's hash.
+struct KeywordIndex {
+    slots: Box<[u16]>,
+    mask: usize,
+}
+
+impl KeywordIndex {
+    fn get() -> &'static KeywordIndex {
+        static INDEX: std::sync::OnceLock<KeywordIndex> = std::sync::OnceLock::new();
+        INDEX.get_or_init(|| {
+            let size = (SQL_KEYWORDS.len() * 2).next_power_of_two();
+            let mut slots = vec![0u16; size].into_boxed_slice();
+            let mask = size - 1;
+            for (i, (word, _)) in SQL_KEYWORDS.iter().enumerate() {
+                let mut at = hash_key(word) & mask;
+                while slots[at] != 0 {
+                    at = (at + 1) & mask;
+                }
+                slots[at] = (i + 1) as u16;
+            }
+            KeywordIndex { slots, mask }
+        })
+    }
+
+    /// The type of the keyword equal to `upper`, or 0.
+    fn lookup(&self, upper: &[u8]) -> u8 {
+        let mut at = hash_key(upper) & self.mask;
+        loop {
+            match self.slots[at] {
+                0 => return CHAR_NULL,
+                i => {
+                    let (word, kind) = SQL_KEYWORDS[usize::from(i) - 1];
+                    if word == upper {
+                        return kind;
+                    }
+                }
+            }
+            at = (at + 1) & self.mask;
+        }
     }
 }
 
-/// Byte-wise lexicographic order; an inlined loop is faster than `memcmp`
-/// for keyword-sized strings.
-#[inline]
+/// FNV-1a.
+fn hash_key(key: &[u8]) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in key {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (h ^ (h >> 32)) as usize
+}
+
+/// Byte-wise lexicographic order (the binary search reference in the tests).
+#[cfg(test)]
 fn cmp_bytes(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
     for (x, y) in a.iter().zip(b) {
         if x != y {
@@ -1728,6 +1776,45 @@ mod tests {
                     .all(|&b| b != 0 && b.is_ascii() && !b.is_ascii_lowercase())
             );
             assert_ne!(*kind, CHAR_NULL);
+        }
+    }
+
+    /// Binary search over the sorted keyword table (the lookup before the hash index).
+    fn bsearch_reference(key: &[u8], len: usize) -> u8 {
+        if len >= TOKEN_SIZE || len > key.len() {
+            return CHAR_NULL;
+        }
+        let upper = key[..len].to_ascii_uppercase();
+        match SQL_KEYWORDS.binary_search_by(|(word, _)| cmp_bytes(word, &upper)) {
+            Ok(idx) => SQL_KEYWORDS[idx].1,
+            Err(_) => CHAR_NULL,
+        }
+    }
+
+    #[test]
+    fn keyword_index_equals_binary_search() {
+        assert!(SQL_KEYWORDS.len() < usize::from(u16::MAX));
+        for (word, _) in SQL_KEYWORDS {
+            for cut in 0..=word.len() {
+                let key = [&word[..cut], b"X"].concat();
+                for k in [&word[..cut], &key[..]] {
+                    assert_eq!(
+                        bsearch_keyword_type(k, k.len()),
+                        bsearch_reference(k, k.len())
+                    );
+                }
+            }
+        }
+        let mut seed: u32 = 1;
+        for _ in 0..200_000 {
+            let mut k = [0u8; 12];
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = (seed >> 16) as usize % 12;
+            for b in k.iter_mut().take(n) {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                *b = b"ASELCTUNIOabc 01_&("[(seed >> 16) as usize % 19];
+            }
+            assert_eq!(bsearch_keyword_type(&k, n), bsearch_reference(&k, n));
         }
     }
 

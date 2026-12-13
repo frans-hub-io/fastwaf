@@ -494,6 +494,43 @@ mod memo {
     use super::*;
     use proptest::prelude::*;
 
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// The shortcuts that report "unchanged" without running a transform agree with the
+        /// transform itself, and `apply` reports a change exactly when the output differs.
+        #[test]
+        fn unchanged_shortcuts_agree_with_transforms(
+            input in prop::collection::vec(input_byte(), 0..40),
+        ) {
+            let mut full = Vec::new();
+            crate::transform::cmd_line(&input, &mut full);
+            prop_assert_eq!(crate::transform::cmd_line_is_identity(&input), full == input);
+            for win in [false, true] {
+                let mut want = Vec::new();
+                let changed = crate::transform::normalize_path_full(&input, win, &mut want);
+                let want = if changed { want } else { input.clone() };
+                let mut got = Vec::new();
+                let got = if crate::transform::normalize_path(&input, win, &mut got) {
+                    got
+                } else {
+                    input.clone()
+                };
+                prop_assert_eq!(got, want);
+            }
+            for t in Transform::ALL {
+                let mut raw = Vec::new();
+                let raw = if t.apply_inner(&input, &mut raw) { raw } else { input.clone() };
+                let mut out = Vec::new();
+                let changed = t.apply(&input, &mut out);
+                prop_assert_eq!(changed, raw != input, "{}", t.name());
+                if changed {
+                    prop_assert_eq!(out, raw, "{}", t.name());
+                }
+            }
+        }
+    }
+
     fn transform() -> impl Strategy<Value = Transform> {
         prop::sample::select(Transform::ALL.to_vec())
     }
@@ -515,15 +552,23 @@ mod memo {
             input in prop::collection::vec(input_byte(), 0..40),
             chains in prop::collection::vec(prop::collection::vec(transform(), 0..6), 1..12),
         ) {
-            let mut memo = Unchanged::new();
+            let mut memo = ChainMemo::default();
+            memo.start();
             let mut plain_bufs = TransformBuffers::new();
-            let mut memo_bufs = TransformBuffers::new();
+            let mut outputs: Vec<(u32, Vec<u8>)> = Vec::new();
             for chain in &chains {
                 let (want, want_read) = apply_chain(chain, &input, &mut plain_bufs);
                 let want = want.to_vec();
-                let (got, got_read) = apply_chain_memo(chain, &input, &mut memo_bufs, &mut memo);
-                prop_assert_eq!(got, want.as_slice(), "chain {:?}", chain);
+                let (state, got_read) = memo.apply(chain, &input);
+                prop_assert_eq!(memo.value(state, &input), want.as_slice(), "chain {:?}", chain);
                 prop_assert_eq!(got_read, want_read, "chain {:?}", chain);
+                prop_assert!(state != 0 || want == input);
+                for (s, v) in &outputs {
+                    if *s == state {
+                        prop_assert_eq!(v, &want);
+                    }
+                }
+                outputs.push((state, want));
             }
         }
     }

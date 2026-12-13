@@ -29,9 +29,14 @@
 //! Evaluation order is deterministic: targets in [`TargetKind::ALL`] order, fields in slice
 //! order, groups by transform chain, rules in rule set order. A rule fires at most once per
 //! [`ScanState`] (its first matching field), so the findings of one request are bounded by the
-//! number of rules. Each (field, transform chain) pair is transformed once per call (a leading
-//! transform already seen to leave the field unchanged is not run again, but still charged),
-//! and every transform read, scan and regex call is charged to the budget.
+//! number of rules. Each (field, transform chain) pair is transformed once per call, and chains
+//! share their common steps (a transform already seen to leave a value unchanged, or already
+//! applied to it, is not run again, but still charged as reading it). Every transform read,
+//! scan and regex call is charged to the budget; work that provably cannot change the result
+//! is skipped and not charged (a group whose rules cannot match a value that short, a regex
+//! whose byte clauses the value does not meet). A field whose value repeats an earlier field
+//! of the same kind, while no rule fired in between, replays the recorded charges of that
+//! earlier evaluation and runs only its `detect` rules again (`Memo`).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -46,9 +51,10 @@ use crate::backtrack::BacktrackOutcome;
 use crate::compile::{
     AllOfMatcher, CompiledRuleSet, GroupMatcher, MergedPrefilter, Op, PartMatcher,
 };
+use crate::prefilter::ByteClass;
 use crate::target::TargetKind;
 use crate::timed;
-use crate::transform::{TransformBuffers, Unchanged, apply_chain_memo};
+use crate::transform::ChainMemo;
 
 /// Maximum bytes of a field path copied into a finding.
 pub const MAX_FIELD_PATH_BYTES: usize = 256;
@@ -352,9 +358,69 @@ impl ScanBudget {
 pub struct ScanState {
     owner: u64,
     matched: Vec<u64>,
-    bufs: TransformBuffers,
+    /// Incremented whenever a rule fires: the live rule set is the same while it is unchanged.
+    generation: u64,
+    chains: ChainMemo,
     scratch: Scratch,
     merged: MergedScan,
+    memo: Memo,
+    live: LiveCounts,
+}
+
+/// Per group matcher, how many of its rules are live (active and not fired yet), for the
+/// selection and [`ScanState::generation`] it was computed for.
+#[derive(Debug, Default)]
+struct LiveCounts {
+    valid: Option<u64>,
+    counts: Vec<MatcherLive>,
+    /// Per target kind: some group has a live rule.
+    kinds: Vec<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct MatcherLive {
+    any: bool,
+    set: bool,
+    pm: u32,
+    prefilter: u32,
+}
+
+impl LiveCounts {
+    fn refresh(
+        &mut self,
+        set: &CompiledRuleSet,
+        sel: &RuleSelection,
+        matched: &[u64],
+        generation: u64,
+    ) {
+        if self.valid == Some(generation) {
+            return;
+        }
+        let live = |r: &u32| sel.is_active(*r) && !bit(matched, *r);
+        self.counts.clear();
+        self.counts.extend(set.matchers.iter().map(|m| {
+            MatcherLive {
+                any: m.members.iter().any(live),
+                set: m.set.as_ref().is_some_and(|s| s.rules.iter().any(live)),
+                pm: m
+                    .pm
+                    .as_ref()
+                    .map_or(0, |p| p.rules.iter().filter(|r| live(r)).count() as u32),
+                prefilter: m
+                    .prefilter
+                    .as_ref()
+                    .map_or(0, |p| p.rules.iter().filter(|r| live(r)).count() as u32),
+            }
+        }));
+        let counts = &self.counts;
+        self.kinds.clear();
+        self.kinds.extend(
+            set.targets
+                .iter()
+                .map(|refs| refs.iter().any(|g| counts[g.matcher as usize].any)),
+        );
+        self.valid = Some(generation);
+    }
 }
 
 /// Candidates of one merged prefilter scan of a field value: sorted, distinct slots.
@@ -372,7 +438,7 @@ impl MergedScan {
         }
         self.hits.clear();
         for mat in mp.ac.find_overlapping_iter(v) {
-            for &slot in &mp.pattern_slots[mat.pattern().as_usize()] {
+            for &slot in mp.pattern_slots(mat.pattern().as_usize()) {
                 let seen = &mut self.seen[slot as usize];
                 if !*seen {
                     *seen = true;
@@ -401,6 +467,177 @@ struct Scratch {
     locals: Vec<u32>,
     patset: Option<PatternSet>,
     limited: Vec<String>,
+    rec: Recorder,
+}
+
+/// One step of a recorded field evaluation (see [`Memo`]).
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Budget charged by the evaluation since the previous step: bytes and regex calls.
+    Charge(u64, u64),
+    /// A `detect` rule run on the output of the chain of group `gpos`, charged `len` bytes.
+    Detect { gpos: u32, rule: u32, len: u64 },
+    /// End of a group with `detect` rules: its hits are reported here.
+    Flush,
+}
+
+/// Records the steps of one field evaluation while it runs: the budget charged between
+/// `detect` rules, and the `detect` rules themselves.
+#[derive(Debug, Default)]
+struct Recorder {
+    on: bool,
+    steps: Vec<Step>,
+    mark: (u64, u64),
+    gpos: u32,
+    group_detects: bool,
+}
+
+impl Recorder {
+    fn start(&mut self, on: bool, budget: &ScanBudget) {
+        self.on = on;
+        self.steps.clear();
+        self.mark = (budget.bytes_scanned(), budget.regex_calls());
+        self.group_detects = false;
+    }
+
+    /// Adds the budget charged since the last mark as one step.
+    fn sync(&mut self, budget: &ScanBudget) {
+        let now = (budget.bytes_scanned(), budget.regex_calls());
+        let delta = (now.0 - self.mark.0, now.1 - self.mark.1);
+        if delta != (0, 0) {
+            self.steps.push(Step::Charge(delta.0, delta.1));
+        }
+        self.mark = now;
+    }
+}
+
+/// Field evaluations recorded within one [`CompiledRuleSet::evaluate`] call, for repeated
+/// values (JSON member names, enumerations, tags).
+///
+/// Evaluating a field is a deterministic function of the target kind, the value, the live
+/// rule set (active and not yet fired) and, for groups with a selector, the field name. For
+/// target kinds whose groups have no selector, an evaluation of value `v` that produced no hit
+/// is recorded as its sequence of budget charges, interleaved with its `detect` rules
+/// ([`Step`]). A later field of the same kind with the same value, evaluated while no rule
+/// has fired since (same [`ScanState::generation`]), would do exactly the same work with the
+/// same outcome; it replays the record instead: the same charges in the same order (adjacent
+/// charges merged), and the `detect` rules run for real on the same chain outputs, since a
+/// detector plugin may look at the field name. Bounded by [`Memo::MAX_ENTRIES`],
+/// [`Memo::MAX_KEY_BYTES`] and [`Memo::MAX_STEPS`]; values longer than
+/// [`Memo::MAX_VALUE_LEN`] are not recorded.
+#[derive(Debug, Default)]
+struct Memo {
+    table: std::collections::HashMap<u64, u32, std::hash::BuildHasherDefault<IdHasher>>,
+    keys: Vec<u8>,
+    entries: Vec<MemoEntry>,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MemoEntry {
+    kind: u8,
+    key: (u32, u32),
+    generation: u64,
+    steps: (u32, u32),
+}
+
+impl Memo {
+    const MAX_VALUE_LEN: usize = 512;
+    const MAX_ENTRIES: usize = 4096;
+    const MAX_KEY_BYTES: usize = 256 * 1024;
+    const MAX_STEPS: usize = 64 * 1024;
+
+    fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.table.clear();
+            self.keys.clear();
+            self.entries.clear();
+            self.steps.clear();
+        }
+    }
+
+    fn hash(kind: TargetKind, v: &[u8]) -> u64 {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = (kind.index() as u64 + 1).wrapping_mul(K) ^ v.len() as u64;
+        let (chunks, rest) = v.as_chunks::<8>();
+        for c in chunks {
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(K);
+        }
+        let mut tail = [0u8; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(tail)).wrapping_mul(K);
+        h ^ (h >> 29)
+    }
+
+    /// The entry index for `(kind, v)` (hash `h`) if one is stored, whatever its generation.
+    fn find(&self, h: u64, kind: TargetKind, v: &[u8]) -> Option<usize> {
+        let i = *self.table.get(&h)? as usize;
+        let e = &self.entries[i];
+        let key = &self.keys[e.key.0 as usize..e.key.1 as usize];
+        (e.kind == kind.index() as u8 && key == v).then_some(i)
+    }
+
+    /// The steps recorded for `(kind, v)` (hash `h`) at `generation`.
+    fn lookup(&self, h: u64, kind: TargetKind, v: &[u8], generation: u64) -> Option<(u32, u32)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let e = &self.entries[self.find(h, kind, v)?];
+        (e.generation == generation).then_some(e.steps)
+    }
+
+    fn insert(&mut self, h: u64, kind: TargetKind, v: &[u8], generation: u64, steps: &[Step]) {
+        if self.steps.len() + steps.len() > Self::MAX_STEPS {
+            return;
+        }
+        let at = (
+            self.steps.len() as u32,
+            (self.steps.len() + steps.len()) as u32,
+        );
+        if let Some(i) = self.find(h, kind, v) {
+            self.steps.extend_from_slice(steps);
+            let e = &mut self.entries[i];
+            e.generation = generation;
+            e.steps = at;
+            return;
+        }
+        if self.table.contains_key(&h)
+            || self.entries.len() >= Self::MAX_ENTRIES
+            || self.keys.len() + v.len() > Self::MAX_KEY_BYTES
+        {
+            return;
+        }
+        let key = (self.keys.len() as u32, (self.keys.len() + v.len()) as u32);
+        self.keys.extend_from_slice(v);
+        self.steps.extend_from_slice(steps);
+        self.table.insert(h, self.entries.len() as u32);
+        self.entries.push(MemoEntry {
+            kind: kind.index() as u8,
+            key,
+            generation,
+            steps: at,
+        });
+    }
+}
+
+/// Hasher for keys that already are hashes.
+#[derive(Debug, Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 << 8) | u64::from(*b);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
 }
 
 impl ScanState {
@@ -415,6 +652,8 @@ impl ScanState {
         self.owner = 0;
         self.matched.clear();
         self.scratch.limited.clear();
+        self.memo.clear();
+        self.live.valid = None;
     }
 
     /// Ids of the `engine: backtrack` rules that hit their backtrack limit on at least one field
@@ -427,6 +666,7 @@ impl ScanState {
     fn prepare(&mut self, set: &CompiledRuleSet) {
         if self.owner != set.id {
             self.owner = set.id;
+            self.generation = self.generation.wrapping_add(1);
             self.matched.clear();
             self.matched.resize(set.rules.len().div_ceil(64), 0);
             self.scratch.patset = (set.max_set_len > 0).then(|| PatternSet::new(set.max_set_len));
@@ -449,41 +689,46 @@ impl ByteSet {
         ByteSet(set)
     }
 
+    #[cfg(test)]
     fn has(&self, b: u8) -> bool {
         (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 != 0
     }
 
+    /// True if the value has at least one byte of every clause.
+    fn meets(&self, clauses: &[ByteClass]) -> bool {
+        clauses.iter().all(|c| {
+            (c[0] & self.0[0]) | (c[1] & self.0[1]) | (c[2] & self.0[2]) | (c[3] & self.0[3]) != 0
+        })
+    }
+
     /// True if the one-byte literal `b` occurs the way the ASCII case-insensitive prefilter
     /// automaton would find it: `b` itself or, for an ASCII letter, its other case.
+    #[cfg(test)]
     fn has_ascii_ci(&self, b: u8) -> bool {
         self.has(b) || (b.is_ascii_alphabetic() && self.has(b ^ 0x20))
     }
 }
 
-/// Single-byte literal lookups in the value a group scans. Short values use their byte set,
-/// computed on first use and shared by every group that scans the same value (the raw field
-/// value, or the current chain output); longer values are searched per literal, which stops at
-/// the first occurrence instead of reading the whole value once per chain output.
+/// The byte set of the value a group scans, computed on first use and shared by every group
+/// that scans the same value (the raw field value, or the current chain output).
 struct ValueBytes<'s> {
     set: &'s mut Option<ByteSet>,
 }
 
 impl ValueBytes<'_> {
-    /// Values up to this many bytes are looked up in their byte set.
-    const MAX_SET_LEN: usize = 256;
-
-    /// True if the one-byte literal `b` occurs in `v` (see [`ByteSet::has_ascii_ci`]).
-    fn has_ascii_ci(&mut self, v: &[u8], b: u8) -> bool {
-        if v.len() <= Self::MAX_SET_LEN {
-            self.set
-                .get_or_insert_with(|| ByteSet::of(v))
-                .has_ascii_ci(b)
-        } else if b.is_ascii_alphabetic() {
-            memchr::memchr2(b.to_ascii_lowercase(), b.to_ascii_uppercase(), v).is_some()
-        } else {
-            memchr::memchr(b, v).is_some()
-        }
+    /// The byte set of `v`.
+    fn full(&mut self, v: &[u8]) -> &ByteSet {
+        self.set.get_or_insert_with(|| ByteSet::of(v))
     }
+}
+
+/// A group's candidates from the merged scan of the raw value: prefilter slots (`lo..mid`)
+/// and `pm` rule slots (`mid..`), see [`MergedPrefilter`].
+struct MergedHits<'a> {
+    prefilter: &'a [u32],
+    pm: &'a [u32],
+    lo: u32,
+    mid: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -540,6 +785,11 @@ impl CompiledRuleSet {
             return Ok(());
         }
         state.prepare(self);
+        if selection.active.iter().all(|w| *w == 0) {
+            return Ok(());
+        }
+        state.memo.clear();
+        state.live.valid = None;
         for kind in TargetKind::ALL {
             if self.targets[kind.index()].is_empty() {
                 continue;
@@ -640,75 +890,122 @@ impl CompiledRuleSet {
         budget: &mut ScanBudget,
         out: &mut Findings,
     ) -> Result<(), EvalError> {
+        state
+            .live
+            .refresh(self, sel, &state.matched, state.generation);
+        if !state.live.kinds[kind.index()] {
+            return Ok(());
+        }
+        let memo_on = self.memo_kinds[kind.index()] && value.len() <= Memo::MAX_VALUE_LEN;
+        let hash = if memo_on { Memo::hash(kind, value) } else { 0 };
+        if memo_on && let Some(at) = state.memo.lookup(hash, kind, value, state.generation) {
+            return self.replay(kind, name, value, path, sel, state, at, budget, out);
+        }
         let ScanState {
             matched,
-            bufs,
+            generation,
+            chains,
             scratch,
             merged,
+            memo,
+            live,
             ..
         } = state;
-        let merged_prefilter = self.merged[kind.index()]
-            .as_ref()
-            .filter(|_| value.len() <= MergedPrefilter::MAX_VALUE_LEN);
+        let start_generation = *generation;
+        scratch.rec.start(memo_on, budget);
+        let merged_prefilter = self.merged[kind.index()].as_ref();
         let mut merged_ready = false;
+        chains.start();
         let mut cur_chain = u32::MAX;
-        let mut val: &[u8] = value;
-        let mut unchanged = Unchanged::new();
-        let mut val_is_raw = true;
+        let mut cur_state = 0u32;
+        let mut bytes_state = (u32::MAX, u32::MAX);
         let mut raw_bytes: Option<ByteSet> = None;
         let mut out_bytes: Option<ByteSet> = None;
         for (gpos, g) in self.targets[kind.index()].iter().enumerate() {
-            let m = &self.matchers[g.matcher as usize];
-            if !m
-                .members
-                .iter()
-                .any(|r| sel.is_active(*r) && !bit(matched, *r))
-            {
+            live.refresh(self, sel, matched, *generation);
+            let counts = live.counts[g.matcher as usize];
+            if !counts.any || value.len() < g.min_input {
                 continue;
             }
+            let m = &self.matchers[g.matcher as usize];
             if let Some(si) = g.selector
                 && !self.selector_matches(si, name, budget)?
             {
                 continue;
             }
+            let chain = &self.chains[g.chain as usize];
             if g.chain != cur_chain {
-                let (v, read) = timed!(
+                let (st, read) = timed!(
                     "chain",
                     g.chain as usize,
                     format!("transform chain {}", g.chain),
-                    apply_chain_memo(&self.chains[g.chain as usize], value, bufs, &mut unchanged)
+                    chains.apply(chain, value)
                 );
                 budget.charge(read, 0)?;
-                val_is_raw = std::ptr::eq(v, value);
-                val = v;
-                out_bytes = None;
+                cur_state = st;
                 cur_chain = g.chain;
             }
+            let val_is_raw = cur_state == 0;
+            if !val_is_raw && bytes_state != (cur_state, chains.epoch) {
+                out_bytes = None;
+                bytes_state = (cur_state, chains.epoch);
+            }
+            let val = chains.value(cur_state, value);
+            if val.len() < m.min_len {
+                continue;
+            }
             scratch.hits.clear();
-            let bytes = ValueBytes {
+            scratch.rec.gpos = gpos as u32;
+            let mut bytes = ValueBytes {
                 set: if val_is_raw {
                     &mut raw_bytes
                 } else {
                     &mut out_bytes
                 },
             };
-            let merged_hits = match (merged_prefilter, &m.prefilter) {
-                (Some(mp), Some(pf)) if val_is_raw && pf.ac.is_some() => {
+            let merged_hits = match merged_prefilter {
+                Some(mp)
+                    if val_is_raw
+                        && (m.pm.is_some()
+                            || m.prefilter.as_ref().is_some_and(|p| p.ac.is_some())) =>
+                {
                     if !merged_ready {
                         merged.scan(mp, value);
                         merged_ready = true;
                     }
                     let (lo, hi) = (mp.offsets[gpos], mp.offsets[gpos + 1]);
-                    Some((merged.range(lo, hi), lo))
+                    let mid = lo + mp.pf_len[gpos];
+                    Some(MergedHits {
+                        prefilter: merged.range(lo, mid),
+                        pm: merged.range(mid, hi),
+                        lo,
+                        mid,
+                    })
                 }
                 _ => None,
             };
+            if let Some(mh) = &merged_hits
+                && mh.prefilter.is_empty()
+                && mh.pm.is_empty()
+                && !counts.set
+                && m.direct.is_empty()
+                && m.prefilter.as_ref().is_none_or(|p| {
+                    p.always.is_empty()
+                        && (p.byte_mask == [0; 4] || !bytes.full(val).meets(&[p.byte_mask]))
+                })
+            {
+                // Nothing to run: charge the scans `eval_group` would charge.
+                let scans = u64::from(counts.pm > 0) + u64::from(counts.prefilter > 0);
+                budget.charge(scans * val.len() as u64, 0)?;
+                continue;
+            }
             timed!(
                 "group",
                 0,
                 "group (all)".to_owned(),
                 self.eval_group(
                     m,
+                    counts,
                     kind,
                     val,
                     bytes,
@@ -720,34 +1017,137 @@ impl CompiledRuleSet {
                     budget
                 )
             )?;
-            scratch.hits.sort_unstable();
-            scratch.hits.dedup();
-            for &r in &scratch.hits {
-                if bit(matched, r) {
-                    continue;
+            if !scratch.hits.is_empty() {
+                scratch.rec.on = false;
+                let hits = std::mem::take(&mut scratch.hits);
+                let r = self.report(
+                    &hits, kind, name, path, sel, matched, generation, budget, out,
+                );
+                scratch.hits = hits;
+                r?;
+            } else if scratch.rec.group_detects {
+                scratch.rec.sync(budget);
+                scratch.rec.steps.push(Step::Flush);
+                scratch.rec.group_detects = false;
+            }
+        }
+        if scratch.rec.on && *generation == start_generation {
+            scratch.rec.sync(budget);
+            memo.insert(hash, kind, value, start_generation, &scratch.rec.steps);
+        }
+        scratch.rec.on = false;
+        Ok(())
+    }
+
+    /// Reports the rules in `hits` that did not fire yet and are not excluded for this field.
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &self,
+        hits: &[u32],
+        kind: TargetKind,
+        name: &[u8],
+        path: PathKind<'_>,
+        sel: &RuleSelection,
+        matched: &mut [u64],
+        generation: &mut u64,
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
+        let mut hits = hits.to_vec();
+        hits.sort_unstable();
+        hits.dedup();
+        for r in hits {
+            if bit(matched, r) {
+                continue;
+            }
+            let rule = &self.rules[r as usize];
+            if self.excluded(&rule.exclusions, kind, name, budget)? {
+                continue;
+            }
+            set_bit(matched, r);
+            *generation = generation.wrapping_add(1);
+            out.push(Finding {
+                kind: FindingKind::Signature,
+                rule: Some(rule.id.clone()),
+                family: Some(rule.family.as_str().to_owned()),
+                paranoia: Some(rule.paranoia),
+                class: None,
+                keyword: None,
+                score: rule.severity.score(),
+                counted: rule.paranoia <= sel.blocking_paranoia,
+                location: kind.location(),
+                field: field_path(path),
+                transforms: rule.transforms.clone(),
+                excluded_by: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Replays a recorded evaluation of `value` (see [`Memo`]).
+    #[allow(clippy::too_many_arguments)]
+    fn replay(
+        &self,
+        kind: TargetKind,
+        name: &[u8],
+        value: &[u8],
+        path: PathKind<'_>,
+        sel: &RuleSelection,
+        state: &mut ScanState,
+        at: (u32, u32),
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
+        let ScanState {
+            matched,
+            generation,
+            chains,
+            memo,
+            ..
+        } = state;
+        chains.start();
+        let mut hits: Vec<u32> = Vec::new();
+        for i in at.0..at.1 {
+            match memo.steps[i as usize] {
+                Step::Charge(b, c) => budget.charge(b, c)?,
+                Step::Detect { gpos, rule, len } => {
+                    budget.charge(len, 0)?;
+                    let g = &self.targets[kind.index()][gpos as usize];
+                    let (st, _) = chains.apply(&self.chains[g.chain as usize], value);
+                    if let Op::Detect(d) = &self.rules[rule as usize].op
+                        && self.detect(*d, kind, path, chains.value(st, value))
+                    {
+                        hits.push(rule);
+                    }
                 }
-                let rule = &self.rules[r as usize];
-                if self.excluded(&rule.exclusions, kind, name, budget)? {
-                    continue;
+                Step::Flush => {
+                    if !hits.is_empty() {
+                        self.report(
+                            &hits, kind, name, path, sel, matched, generation, budget, out,
+                        )?;
+                        hits.clear();
+                    }
                 }
-                set_bit(matched, r);
-                out.push(Finding {
-                    kind: FindingKind::Signature,
-                    rule: Some(rule.id.clone()),
-                    family: Some(rule.family.as_str().to_owned()),
-                    paranoia: Some(rule.paranoia),
-                    class: None,
-                    keyword: None,
-                    score: rule.severity.score(),
-                    counted: rule.paranoia <= sel.blocking_paranoia,
-                    location: kind.location(),
-                    field: field_path(path),
-                    transforms: rule.transforms.clone(),
-                    excluded_by: None,
-                });
             }
         }
         Ok(())
+    }
+
+    /// Runs detector `d` on the field value `v`.
+    fn detect(&self, d: usize, kind: TargetKind, path: PathKind<'_>, v: &[u8]) -> bool {
+        let name = match path {
+            PathKind::Name(n) => String::from_utf8_lossy(n),
+            PathKind::Index(i) => Cow::Owned(i.to_string()),
+            PathKind::None => Cow::Borrowed(""),
+        };
+        let field = FieldRef {
+            location: kind.location(),
+            name: &name,
+            value: v,
+        };
+        let mut tmp = Findings::new();
+        self.detectors[d].1.inspect_field(&field, &mut tmp);
+        !tmp.is_empty()
     }
 
     fn selector_matches(
@@ -781,10 +1181,11 @@ impl CompiledRuleSet {
     fn eval_group(
         &self,
         m: &GroupMatcher,
+        counts: MatcherLive,
         kind: TargetKind,
         v: &[u8],
         mut bytes: ValueBytes<'_>,
-        merged_hits: Option<(&[u32], u32)>,
+        merged_hits: Option<MergedHits<'_>>,
         path: PathKind<'_>,
         sel: &RuleSelection,
         matched: &[u64],
@@ -795,8 +1196,18 @@ impl CompiledRuleSet {
         let len = v.len() as u64;
 
         if let Some(pm) = &m.pm {
-            let mut remaining = pm.rules.iter().filter(|r| live(**r)).count();
-            if remaining > 0 {
+            let mut remaining = counts.pm as usize;
+            if remaining > 0
+                && let Some(mh) = &merged_hits
+            {
+                budget.charge(len, 0)?;
+                for &slot in mh.pm {
+                    let r = pm.rules[(slot - mh.mid) as usize];
+                    if live(r) {
+                        scratch.hits.push(r);
+                    }
+                }
+            } else if remaining > 0 {
                 budget.charge(len, 0)?;
                 #[cfg(feature = "profile")]
                 let start = Instant::now();
@@ -817,7 +1228,7 @@ impl CompiledRuleSet {
         }
 
         if let Some(set) = &m.set
-            && set.rules.iter().any(|r| live(*r))
+            && counts.set
             && let Some(patset) = scratch.patset.as_mut()
         {
             budget.charge(len, 1)?;
@@ -837,7 +1248,7 @@ impl CompiledRuleSet {
         }
 
         if let Some(pf) = &m.prefilter
-            && let mut remaining = pf.rules.iter().filter(|r| live(**r)).count()
+            && let mut remaining = counts.prefilter as usize
             && remaining > 0
         {
             budget.charge(len, 0)?;
@@ -856,17 +1267,25 @@ impl CompiledRuleSet {
                 }
             };
             pf.always.iter().for_each(|&l| mark(l, &mut remaining));
-            for (b, ls) in &pf.bytes {
-                if remaining == 0 {
-                    break;
-                }
-                if bytes.has_ascii_ci(v, *b) {
-                    ls.iter().for_each(|&l| mark(l, &mut remaining));
+            if remaining > 0 && pf.byte_mask != [0; 4] {
+                let present = &bytes.full(v).0;
+                'words: for (w, (&p, &m)) in present.iter().zip(&pf.byte_mask).enumerate() {
+                    let mut bits = p & m;
+                    while bits != 0 {
+                        let b = w * 64 + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        for &l in &pf.byte_lists[usize::from(pf.byte_slot[b])] {
+                            mark(l, &mut remaining);
+                        }
+                        if remaining == 0 {
+                            break 'words;
+                        }
+                    }
                 }
             }
-            if let Some((hits, offset)) = merged_hits {
-                for &slot in hits {
-                    mark(slot - offset, &mut remaining);
+            if let Some(mh) = &merged_hits {
+                for &slot in mh.prefilter {
+                    mark(slot - mh.lo, &mut remaining);
                 }
             } else if let Some(ac) = &pf.ac
                 && remaining > 0
@@ -892,11 +1311,16 @@ impl CompiledRuleSet {
                 start.elapsed(),
             );
             for i in 0..scratch.locals.len() {
-                let r = pf.rules[scratch.locals[i] as usize];
+                let local = scratch.locals[i] as usize;
+                let r = pf.rules[local];
                 if !live(r) {
                     continue;
                 }
                 let rule = &self.rules[r as usize];
+                let clauses = &pf.clauses[local];
+                if !clauses.is_empty() && !bytes.full(v).meets(clauses) {
+                    continue;
+                }
                 let hit = timed!("rule", r as usize, format!("prefiltered {}", rule.id), {
                     match &rule.op {
                         Op::Rx(Some(re)) => {
@@ -943,20 +1367,21 @@ impl CompiledRuleSet {
                     ip_match(v, nets)
                 }
                 Op::Detect(d) => {
+                    let rec = &mut scratch.rec;
+                    if rec.on {
+                        rec.sync(budget);
+                        rec.steps.push(Step::Detect {
+                            gpos: rec.gpos,
+                            rule: r,
+                            len,
+                        });
+                        rec.group_detects = true;
+                    }
                     budget.charge(len, 0)?;
-                    let name = match path {
-                        PathKind::Name(n) => String::from_utf8_lossy(n),
-                        PathKind::Index(i) => Cow::Owned(i.to_string()),
-                        PathKind::None => Cow::Borrowed(""),
-                    };
-                    let field = FieldRef {
-                        location: kind.location(),
-                        name: &name,
-                        value: v,
-                    };
-                    let mut tmp = Findings::new();
-                    self.detectors[*d].1.inspect_field(&field, &mut tmp);
-                    !tmp.is_empty()
+                    if rec.on {
+                        rec.mark = (budget.bytes_scanned(), budget.regex_calls());
+                    }
+                    self.detect(*d, kind, path, v)
                 }
                 Op::Backtrack(re) => {
                     budget.charge(len, 1)?;
@@ -1080,41 +1505,44 @@ mod signature_switch_tests {
 }
 
 #[cfg(test)]
-mod merged_prefilter_tests {
+mod equivalence_tests {
     use super::*;
 
-    fn run(set: &CompiledRuleSet, fields: &RequestFields<'_>) -> Vec<(String, Option<String>)> {
+    type Seen = Vec<(String, String, Option<String>, String)>;
+
+    /// Findings (rule, location, field path, transforms) in order, and the budget charged.
+    fn run(set: &CompiledRuleSet, fields: &RequestFields<'_>) -> (Seen, (u64, u64)) {
         let sel = set.select(&RuleFilter::paranoia(4, 4));
         let mut out = Findings::new();
-        set.evaluate(
-            &sel,
-            fields,
-            &mut ScanState::new(),
-            &mut ScanBudget::unlimited(),
-            &mut out,
-        )
-        .expect("evaluate");
-        out.iter()
-            .map(|f| (f.rule.clone().unwrap_or_default(), f.field.clone()))
-            .collect()
+        let mut budget = ScanBudget::unlimited();
+        set.evaluate(&sel, fields, &mut ScanState::new(), &mut budget, &mut out)
+            .expect("evaluate");
+        let seen = out
+            .iter()
+            .map(|f| {
+                (
+                    f.rule.clone().unwrap_or_default(),
+                    format!("{:?}", f.location),
+                    f.field.clone(),
+                    f.transforms.join(","),
+                )
+            })
+            .collect();
+        (seen, (budget.bytes_scanned(), budget.regex_calls()))
     }
 
-    /// The merged prefilter scan and the per-group automata give the same findings for the
-    /// embedded CRS rule set at paranoia 4 on the libinjection sample corpus (attacks and
-    /// false positives), each line used as a query value, a header value and a body field.
-    #[test]
-    fn merged_scan_equals_per_group_scans_on_crs() {
+    fn crs(prefilter: bool) -> CompiledRuleSet {
         let rs = crate::crs::load_crs_v4_31_0().expect("crs").rule_set;
-        let limits = crate::crs::crs_v4_31_0_compile_limits();
-        let merged = CompiledRuleSet::compile(&rs, &crate::builtin_detectors(), &limits)
+        let mut limits = crate::crs::crs_v4_31_0_compile_limits();
+        limits.prefilter = prefilter;
+        CompiledRuleSet::compile(&rs, &crate::builtin_detectors(), &limits)
             .expect("compile")
-            .rule_set;
-        let mut plain = CompiledRuleSet::compile(&rs, &crate::builtin_detectors(), &limits)
-            .expect("compile")
-            .rule_set;
-        assert!(merged.merged.iter().filter(|m| m.is_some()).count() >= 3);
-        plain.merged.iter_mut().for_each(|m| *m = None);
+            .rule_set
+    }
 
+    /// The libinjection sample corpus (attacks and false positives) and command-injection
+    /// strings built from command names, shell metacharacters and evasion bytes.
+    fn corpus(step: usize) -> Vec<Vec<u8>> {
         let dir = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../fastwaf-libinjection/tests/data/samples"
@@ -1125,7 +1553,6 @@ mod merged_prefilter_tests {
             .filter(|p| p.extension().is_some_and(|x| x == "txt"))
             .collect();
         files.sort();
-        let step = if cfg!(debug_assertions) { 7 } else { 1 };
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for f in files {
             let raw = std::fs::read(&f).expect("read");
@@ -1136,31 +1563,147 @@ mod merged_prefilter_tests {
                     .map(<[u8]>::to_vec),
             );
         }
-        assert!(lines.len() > 5000 / step);
-        let (mut compared, mut with_findings) = (0, 0);
+        let tokens: [&[u8]; 40] = [
+            b"cat",
+            b"ls",
+            b"id",
+            b"wget",
+            b"curl",
+            b"bash",
+            b"nc",
+            b"python",
+            b"time",
+            b"env",
+            b"/etc/passwd",
+            b"busybox",
+            b"nohup",
+            b"c'a't",
+            b"w'h'o'a'm'i",
+            b"e\\c\\h\\o",
+            b"$(",
+            b"`",
+            b";",
+            b"|",
+            b"&&",
+            b"'",
+            b"\"",
+            b"\\",
+            b"$IFS",
+            b"{",
+            b")",
+            b"--",
+            b" ",
+            b",",
+            b"\t",
+            b"TIME",
+            b"Env",
+            b"SeLeCt",
+            b"union",
+            b"sleep(5)",
+            b"<script>",
+            b"%20",
+            b"&#x3c;",
+            b"+",
+        ];
+        let mut seed: u32 = 0x2545_f491;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        for _ in 0..3000 / step {
+            let n = 1 + next() % 7;
+            lines.push(
+                (0..n)
+                    .flat_map(|_| tokens[next() % tokens.len()].to_vec())
+                    .collect(),
+            );
+        }
+        lines
+    }
+
+    /// Requests of four corpus lines: each line in the query, headers, cookies and path, and
+    /// in the body twice, between repeated benign values, so that repeated values are
+    /// evaluated before and after rules fire.
+    fn requests(lines: &[Vec<u8>], mut check: impl FnMut(&RequestFields<'_>, &[Vec<u8>])) {
+        const BENIGN: &[u8] = b"item 12 order delivery";
+        let names: [&[u8]; 4] = [b"a", b"user-agent", b"referer", b"b"];
         for chunk in lines.chunks(4) {
             let pairs: Vec<Pair<'_>> = chunk
                 .iter()
                 .enumerate()
-                .map(|(i, l)| Pair::new([&b"a"[..], b"user-agent", b"referer", b"b"][i], l))
+                .map(|(i, l)| Pair::new(names[i], l))
                 .collect();
+            let mut body: Vec<Pair<'_>> = Vec::new();
+            for (i, l) in chunk.iter().enumerate() {
+                body.extend([
+                    Pair::new(b"/x", BENIGN),
+                    Pair::new(names[i], l),
+                    Pair::new(b"/y", BENIGN),
+                ]);
+            }
+            for (i, l) in chunk.iter().enumerate().rev() {
+                body.extend([Pair::new(names[i], l), Pair::new(b"/z", BENIGN)]);
+            }
+            let segs: Vec<&[u8]> = chunk.iter().map(Vec::as_slice).collect();
             let fields = RequestFields {
+                path_raw: segs.first().copied(),
+                path_segments: &segs,
                 query: &pairs,
                 headers: &pairs,
                 cookies: &pairs,
-                body_free_text: &pairs,
-                body_names: &pairs,
+                body_free_text: &body,
+                body_names: &body,
+                query_raw: segs.get(1).copied(),
                 ..RequestFields::default()
             };
-            let want = run(&plain, &fields);
-            assert_eq!(run(&merged, &fields), want, "{chunk:?}");
+            check(&fields, chunk);
+        }
+    }
+
+    /// Optimised evaluation gives the findings of a reference evaluation for the embedded CRS
+    /// at paranoia 4: the reference is compiled without prefilters (every `rx` rule runs
+    /// through its group's `RegexSet`: no extracted literals, byte clauses or merged scans)
+    /// and evaluates without the repeated-value memo.
+    #[test]
+    fn optimised_evaluation_equals_reference_on_crs() {
+        let fast = crs(true);
+        let mut reference = crs(false);
+        reference.memo_kinds.iter_mut().for_each(|m| *m = false);
+        assert!(fast.merged.iter().filter(|m| m.is_some()).count() >= 3);
+        let lines = corpus(if cfg!(debug_assertions) { 11 } else { 1 });
+        let (mut compared, mut with_findings) = (0, 0);
+        requests(&lines, |fields, chunk| {
+            let want = run(&reference, fields).0;
+            assert_eq!(run(&fast, fields).0, want, "{chunk:?}");
             compared += 1;
             with_findings += usize::from(!want.is_empty());
-        }
+        });
         assert!(
             with_findings * 2 > compared,
             "{with_findings} of {compared}"
         );
+    }
+
+    /// The repeated-value memo and the merged scans change neither findings nor the budget
+    /// charged.
+    #[test]
+    fn memo_and_merged_scans_keep_findings_and_charges() {
+        let fast = crs(true);
+        let mut plain = crs(true);
+        plain.memo_kinds.iter_mut().for_each(|m| *m = false);
+        plain.merged.iter_mut().for_each(|m| *m = None);
+        let mut no_memo = crs(true);
+        no_memo.memo_kinds.iter_mut().for_each(|m| *m = false);
+        let lines = corpus(if cfg!(debug_assertions) { 7 } else { 1 });
+        requests(&lines, |fields, chunk| {
+            let (want, want_charged) = run(&no_memo, fields);
+            let (got, charged) = run(&fast, fields);
+            assert_eq!(got, want, "{chunk:?}");
+            assert_eq!(charged, want_charged, "{chunk:?}");
+            assert_eq!(run(&plain, fields), (want, want_charged), "{chunk:?}");
+        });
     }
 
     #[test]
@@ -1185,7 +1728,7 @@ mod merged_prefilter_tests {
                 let want = ac.is_match(v);
                 assert_eq!(ByteSet::of(v).has_ascii_ci(b), want, "{v:?} {b:#04x}");
                 let mut bytes = ValueBytes { set: &mut cache };
-                assert_eq!(bytes.has_ascii_ci(v, b), want, "{v:?} {b:#04x}");
+                assert_eq!(bytes.full(v).has_ascii_ci(b), want, "{v:?} {b:#04x}");
             }
         }
     }

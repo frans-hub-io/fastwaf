@@ -170,9 +170,16 @@ impl Transform {
         }
     }
 
-    /// Applies the transform. Returns `false` when the output equals the input; `out` is then
-    /// left untouched. Returns `true` when `out` (cleared first) holds the output.
+    /// Applies the transform. Returns `false` when the output equals the input; the contents
+    /// of `out` are then unspecified. Returns `true` when `out` (cleared first) holds the
+    /// output, which differs from the input.
     pub fn apply(self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        self.apply_inner(input, out) && out.as_slice() != input
+    }
+
+    /// [`Self::apply`] without the final comparison: `false` only when the output provably
+    /// equals the input; `true` when `out` holds the output (possibly equal to the input).
+    fn apply_inner(self, input: &[u8], out: &mut Vec<u8>) -> bool {
         match self {
             Transform::None => false,
             Transform::Lowercase => {
@@ -258,10 +265,16 @@ impl Transform {
             Transform::NormalizePath => normalize_path(input, false, out),
             Transform::NormalizePathWin => normalize_path(input, true, out),
             Transform::CmdLine => {
+                if cmd_line_is_identity(input) {
+                    return false;
+                }
                 cmd_line(input, out);
                 true
             }
             Transform::Base64Decode => {
+                if input.is_empty() {
+                    return false;
+                }
                 base64_decode(input, out);
                 true
             }
@@ -326,51 +339,124 @@ pub fn apply_chain<'a>(
     run_chain(chain, input, bufs, Loc::Input, 0)
 }
 
-/// Which transforms leave one value unchanged, learnt while applying chains to it with
-/// [`apply_chain_memo`]. Valid for one input value only; make a new one per value.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Unchanged([u8; Transform::ALL.len()]);
-
-const UNKNOWN: u8 = 0;
-const SAME: u8 = 1;
-const CHANGES: u8 = 2;
-
-impl Unchanged {
-    /// Nothing known yet.
-    pub(crate) const fn new() -> Self {
-        Unchanged([UNKNOWN; Transform::ALL.len()])
-    }
+/// Chain outputs over one input value, shared between chains: every distinct intermediate
+/// value is a *state* (state 0 is the input itself), with the transforms known to leave it
+/// unchanged and the transitions already computed from it. Applying a chain walks the states:
+/// a transform known to leave the current state unchanged is skipped, a known transition is
+/// followed, and only an unknown step runs the transform (on the current state's value) and
+/// records the result. Two chains that end in the same state have the same output, since
+/// skipped transforms do not change the value and transitions are deterministic.
+///
+/// Use [`ChainMemo::start`] once per input value. Output and bytes read are exactly those of
+/// [`apply_chain`]; skipped and replayed transforms are counted as reading their input.
+/// Stored outputs are bounded by [`ChainMemo::MAX_STORED`] or eight times the input; past that
+/// the stored states are dropped and recomputed when needed.
+#[derive(Debug, Default)]
+pub(crate) struct ChainMemo {
+    /// Incremented when stored states are dropped: state ids from before are invalid.
+    pub(crate) epoch: u32,
+    states: Vec<State>,
+    edges: Vec<(u32, u8, u32)>,
+    arena: Vec<u8>,
+    tmp: Vec<u8>,
 }
 
-/// [`apply_chain`] for many chains over the same `input`: the leading transforms of a chain
-/// that `memo` already knows to leave `input` unchanged are skipped (their input is `input`
-/// itself, so they would return it again), and the first one not known is applied to `input`
-/// and recorded. Output and bytes read are exactly those of [`apply_chain`]; the skipped
-/// transforms are still counted as reading `input`.
-pub(crate) fn apply_chain_memo<'a>(
-    chain: &[Transform],
-    input: &'a [u8],
-    bufs: &'a mut TransformBuffers,
-    memo: &mut Unchanged,
-) -> (&'a [u8], u64) {
-    let mut read: u64 = 0;
-    for (i, t) in chain.iter().enumerate() {
-        let slot = &mut memo.0[*t as usize];
-        match *slot {
-            SAME => read = read.saturating_add(input.len() as u64),
-            CHANGES => return run_chain(&chain[i..], input, bufs, Loc::Input, read),
-            _ => {
-                read = read.saturating_add(input.len() as u64);
-                if t.apply(input, &mut bufs.a) {
-                    debug_assert!(bufs.a.len() <= t.max_output_len(input.len()));
-                    *slot = CHANGES;
-                    return run_chain(&chain[i + 1..], input, bufs, Loc::A, read);
-                }
-                *slot = SAME;
-            }
+#[derive(Clone, Copy, Debug)]
+struct State {
+    start: u32,
+    end: u32,
+    same: u32,
+}
+
+impl ChainMemo {
+    /// Stored chain outputs are kept under this many bytes, or eight times the input when that
+    /// is more.
+    pub(crate) const MAX_STORED: usize = 64 * 1024;
+
+    /// Forgets every state, for a new input value.
+    pub(crate) fn start(&mut self) {
+        self.states.clear();
+        self.states.push(State {
+            start: 0,
+            end: 0,
+            same: 0,
+        });
+        self.edges.clear();
+        self.arena.clear();
+    }
+
+    /// The value of `state` (`input` for state 0).
+    pub(crate) fn value<'a>(&'a self, state: u32, input: &'a [u8]) -> &'a [u8] {
+        if state == 0 {
+            input
+        } else {
+            let s = self.states[state as usize];
+            &self.arena[s.start as usize..s.end as usize]
         }
     }
-    (input, read)
+
+    /// Applies `chain` to `input`: the final state and the bytes the transforms read.
+    pub(crate) fn apply(&mut self, chain: &[Transform], input: &[u8]) -> (u32, u64) {
+        if self.states.is_empty() {
+            self.start();
+        }
+        let mut cur = 0u32;
+        let mut read: u64 = 0;
+        for &t in chain {
+            let len = self.value(cur, input).len();
+            read = read.saturating_add(len as u64);
+            let bit = 1u32 << (t as u32);
+            if self.states[cur as usize].same & bit != 0 {
+                continue;
+            }
+            if let Some(&(_, _, to)) = self
+                .edges
+                .iter()
+                .find(|&&(from, et, _)| from == cur && et == t as u8)
+            {
+                cur = to;
+                continue;
+            }
+            let mut tmp = std::mem::take(&mut self.tmp);
+            let changed = t.apply(self.value(cur, input), &mut tmp);
+            if changed {
+                debug_assert!(tmp.len() <= t.max_output_len(len));
+                if self.arena.len() + tmp.len()
+                    > Self::MAX_STORED.max(input.len().saturating_mul(8))
+                {
+                    let same = self.states[0].same;
+                    let keep = (cur != 0).then(|| self.value(cur, input).to_vec());
+                    self.start();
+                    self.epoch = self.epoch.wrapping_add(1);
+                    self.states[0].same = same;
+                    if let Some(v) = keep {
+                        cur = self.push(&v, None);
+                    }
+                }
+                let to = self.push(&tmp, Some((cur, t)));
+                cur = to;
+            } else {
+                self.states[cur as usize].same |= bit;
+            }
+            self.tmp = tmp;
+        }
+        (cur, read)
+    }
+
+    fn push(&mut self, v: &[u8], from: Option<(u32, Transform)>) -> u32 {
+        let start = self.arena.len() as u32;
+        self.arena.extend_from_slice(v);
+        self.states.push(State {
+            start,
+            end: self.arena.len() as u32,
+            same: 0,
+        });
+        let id = (self.states.len() - 1) as u32;
+        if let Some((f, t)) = from {
+            self.edges.push((f, t as u8, id));
+        }
+        id
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -888,6 +974,21 @@ fn clean_path(path: &[u8], win: bool, out: &mut Vec<u8>) {
 }
 
 fn normalize_path(input: &[u8], win: bool, out: &mut Vec<u8>) -> bool {
+    // Without a separator the path is one segment, which `clean_path` copies unless it is
+    // `.` (which becomes empty).
+    let has_sep = if win {
+        memchr::memchr2(b'/', b'\\', input).is_some()
+    } else {
+        memchr::memchr(b'/', input).is_some()
+    };
+    if input.is_empty() || (!has_sep && input != b".") {
+        return false;
+    }
+    normalize_path_full(input, win, out)
+}
+
+/// [`normalize_path`] without the shortcut for inputs without a separator.
+fn normalize_path_full(input: &[u8], win: bool, out: &mut Vec<u8>) -> bool {
     if input.is_empty() {
         return false;
     }
@@ -898,6 +999,32 @@ fn normalize_path(input: &[u8], win: bool, out: &mut Vec<u8>) -> bool {
         && out.as_slice() != b"/"
     {
         out.push(b'/');
+    }
+    true
+}
+
+/// True when [`cmd_line`] would return `input` unchanged: no byte it removes, lowercases or
+/// turns into a space, no run of two spaces, and no space before `/` or `(`.
+fn cmd_line_is_identity(input: &[u8]) -> bool {
+    let mut space = false;
+    for &a in input {
+        match a {
+            b'"' | b'\'' | b'\\' | b'^' | b',' | b';' | b'\t' | b'\r' | b'\n' | b'A'..=b'Z' => {
+                return false;
+            }
+            b' ' => {
+                if space {
+                    return false;
+                }
+                space = true;
+            }
+            b'/' | b'(' => {
+                if space {
+                    return false;
+                }
+            }
+            _ => space = false,
+        }
     }
     true
 }

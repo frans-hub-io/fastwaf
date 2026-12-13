@@ -6,11 +6,9 @@
 //! - linear `rx` rules with a required literal (the rule's `prefilter` list when every
 //!   alternative of the pattern provably contains one of its literals, else literals extracted
 //!   with `regex-syntax`, see [`crate::prefilter`]) sit behind one Aho-Corasick prefilter and
-//!   are run one by one
-//!   only when one of their literals occurs in the transformed value (single-byte literals are
-//!   looked up in the value's byte set instead; for values up to
-//!   `MergedPrefilter::MAX_VALUE_LEN` bytes that a group's chain leaves unchanged, the
-//!   literals of all groups of the target kind are found in one merged scan);
+//!   are run one by one only when one of their literals occurs in the transformed value
+//!   (single-byte literals are looked up in the value's byte set instead) and the value has a
+//!   byte of each of the pattern's byte clauses ([`prefilter::byte_clauses`]);
 //! - linear `rx` rules without a required literal form one `RegexSet` (a multi-pattern
 //!   `regex-automata` meta regex) that runs on every value;
 //! - `pm` rules share one ASCII case-insensitive Aho-Corasick automaton;
@@ -21,6 +19,12 @@
 //!   literals are evaluated directly;
 //! - `contains`, `beginsWith`, `endsWith`, `eq`, `ipMatch`, `lengthGt`, `detect` and
 //!   `engine: backtrack` rules are evaluated directly.
+//!
+//! For values that a group's chain leaves unchanged, the multi-byte prefilter literals and the
+//! `pm` phrases of all groups of the target kind are found in one merged scan
+//! ([`MergedPrefilter`], one automaton shared by all kinds). Each group also knows the
+//! shortest value any of its rules can match (`GroupMatcher::min_len`); shorter chain outputs
+//! are not scanned.
 //!
 //! Groups with the same members share one compiled matcher. Every compiled object's heap size
 //! is added up and checked against [`CompileLimits::max_compiled_bytes`]. A rule that fails to
@@ -61,72 +65,158 @@ pub struct CompiledRuleSet {
     pub(crate) selectors: Vec<NameSel>,
     pub(crate) max_set_len: usize,
     pub(crate) max_prefiltered: usize,
-    /// Per target kind: the multi-byte prefilter literals of all its groups in one automaton.
+    /// Per target kind: the multi-byte prefilter literals and `pm` phrases of all its groups
+    /// in one merged scan.
     pub(crate) merged: Vec<Option<MergedPrefilter>>,
+    /// Per target kind: no group has a selector, so a field's evaluation depends on its value
+    /// and not on its name (except through `detect` rules), see `eval::Memo`.
+    pub(crate) memo_kinds: Vec<bool>,
     memory: usize,
 }
 
-/// The multi-byte prefilter literals of every group of one target kind in one Aho-Corasick
-/// automaton (same settings as the per-group automata), so that a short field value that most
-/// chains leave unchanged is scanned once instead of once per group. A candidate is a *slot*:
-/// `offsets[i] + local` for the group at position `i` of the kind's group list and a local
-/// rule index of its prefilter; `offsets` has one more entry than there are groups. Pattern
-/// `p` occurs in a value exactly when it occurs for every group that has it, so a group's
-/// candidates from the merged scan equal those of its own automaton.
+/// The multi-byte prefilter literals and the phrases of the `pm` rules of every group of one
+/// target kind, found by one Aho-Corasick automaton (same settings as the per-group automata;
+/// one automaton over the literals of every kind is shared by all kinds), so that a field
+/// value that most chains leave unchanged is scanned once instead of once per group and once
+/// per phrase set. A candidate is a *slot*: `offsets[i] + local` for the group at
+/// position `i` of the kind's group list and a local rule index of its prefilter, or
+/// `offsets[i] + pf_len[i] + j` for its `j`-th `pm` rule; `offsets` has one more entry than
+/// there are groups. Pattern `p` of the shared automaton gives the slots
+/// `slots[slot_start[p]..slot_start[p + 1]]` of this kind (none when no group of the kind has
+/// it). Pattern `p` occurs in a value exactly when it occurs for every group that has it, so a
+/// group's candidates (and `pm` hits) from the merged scan equal those of its own automata.
 pub(crate) struct MergedPrefilter {
     pub(crate) ac: AhoCorasick,
-    pub(crate) pattern_slots: Vec<Vec<u32>>,
+    pub(crate) slot_start: Vec<u32>,
+    pub(crate) slots: Vec<u32>,
     pub(crate) offsets: Vec<u32>,
+    pub(crate) pf_len: Vec<u32>,
+}
+
+/// A kind's merged literals before the shared automaton is built: `(pattern, slot)` pairs.
+struct MergedKind {
+    pairs: Vec<(u32, u32)>,
+    offsets: Vec<u32>,
+    pf_len: Vec<u32>,
 }
 
 impl MergedPrefilter {
-    /// Values up to this many bytes use the merged scan; longer values use the per-group
-    /// automata, whose scans stop as soon as every live rule of the group is a candidate.
-    pub(crate) const MAX_VALUE_LEN: usize = 1024;
+    /// The slots of pattern `p`.
+    pub(crate) fn pattern_slots(&self, p: usize) -> &[u32] {
+        match (self.slot_start.get(p), self.slot_start.get(p + 1)) {
+            (Some(&a), Some(&b)) => &self.slots[a as usize..b as usize],
+            _ => &[],
+        }
+    }
 
-    fn build(refs: &[GroupRef], matchers: &[GroupMatcher]) -> Result<Option<Self>, String> {
-        let mut literals: Vec<&[u8]> = Vec::new();
-        let mut ids: HashMap<&[u8], usize> = HashMap::new();
-        let mut pattern_slots: Vec<Vec<u32>> = Vec::new();
+    /// Collects the literals of one kind into the shared literal table (`None` when fewer
+    /// than two of its groups have an automaton).
+    fn collect(
+        refs: &[GroupRef],
+        matchers: &[GroupMatcher],
+        literals: &mut Vec<Vec<u8>>,
+        ids: &mut HashMap<Vec<u8>, u32>,
+    ) -> Option<MergedKind> {
+        let automata: usize = refs
+            .iter()
+            .map(|g| {
+                let m = &matchers[g.matcher as usize];
+                usize::from(m.prefilter.as_ref().is_some_and(|p| p.ac.is_some()))
+                    + usize::from(m.pm.is_some())
+            })
+            .sum();
+        if automata < 2 {
+            return None;
+        }
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut offsets = vec![0u32];
+        let mut pf_len = Vec::with_capacity(refs.len());
         let mut total = 0u32;
-        let mut automata = 0usize;
+        let mut id = |lit: Vec<u8>| {
+            *ids.entry(lit.clone()).or_insert_with(|| {
+                literals.push(lit);
+                (literals.len() - 1) as u32
+            })
+        };
         for g in refs {
-            if let Some(pf) = &matchers[g.matcher as usize].prefilter {
-                automata += usize::from(pf.ac.is_some());
+            let m = &matchers[g.matcher as usize];
+            let start = total;
+            if let Some(pf) = &m.prefilter {
                 for (lit, locals) in pf.literals.iter().zip(&pf.pattern_locals) {
-                    let id = *ids.entry(lit.as_slice()).or_insert_with(|| {
-                        literals.push(lit);
-                        pattern_slots.push(Vec::new());
-                        literals.len() - 1
-                    });
-                    pattern_slots[id].extend(locals.iter().map(|l| total + l));
+                    let p = id(lit.clone());
+                    pairs.extend(locals.iter().map(|l| (p, start + l)));
                 }
                 total += pf.rules.len() as u32;
             }
+            pf_len.push(total - start);
+            if let Some(pm) = &m.pm {
+                let base = total;
+                for (i, phrase) in pm.phrases.iter().enumerate() {
+                    let p = id(phrase.to_ascii_lowercase());
+                    pairs.extend(pm.pattern_rules[i].iter().map(|r| {
+                        (
+                            p,
+                            base + pm.rules.iter().position(|x| x == r).unwrap_or(0) as u32,
+                        )
+                    }));
+                }
+                total += pm.rules.len() as u32;
+            }
             offsets.push(total);
         }
-        if automata < 2 {
-            return Ok(None);
+        pairs.sort_unstable();
+        pairs.dedup();
+        Some(MergedKind {
+            pairs,
+            offsets,
+            pf_len,
+        })
+    }
+
+    /// Builds the merged prefilter of every kind over one shared automaton.
+    fn build_all(
+        targets: &[Vec<GroupRef>],
+        matchers: &[GroupMatcher],
+    ) -> Result<(Vec<Option<Self>>, usize), String> {
+        let mut literals: Vec<Vec<u8>> = Vec::new();
+        let mut ids: HashMap<Vec<u8>, u32> = HashMap::new();
+        let kinds: Vec<Option<MergedKind>> = targets
+            .iter()
+            .map(|refs| Self::collect(refs, matchers, &mut literals, &mut ids))
+            .collect();
+        if literals.is_empty() {
+            return Ok((kinds.iter().map(|_| None).collect(), 0));
         }
         let ac = ac_builder()
             .build(&literals)
             .map_err(|e| format!("merged prefilter automaton does not build: {e}"))?;
-        Ok(Some(MergedPrefilter {
-            ac,
-            pattern_slots,
-            offsets,
-        }))
-    }
-
-    fn memory(&self) -> usize {
-        self.ac.memory_usage()
-            + self.offsets.len() * 4
-            + self
-                .pattern_slots
-                .iter()
-                .map(|v| v.len() * 4 + 24)
-                .sum::<usize>()
+        let mut memory = ac.memory_usage();
+        let n = literals.len();
+        let out = kinds
+            .into_iter()
+            .map(|k| {
+                k.map(|k| {
+                    let mut slot_start = Vec::with_capacity(n + 1);
+                    let mut i = 0;
+                    for p in 0..=n as u32 {
+                        while i < k.pairs.len() && k.pairs[i].0 < p {
+                            i += 1;
+                        }
+                        slot_start.push(i as u32);
+                    }
+                    let m = MergedPrefilter {
+                        ac: ac.clone(),
+                        slot_start,
+                        slots: k.pairs.iter().map(|&(_, s)| s).collect(),
+                        offsets: k.offsets,
+                        pf_len: k.pf_len,
+                    };
+                    memory += (m.slot_start.len() + m.slots.len() + 2 * m.offsets.len()) * 4;
+                    m
+                })
+            })
+            .collect();
+        Ok((out, memory))
     }
 }
 
@@ -298,10 +388,15 @@ pub(crate) struct GroupRef {
     pub(crate) selector: Option<u32>,
     pub(crate) chain: u32,
     pub(crate) matcher: u32,
+    /// Field values shorter than this give chain outputs shorter than the matcher's
+    /// `min_len` (chains never grow a value, except `utf8ToUnicode` up to twice).
+    pub(crate) min_input: usize,
 }
 
 pub(crate) struct GroupMatcher {
     pub(crate) members: Vec<u32>,
+    /// No value shorter than this matches any member: shorter chain outputs are not scanned.
+    pub(crate) min_len: usize,
     pub(crate) set: Option<SetPart>,
     pub(crate) prefilter: Option<PrefilterPart>,
     pub(crate) pm: Option<PmPart>,
@@ -316,20 +411,29 @@ pub(crate) struct SetPart {
 /// The prefilter of a group: a rule (`locals` index `rules`) is a candidate when one of its
 /// literals occurs in the value, ASCII case-insensitively. Literals of two bytes or more share
 /// one Aho-Corasick automaton (`ac`; pattern `i` belongs to the rules `pattern_locals[i]`).
-/// Single-byte literals are looked up in the set of bytes of the value instead (`bytes`),
-/// which gives the same candidates without one automaton match per occurrence of a common
-/// byte; rules with an empty literal are always candidates (`always`).
+/// Single-byte literals are looked up in the set of bytes of the value instead: the bytes
+/// that occur in the value and in `byte_mask` (each one-byte literal and, for an ASCII letter,
+/// its other case) select the rules `byte_lists[byte_slot[b]]`. That gives the same
+/// candidates without one automaton match per occurrence of a common byte; rules with an
+/// empty literal are always candidates (`always`).
 pub(crate) struct PrefilterPart {
     pub(crate) ac: Option<AhoCorasick>,
     pub(crate) literals: Vec<Vec<u8>>,
     pub(crate) pattern_locals: Vec<Vec<u32>>,
-    pub(crate) bytes: Vec<(u8, Vec<u32>)>,
+    pub(crate) byte_mask: prefilter::ByteClass,
+    pub(crate) byte_slot: Box<[u16; 256]>,
+    pub(crate) byte_lists: Vec<Vec<u32>>,
     pub(crate) always: Vec<u32>,
     pub(crate) rules: Vec<u32>,
+    /// Per local rule: byte clauses its pattern requires (see [`prefilter::byte_clauses`]);
+    /// a candidate whose clauses the value does not meet cannot match and is not run.
+    pub(crate) clauses: Vec<Vec<prefilter::ByteClass>>,
 }
 
 pub(crate) struct PmPart {
     pub(crate) ac: AhoCorasick,
+    /// Phrase `i` of the automaton (for the merged automaton).
+    pub(crate) phrases: Vec<Vec<u8>>,
     pub(crate) pattern_rules: Vec<Vec<u32>>,
     pub(crate) rules: Vec<u32>,
 }
@@ -341,6 +445,9 @@ struct Pending {
     rx_pattern: Option<String>,
     literals: Option<Vec<Vec<u8>>>,
     phrases: Vec<String>,
+    clauses: Vec<prefilter::ByteClass>,
+    /// No value shorter than this matches the rule.
+    min_len: usize,
 }
 
 pub(crate) fn syntax_config(limits: &CompileLimits) -> syntax::Config {
@@ -502,23 +609,27 @@ impl CompiledRuleSet {
                     id
                 }
             };
+            let min_len = matchers[matcher as usize].min_len;
+            let min_input = if chains[chain as usize].contains(&Transform::Utf8ToUnicode) {
+                min_len.div_ceil(2)
+            } else {
+                min_len
+            };
             targets[kind].push(GroupRef {
                 selector,
                 chain,
                 matcher,
+                min_input,
             });
         }
 
-        let mut merged = Vec::with_capacity(targets.len());
-        for refs in &targets {
-            let m = MergedPrefilter::build(refs, &matchers).map_err(|m| {
+        let (merged, merged_memory) =
+            MergedPrefilter::build_all(&targets, &matchers).map_err(|m| {
                 CompileError::from_diagnostic(
                     Diagnostic::error(codes::RULE_SET_TOO_LARGE, m).with_source(source.clone()),
                 )
             })?;
-            memory = memory.saturating_add(m.as_ref().map_or(0, MergedPrefilter::memory));
-            merged.push(m);
-        }
+        memory = memory.saturating_add(merged_memory);
 
         memory = memory.saturating_add(selectors.list.iter().map(NameSel::memory).sum());
         if memory > limits.max_compiled_bytes {
@@ -539,6 +650,10 @@ impl CompiledRuleSet {
             });
         }
 
+        let memo_kinds = targets
+            .iter()
+            .map(|refs| refs.iter().all(|g| g.selector.is_none()))
+            .collect();
         let rules: Vec<CompiledRule> = pending.into_iter().map(|p| p.rule).collect();
         let by_id = rules
             .iter()
@@ -560,6 +675,7 @@ impl CompiledRuleSet {
                 max_set_len,
                 max_prefiltered,
                 merged,
+                memo_kinds,
                 memory,
             },
             diagnostics: diags,
@@ -747,6 +863,7 @@ fn compile_rule(
     let mut rx_pattern = None;
     let mut literals = None;
     let mut phrases = Vec::new();
+    let mut clauses = Vec::new();
     let op_at = |k: &str| format!("{ptr}/match/{k}");
     let op = match &rule.r#match.op {
         Operator::Rx(p) => {
@@ -814,6 +931,7 @@ fn compile_rule(
                     };
                 }
                 if literals.is_some() {
+                    clauses = prefilter::byte_clauses(p, syn);
                     Op::Rx(Some(re))
                 } else {
                     rx_pattern = Some(p.clone());
@@ -886,10 +1004,37 @@ fn compile_rule(
         }
         Operator::LengthGt(n) => Op::LengthGt(*n),
         Operator::AllOf(items) => {
-            let (m, lits) = compile_all_of(items, &op_at("allOf"), limits, syn)?;
+            let (m, lits, first) = compile_all_of(items, &op_at("allOf"), limits, syn)?;
             literals = lits;
+            clauses = first;
             Op::AllOf(m)
         }
+    };
+    let rx_min = |p: &str| {
+        syntax::parse_with(p, syn)
+            .ok()
+            .map_or(0, |h| h.properties().minimum_len().unwrap_or(usize::MAX))
+    };
+    let phrase_min = |list: &[String]| list.iter().map(String::len).min().unwrap_or(0);
+    let min_len = match (&rule.r#match.op, &op) {
+        (_, Op::Backtrack(_) | Op::Detect(_) | Op::IpMatch(_)) => 0,
+        (Operator::Rx(p), _) => rx_min(p),
+        (Operator::Pm(list), _) => phrase_min(list),
+        (Operator::Contains(v) | Operator::BeginsWith(v) | Operator::EndsWith(v), _) => v.len(),
+        (Operator::Eq(v), _) => v.len(),
+        (Operator::LengthGt(n), _) => {
+            usize::try_from(*n).map_or(usize::MAX, |n| n.saturating_add(1))
+        }
+        (Operator::AllOf(items), _) => items
+            .iter()
+            .map(|i| match i {
+                AllOfItem::Rx(p) => rx_min(p),
+                AllOfItem::Pm(list) => phrase_min(list),
+                AllOfItem::Not(_) => 0,
+            })
+            .max()
+            .unwrap_or(0),
+        _ => 0,
     };
     Ok((
         Pending {
@@ -908,20 +1053,24 @@ fn compile_rule(
             rx_pattern,
             literals,
             phrases,
+            clauses,
+            min_len,
         },
         warns,
     ))
 }
 
-/// Compiles an `allOf` list. Returns the matcher and the prefilter literals of its first
+/// Compiles an `allOf` list. Returns the matcher, the prefilter literals of its first
 /// non-negated element (`None` without a prefilter or when that element has no required
-/// literal; the rule is then evaluated directly).
+/// literal; the rule is then evaluated directly) and the byte clauses of its first element
+/// when that element is not negated (empty otherwise): when the value does not meet them, the
+/// first element fails, which is where [`AllOfMatcher::is_match`] stops.
 fn compile_all_of(
     items: &[AllOfItem],
     at: &str,
     limits: &CompileLimits,
     syn: &syntax::Config,
-) -> Result<(AllOfMatcher, Literals), Vec<Err3>> {
+) -> Result<(AllOfMatcher, Literals, Vec<prefilter::ByteClass>), Vec<Err3>> {
     let invalid =
         |p: String, m: &str| vec![(codes::RULE_INVALID, p, format!("{m}; rule rejected"))];
     if items.is_empty() || items.len() > MAX_ALL_OF_ITEMS {
@@ -932,6 +1081,7 @@ fn compile_all_of(
     }
     let mut parts = Vec::with_capacity(items.len());
     let mut literals: Option<Literals> = None;
+    let mut first = Vec::new();
     for (j, item) in items.iter().enumerate() {
         let (negated, inner, here) = match item {
             AllOfItem::Not(inner) => (true, inner.as_ref(), format!("{at}/{j}/not")),
@@ -964,6 +1114,9 @@ fn compile_all_of(
                         None
                     });
                 }
+                if j == 0 && !negated && limits.prefilter {
+                    first = prefilter::byte_clauses(p, syn);
+                }
                 PartMatcher::Rx(re)
             }
             AllOfItem::Pm(list) => {
@@ -983,6 +1136,10 @@ fn compile_all_of(
                             .then(|| prefilter::normalize(list.iter().map(|s| s.as_bytes()))),
                     );
                 }
+                if j == 0 && !negated && limits.prefilter {
+                    let phrases: Vec<&[u8]> = list.iter().map(|s| s.as_bytes()).collect();
+                    first = prefilter::phrase_clauses(&phrases);
+                }
                 PartMatcher::Pm(ac)
             }
             AllOfItem::Not(_) => {
@@ -997,7 +1154,7 @@ fn compile_all_of(
             "allOf needs at least one element that is not negated",
         ));
     };
-    Ok((AllOfMatcher { parts }, literals))
+    Ok((AllOfMatcher { parts }, literals, first))
 }
 
 fn op_memory(op: &Op) -> usize {
@@ -1021,12 +1178,15 @@ fn matcher_memory(m: &GroupMatcher) -> usize {
         let ac = p.ac.as_ref().map_or(0, AhoCorasick::memory_usage);
         total = total.saturating_add(ac + p.rules.len() * 4 + p.always.len() * 4);
         total = total.saturating_add(p.pattern_locals.iter().map(|v| v.len() * 4 + 24).sum());
-        total = total.saturating_add(p.bytes.iter().map(|(_, v)| v.len() * 4 + 32).sum());
+        total = total
+            .saturating_add(512 + p.byte_lists.iter().map(|v| v.len() * 4 + 24).sum::<usize>());
         total = total.saturating_add(p.literals.iter().map(|l| l.len() + 24).sum());
+        total = total.saturating_add(p.clauses.iter().map(|c| c.len() * 32 + 24).sum());
     }
     if let Some(p) = &m.pm {
         total = total.saturating_add(p.ac.memory_usage() + p.rules.len() * 4);
         total = total.saturating_add(p.pattern_rules.iter().map(|v| v.len() * 4 + 24).sum());
+        total = total.saturating_add(p.phrases.iter().map(|v| v.len() + 24).sum());
     }
     total
 }
@@ -1042,6 +1202,7 @@ fn build_matcher(
     let mut pf_literals: Vec<Vec<u8>> = Vec::new();
     let mut pf_lit_ids: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut pf_locals: Vec<Vec<u32>> = Vec::new();
+    let mut pf_clauses: Vec<Vec<prefilter::ByteClass>> = Vec::new();
     let mut pm_rules = Vec::new();
     let mut pm_phrases: Vec<&[u8]> = Vec::new();
     let mut pm_ids: HashMap<Vec<u8>, usize> = HashMap::new();
@@ -1058,6 +1219,7 @@ fn build_matcher(
             Op::Rx(Some(_)) | Op::AllOf(_) if p.literals.is_some() => {
                 let local = pf_rules.len() as u32;
                 pf_rules.push(r);
+                pf_clauses.push(p.clauses.clone());
                 for lit in p.literals.iter().flatten() {
                     let id = *pf_lit_ids.entry(lit.clone()).or_insert_with(|| {
                         pf_literals.push(lit.clone());
@@ -1109,12 +1271,32 @@ fn build_matcher(
     } else {
         let mut multi: Vec<Vec<u8>> = Vec::new();
         let mut pattern_locals: Vec<Vec<u32>> = Vec::new();
-        let mut bytes: Vec<(u8, Vec<u32>)> = Vec::new();
+        let mut byte_mask = [0u64; 4];
+        let mut byte_slot = Box::new([u16::MAX; 256]);
+        let mut byte_lists: Vec<Vec<u32>> = Vec::new();
         let mut always: Vec<u32> = Vec::new();
         for (lit, locals) in pf_literals.into_iter().zip(pf_locals) {
             match lit.as_slice() {
                 [] => always.extend(locals),
-                [b] => bytes.push((*b, locals)),
+                [b] => {
+                    let variants = if b.is_ascii_alphabetic() {
+                        vec![b.to_ascii_lowercase(), b.to_ascii_uppercase()]
+                    } else {
+                        vec![*b]
+                    };
+                    for v in variants {
+                        byte_mask[usize::from(v >> 6)] |= 1 << (v & 63);
+                        let slot = &mut byte_slot[usize::from(v)];
+                        if *slot == u16::MAX {
+                            byte_lists.push(Vec::new());
+                            *slot = (byte_lists.len() - 1) as u16;
+                        }
+                        let list = &mut byte_lists[usize::from(*slot)];
+                        list.extend(&locals);
+                        list.sort_unstable();
+                        list.dedup();
+                    }
+                }
                 _ => {
                     multi.push(lit);
                     pattern_locals.push(locals);
@@ -1136,9 +1318,12 @@ fn build_matcher(
             ac,
             literals: multi,
             pattern_locals,
-            bytes,
+            byte_mask,
+            byte_slot,
+            byte_lists,
             always,
             rules: pf_rules,
+            clauses: pf_clauses,
         })
     };
     let pm = if pm_rules.is_empty() {
@@ -1149,12 +1334,18 @@ fn build_matcher(
             .map_err(|e| format!("pm automaton does not build: {e}"))?;
         Some(PmPart {
             ac,
+            phrases: pm_phrases.iter().map(|p| p.to_vec()).collect(),
             pattern_rules: pm_map,
             rules: pm_rules,
         })
     };
     Ok(GroupMatcher {
         members: members.to_vec(),
+        min_len: members
+            .iter()
+            .map(|&r| pending[r as usize].min_len)
+            .min()
+            .unwrap_or(0),
         set,
         prefilter,
         pm,

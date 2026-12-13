@@ -21,7 +21,7 @@ fn rules() -> fastwaf_rules::CompiledRuleSet {
 fn charges_bytes_and_regex_calls() {
     let set = rules();
     let sel = set.select(&RuleFilter::paranoia(1, 1));
-    let query = [Pair::new(b"a", b"ABCDEFGH"), Pair::new(b"b", b"12")];
+    let query = [Pair::new(b"a", b"ABCDEFGH"), Pair::new(b"b", b"1x2")];
     let fields = RequestFields {
         query: &query,
         ..RequestFields::default()
@@ -37,11 +37,24 @@ fn charges_bytes_and_regex_calls() {
         "one RegexSet call per field, r2 prefiltered away"
     );
     assert!(
-        budget.bytes_scanned() >= 2 * (8 + 2),
+        budget.bytes_scanned() >= 2 * (8 + 3),
         "{}",
         budget.bytes_scanned()
     );
     assert!(!budget.is_exhausted());
+
+    // A value shorter than every rule of a group can match (`\d{3}`: 3 bytes) is not
+    // scanned by that group, so it costs no regex call.
+    let query = [Pair::new(b"a", b"ABCDEFGH"), Pair::new(b"b", b"12")];
+    let fields = RequestFields {
+        query: &query,
+        ..RequestFields::default()
+    };
+    let mut budget = ScanBudget::unlimited();
+    set.evaluate(&sel, &fields, &mut ScanState::new(), &mut budget, &mut out)
+        .unwrap();
+    assert!(out.is_empty());
+    assert_eq!(budget.regex_calls(), 1);
 }
 
 #[test]

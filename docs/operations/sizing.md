@@ -38,16 +38,18 @@ long field, and a multipart body with eight text parts. Use it for relative sizi
 
 | Request | Signatures off | Base rules PL1 | CRS PL1 | CRS PL2 | CRS PL4 |
 |---|---|---|---|---|---|
-| GET, headers only | 0.05 | 0.2 | 1 | 1.2 | 1.4 |
-| JSON 4 KiB | 0.6 | 3 | 16 | 19 | 21 |
-| JSON 64 KiB | 12 | 58 | 230 | 285 | 300 |
-| JSON 1 MiB | 190 | 720 | 3300 | 4200 | 4500 |
-| Form, 60 KB | 7 | 39 | 175 | 230 | 245 |
-| Multipart, 8 text parts (17 KB) | 0.7 | 9 | 45 | 63 | 64 |
+| GET, headers only | 0.1 | 0.3 | 1 | 1.2 | 1.4 |
+| JSON 4 KiB | 1 | 3 | 9 | 12 | 13 |
+| JSON 64 KiB | 19 | 59 | 130 | 155 | 160 |
+| JSON 1 MiB | 310 | 720 | 1700 | 2050 | 2150 |
+| Form, 60 KB | 12 | 33 | 145 | 200 | 205 |
+| Multipart, 8 text parts (17 KB) | 1.2 | 6 | 40 | 53 | 58 |
 
 - Cost grows about linearly with the number and size of inspected fields. Rules dominate: with the CRS, parsing and
-  validation are under a tenth of the total.
-- Each step from paranoia 1 to 2 adds about a quarter; paranoia 4 costs about 1.3 to 1.4 times paranoia 1.
+  validation are a sixth or less of the total.
+- Each step from paranoia 1 to 2 adds a fifth to a third; paranoia 4 costs about 1.3 to 1.4 times paranoia 1.
+- Values that repeat within a request (JSON member names of an array of objects, enumerations, tags) are inspected
+  once while no rule has matched; such bodies cost less than bodies of the same size with distinct values.
 - A large JSON body with the CRS can use most of the default 50 ms CPU budget on a slow core. If you accept such
   bodies, raise `timeouts.requestCpuBudget`, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose
   bodies are validated by an OpenAPI schema.
