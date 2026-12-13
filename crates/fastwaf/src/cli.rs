@@ -43,6 +43,92 @@ pub enum Command {
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    /// Rule tooling.
+    Rules {
+        /// Rules subcommand.
+        #[command(subcommand)]
+        command: RulesCommand,
+    },
+}
+
+/// `fastwaf rules …`.
+#[derive(Debug, Subcommand)]
+pub enum RulesCommand {
+    /// Gate CVE rule packs: samples and variants block, corpora stay clean, CRS baseline, time
+    /// budget. Exit 0 pass, 1 fail, 2 input error.
+    Gate(GateArgs),
+}
+
+/// `fastwaf rules gate` flags.
+#[derive(Debug, Default, Args)]
+pub struct GateArgs {
+    /// CVE rule pack file (repeatable; all packs are loaded together).
+    #[arg(long = "pack", required = true)]
+    pub packs: Vec<PathBuf>,
+    /// Match-sample file: `pack`, `attack` (rule and request), `legitimate` (repeatable).
+    #[arg(long = "samples")]
+    pub samples: Vec<PathBuf>,
+    /// Generated variant file, same format as samples (repeatable).
+    #[arg(long = "variants")]
+    pub variants: Vec<PathBuf>,
+    /// Legitimate corpus directory (repeatable; every rule is checked against every corpus).
+    #[arg(long = "corpus")]
+    pub corpora: Vec<PathBuf>,
+    /// Replay every corpus against the embedded OWASP CRS v4.31.0 and fail on any block.
+    #[arg(long)]
+    pub crs_baseline: bool,
+    /// Paranoia level of the CRS baseline.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=4))]
+    pub crs_paranoia: u8,
+    /// Per-rule mean evaluation time budget per request, in microseconds.
+    #[arg(long)]
+    pub budget_us: Option<f64>,
+    /// Timing repetitions per request (the minimum is kept).
+    #[arg(long, default_value_t = 20)]
+    pub budget_iterations: u32,
+    /// Write the full report as JSON to this file.
+    #[arg(long)]
+    pub report: Option<PathBuf>,
+}
+
+/// Runs `fastwaf rules gate`: prints the summary, writes the report, returns the exit code.
+pub fn run_rules_gate(args: &GateArgs) -> ExitCode {
+    if args.budget_us.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+        eprintln!("--budget-us must be a positive number");
+        return ExitCode::from(2);
+    }
+    let opts = crate::gate::GateOptions {
+        packs: args.packs.clone(),
+        samples: args.samples.clone(),
+        variants: args.variants.clone(),
+        corpora: args.corpora.clone(),
+        crs_baseline: args.crs_baseline,
+        crs_paranoia: args.crs_paranoia,
+        budget_us: args.budget_us,
+        budget_iterations: args.budget_iterations,
+    };
+    let report = match crate::gate::run_gate(&opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("rules gate: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", report.summary());
+    if let Some(path) = &args.report {
+        let written = serde_json::to_vec_pretty(&report)
+            .map_err(|e| e.to_string())
+            .and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            eprintln!("rules gate: cannot write {}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
+    if report.passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// `fastwaf snapshot …`.
@@ -232,6 +318,9 @@ pub fn main_with(wiring: &crate::Wiring) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Command::Rules {
+            command: RulesCommand::Gate(args),
+        } => run_rules_gate(&args),
         Command::Snapshot {
             command:
                 SnapshotCommand::Build {

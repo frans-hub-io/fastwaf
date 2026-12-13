@@ -1,0 +1,54 @@
+product: strapi
+version: "5.x"
+source: >-
+  Written from the Strapi REST API reference (filters, populate, fields, sort, pagination, locale, status) for the
+  rules gate tests. Operators named like MongoDB operators ($eq, $in, $or, ...) are left out because the CRS
+  baseline at paranoia 1 blocks them (rule 942290).
+requests:
+  - "GET /api/articles"
+  - "GET /api/articles?filters[title][$contains]=hello"
+  - "GET /api/articles?filters[title][$containsi]=Hello%20world"
+  - "GET /api/articles?filters[slug][$startsWith]=intro"
+  - "GET /api/articles?filters[title][$endsWithi]=guide"
+  - "GET /api/articles?filters[publishedAt][$notNull]=true"
+  - "GET /api/articles?filters[cover][$null]=true"
+  - "GET /api/articles?filters[createdBy][firstname][$startsWith]=Ada"
+  - "GET /api/articles?filters[updatedBy][lastname][$containsi]=love"
+  - "GET /api/articles?filters[createdBy][id]=1"
+  - "GET /api/articles?filters[author][name][$startsWith]=Grace"
+  - "GET /api/articles?filters[category][slug]=news"
+  - "GET /api/articles?filters[author][email][$endsWith]=example.com"
+  - "GET /api/articles?populate=*"
+  - "GET /api/articles?populate[0]=cover&populate[1]=category"
+  - "GET /api/articles?populate[createdBy][fields][0]=firstname&populate[updatedBy][fields][0]=lastname"
+  - "GET /api/articles?populate[category][populate][0]=parent"
+  - "GET /api/articles?fields[0]=title&fields[1]=slug&fields[2]=publishedAt"
+  - "GET /api/articles?sort=updatedAt:desc"
+  - "GET /api/articles?sort[0]=title:asc&sort[1]=publishedAt:desc"
+  - "GET /api/articles?pagination[page]=2&pagination[pageSize]=25"
+  - "GET /api/articles?pagination[start]=0&pagination[limit]=10&pagination[withCount]=true"
+  - "GET /api/articles?locale=fr&status=draft"
+  - "GET /api/articles/k5x7a1b2c3d4e5f6g7h8i9j0?populate=*"
+  - "GET /api/articles?_q=createdBy%20password%20reset"
+  - "GET /api/upload/files?sort=createdAt:desc"
+  - "GET /api/users/me"
+  - method: POST
+    target: /api/articles
+    headers:
+      - [content-type, application/json]
+    body: '{"data":{"title":"Where to filter by updatedBy","slug":"where-to-filter","body":"Use **filters** in the query."}}'
+  - method: PUT
+    target: /api/articles/k5x7a1b2c3d4e5f6g7h8i9j0
+    headers:
+      - [content-type, application/json]
+    body: '{"data":{"title":"Updated title","category":{"connect":["c1d2e3f4g5h6i7j8k9l0m1n2"]}}}'
+  - method: POST
+    target: /api/auth/local
+    headers:
+      - [content-type, application/json]
+    body: '{"identifier":"editor@example.com","password":"correct-horse-battery"}'
+  - method: POST
+    target: /api/auth/forgot-password
+    headers:
+      - [content-type, application/x-www-form-urlencoded]
+    body: "email=editor%40example.com"

@@ -1,0 +1,23 @@
+product: shop
+version: "1"
+source: >-
+  A made-up shop API with query parameters similar to CMS filters, written for the rules gate tests
+  (cross-corpus check).
+requests:
+  - "GET /shop/products?filter[category]=books&filter[price][from]=10&filter[price][to]=40"
+  - "GET /shop/products?where[name]=lamp&orderBy=price"
+  - "GET /shop/products?groupBy=category&sort=-createdAt"
+  - "GET /shop/orders?filter[createdBy]=7&page=3"
+  - "GET /shop/orders?filter[updatedBy][name]=Ada"
+  - "GET /shop/search?q=password%20reset%20token"
+  - "GET /shop/search?q=where+to+buy"
+  - method: POST
+    target: /shop/cart
+    headers:
+      - [content-type, application/json]
+    body: '{"items":[{"sku":"BK-1001","qty":2}],"where":{"store":"198.51.100.20"}}'
+  - method: POST
+    target: /shop/newsletter
+    headers:
+      - [content-type, application/x-www-form-urlencoded]
+    body: "email=reader%40example.com&filters%5Btopic%5D=books"

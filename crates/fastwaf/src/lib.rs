@@ -9,10 +9,12 @@
 //! - `fastwaf snapshot build`: [`devsnap::build_snapshot`].
 //! - `fastwaf controller`: [`fastwaf_controller::run_controller`] with the Community plugins.
 //! - `fastwaf crd`: the FastWafPolicy CRD.
+//! - `fastwaf rules gate`: [`gate::run_gate`], the mechanical gate for CVE rule packs.
 
 pub mod cli;
 pub mod controller_cmd;
 pub mod devsnap;
+pub mod gate;
 pub mod wiring;
 
 pub use wiring::{Licensing, Wiring};

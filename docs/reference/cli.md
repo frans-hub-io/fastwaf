@@ -12,6 +12,7 @@ fastwaf <command>
 | `fastwaf dataplane` | run the data plane (ext_proc, ext_authz, forward-auth, admin) |
 | `fastwaf crd` | print the `FastWafPolicy` CustomResourceDefinition |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
+| `fastwaf rules gate` | check CVE rule packs against attack samples, variants, legitimate corpora, the CRS baseline and a time budget |
 | `fastwaf version` | print the version and edition |
 
 !!! note "Not in 0.1"
@@ -107,6 +108,49 @@ Compiles a development policy and specifications into a snapshot directory that 
 `--snapshot-dir`. It prints a JSON summary (manifest digest, sequence, objects). It is meant for tests and
 local experiments, not for production delivery.
 
+## fastwaf rules gate
+
+```sh
+fastwaf rules gate --pack PACK.yaml [--pack ...] [--samples SAMPLES.yaml ...] [--variants VARIANTS.json ...]
+                   [--corpus DIR ...] [--crs-baseline [--crs-paranoia 1-4]]
+                   [--budget-us N [--budget-iterations N]] [--report REPORT.json]
+```
+
+The gate a [CVE rule pack](../concepts/cve-packs.md) passes before it ships. All packs given are loaded together
+and lowered into virtual patches as the controller does, and every request is driven through the same request
+pipeline as the data plane (path normalization, query, cookies, JSON, form and multipart bodies). Rules in the
+`count` stage are evaluated as `block`.
+
+| Flag | Meaning |
+|---|---|
+| `--pack` | pack file (repeatable); every pack must load with no error and every rule needs an attack sample |
+| `--samples` | match-sample file, the format of `rules/cve/samples/` (repeatable): every `attack` entry must block with reason `virtual_patch` and its `rule` among the findings; every `legitimate` entry must pass |
+| `--variants` | generated equivalent spellings, same format (`.json` or YAML; entries may add `variant` and `of`); checked like attack samples and counted per `variant` |
+| `--corpus` | directory of legitimate traffic for one product (repeatable; format below): no request may be blocked or matched by any rule of any pack |
+| `--crs-baseline` | also replay every corpus against the embedded OWASP CRS v4.31.0 alone (no packs, default threshold 5); any block fails the gate as a corpus problem. Attack samples, variants and legitimate samples are replayed too and counted for information |
+| `--crs-paranoia` | paranoia level of the baseline (detection and blocking), default 1 |
+| `--budget-us` | per-rule budget: the mean extra time one rule adds to a request, in microseconds, over every request given. The report adds p99, the slowest request and a few synthetic long inputs |
+| `--budget-iterations` | timing repetitions per request, the minimum is kept (default 20) |
+| `--report` | write the full JSON report: every failing request with its verdict and rule ids, hits per rule per corpus, CRS counts, timings |
+
+A request is a string `METHOD target` or a mapping:
+
+```yaml
+- "GET /api/articles?filters[title][$contains]=hello"
+- method: POST
+  target: /api/articles
+  headers:
+    - [content-type, application/json]
+  body: '{"data":{"title":"Hello"}}'
+```
+
+A corpus directory holds YAML or JSON files with `product` and a `requests` list of such entries. Requests that
+do not set them get a browser `user-agent` and an `accept` header, a `content-length` for a body, the authority
+`app.example.com` and the client address `198.51.100.7`.
+
+A short summary goes to stdout. Exit code 0 when every check passes, 1 when one fails, 2 for an input error
+(unreadable or malformed samples, variants or corpora, invalid flags).
+
 ## Exit codes
 
-0 success, 1 runtime failure, 2 configuration error.
+0 success, 1 runtime failure (for `rules gate`: a check failed), 2 configuration or input error.
