@@ -1,6 +1,6 @@
 [package]
 name = "fastwaf-crs"
-description = "Offline OWASP CRS to FastWAF native rule transpiler (dev tool, not shipped in images)"
+description = "OWASP CRS to FastWAF native rule transpiler and SecLang parser (the transpiler is a dev tool; the parser ships for fastwaf migrate ingress-nginx)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
