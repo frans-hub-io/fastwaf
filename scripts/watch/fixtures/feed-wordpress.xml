@@ -1,0 +1,356 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>Security &#124; WordPress News</title>
+	<atom:link href="https://wordpress.org/news/category/security/feed/" rel="self" type="application/rss+xml" />
+	<link>https://wordpress.org/news</link>
+	<description>The latest news about WordPress and the WordPress community</description>
+	<lastBuildDate>Fri, 20 Nov 2026 14:34:50 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	<generator>https://wordpress.org/?v=7.3-alpha-66005</generator>
+
+<image>
+	<url>https://s.w.org/favicon.ico?2</url>
+	<title>Security &#124; WordPress News</title>
+	<link>https://wordpress.org/news</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+<site xmlns="com-wordpress:feed-additions:1">14607090</site>	<item>
+		<title>WordPress 7.1.5 Release</title>
+		<link>https://wordpress.org/news/2026/11/wordpress-7-1-5-release/</link>
+		
+		<dc:creator><![CDATA[Jeremy Felt]]></dc:creator>
+		<pubDate>Wed, 18 Nov 2026 17:08:59 +0000</pubDate>
+				<category><![CDATA[Releases]]></category>
+		<category><![CDATA[Security]]></category>
+		<guid isPermaLink="false">https://wordpress.org/news/?p=22035</guid>
+
+					<description><![CDATA[This security release features fixes for multiple issues. Because this is a security release, it is recommended that you update your sites immediately. You can download WordPress 7.1.5 from WordPress.org, or visit your WordPress Dashboard, click “Updates,” and then click “Update Now.” If you have sites that support automatic background updates, the update process will [&#8230;]]]></description>
+										<content:encoded><![CDATA[
+<p class="wp-block-paragraph">This security release features fixes for multiple issues.</p>
+
+
+
+<p class="wp-block-paragraph">Because this is a security release, it is recommended that you update your sites immediately.</p>
+
+
+
+<p class="wp-block-paragraph">You can <a href="https://wordpress.org/download/">download WordPress 7.1.5 from WordPress.org</a>, or visit your WordPress Dashboard, click “Updates,” and then click “Update Now.” If you have sites that support automatic background updates, the update process will begin automatically.</p>
+
+
+
+<p class="wp-block-paragraph">WordPress 7.1.5 is a short-cycle release. The next major release will be version 7.2, currently planned for December 8, 2026.</p>
+
+
+
+<p class="wp-block-paragraph">For more information, please visit the WordPress 7.1.5 <a href="https://wordpress.org/documentation/wordpress-version/version-7-1-5/">HelpHub site</a>.</p>
+
+
+
+<h2 class="wp-block-heading">Security updates included in this release</h2>
+
+
+
+<ul class="wp-block-list">
+<li>A malformed regular expression that broadened JSON media type matching, fixed as a hardening measure, reported by <a href="https://w.org/@batmoo">Mo Jangda</a> of the WordPress Security Team.</li>
+
+
+
+<li>A multisite privilege escalation issue letting a site Administrator take over a Super Admin account via Customizer menu previews, reported by Yuval Miller.</li>
+
+
+
+<li>A reflected XSS in the legacy media library popup, reported by <a href="https://www.anthropic.com/">Anthropic</a>.</li>
+
+
+
+<li>An XSS in wp_interactivity_data_wp_context() via the store namespace, reported by <a data-id="w.org/@jrf/" data-type="link" href="https://w.org/@jrf">Juliette Reinders Folmer</a>.</li>
+
+
+
+<li>SQL injection in WP_Meta_Query via nested relation values, reported by <a href="https://w.org/@yougina">Christiaan Swiers</a>.</li>
+
+
+
+<li>Unauthenticated information disclosure exposing private taxonomy terms via the REST API search endpoint, reported by Anthropic.</li>
+
+
+
+<li>Author+ information disclosure exposing user email addresses via the REST API comments endpoint, reported by Ben Bidner of the WordPress Security Team.</li>
+
+
+
+<li>SQL injection via the front page setting in Customizer changeset previews, reported by Rudy Faile of the WordPress Security Team.</li>
+
+
+
+<li>Contributor+ XSS via scripts in oEmbed provider responses, reported by vvh1te3zz.</li>
+
+
+
+<li>Unauthenticated stored XSS via shortcode attributes in comments, reported by <a href="https://w.org/@rafiem">Rafie Muhammad</a> (Awesome Motive, Inc.).</li>
+
+
+
+<li>Unauthenticated denial of service via batched XML-RPC pingbacks, reported by <a href="https://w.org/@giovannicintolo">Giovanni Cintolo</a>.</li>
+
+
+
+<li>Editor+ information disclosure via post and template author assignment in the REST API, reported by Jarda Snajdr of the WordPress Security Team.</li>
+
+
+
+<li>Administrator stored XSS via Customizer previews, reported by Weston Ruter of the WordPress Security Team.</li>
+
+
+
+<li>Author+ authorization bypass via comment editing in the admin, reported by Jesse McNeil.</li>
+
+
+
+<li>Subscriber+ information disclosure via XML-RPC wp.getComments, reported by <a href="https://github.com/dlwodnr59">Jaewook Lee (grze0)</a>.</li>
+
+
+
+<li>A hardening change that removes the block editor&#8217;s Imgur embed variation, whose server-side provider is already gone, reported by Zhengyu Liu, <a href="https://jesse-yang.com/">Jingcheng Yang</a>, and <a href="https://gvzhong.github.io/">Gavin Zhong</a>.</li>
+
+
+
+<li>Contributor+ stored XSS in the Comment Date block via its date format, reported by Weston Ruter and Jeremy Felt of the WordPress Security Team.</li>
+
+
+
+<li>Unauthenticated privilege escalation via Template Part block attributes that could lead to remote code execution, reported by <a href="https://w.org/@logano">Logan Homolka</a>.</li>
+
+
+
+<li>XSS in the block editor via Openverse image metadata, reported by <a href="https://w.org/@kq5y">Shu Takahashi</a> of Velcore Consulting Inc.</li>
+
+
+
+<li>Contributor+ stored XSS in the block editor via media filenames when converting a media block to a File block, reported by CryptoFox.</li>
+</ul>
+
+
+
+<h2 class="wp-block-heading">Thank you to these WordPress contributors</h2>
+
+
+
+<p class="wp-block-paragraph">This release was led by <a href="https://w.org/@jeremyfelt">Jeremy Felt</a>, <a href="https://w.org/@jeryj">Jerry Jones</a>, and <a href="https://w.org/@jsnajdr">Jarda Snajdr</a>. WordPress 7.1.5 would not have been possible without the contributions of the following people:</p>
+
+
+
+<p class="wp-block-paragraph"><a href="https://w.org/@jorbin">Aaron Jorbin</a>, <a href="https://w.org/@adamsilverstein">Adam Silverstein</a>, <a href="https://w.org/@xknown">Alex Concha</a>, <a href="https://w.org/@aduth">Andrew Duthie</a>, <a href="https://w.org/@andrewserong">Andrew Serong</a>, <a href="https://w.org/@vortfu">Ben Bidner</a>, <a href="https://w.org/@yougina">Christiaan Swiers</a>, <a href="https://w.org/@villanovachile">Daniel Rodriguez</a>, <a href="https://w.org/@dmsnell">Dennis Snell</a>, <a href="https://w.org/@ehtis">Ehtisham Siddiqui</a>, <a href="https://w.org/@mamaduka">George Mamadashvili</a>, <a href="https://w.org/@giovannicintolo">Giovanni Cintolo</a>, <a href="https://w.org/@gziolo">Greg Ziółkowski</a>, <a href="https://w.org/@isabel_brison">Isabel Brison</a>, <a href="https://w.org/@jsnajdr">Jarda Snajdr</a>, <a href="https://w.org/@jeremyfelt">Jeremy Felt</a>, <a href="https://w.org/@jeryj">jeryj</a>, <a href="https://w.org/@buffer1024">Jesse McNeil</a>, <a href="https://w.org/@johnbillion">John Blackbourn</a>, <a href="https://w.org/@jonsurrell">Jon Surrell</a>, <a href="https://w.org/@desrosj">Jonathan Desrosiers</a>, <a href="https://w.org/@jrf">Juliette Reinders Folmer</a>, <a href="https://w.org/@kirasong">Kira Schroder</a>, <a href="https://w.org/@lancewillett">Lance Willett</a>, <a href="https://w.org/@logano">Logan Homolka</a>, <a href="https://w.org/@lucatume">Luca Tumedei</a>, <a href="https://w.org/@luisherranz">luisherranz</a>, <a href="https://w.org/@marcs0h">Marc Montpas</a>, <a href="https://w.org/@tyxla">Marin Atanasov</a>, <a href="https://w.org/@batmoo">Mohammad Jangda</a>, <a href="https://w.org/@ntsekouras">Nik Tsekouras</a>, <a href="https://w.org/@peterwilsoncc">Peter Wilson</a>, <a href="https://w.org/@rafiem">Rafie Muhammad</a>, <a href="https://w.org/@ramonopoly">ramonopoly</a>, <a href="https://w.org/@rfaile313">Rudy Faile</a>, <a href="https://w.org/@sergey">Sergey Biryukov</a>, <a href="https://w.org/@kq5y">Shu Takahashi</a>, <a href="https://w.org/@westonruter">Weston Ruter</a></p>
+
+
+
+<h2 class="wp-block-heading">Backports</h2>
+
+
+
+<p class="wp-block-paragraph">As a courtesy, the security fixes were backported to all branches eligible to receive security fixes (currently through 4.7). As a reminder, only the most recent version of WordPress is actively supported. The backports are in progress and will ship as they become ready.</p>
+
+
+
+<p class="wp-block-paragraph">In WordPress 7.0, 1024 bit certificates were removed from bundled root certificates. This change has been applied to 6.9.12 and earlier as part of this release.</p>
+
+
+
+<p class="wp-block-paragraph">WordPress 7.2 RC 2 has also been released, containing all applicable fixes.</p>
+]]></content:encoded>
+					
+		
+		
+		<post-id xmlns="com-wordpress:feed-additions:1">22035</post-id>	</item>
+<item>
+		<title>WordPress 7.1.4</title>
+		<link>https://wordpress.org/news/2026/10/wordpress-7-1-4/</link>
+		
+		<dc:creator><![CDATA[Aaron Jorbin]]></dc:creator>
+		<pubDate>Wed, 28 Oct 2026 17:13:02 +0000</pubDate>
+				<category><![CDATA[Releases]]></category>
+		<category><![CDATA[Security]]></category>
+		<guid isPermaLink="false">https://wordpress.org/news/?p=21896</guid>
+
+					<description><![CDATA[This security release features fixes for multiple issues. Because this is a security release, it is recommended that you update your sites immediately. You can download WordPress 7.1.4 from WordPress.org, or visit your WordPress Dashboard, click “Updates”, and then click “Update Now”. If you have sites that support automatic background updates, the update process will [&#8230;]]]></description>
+										<content:encoded><![CDATA[
+<p class="wp-block-paragraph">This security release features fixes for multiple issues.</p>
+
+
+
+<p class="wp-block-paragraph"><strong>Because this is a security release, it is recommended that you update your sites immediately.</strong></p>
+
+
+
+<p class="wp-block-paragraph">You can <a href="https://wordpress.org/download/">download WordPress 7.1.4 from WordPress.org</a>, or visit your WordPress Dashboard, click “Updates”, and then click “Update Now”. If you have sites that support automatic background updates, the update process will begin automatically.<br>WordPress 7.1.4 is a short-cycle release. The next major release will be <a href="https://make.wordpress.org/core/7-2/">version 7.2</a>, currently planned for December 8th.</p>
+
+
+
+<p class="wp-block-paragraph">For more information, please visit the <a href="https://wordpress.org/documentation/wordpress-version/version-7-1-4/">WordPress 7.1.4 HelpHub site</a>.</p>
+
+
+
+<h2 class="wp-block-heading">Security updates included in this release</h2>
+
+
+
+<p class="wp-block-paragraph">The security team would like to thank the following people and organizations for responsibly reporting vulnerabilities, and allowing them to be fixed in this release:</p>
+
+
+
+<ul class="wp-block-list">
+<li>A weakness in the WordPress upgrade process which can lead to remote code execution during the upgrade window, reported by <a href="https://www.picussecurity.com/resource/author/umut-bayram">Umut Bayram</a>.</li>
+
+
+
+<li>A stored XSS with specially crafted block markup, reported by <a href="https://www.linkedin.com/in/rafiemuhammad/">Rafie Muhammad</a> (Awesome Motive, Inc.).</li>
+
+
+
+<li>Privacy Data Removal Requests can be created in a way that leads to stored XSS, reported by Anthropic.</li>
+
+
+
+<li>Multiple stored XSS issues in the Interactivity API independently discovered by AnC and DatNLQ from VietSunshine Cyber Security, rekter0 and Anas cherni, <a href="https://decentsecurity.io/">Marcel Karlsson (whoismarcel)</a>, and Weston Ruter, Jon Surrell, Alex Concha, and Luis Herranz of the WordPress Security Team.</li>
+
+
+
+<li>A stored denial of service issue in the Interactivity API, reported by Jon Surrell of the WordPress Security Team.</li>
+
+
+
+<li>A stored XSS in Customizer selective refresh, reported by <a href="https://www.linkedin.com/in/rafiemuhammad/">Rafie Muhammad</a> (Awesome Motive, Inc.).</li>
+
+
+
+<li>A Stored XSS in the Categories block reported by Ben Bidner of the WordPress Security Team.</li>
+
+
+
+<li>Specially crafted User Logins can lead to a stored XSS reported by Anthropic.</li>
+
+
+
+<li>Unpublished customizer changesets can be discovered by unauthenticated users, reported by <a href="https://www.linkedin.com/in/antoniolorensius/">Antonio Lorensius Silaban</a>.</li>
+
+
+
+<li>A Stored XSS in Playlist and image blocks, reported by Ben Bidner of the WordPress Security Team.</li>
+
+
+
+<li>Stored XSS in <code>core/comments-pagination-next</code> and <code>core/comments-pagination-previous</code> blocks, reported by Alex Concha of the WordPress Security Team.</li>
+
+
+
+<li>Notes can be read by privileged users that lack access to edit the post the note is attached to, reported by Ramon of the WordPress Security Team.</li>
+
+
+
+<li>An update to the bundled root certificates due to the eMudhra revocation.</li>
+</ul>
+
+
+
+<h2 class="wp-block-heading">Thank you to these WordPress contributors</h2>
+
+
+
+<p class="wp-block-paragraph">This release was led by <a href="https://profiles.wordpress.org/jorbin/">Aaron Jorbin</a> and <a href="https://profiles.wordpress.org/ntsekouras/">Nik Tsekouras</a>. WordPress 7.1.4 would not have been possible without the contributions of the following people:</p>
+
+
+
+<p class="is-style-wporg-props-medium wp-block-paragraph"><a href="https://w.org/@jorbin">Aaron Jorbin</a>, <a href="https://w.org/@adamsilverstein">Adam Silverstein</a>, <a href="https://w.org/@xknown">Alex Concha</a>, <a href="https://w.org/@aduth">Andrew Duthie</a>, <a href="https://w.org/@andrewserong">Andrew Serong</a>, <a href="https://w.org/@darerodz">David Arenas</a>, <a href="https://w.org/@dmsnell">Dennis Snell</a>, <a href="https://w.org/@ellatrix">Ella Van Durpe</a>, <a href="https://w.org/@mamaduka">George Mamadashvili</a>, <a href="https://w.org/@isabel_brison">Isabel Brison</a>, <a href="https://w.org/@whyisjake">Jake Spurlock</a>, <a href="https://w.org/@audrasjb">Jb Audras</a>, <a href="https://w.org/@jeremyfelt">Jeremy Felt</a>, <a href="https://w.org/@johnbillion">John Blackbourn</a>, <a href="https://w.org/@jonsurrell">Jon Surrell</a>, <a href="https://w.org/@desrosj">Jonathan Desrosiers</a>, <a href="https://profiles.wordpress.org/kirasong/">Kira Song,</a><a href="https://w.org/@lancewillett">Lance Willett</a>, <a href="https://w.org/@luisherranz">luisherranz</a>, <a href="https://w.org/@mciampini">Marco Ciampini</a>, <a href="https://w.org/@marcs0h">marcs0h</a>, <a href="https://w.org/@tyxla">Marin Atanasov</a>, <a href="https://w.org/@santosguillamot">Mario Santos</a>, <a href="https://w.org/@mcsf">Miguel Fonseca</a>, <a href="https://w.org/@ntsekouras">Nik Tsekouras</a>, <a href="https://w.org/@peterwilsoncc">Peter Wilson</a>, <a href="https://w.org/@ramonopoly">ramonopoly</a>, <a href="https://w.org/@rfaile313">Rudy Faile</a>, <a href="https://w.org/@sergeybiryukov">Sergey Biryukov</a>, <a href="https://w.org/@umut3806">umut3806</a>, <a href="https://w.org/@westonruter">Weston Ruter</a></p>
+
+
+
+<h2 class="wp-block-heading">Backports</h2>
+
+
+
+<p class="wp-block-paragraph">As a courtesy, the security fixes were backported to all branches eligible to receive security fixes (currently through 4.7). As a reminder, <strong>only the most recent version of WordPress is actively supported</strong>. The backports are in progress and will ship as they become ready.</p>
+
+
+
+<p class="wp-block-paragraph">WordPress 7.2 Beta 3 has also been released, containing all applicable fixes.</p>
+]]></content:encoded>
+					
+		
+		
+		<post-id xmlns="com-wordpress:feed-additions:1">21896</post-id>	</item>
+<item>
+		<title>Critical PHP Security Release</title>
+		<link>https://wordpress.org/news/2026/10/critical-php-security-release/</link>
+		
+		<dc:creator><![CDATA[John Blackbourn]]></dc:creator>
+		<pubDate>Wed, 21 Oct 2026 13:44:09 +0000</pubDate>
+				<category><![CDATA[Security]]></category>
+		<guid isPermaLink="false">https://wordpress.org/news/?p=21835</guid>
+
+					<description><![CDATA[The PHP project has announced a security release that fixes two critical security vulnerabilities discovered in PHP. Due to the critical severity of the issues, site owners are encouraged to immediately update their installations of PHP. Your web host may already be working to update PHP and put web application firewall (WAF) rules in place [&#8230;]]]></description>
+										<content:encoded><![CDATA[
+<p class="wp-block-paragraph"><a href="https://www.php.net/archive/2026.php#2026-10-21-5">The PHP project has announced a security release that fixes two critical security vulnerabilities discovered in PHP</a>.</p>
+
+
+
+<p class="wp-block-paragraph">Due to the critical severity of the issues, site owners are encouraged to immediately update their installations of PHP. Your web host may already be working to update PHP and put web application firewall (WAF) rules in place to mitigate the vulnerabilities, but you should still check for updates from your web host and, if necessary, update PHP as soon as possible.</p>
+
+
+
+<p class="wp-block-paragraph">Within WordPress, you can see which version of PHP your site runs under Tools &gt; Site Health &gt; Info &gt; Server. Many web hosts provide this information in your web hosting administration panel too.</p>
+
+
+
+<p class="wp-block-paragraph">These vulnerabilities are <em>not</em> specific to WordPress and affect any server that hosts a PHP application. No WordPress update is required or planned for these issues.</p>
+
+
+
+<p class="wp-block-paragraph">Versions of PHP prior to 8.2 no longer receive security updates from the PHP project.</p>
+
+
+
+<p class="wp-block-paragraph">If your site runs a version prior to this and you manage your own web hosting, you should <em>consider taking your server offline</em> while you prepare to update to a newer version of PHP. This advice is being published by several national cyber security agencies. To quote <a href="https://www.ncsc.gov.uk/news/critical-security-issue-affecting-php">the UK National Cyber Security Centre</a>:</p>
+
+
+
+<blockquote class="wp-block-quote is-layout-flow wp-block-quote-is-layout-flow">
+<p class="wp-block-paragraph">Where immediate remediation is not feasible, organisations should consider taking the system offline until it can be fully mitigated.</p>
+</blockquote>
+
+
+
+<p class="wp-block-paragraph">Further information on wordpress.org:</p>
+
+
+
+<ul class="wp-block-list">
+<li><a href="https://wordpress.org/support/update-php/">Get a faster, more secure website: update PHP today</a></li>
+
+
+
+<li><a href="https://make.wordpress.org/core/handbook/references/php-compatibility-and-wordpress-versions/">PHP Compatibility and WordPress Versions</a></li>
+
+
+
+<li><a href="https://wordpress.org/documentation/article/faq-my-site-was-hacked/">FAQ My site was hacked</a></li>
+</ul>
+]]></content:encoded>
+					
+		
+		
+		<post-id xmlns="com-wordpress:feed-additions:1">21835</post-id>	</item>
+	</channel>
+</rss>

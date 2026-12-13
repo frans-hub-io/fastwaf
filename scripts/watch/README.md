@@ -1,0 +1,45 @@
+# Source watcher
+
+`sources.py` collects new vulnerability information for the covered products and writes a digest. It uses only the
+Python 3 standard library and needs no tokens in files.
+
+| Source | What it reads |
+|---|---|
+| GitHub Advisory Database | REST `GET /advisories` per package: Strapi (`@strapi/strapi` and its admin packages), Spring (listed Maven packages and every `org.springframework*` package from a scan of recent Maven advisories), Next.js and React Server Components (npm) |
+| WordPress, Drupal, GitLab | the vendors' security feeds: WordPress core security posts, Drupal core security advisories (risk level maps to severity), GitLab patch release tables (CE and CE/EE rows) |
+| CISA KEV | the Known Exploited Vulnerabilities catalog, matched to the covered products, plus other entries that look HTTP reachable (keyword match, listed apart) |
+| OWASP CRS | GitHub releases newer than the rule set in `rules/crs/` |
+
+An item is listed when it is new since the last run (an id that was not reported before, inside the lookback window),
+rated high or critical (KEV entries count as exploited; vendor posts without a rating are listed apart), and reachable
+over HTTP: a CVSS attack vector of network, or a web application. Items with no vector are kept and marked.
+
+```sh
+scripts/watch/sources.py --dry-run                    # print the digest, write nothing
+scripts/watch/sources.py                              # write digest, state and heartbeat
+scripts/watch/sources.py --check-heartbeat            # exit 3 and warn when the heartbeat is too old
+GITHUB_TOKEN=... scripts/watch/sources.py --check-actions OWNER/REPO
+```
+
+`GITHUB_TOKEN` is optional; without it the GitHub API allows 60 requests an hour and a full run needs about twenty.
+Files go to `$FASTWAF_WATCH_DIR` (default `~/.local/state/fastwaf-watch`): `digests/digest-<time>.md`,
+`digests/latest.md`, `state.json` (ids already reported) and `heartbeat` (time of the last run in which every source
+answered). The configuration is `sources.json`; the products, packages, feed addresses and the thresholds live there.
+
+Exit status: 0 success, 1 a source failed (the heartbeat is not updated), 2 usage or configuration error, 3 the
+heartbeat was older than 48 hours (the run still completes and catches up; the next run returns 0).
+
+Run it daily, for example from cron:
+
+```sh
+17 6 * * * /path/to/fastwaf/scripts/watch/sources.py || echo "watcher failed or stale" | mail -s watcher you@example.com
+```
+
+## Tests
+
+```sh
+python3 -I -m unittest discover -s scripts/watch/tests -v
+```
+
+The tests replay the recorded responses in `fixtures/` (see `fixtures/README.md`); `--fixtures DIR` does the same from
+the command line, and `--record DIR` saves live responses in the same layout.

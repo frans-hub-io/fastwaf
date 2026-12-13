@@ -1,0 +1,2044 @@
+[
+ {
+  "ghsa_id": "GHSA-mq5m-fmj8-28hr",
+  "cve_id": "CVE-2026-81191",
+  "url": "https://api.github.com/advisories/GHSA-mq5m-fmj8-28hr",
+  "html_url": "https://github.com/advisories/GHSA-mq5m-fmj8-28hr",
+  "summary": "Micronaut gRPC JSON proxy aggregates unbounded server-streaming responses into memory",
+  "description": "### Summary\nThe JSON-to-gRPC proxy in `protobuff-json-support` can aggregate an unbounded server-streaming response in memory. A request to an exposed streaming method is collected into a `List<Message>`, then converted into a second list of JSON strings and one joined JSON array before the HTTP response is returned. An attacker who can reach the proxy and invoke a method that emits many or large messages can drive the serving JVM into heap exhaustion.\n\n### Details\n`GrpcProxyController` registers the JSON proxy under the configurable `grpc-json` path and exposes `@Post(\"/{serviceName}/{methodName}\")`, accepting caller-controlled service and method names plus a JSON request body at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/GrpcProxyController.java:56` and `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/GrpcProxyController.java:67`. The controller forwards those values directly into `grpcProxyService.invokeGrpcMethod(...)` at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/GrpcProxyController.java:72`. In `GrpcProxyService`, the method lookup uses the supplied service and method names at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:103`, then invokes the resolved backend and stores the returned `List<Message>` in `responseMessages` at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:130`. The reflective streaming path initializes `responseHolder` as an `ArrayList`-backed synchronized list at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:175`, and each `onNext` appends another response message without a count or byte limit at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:185`. After collection, the multiple-response branch converts every message to JSON and collects those strings into another list at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:149`, then joins all strings into one JSON array at `protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java:153`. There is no authentication, authorization, per-client quota, response-count cap, or response-byte cap in this proxy path before those allocations, and the timeout at `GrpcProxyService.java:203` is reached only after the backend invocation returns.\n\n### PoC\n[poc.zip](https://github.com/user-attachments/files/29894687/poc.zip)\n\n```bash\nbash ./poc/run.sh\n```\n\n```text\njava.lang.OutOfMemoryError: Java heap space\n```\n\nThe heap-exhaustion line is the verifier fingerprint for the vulnerable path: the harness invokes the pinned upstream `GrpcProxyService` with a streaming backend that emits many large messages, causing the proxy's unbounded collection and JSON aggregation to exhaust a 48 MiB JVM heap. A non-zero exit without this line would indicate an unrelated build or setup failure, not this bug.\n\n### Impact\nA remote unauthenticated HTTP client can exploit this when a Micronaut application includes `protobuff-json-support`, exposes the JSON proxy route on a reachable network path, and has at least one proxied gRPC method that can produce a large finite server-streaming response or many large messages for attacker-influenced input. The proxy does not enforce authentication, authorization, response-count limits, response-byte limits, or per-client quotas before accumulation and serialization, so one request can consume heap in proportion to the full streamed response. The observed effect is denial of service for the JVM hosting the proxy through `java.lang.OutOfMemoryError: Java heap space`; the finding does not claim data disclosure or integrity modification.\n\n### Suggested fix\n```001-fix.diff\n--- a/protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java\n+++ b/protobuff-json-support/src/main/java/io/micronaut/protobuf/json/grpc/GrpcProxyService.java\n@@ -35,7 +35,6 @@\n import java.util.List;\n import java.util.concurrent.CountDownLatch;\n import java.util.concurrent.TimeUnit;\n-import java.util.stream.Collectors;\n \n /**\n  * A service responsible for enabling interaction with gRPC methods through a JSON-based interface.\n@@ -72,6 +71,8 @@\n \n     private final GrpcServiceRegistry registry;\n     private final ApplicationContext context;\n+    private static final int MAX_RESPONSE_MESSAGES = 10_000;\n+    private static final int MAX_RESPONSE_JSON_CHARS = 16 * 1024 * 1024;\n     private final ProtobufJsonTranscoder transcoder;\n \n     public GrpcProxyService(GrpcServiceRegistry registry,\n@@ -146,11 +147,7 @@\n             return transcoder.toJson(responseMessages.get(0));\n         } else {\n             // If multiple messages were received (streaming), format as a JSON array\n-            List<String> jsonResponses = responseMessages.stream()\n-                .map(transcoder::toJson)\n-                .collect(Collectors.toList());\n-            // Construct the JSON array string\n-            return \"[\" + String.join(\",\", jsonResponses) + \"]\";\n+            return toJsonArray(responseMessages);\n         }\n     }\n \n@@ -182,6 +179,9 @@\n             @Override\n             public void onNext(Message message) {\n                 // Add the message to the list instead of overwriting\n+                if (responseHolder.size() >= MAX_RESPONSE_MESSAGES) {\n+                    throw new GrpcInvocationException(\"gRPC response exceeded the maximum response message count.\");\n+                }\n                 responseHolder.add(message);\n             }\n \n@@ -215,4 +215,24 @@\n         // Return the list of collected messages\n         return responseHolder;\n     }\n+\n+    private String toJsonArray(List<Message> responseMessages) {\n+        StringBuilder jsonResponse = new StringBuilder(\"[\");\n+        for (Message responseMessage : responseMessages) {\n+            String responseJson = transcoder.toJson(responseMessage);\n+            int additionalChars = responseJson.length();\n+            if (jsonResponse.length() > 1) {\n+                additionalChars++;\n+            }\n+            if (jsonResponse.length() + additionalChars + 1 > MAX_RESPONSE_JSON_CHARS) {\n+                throw new GrpcInvocationException(\"gRPC response exceeded the maximum JSON response size.\");\n+            }\n+            if (jsonResponse.length() > 1) {\n+                jsonResponse.append(',');\n+            }\n+            jsonResponse.append(responseJson);\n+        }\n+        jsonResponse.append(']');\n+        return jsonResponse.toString();\n+    }\n }\n```\n\n*Reported by Team Atlanta.*",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/micronaut-projects/micronaut-grpc/security-advisories/GHSA-mq5m-fmj8-28hr",
+  "source_code_location": "https://github.com/micronaut-projects/micronaut-grpc",
+  "identifiers": [
+   {
+    "value": "GHSA-mq5m-fmj8-28hr",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-81191",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/micronaut-projects/micronaut-grpc/security/advisories/GHSA-mq5m-fmj8-28hr",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-81191",
+   "https://github.com/micronaut-projects/micronaut-grpc/commit/10257d0cb176a819acbf7ea11c40fa7bd729e488",
+   "https://github.com/micronaut-projects/micronaut-grpc/commit/36465ad48aaf0da95081ca7b8271da830c09a484",
+   "https://github.com/micronaut-projects/micronaut-grpc/releases/tag/v4.13.0",
+   "https://github.com/micronaut-projects/micronaut-grpc/releases/tag/v5.0.1",
+   "https://github.com/advisories/GHSA-mq5m-fmj8-28hr"
+  ],
+  "published_at": "2026-12-11T00:26:08Z",
+  "updated_at": "2026-12-11T00:26:11Z",
+  "github_reviewed_at": "2026-12-11T00:26:08Z",
+  "nvd_published_at": "2026-12-09T20:29:25Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "io.micronaut.grpc:micronaut-protobuff-json-support"
+    },
+    "vulnerable_version_range": ">= 4.11.0, < 4.13.0",
+    "first_patched_version": "4.13.0",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "io.micronaut.grpc:micronaut-protobuff-json-support"
+    },
+    "vulnerable_version_range": ">= 5.0.0-M1, < 5.0.1",
+    "first_patched_version": "5.0.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    "score": 7.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-770",
+    "name": "Allocation of Resources Without Limits or Throttling"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "hibrian827",
+     "id": 48850892,
+     "node_id": "MDQ6VXNlcjQ4ODUwODky",
+     "avatar_url": "https://avatars.githubusercontent.com/u/48850892?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/hibrian827",
+     "html_url": "https://github.com/hibrian827",
+     "followers_url": "https://api.github.com/users/hibrian827/followers",
+     "following_url": "https://api.github.com/users/hibrian827/following{/other_user}",
+     "gists_url": "https://api.github.com/users/hibrian827/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/hibrian827/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/hibrian827/subscriptions",
+     "organizations_url": "https://api.github.com/users/hibrian827/orgs",
+     "repos_url": "https://api.github.com/users/hibrian827/repos",
+     "events_url": "https://api.github.com/users/hibrian827/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/hibrian827/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "sdelamo",
+     "id": 864788,
+     "node_id": "MDQ6VXNlcjg2NDc4OA==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/864788?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/sdelamo",
+     "html_url": "https://github.com/sdelamo",
+     "followers_url": "https://api.github.com/users/sdelamo/followers",
+     "following_url": "https://api.github.com/users/sdelamo/following{/other_user}",
+     "gists_url": "https://api.github.com/users/sdelamo/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/sdelamo/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/sdelamo/subscriptions",
+     "organizations_url": "https://api.github.com/users/sdelamo/orgs",
+     "repos_url": "https://api.github.com/users/sdelamo/repos",
+     "events_url": "https://api.github.com/users/sdelamo/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/sdelamo/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   }
+  ],
+  "comments": 2,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+   "score": 7.5
+  },
+  "epss": {
+   "percentage": 0.01587,
+   "percentile": 0.76721
+  }
+ },
+ {
+  "ghsa_id": "GHSA-qfq7-8jgh-2272",
+  "cve_id": "CVE-2026-62359",
+  "url": "https://api.github.com/advisories/GHSA-qfq7-8jgh-2272",
+  "html_url": "https://github.com/advisories/GHSA-qfq7-8jgh-2272",
+  "summary": "secon-tool: Sender Impersonation via Certificate Issuer Validation Gap",
+  "description": "### Impact\n\nCertificate\u2011issuer validation gap leading to sender impersonation.\n\nA Sender Impersonation flaw enables an enrolled participant (i.e. a legitimate user whose certificate is stored in the recipient\u2019s directory) to forge a SECON message that the receiver authenticates as coming from any other participant. The root cause is an inadequate issuer\u2011validation step that accepts any directory entry as a signing authority, regardless of whether the certificate is a Certificate Authority (CA).\n\n#### Affected configurations\nAffected configurations populate the certificate directory with end-entity (participant) certificates. Deployments using an LDAP directory that holds only certificate-authority certificates are not affected through this path\n\n### Patches\nFixed versions: >= 1.2.3\n\nWhat the fix does\nIssuer lookup now rejects any certificate whose BasicConstraints value is not set (i.e. not a CA).\n\n### Workarounds\n\nAudit the keystore that secon-tool uses as its directory and remove any non-CA (end-entity) certificates; reserve the keystore for CA certificates and route participant lookup through an LDAP directory.\n\n### Related\n[GKV - Anlage 16 -SECON Security Schnittstelle](https://www.gkv-datenaustausch.de/media/dokumente/standards_und_normen/technische_spezifikationen/Anlage_16_-_Security_Schnittstelle.pdf)\n\nMachine Spirits Advisory MS-SECON-1f6bd9 https://machinespirits.com/advisory/1f6bd9/",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": "https://api.github.com/repos/DieTechniker/secon-tool/security-advisories/GHSA-qfq7-8jgh-2272",
+  "source_code_location": "https://github.com/DieTechniker/secon-tool",
+  "identifiers": [
+   {
+    "value": "GHSA-qfq7-8jgh-2272",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-62359",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/DieTechniker/secon-tool/security/advisories/GHSA-qfq7-8jgh-2272",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-62359",
+   "https://github.com/DieTechniker/secon-tool/pull/62",
+   "https://github.com/DieTechniker/secon-tool/commit/3b0b7dfd80e730e49f71a9a9114c608983ba5a90",
+   "https://github.com/DieTechniker/secon-tool/releases/tag/1.2.3",
+   "https://www.machinespirits.com/advisory/1f6bd9",
+   "https://github.com/advisories/GHSA-qfq7-8jgh-2272"
+  ],
+  "published_at": "2026-12-11T00:23:57Z",
+  "updated_at": "2026-12-11T00:24:00Z",
+  "github_reviewed_at": "2026-12-11T00:23:57Z",
+  "nvd_published_at": "2026-12-09T21:41:49Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "de.tk.opensource:secon-tool"
+    },
+    "vulnerable_version_range": "< 1.2.3",
+    "first_patched_version": "1.2.3",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+    "score": 6.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-295",
+    "name": "Improper Certificate Validation"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "snomi",
+     "id": 19928196,
+     "node_id": "MDQ6VXNlcjE5OTI4MTk2",
+     "avatar_url": "https://avatars.githubusercontent.com/u/19928196?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/snomi",
+     "html_url": "https://github.com/snomi",
+     "followers_url": "https://api.github.com/users/snomi/followers",
+     "following_url": "https://api.github.com/users/snomi/following{/other_user}",
+     "gists_url": "https://api.github.com/users/snomi/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/snomi/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/snomi/subscriptions",
+     "organizations_url": "https://api.github.com/users/snomi/orgs",
+     "repos_url": "https://api.github.com/users/snomi/repos",
+     "events_url": "https://api.github.com/users/snomi/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/snomi/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "finder"
+   },
+   {
+    "user": {
+     "login": "Volcore",
+     "id": 95790,
+     "node_id": "MDQ6VXNlcjk1Nzkw",
+     "avatar_url": "https://avatars.githubusercontent.com/u/95790?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Volcore",
+     "html_url": "https://github.com/Volcore",
+     "followers_url": "https://api.github.com/users/Volcore/followers",
+     "following_url": "https://api.github.com/users/Volcore/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Volcore/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Volcore/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Volcore/subscriptions",
+     "organizations_url": "https://api.github.com/users/Volcore/orgs",
+     "repos_url": "https://api.github.com/users/Volcore/repos",
+     "events_url": "https://api.github.com/users/Volcore/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Volcore/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "finder"
+   }
+  ],
+  "comments": 1,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+   "score": 6.5
+  },
+  "epss": {
+   "percentage": 0.00414,
+   "percentile": 0.37716
+  }
+ },
+ {
+  "ghsa_id": "GHSA-2c7x-4vwq-c58v",
+  "cve_id": "CVE-2026-62358",
+  "url": "https://api.github.com/advisories/GHSA-2c7x-4vwq-c58v",
+  "html_url": "https://github.com/advisories/GHSA-2c7x-4vwq-c58v",
+  "summary": "secon-tool: Signature Verification Bypass via Unsigned CMS Message",
+  "description": "### Impact\nA signature\u2011verification bypass accepts unsigned CMS messages as genuine.\n\nWho is impacted?\n\u2013 Any client that uses secon\u2011tool \u2264 v1.2.1 to process inbound messages signed and encrypted using the GKV SECON security interface (Anlage 16)\n\u2013 Deployments that gate submission at the transport layer (enrolled-sender certificate) are less exposed; the library-level defect remains, but the unauthenticated-outsider path is closed at the transport gate.\n\nConsequence\n\u2013 An attacker who knows the recipient\u2019s public encryption certificate can inject arbitrary, unauthenticated payloads. The recipient treats the payload as if it were signed by a trusted sender.\n\n### Patches\nFixed versions: >= 1.2.2\n\nWhat the fix does\n\u2013 _DefaultSubscriber_ now validates that the _SignerInfo_ collection is non\u2011empty and throws an exception when it is not. This restores the mandatory \u201cat least one signer\u201d requirement stipulated by Anlage 16 \u00a73.1.\n\n### Workarounds\n1. **Transport-level sender authentication** \u2013 where the submission channel (e.g. an enrollment-gated GKV transport) gates delivery behind a sender certificate, an unauthenticated outsider cannot reach the verification path.\n\n2. **Pre\u2011validation** \u2013 Reject any inbound CMS `SignedData` whose `signerInfos` set is empty **before** invoking `secon\u2011tool`.\n\n\n### Related\n[GKV - Anlage 16 -SECON Security Schnittstelle](https://www.gkv-datenaustausch.de/media/dokumente/standards_und_normen/technische_spezifikationen/Anlage_16_-_Security_Schnittstelle.pdf)\n\nMachine Spirits Advisory MS-SECON-d8f902 https://machinespirits.com/advisory/d8f902/",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/DieTechniker/secon-tool/security-advisories/GHSA-2c7x-4vwq-c58v",
+  "source_code_location": "https://github.com/DieTechniker/secon-tool",
+  "identifiers": [
+   {
+    "value": "GHSA-2c7x-4vwq-c58v",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-62358",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/DieTechniker/secon-tool/security/advisories/GHSA-2c7x-4vwq-c58v",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-62358",
+   "https://github.com/DieTechniker/secon-tool/pull/60",
+   "https://github.com/DieTechniker/secon-tool/commit/d969689080ec3fe087b903e02792dddb1522b034",
+   "https://github.com/DieTechniker/secon-tool/releases/tag/1.2.2",
+   "https://www.machinespirits.com/advisory/d8f902",
+   "https://github.com/advisories/GHSA-2c7x-4vwq-c58v"
+  ],
+  "published_at": "2026-12-11T00:22:27Z",
+  "updated_at": "2026-12-11T00:22:30Z",
+  "github_reviewed_at": "2026-12-11T00:22:27Z",
+  "nvd_published_at": "2026-12-09T21:41:48Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "de.tk.opensource:secon-tool"
+    },
+    "vulnerable_version_range": "< 1.2.2",
+    "first_patched_version": "1.2.2",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+    "score": 7.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-347",
+    "name": "Improper Verification of Cryptographic Signature"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "snomi",
+     "id": 19928196,
+     "node_id": "MDQ6VXNlcjE5OTI4MTk2",
+     "avatar_url": "https://avatars.githubusercontent.com/u/19928196?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/snomi",
+     "html_url": "https://github.com/snomi",
+     "followers_url": "https://api.github.com/users/snomi/followers",
+     "following_url": "https://api.github.com/users/snomi/following{/other_user}",
+     "gists_url": "https://api.github.com/users/snomi/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/snomi/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/snomi/subscriptions",
+     "organizations_url": "https://api.github.com/users/snomi/orgs",
+     "repos_url": "https://api.github.com/users/snomi/repos",
+     "events_url": "https://api.github.com/users/snomi/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/snomi/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "finder"
+   },
+   {
+    "user": {
+     "login": "Volcore",
+     "id": 95790,
+     "node_id": "MDQ6VXNlcjk1Nzkw",
+     "avatar_url": "https://avatars.githubusercontent.com/u/95790?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Volcore",
+     "html_url": "https://github.com/Volcore",
+     "followers_url": "https://api.github.com/users/Volcore/followers",
+     "following_url": "https://api.github.com/users/Volcore/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Volcore/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Volcore/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Volcore/subscriptions",
+     "organizations_url": "https://api.github.com/users/Volcore/orgs",
+     "repos_url": "https://api.github.com/users/Volcore/repos",
+     "events_url": "https://api.github.com/users/Volcore/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Volcore/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "finder"
+   }
+  ],
+  "comments": 1,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+   "score": 7.5
+  },
+  "epss": {
+   "percentage": 0.0035,
+   "percentile": 0.30497
+  }
+ },
+ {
+  "ghsa_id": "GHSA-65mr-5frw-93xf",
+  "cve_id": "CVE-2026-129294",
+  "url": "https://api.github.com/advisories/GHSA-65mr-5frw-93xf",
+  "html_url": "https://github.com/advisories/GHSA-65mr-5frw-93xf",
+  "summary": "GeoServer: Two Chained Flaws \u2192 Unauthenticated Style Planting + Stored XSS Against Admin (GeoServer OGC API Styles + Web Admin)",
+  "description": "The OGC API Styles community module provides create, update and delete operations for styles. These operations were\navailable without any authorization, so an unauthenticated user could add a new style, overwrite any global style,\nor remove any global style, including styles used by published layers. The equivalent REST API operations\n(`/rest/styles`) are restricted to administrators.\n\n### Impact\n\nWhen the OGC API Styles module is installed, an anonymous attacker can create, replace or delete styles, changing or\nbreaking the rendering of published layers.\n\nA planted style name could also be used to reach the stored XSS in the style editor, [GHSA-3xvw-cfcr-v3h7](https://github.com/geoserver/geoserver/security/advisories/GHSA-3xvw-cfcr-v3h7), without\nan account.\n\n### Details\n\nRequests to `/ogc/styles/v1` fall under the default security filter chain, which allows anonymous access, and the\ndefault `services.properties` has no `styles` rules. The `addStyle`, `updateStyle`, `deleteStyle`,\n`updateStyleMetadata` and `patchStyleMetadata` handlers wrote to the catalog without any further access check.\n\n### Mitigation\n\nRestrict OGC API Styles write operations to administrators by adding service security rules, in\n**Security > Services** or `security/services.properties` in the data directory:\n\n```\nstyles.addStyle=ROLE_ADMINISTRATOR\nstyles.updateStyle=ROLE_ADMINISTRATOR\nstyles.deleteStyle=ROLE_ADMINISTRATOR\nstyles.updateStyleMetadata=ROLE_ADMINISTRATOR\nstyles.patchStyleMetadata=ROLE_ADMINISTRATOR\n```\n\nAlternatively remove the OGC API Styles community module.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nOGC API Styles management (create, update, delete) is now disabled by default. To use it, enable the\n\"Manage styles\" conformance class (GeoServer 3.0.2: **Services > Styles** page; GeoServer 2.28.6 and 2.27.7:\nset `OGCAPI_STYLES_MANAGE=true`), and add the service security rules shown under Mitigation so only\nadministrators can manage styles.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-65mr-5frw-93xf",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-65mr-5frw-93xf",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-129294",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-65mr-5frw-93xf",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-129294",
+   "https://github.com/geoserver/geoserver/commit/02fff3f5ed3a70beac9f5a00bb907c1a6f0e2ae7",
+   "https://github.com/geoserver/geoserver/commit/680c0bdfb6b1718f1e095a2b72cfb8fba66fd499",
+   "https://github.com/geoserver/geoserver/commit/a2501e44210b6a8939a1bd101288bb3859a63f77",
+   "https://github.com/geoserver/geoserver/commit/cdd4289ee07692806fce13362eb01dbdf061c08a",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12236",
+   "https://github.com/advisories/GHSA-65mr-5frw-93xf"
+  ],
+  "published_at": "2026-12-09T23:01:48Z",
+  "updated_at": "2026-12-09T23:01:52Z",
+  "github_reviewed_at": "2026-12-09T23:01:48Z",
+  "nvd_published_at": "2026-12-08T21:20:15Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.community:gs-ogcapi-styles"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.community:gs-ogcapi-styles"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.community:gs-ogcapi-styles"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:H/VA:L/SC:N/SI:N/SA:N",
+    "score": 8.3
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-862",
+    "name": "Missing Authorization"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "milo2012",
+     "id": 905335,
+     "node_id": "MDQ6VXNlcjkwNTMzNQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/905335?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/milo2012",
+     "html_url": "https://github.com/milo2012",
+     "followers_url": "https://api.github.com/users/milo2012/followers",
+     "following_url": "https://api.github.com/users/milo2012/following{/other_user}",
+     "gists_url": "https://api.github.com/users/milo2012/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/milo2012/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/milo2012/subscriptions",
+     "organizations_url": "https://api.github.com/users/milo2012/orgs",
+     "repos_url": "https://api.github.com/users/milo2012/repos",
+     "events_url": "https://api.github.com/users/milo2012/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/milo2012/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 4,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00572,
+   "percentile": 0.48864
+  }
+ },
+ {
+  "ghsa_id": "GHSA-3xvw-cfcr-v3h7",
+  "cve_id": "CVE-2026-129293",
+  "url": "https://api.github.com/advisories/GHSA-3xvw-cfcr-v3h7",
+  "html_url": "https://github.com/advisories/GHSA-3xvw-cfcr-v3h7",
+  "summary": "GeoServer: Stored XSS via style name in style editor Layer Preview",
+  "description": "The web administration style editor renders the style name into inline JavaScript when the \"Layer Preview\" tab is\nselected. The style name was not escaped, so a style whose name contains JavaScript executed that JavaScript in the\nbrowser of the administrator viewing it. This is part of core GeoServer and present on every installation.\n\n### Impact\n\nA user able to create or edit styles, such as a workspace administrator, can plant a style name that runs JavaScript\nin an administrator session when an administrator opens that style in the style editor and selects \"Layer Preview\",\nallowing session hijack or any administrative action.\n\nWhere styles can be created without an account, as in GHSA-65mr-5frw-93xf (OGC API Styles), no account is needed.\n\n### Details\n\nThe style editor Layer Preview builds its OpenLayers script from a FreeMarker template (`ol-load.ftl`) with\nauto-escaping off, and the style name was placed inside a JavaScript string literal as is.\n\n### Mitigation\n\nOnly allow trusted users to create or edit styles, and check style names for unexpected characters before opening\n\"Layer Preview\".\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nThe style editor now escapes values placed in the Layer Preview script. No manual steps required.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-3xvw-cfcr-v3h7",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-3xvw-cfcr-v3h7",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-129293",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-3xvw-cfcr-v3h7",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-129293",
+   "https://github.com/geoserver/geoserver/commit/459210eac23f8ebd36111daeba9e65c4f654079a",
+   "https://github.com/geoserver/geoserver/commit/bb65cadfe9458a7819a0dbe35eb47cdca1aeacc4",
+   "https://github.com/geoserver/geoserver/commit/c4f4dbe39d22dbd7248a9f2b0f6b79e5fdc87e9d",
+   "https://github.com/geoserver/geoserver/commit/f2c1ad7ce46318b5db97c863eae449f192e49bb2",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12237",
+   "https://github.com/advisories/GHSA-3xvw-cfcr-v3h7"
+  ],
+  "published_at": "2026-12-09T23:01:20Z",
+  "updated_at": "2026-12-09T23:01:24Z",
+  "github_reviewed_at": "2026-12-09T23:01:20Z",
+  "nvd_published_at": "2026-12-08T22:19:06Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.web:gs-web-wms"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.web:gs-web-wms"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.web:gs-web-wms"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+    "score": 8.4
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-79",
+    "name": "Improper Neutralization of Input During Web Page Generation"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "milo2012",
+     "id": 905335,
+     "node_id": "MDQ6VXNlcjkwNTMzNQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/905335?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/milo2012",
+     "html_url": "https://github.com/milo2012",
+     "followers_url": "https://api.github.com/users/milo2012/followers",
+     "following_url": "https://api.github.com/users/milo2012/following{/other_user}",
+     "gists_url": "https://api.github.com/users/milo2012/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/milo2012/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/milo2012/subscriptions",
+     "organizations_url": "https://api.github.com/users/milo2012/orgs",
+     "repos_url": "https://api.github.com/users/milo2012/repos",
+     "events_url": "https://api.github.com/users/milo2012/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/milo2012/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 2,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00684,
+   "percentile": 0.54189
+  }
+ },
+ {
+  "ghsa_id": "GHSA-hgm3-wq4h-8vvq",
+  "cve_id": "CVE-2026-129245",
+  "url": "https://api.github.com/advisories/GHSA-hgm3-wq4h-8vvq",
+  "html_url": "https://github.com/advisories/GHSA-hgm3-wq4h-8vvq",
+  "summary": "GeoServer: Unauthenticated remote command execution via WFS stored query chain",
+  "description": "The remember-me cookie is signed with a key, together with the user name, expiry and stored password digest. This key\nwas read from `security/config.xml` in the data directory, and the release data directory ships with the key\n`geoserver`, which most installations never change. Anyone who knows the key and an administrator password digest,\nfor example from a file disclosure, could create a remember-me cookie that GeoServer accepts as an administrator\nlogin, without knowing the password.\n\nThis was reported as step 4 of an unauthenticated remote command execution chain. At the request of the CVE Numbering Authority each step of the chain is fixed separately, released in GeoServer 3.0.2:\n\n1. [CVE-2026-129244](https://github.com/geoserver/geoserver/security/advisories/GHSA-4v26-c537-jvxc): WFS stored query exception discloses data directory path \n2. [CVE-2026-129243](https://github.com/geoserver/geoserver/security/advisories/GHSA-rv5g-g2r9-58rj): Service security rules bypassed with a prefixed service name such as x/WFS\n3. [CVE-2026-120705](https://github.com/geoserver/geoserver/security/advisories/GHSA-39mw-5chv-jh47): Unauthenticated WFS GetFeatureById XML injection\n4. CVE-2026-129245: Predictable remember-me key allows administrator session forgery\n5. [CVE-2026-129242](https://github.com/geoserver/geoserver/security/advisories/GHSA-9wf2-fcgq-vxhq): Deserialization in JDBC user and role services allows administrator code execution\n\n### Impact\n\nAn attacker who obtains an administrator password digest, through any file disclosure or a copy of the data\ndirectory, can log in as that administrator. Changing the key in `security/config.xml` does not help when the same\nfile disclosure also reveals the key.\n\n### Details\n\n`GeoServerTokenBasedRememberMeServices` validates the cookie signature with the key from the `rememberMeService`\nsection of `security/config.xml`. The signature uses the stored password digest, not the password, so the digest\nand key are enough to forge a cookie.\n\n### Mitigation\n\nRemove `rememberme` from the web filter chain (**Security > Authentication**, filter chain `web`).\n\nOtherwise change the key in `security/config.xml` to a long random value, and protect the data directory from\ndisclosure.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nThe remember-me key is no longer stored in the data directory: each node uses a random key, existing remember-me\ncookies are invalidated on upgrade, and a cluster sets a shared key with the `GEOSERVER_REMEMBERME_KEY` application\nproperty.\n\nIf you suspect exposure, change administrator passwords.",
+  "type": "reviewed",
+  "severity": "critical",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-hgm3-wq4h-8vvq",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-hgm3-wq4h-8vvq",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-129245",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-hgm3-wq4h-8vvq",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-129245",
+   "https://github.com/geoserver/geoserver/pull/10008",
+   "https://github.com/geoserver/geoserver/commit/0debb8d23a21c48e4ea0102ed451ad6705dcd61c",
+   "https://github.com/geoserver/geoserver/commit/2b513c6ab7ee36ff82a3767d76c8f957740191d6",
+   "https://github.com/geoserver/geoserver/commit/6466b5297d5b17557cdde6b5c0924c4bf9f66901",
+   "https://github.com/geoserver/geoserver/commit/c49ef3cac9684de99a7c1814289f50d9aa9bb7a8",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://github.com/advisories/GHSA-hgm3-wq4h-8vvq"
+  ],
+  "published_at": "2026-12-09T23:01:05Z",
+  "updated_at": "2026-12-09T23:01:11Z",
+  "github_reviewed_at": "2026-12-09T23:01:05Z",
+  "nvd_published_at": "2026-12-08T21:20:15Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-main"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-main"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-main"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+    "score": 9.2
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-209",
+    "name": "Generation of Error Message Containing Sensitive Information"
+   },
+   {
+    "cwe_id": "CWE-287",
+    "name": "Improper Authentication"
+   },
+   {
+    "cwe_id": "CWE-321",
+    "name": "Use of Hard-coded Cryptographic Key"
+   },
+   {
+    "cwe_id": "CWE-502",
+    "name": "Deserialization of Untrusted Data"
+   },
+   {
+    "cwe_id": "CWE-611",
+    "name": "Improper Restriction of XML External Entity Reference"
+   },
+   {
+    "cwe_id": "CWE-798",
+    "name": "Use of Hard-coded Credentials"
+   },
+   {
+    "cwe_id": "CWE-863",
+    "name": "Incorrect Authorization"
+   },
+   {
+    "cwe_id": "CWE-918",
+    "name": "Server-Side Request Forgery"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "Crypto-Cat",
+     "id": 12751872,
+     "node_id": "MDQ6VXNlcjEyNzUxODcy",
+     "avatar_url": "https://avatars.githubusercontent.com/u/12751872?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Crypto-Cat",
+     "html_url": "https://github.com/Crypto-Cat",
+     "followers_url": "https://api.github.com/users/Crypto-Cat/followers",
+     "following_url": "https://api.github.com/users/Crypto-Cat/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Crypto-Cat/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Crypto-Cat/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Crypto-Cat/subscriptions",
+     "organizations_url": "https://api.github.com/users/Crypto-Cat/orgs",
+     "repos_url": "https://api.github.com/users/Crypto-Cat/repos",
+     "events_url": "https://api.github.com/users/Crypto-Cat/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Crypto-Cat/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "aaime",
+     "id": 325433,
+     "node_id": "MDQ6VXNlcjMyNTQzMw==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/325433?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/aaime",
+     "html_url": "https://github.com/aaime",
+     "followers_url": "https://api.github.com/users/aaime/followers",
+     "following_url": "https://api.github.com/users/aaime/following{/other_user}",
+     "gists_url": "https://api.github.com/users/aaime/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/aaime/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/aaime/subscriptions",
+     "organizations_url": "https://api.github.com/users/aaime/orgs",
+     "repos_url": "https://api.github.com/users/aaime/repos",
+     "events_url": "https://api.github.com/users/aaime/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/aaime/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   },
+   {
+    "user": {
+     "login": "McCaulay",
+     "id": 31845045,
+     "node_id": "MDQ6VXNlcjMxODQ1MDQ1",
+     "avatar_url": "https://avatars.githubusercontent.com/u/31845045?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/McCaulay",
+     "html_url": "https://github.com/McCaulay",
+     "followers_url": "https://api.github.com/users/McCaulay/followers",
+     "following_url": "https://api.github.com/users/McCaulay/following{/other_user}",
+     "gists_url": "https://api.github.com/users/McCaulay/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/McCaulay/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/McCaulay/subscriptions",
+     "organizations_url": "https://api.github.com/users/McCaulay/orgs",
+     "repos_url": "https://api.github.com/users/McCaulay/repos",
+     "events_url": "https://api.github.com/users/McCaulay/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/McCaulay/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   }
+  ],
+  "comments": 20,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.21634,
+   "percentile": 0.97717
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4v26-c537-jvxc",
+  "cve_id": "CVE-2026-129244",
+  "url": "https://api.github.com/advisories/GHSA-4v26-c537-jvxc",
+  "html_url": "https://github.com/advisories/GHSA-4v26-c537-jvxc",
+  "summary": "GeoServer: WFS stored query exception discloses data directory path",
+  "description": "A WFS stored query request with an overlong id returned an exception report containing the absolute data directory\npath.\n\nThis was reported as step 1 of an unauthenticated remote command execution chain, see\n[GHSA-hgm3-wq4h-8vvq](https://github.com/geoserver/geoserver/security/advisories/GHSA-hgm3-wq4h-8vvq).\n\n### Impact\n\nAn unauthenticated user learns the absolute data directory path. This is not harmful by itself, but other attacks\nneed it, for example to build `file:` references to data directory files.\n\n### Details\n\nThe stored query id is mapped to a file name in the data directory. An id longer than the file system name limit\nfailed with a file system error, and the WFS exception report included the error message with the full path.\n\n### Mitigation\n\nNone needed beyond upgrading; the path alone gives no access.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nOverlong stored query ids are rejected with a short error, and file system errors are logged instead of returned to\nthe client. No manual steps required.\n\n### References\n\n* [GEOS-12240](https://osgeo-org.atlassian.net/browse/GEOS-12240)\n* [GHSA-hgm3-wq4h-8vvq](https://github.com/geoserver/geoserver/security/advisories/GHSA-hgm3-wq4h-8vvq)",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-4v26-c537-jvxc",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-4v26-c537-jvxc",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-129244",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-4v26-c537-jvxc",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-129244",
+   "https://github.com/geoserver/geoserver/commit/9170959881e270434a0d2cea026ebc7bf3f35a7f",
+   "https://github.com/geoserver/geoserver/commit/b4a4f6932e66313bec2b38b84f660e0de2cf32b9",
+   "https://github.com/geoserver/geoserver/commit/c1df9cd2d965b10b2374d198e592f102461e826b",
+   "https://github.com/geoserver/geoserver/commit/f9c5ca06ec302f138446822bf9e0b4c80d8c0813",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12240",
+   "https://github.com/advisories/GHSA-4v26-c537-jvxc"
+  ],
+  "published_at": "2026-12-09T22:56:17Z",
+  "updated_at": "2026-12-09T22:56:21Z",
+  "github_reviewed_at": "2026-12-09T22:56:17Z",
+  "nvd_published_at": "2026-12-08T22:19:06Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-wfs-core"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-wfs"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver:gs-wfs"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+    "score": 6.9
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-209",
+    "name": "Generation of Error Message Containing Sensitive Information"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "Crypto-Cat",
+     "id": 12751872,
+     "node_id": "MDQ6VXNlcjEyNzUxODcy",
+     "avatar_url": "https://avatars.githubusercontent.com/u/12751872?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Crypto-Cat",
+     "html_url": "https://github.com/Crypto-Cat",
+     "followers_url": "https://api.github.com/users/Crypto-Cat/followers",
+     "following_url": "https://api.github.com/users/Crypto-Cat/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Crypto-Cat/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Crypto-Cat/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Crypto-Cat/subscriptions",
+     "organizations_url": "https://api.github.com/users/Crypto-Cat/orgs",
+     "repos_url": "https://api.github.com/users/Crypto-Cat/repos",
+     "events_url": "https://api.github.com/users/Crypto-Cat/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Crypto-Cat/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 2,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.05621,
+   "percentile": 0.93222
+  }
+ },
+ {
+  "ghsa_id": "GHSA-9wf2-fcgq-vxhq",
+  "cve_id": "CVE-2026-129242",
+  "url": "https://api.github.com/advisories/GHSA-9wf2-fcgq-vxhq",
+  "html_url": "https://github.com/advisories/GHSA-9wf2-fcgq-vxhq",
+  "summary": "GeoServer: Deserialization in JDBC user and role services allows administrator code execution",
+  "description": "The JDBC user group and role services read user and role property values with `ResultSet.getObject()`. An\nadministrator could configure a service backed by an uploaded HSQLDB database whose property values are serialized\nJava objects. These were deserialized when users or roles were loaded, executing code.\n\nThis was reported as step 5 of an unauthenticated remote command execution chain, see\n[GHSA-hgm3-wq4h-8vvq](https://github.com/geoserver/geoserver/security/advisories/GHSA-hgm3-wq4h-8vvq).\n\n### Impact\n\nAn administrator, or anyone who takes over an administrator session, can execute code with the operating system\nprivileges of the GeoServer process.\n\n### Details\n\n`JDBCUserGroupService` and `JDBCRoleService` read the property value column with `getObject()`. For an HSQLDB\n`OTHER` column the driver deserializes the value with an unrestricted `ObjectInputStream`. The JDBC security module\nand HSQLDB driver are part of the standard distribution, and the REST API allows an administrator to upload a\ndatabase file to the data directory and create a JDBC user group service that uses it.\n\n### Mitigation\n\nLimit administrator access to trusted users, and restrict access to the REST API `/rest/resource` and\n`/rest/security` endpoints to trusted networks.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nUser and role property values are now read as text. No manual steps required.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-9wf2-fcgq-vxhq",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-9wf2-fcgq-vxhq",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-129242",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-9wf2-fcgq-vxhq",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-129242",
+   "https://github.com/geoserver/geoserver/commit/1501072adf8f45809da7a52118c56e51d09ff0af",
+   "https://github.com/geoserver/geoserver/commit/5b701203b16424a756602264c7063f445ecea1b9",
+   "https://github.com/geoserver/geoserver/commit/64d16ce80cfb9d0170301dc9ec6b5471c1564d07",
+   "https://github.com/geoserver/geoserver/commit/a2ec17b738dfc2a51dc36f23eb5910ce5423a43c",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12239",
+   "https://github.com/advisories/GHSA-9wf2-fcgq-vxhq"
+  ],
+  "published_at": "2026-12-09T22:55:55Z",
+  "updated_at": "2026-12-09T22:55:59Z",
+  "github_reviewed_at": "2026-12-09T22:55:55Z",
+  "nvd_published_at": "2026-12-08T22:19:06Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.security:gs-sec-jdbc"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.security:gs-sec-jdbc"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.security:gs-sec-jdbc"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:H/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+    "score": 8.6
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-502",
+    "name": "Deserialization of Untrusted Data"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "Crypto-Cat",
+     "id": 12751872,
+     "node_id": "MDQ6VXNlcjEyNzUxODcy",
+     "avatar_url": "https://avatars.githubusercontent.com/u/12751872?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/Crypto-Cat",
+     "html_url": "https://github.com/Crypto-Cat",
+     "followers_url": "https://api.github.com/users/Crypto-Cat/followers",
+     "following_url": "https://api.github.com/users/Crypto-Cat/following{/other_user}",
+     "gists_url": "https://api.github.com/users/Crypto-Cat/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/Crypto-Cat/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/Crypto-Cat/subscriptions",
+     "organizations_url": "https://api.github.com/users/Crypto-Cat/orgs",
+     "repos_url": "https://api.github.com/users/Crypto-Cat/repos",
+     "events_url": "https://api.github.com/users/Crypto-Cat/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/Crypto-Cat/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 2,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.03511,
+   "percentile": 0.89672
+  }
+ },
+ {
+  "ghsa_id": "GHSA-9vfc-p7x6-xxwh",
+  "cve_id": "CVE-2026-120709",
+  "url": "https://api.github.com/advisories/GHSA-9vfc-p7x6-xxwh",
+  "html_url": "https://github.com/advisories/GHSA-9vfc-p7x6-xxwh",
+  "summary": "MapFish Print: Unauthenticated SSRF and File Read via mapfish-print Legends Icon URL",
+  "description": "The GeoServer printing extension (mapfish-print) allowed an unauthenticated print request to supply legend icon URLs that were fetched without checking the `hosts:` allowlist in the print `config.yaml`. This allowed server-side requests to arbitrary hosts and reading local image files with `file://` URLs.\n\nOnly print layouts containing a `!legends` block are affected. The default layouts shipped with GeoServer do not include `!legends`.\n\n### Impact\n\n* Server-side request forgery to any URL reachable from the GeoServer host, bypassing the `hosts:` allowlist.\n* Local image files (PNG, JPEG, GIF, TIFF, BMP) can be embedded in the generated PDF using `file://` URLs. Other files are not returned, but differing errors reveal whether a file exists.\n* Requires the printing extension to be installed and a print layout with `!legends`.\n\n### Details\n\nMap layer URLs are validated by `Config.validateUri()` against the `hosts:` allowlist before fetching. The legend renderer (`LegendsBlock`) passed the `icon` values from the print spec `legends` array directly to `PDFUtils.loadImageFromUrl()` without this check. That method accepts plain file paths, `file://`, `data:` and any `http(s)://` URL. Icons containing `image%2Fsvg%2Bxml` were rendered through Batik, which could also fetch resources referenced by the SVG.\n\n### Mitigation\n\nRemove the `!legends` block from the print layouts in `printing/config.yaml`, or remove the printing extension if it is not used.\n\n### Resolution\n\nmapfish-print-v2 now loads legend icon URLs, including SVG icons, through a single method that applies the `hosts:` allowlist.\n\n* GeoServer 2.27.7, 2.28.6, 3.0.2\n* mapfish-print-v2 2.3.7, 2.4.2, 2.5.1",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-9vfc-p7x6-xxwh",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-9vfc-p7x6-xxwh",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-120709",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-9vfc-p7x6-xxwh",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-120709",
+   "https://github.com/mapfish/mapfish-print-v2/pull/120",
+   "https://github.com/mapfish/mapfish-print-v2/pull/121",
+   "https://github.com/mapfish/mapfish-print-v2/pull/122",
+   "https://github.com/geoserver/geoserver/commit/61a96a7e1529141c6cad7d733628299aec4ea2fb",
+   "https://github.com/geoserver/geoserver/commit/a29ecf60de11c727e0dc3018e3da370c62cc0098",
+   "https://github.com/mapfish/mapfish-print-v2/commit/6e2036b61fbf35b68c6b873371fc3c1708f329a2",
+   "https://github.com/mapfish/mapfish-print-v2/commit/7da9592b80eab63892faa4a1ccd2aa8cf49b4ffa",
+   "https://github.com/mapfish/mapfish-print-v2/commit/a9f8326e38279c5e206743f3b8c475edbd1c6797",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12274",
+   "https://github.com/advisories/GHSA-9vfc-p7x6-xxwh"
+  ],
+  "published_at": "2026-12-09T22:52:41Z",
+  "updated_at": "2026-12-09T22:52:47Z",
+  "github_reviewed_at": "2026-12-09T22:52:41Z",
+  "nvd_published_at": "2026-12-08T21:18:16Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-printing"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-printing"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-printing"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.mapfish.print:print-lib"
+    },
+    "vulnerable_version_range": "<= 2.3.6",
+    "first_patched_version": "2.3.7",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.mapfish.print:print-lib"
+    },
+    "vulnerable_version_range": ">= 2.4.0, <= 2.4.1",
+    "first_patched_version": "2.4.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.mapfish.print:print-lib"
+    },
+    "vulnerable_version_range": "= 2.5.0",
+    "first_patched_version": "2.5.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:L/I:N/A:N",
+    "score": 4.0
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-918",
+    "name": "Server-Side Request Forgery"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "McCaulay",
+     "id": 31845045,
+     "node_id": "MDQ6VXNlcjMxODQ1MDQ1",
+     "avatar_url": "https://avatars.githubusercontent.com/u/31845045?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/McCaulay",
+     "html_url": "https://github.com/McCaulay",
+     "followers_url": "https://api.github.com/users/McCaulay/followers",
+     "following_url": "https://api.github.com/users/McCaulay/following{/other_user}",
+     "gists_url": "https://api.github.com/users/McCaulay/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/McCaulay/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/McCaulay/subscriptions",
+     "organizations_url": "https://api.github.com/users/McCaulay/orgs",
+     "repos_url": "https://api.github.com/users/McCaulay/repos",
+     "events_url": "https://api.github.com/users/McCaulay/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/McCaulay/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 6,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:L/I:N/A:N",
+   "score": 4.0
+  },
+  "epss": {
+   "percentage": 0.00516,
+   "percentile": 0.45575
+  }
+ },
+ {
+  "ghsa_id": "GHSA-9j5h-q8xc-hppq",
+  "cve_id": "CVE-2026-120708",
+  "url": "https://api.github.com/advisories/GHSA-9j5h-q8xc-hppq",
+  "html_url": "https://github.com/advisories/GHSA-9j5h-q8xc-hppq",
+  "summary": "GeoServer ACL Module Access Restriction Bypass via Spoofed Source IP",
+  "description": "### Description\n\nThe ACL community module provides fine-grained access control for GeoServer, deciding whether a request\nis allowed based on users, roles, services, layers, source IP addresses, and other conditions.\n\nThe module supports source-IP rules, such as allowing only a specific internal address or subnet to access\na given layer. However, when determining the request source IP, the module prioritized the client-supplied\n`X-Forwarded-For` header instead of the actual connection source address observed by the server.\n\n### Details\n\nWhen a request contained `X-Forwarded-For`, the ACL module took the first IP address from that header as the\n`sourceAddress`. Only when the header was absent did it use the remote address provided by the servlet container.\nA client could therefore choose the source IP value used to match ACL `addressRange` rules.\n\n### Impact\n\nWhen GeoServer is directly exposed to external users, or a front-end proxy does not clean or overwrite user-supplied\n`X-Forwarded-For`, an attacker could impersonate an allowed internal source IP, bypass ACL rules, and read\nprotected maps or geospatial data.\n\nThis applied to installations where:\n\n- GeoServer has the ACL community module installed and enabled.\n- The administrator uses ACL `addressRange` / source-IP rules to protect layers or services.\n- GeoServer is directly exposed, or a front-end proxy does not sanitize or overwrite `X-Forwarded-For`.\n\nThe issue did not allow data writes, workspace management, or other administrative operations.\n\n### Mitigation\n\nConfigure the proxy in front of GeoServer to overwrite `X-Forwarded-For` with the client address,\nand do not allow direct access to GeoServer.\n\n### Resolution\n\nPatched for:\n\n* GeoServer 3.0.2\n* GeoServer 2.28.6 (GeoServer ACL 2.3.3)\n* GeoServer 2.27.7 (GeoServer ACL 2.3.3)\n\nGeoServer now resolves the client address in one place, reading `X-Forwarded-For` only from trusted proxies.\nIf your proxy runs on another host or container, list it in the `GEOSERVER_TRUSTED_PROXIES` application property,\notherwise IP rules match the proxy address. A customized `web.xml` needs the new `Remote IP Resolution` filter,\nsee the upgrade notes.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-9j5h-q8xc-hppq",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-9j5h-q8xc-hppq",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-120708",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-9j5h-q8xc-hppq",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-120708",
+   "https://github.com/geoserver/geoserver/commit/197f4c0c99ef6060cc26f5f17d7abcbdae72b704",
+   "https://github.com/geoserver/geoserver/commit/7627b56d44245925dcdc4843368809bb156215ed",
+   "https://github.com/geoserver/geoserver/commit/9cc2e49b85a1c39f70464161ed5c19dae7ee25aa",
+   "https://github.com/geoserver/geoserver/commit/d9e6ff08e90800963e3dffdeff275b4ea9d32d13",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12235",
+   "https://github.com/advisories/GHSA-9j5h-q8xc-hppq"
+  ],
+  "published_at": "2026-12-09T22:50:59Z",
+  "updated_at": "2026-12-09T22:51:02Z",
+  "github_reviewed_at": "2026-12-09T22:50:59Z",
+  "nvd_published_at": "2026-12-08T21:18:16Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.community:gs-acl-plugin-accessmanager"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.acl.plugin:gs-acl-plugin-accessmanager"
+    },
+    "vulnerable_version_range": "<= 2.3.2",
+    "first_patched_version": "2.3.3",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.acl.plugin:gs-acl-plugin-accessmanager"
+    },
+    "vulnerable_version_range": "= 2.4.0",
+    "first_patched_version": "2.4.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+    "score": 8.7
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-200",
+    "name": "Exposure of Sensitive Information to an Unauthorized Actor"
+   },
+   {
+    "cwe_id": "CWE-346",
+    "name": "Origin Validation Error"
+   },
+   {
+    "cwe_id": "CWE-863",
+    "name": "Incorrect Authorization"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "XlabAITeam",
+     "id": 214060066,
+     "node_id": "U_kgDODMJMIg",
+     "avatar_url": "https://avatars.githubusercontent.com/u/214060066?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/XlabAITeam",
+     "html_url": "https://github.com/XlabAITeam",
+     "followers_url": "https://api.github.com/users/XlabAITeam/followers",
+     "following_url": "https://api.github.com/users/XlabAITeam/following{/other_user}",
+     "gists_url": "https://api.github.com/users/XlabAITeam/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/XlabAITeam/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/XlabAITeam/subscriptions",
+     "organizations_url": "https://api.github.com/users/XlabAITeam/orgs",
+     "repos_url": "https://api.github.com/users/XlabAITeam/repos",
+     "events_url": "https://api.github.com/users/XlabAITeam/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/XlabAITeam/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "keenanwgn",
+     "id": 20946854,
+     "node_id": "MDQ6VXNlcjIwOTQ2ODU0",
+     "avatar_url": "https://avatars.githubusercontent.com/u/20946854?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/keenanwgn",
+     "html_url": "https://github.com/keenanwgn",
+     "followers_url": "https://api.github.com/users/keenanwgn/followers",
+     "following_url": "https://api.github.com/users/keenanwgn/following{/other_user}",
+     "gists_url": "https://api.github.com/users/keenanwgn/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/keenanwgn/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/keenanwgn/subscriptions",
+     "organizations_url": "https://api.github.com/users/keenanwgn/orgs",
+     "repos_url": "https://api.github.com/users/keenanwgn/repos",
+     "events_url": "https://api.github.com/users/keenanwgn/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/keenanwgn/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "liangjs",
+     "id": 10512425,
+     "node_id": "MDQ6VXNlcjEwNTEyNDI1",
+     "avatar_url": "https://avatars.githubusercontent.com/u/10512425?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/liangjs",
+     "html_url": "https://github.com/liangjs",
+     "followers_url": "https://api.github.com/users/liangjs/followers",
+     "following_url": "https://api.github.com/users/liangjs/following{/other_user}",
+     "gists_url": "https://api.github.com/users/liangjs/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/liangjs/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/liangjs/subscriptions",
+     "organizations_url": "https://api.github.com/users/liangjs/orgs",
+     "repos_url": "https://api.github.com/users/liangjs/repos",
+     "events_url": "https://api.github.com/users/liangjs/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/liangjs/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "groldan",
+     "id": 207423,
+     "node_id": "MDQ6VXNlcjIwNzQyMw==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/207423?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/groldan",
+     "html_url": "https://github.com/groldan",
+     "followers_url": "https://api.github.com/users/groldan/followers",
+     "following_url": "https://api.github.com/users/groldan/following{/other_user}",
+     "gists_url": "https://api.github.com/users/groldan/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/groldan/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/groldan/subscriptions",
+     "organizations_url": "https://api.github.com/users/groldan/orgs",
+     "repos_url": "https://api.github.com/users/groldan/repos",
+     "events_url": "https://api.github.com/users/groldan/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/groldan/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "remediation_developer"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 11,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00328,
+   "percentile": 0.27815
+  }
+ },
+ {
+  "ghsa_id": "GHSA-37mm-jp7f-64jp",
+  "cve_id": "CVE-2026-120707",
+  "url": "https://api.github.com/advisories/GHSA-37mm-jp7f-64jp",
+  "html_url": "https://github.com/advisories/GHSA-37mm-jp7f-64jp",
+  "summary": "GeoServer GeoFence Access Control Bypass via Spoofed Source IP",
+  "description": "### Description\n\nGeoFence is an official GeoServer extension that provides fine-grained access control for layers, services, and\nworkspaces.\n\nGeoFence supports source-IP-based access control rules, such as allowing only a specific internal address to access a\ngiven layer. However, when processing requests, GeoFence trusted the user-supplied `X-Forwarded-For` header as the\nsource IP.\n\n### Impact\n\nAn unauthenticated attacker could spoof the source IP and bypass GeoFence source-address-based access control to read\nprotected map layer data.\n\nThis applies to installations where:\n- GeoServer has the GeoFence extension installed and enabled.\n- The administrator uses GeoFence `addressRange` / source-IP rules to protect layers or services.\n- GeoServer is directly exposed, or a front-end proxy does not sanitize or overwrite `X-Forwarded-For`.\n\nThe issue did not allow data writes, workspace management, or other administrative operations.\n\n### Details\n\nGeoFence uses the request source address as one of the conditions when evaluating access rules.\n\nWhen a request contained an `X-Forwarded-For` header, GeoFence used the first IP address in that header. Only when the\nheader was absent did it use the remote address provided by the servlet container. A client could therefore choose the\nsource address used to match GeoFence rules.\n\n### Mitigation\n\nConfigure the proxy in front of GeoServer to overwrite `X-Forwarded-For` with the client address,\nand do not allow direct access to GeoServer.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nGeoServer now resolves the client address in one place, reading `X-Forwarded-For` only from trusted proxies.\nIf your proxy runs on another host or container, list it in the `GEOSERVER_TRUSTED_PROXIES` application property,\notherwise IP rules match the proxy address. A customized `web.xml` needs the new `Remote IP Resolution` filter,\nsee the upgrade notes.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-37mm-jp7f-64jp",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-37mm-jp7f-64jp",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-120707",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-37mm-jp7f-64jp",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-120707",
+   "https://github.com/geoserver/geoserver/commit/197f4c0c99ef6060cc26f5f17d7abcbdae72b704",
+   "https://github.com/geoserver/geoserver/commit/7627b56d44245925dcdc4843368809bb156215ed",
+   "https://github.com/geoserver/geoserver/commit/9cc2e49b85a1c39f70464161ed5c19dae7ee25aa",
+   "https://github.com/geoserver/geoserver/commit/d9e6ff08e90800963e3dffdeff275b4ea9d32d13",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://osgeo-org.atlassian.net/jira/browse/GEOS-12235",
+   "https://github.com/advisories/GHSA-37mm-jp7f-64jp"
+  ],
+  "published_at": "2026-12-09T22:50:23Z",
+  "updated_at": "2026-12-09T22:50:27Z",
+  "github_reviewed_at": "2026-12-09T22:50:23Z",
+  "nvd_published_at": "2026-12-08T21:18:16Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-geofence"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-geofence"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-geofence"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+    "score": 8.2
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-200",
+    "name": "Exposure of Sensitive Information to an Unauthorized Actor"
+   },
+   {
+    "cwe_id": "CWE-346",
+    "name": "Origin Validation Error"
+   },
+   {
+    "cwe_id": "CWE-863",
+    "name": "Incorrect Authorization"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "XlabAITeam",
+     "id": 214060066,
+     "node_id": "U_kgDODMJMIg",
+     "avatar_url": "https://avatars.githubusercontent.com/u/214060066?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/XlabAITeam",
+     "html_url": "https://github.com/XlabAITeam",
+     "followers_url": "https://api.github.com/users/XlabAITeam/followers",
+     "following_url": "https://api.github.com/users/XlabAITeam/following{/other_user}",
+     "gists_url": "https://api.github.com/users/XlabAITeam/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/XlabAITeam/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/XlabAITeam/subscriptions",
+     "organizations_url": "https://api.github.com/users/XlabAITeam/orgs",
+     "repos_url": "https://api.github.com/users/XlabAITeam/repos",
+     "events_url": "https://api.github.com/users/XlabAITeam/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/XlabAITeam/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "keenanwgn",
+     "id": 20946854,
+     "node_id": "MDQ6VXNlcjIwOTQ2ODU0",
+     "avatar_url": "https://avatars.githubusercontent.com/u/20946854?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/keenanwgn",
+     "html_url": "https://github.com/keenanwgn",
+     "followers_url": "https://api.github.com/users/keenanwgn/followers",
+     "following_url": "https://api.github.com/users/keenanwgn/following{/other_user}",
+     "gists_url": "https://api.github.com/users/keenanwgn/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/keenanwgn/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/keenanwgn/subscriptions",
+     "organizations_url": "https://api.github.com/users/keenanwgn/orgs",
+     "repos_url": "https://api.github.com/users/keenanwgn/repos",
+     "events_url": "https://api.github.com/users/keenanwgn/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/keenanwgn/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "liangjs",
+     "id": 10512425,
+     "node_id": "MDQ6VXNlcjEwNTEyNDI1",
+     "avatar_url": "https://avatars.githubusercontent.com/u/10512425?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/liangjs",
+     "html_url": "https://github.com/liangjs",
+     "followers_url": "https://api.github.com/users/liangjs/followers",
+     "following_url": "https://api.github.com/users/liangjs/following{/other_user}",
+     "gists_url": "https://api.github.com/users/liangjs/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/liangjs/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/liangjs/subscriptions",
+     "organizations_url": "https://api.github.com/users/liangjs/orgs",
+     "repos_url": "https://api.github.com/users/liangjs/repos",
+     "events_url": "https://api.github.com/users/liangjs/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/liangjs/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 8,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00328,
+   "percentile": 0.27815
+  }
+ },
+ {
+  "ghsa_id": "GHSA-5v3x-f56f-2xm8",
+  "cve_id": "CVE-2026-120706",
+  "url": "https://api.github.com/advisories/GHSA-5v3x-f56f-2xm8",
+  "html_url": "https://github.com/advisories/GHSA-5v3x-f56f-2xm8",
+  "summary": "GeoServer: Unauthenticated SSRF and Arbitrary File Read via WPS Inline VRT to Native GDAL",
+  "description": "### Description\n\nThe WPS GeoTIFF input decoder wrote inline raster input to a temporary file, and offered it to every registered\nraster format to find a reader. When the GDAL extension and native GDAL are installed, this includes GDAL formats,\nwhich identify files by content.\n\nA GDAL virtual raster (VRT) document supplied inline, but declared as `image/tiff`, was therefore opened by native GDAL\nduring format detection. GDAL processes VRT source references while opening the document, including `/vsicurl/` URLs\nand local files.\n\nInline input contains no URL, so GeoServer URL checks are not applied.\n\n### Impact\n\nAn unauthenticated attacker could send a WPS Execute request that causes GeoServer to make HTTP requests to other\nservers (SSRF), and read local files accessible to the GeoServer process.\n\nThis applies to installations where:\n- The WPS extension is installed, and WPS allows anonymous access (the default).\n- The GDAL extension is installed, with native GDAL available.\n\nGeoServer installations without native GDAL are not affected.\n\n### Mitigation\n\nUse one of:\n* Remove the GDAL extension, or the native GDAL library.\n* Restrict WPS to trusted roles with service security.\n* Disable the GDAL VRT driver with the environment variable `GDAL_SKIP=VRT`.\n\nGDAL 3.12 and newer restrict raw raster band sources to files next to the VRT by default\n(`GDAL_VRT_RAWRASTERBAND_ALLOWED_SOURCE`), which limits the local file read, but not requests to other servers.\n\n### Resolution\n\nPatched for:\n* GeoServer 3.0.2\n* GeoServer 2.28.6\n* GeoServer 2.27.7\n\nWPS GeoTIFF inputs are now read with the GeoTIFF format only, input that is not a GeoTIFF is rejected.\n\n### Related\n\n* [#10004](https://github.com/geoserver/geoserver/pull/10004)\n* [GHSA-xqwh-vc83-cp7g](https://github.com/GeoWebCache/geowebcache/security/advisories/GHSA-xqwh-vc83-cp7g)\n* [GDAL security considerations, VRT driver](https://gdal.org/en/stable/user/security.html#gdal-vrt-driver)",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": "https://api.github.com/repos/geoserver/geoserver/security-advisories/GHSA-5v3x-f56f-2xm8",
+  "source_code_location": "https://github.com/geoserver/geoserver",
+  "identifiers": [
+   {
+    "value": "GHSA-5v3x-f56f-2xm8",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-120706",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/geoserver/geoserver/security/advisories/GHSA-5v3x-f56f-2xm8",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-120706",
+   "https://github.com/geoserver/geoserver/pull/10004",
+   "https://github.com/geoserver/geoserver/commit/4cac11f1ffd9e7784dbba95abc5d5bea4405ad6a",
+   "https://github.com/geoserver/geoserver/commit/5c22dcde605d3bbe3b241295c116e3ee4407833b",
+   "https://github.com/geoserver/geoserver/commit/5db03eca7703897c8de7542b55b6f7246e2dad8c",
+   "https://github.com/geoserver/geoserver/commit/5ea69345f4ea094a7450aab69117eb28636ad653",
+   "https://github.com/geoserver/geoserver/releases/tag/2.27.7",
+   "https://github.com/geoserver/geoserver/releases/tag/2.28.6",
+   "https://github.com/geoserver/geoserver/releases/tag/3.0.2",
+   "https://github.com/advisories/GHSA-5v3x-f56f-2xm8"
+  ],
+  "published_at": "2026-12-09T22:50:01Z",
+  "updated_at": "2026-12-09T22:50:06Z",
+  "github_reviewed_at": "2026-12-09T22:50:01Z",
+  "nvd_published_at": "2026-12-08T21:18:16Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-wps-core"
+    },
+    "vulnerable_version_range": ">= 3.0.0, <= 3.0.1",
+    "first_patched_version": "3.0.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-wps-core"
+    },
+    "vulnerable_version_range": ">= 2.28.0, <= 2.28.5",
+    "first_patched_version": "2.28.6",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.geoserver.extension:gs-wps-core"
+    },
+    "vulnerable_version_range": "<= 2.27.6",
+    "first_patched_version": "2.27.7",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:N/VA:N/SC:L/SI:N/SA:N",
+    "score": 8.2
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-73",
+    "name": "External Control of File Name or Path"
+   },
+   {
+    "cwe_id": "CWE-918",
+    "name": "Server-Side Request Forgery"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "McCaulay",
+     "id": 31845045,
+     "node_id": "MDQ6VXNlcjMxODQ1MDQ1",
+     "avatar_url": "https://avatars.githubusercontent.com/u/31845045?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/McCaulay",
+     "html_url": "https://github.com/McCaulay",
+     "followers_url": "https://api.github.com/users/McCaulay/followers",
+     "following_url": "https://api.github.com/users/McCaulay/following{/other_user}",
+     "gists_url": "https://api.github.com/users/McCaulay/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/McCaulay/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/McCaulay/subscriptions",
+     "organizations_url": "https://api.github.com/users/McCaulay/orgs",
+     "repos_url": "https://api.github.com/users/McCaulay/repos",
+     "events_url": "https://api.github.com/users/McCaulay/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/McCaulay/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "jodygarnett",
+     "id": 629681,
+     "node_id": "MDQ6VXNlcjYyOTY4MQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/629681?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/jodygarnett",
+     "html_url": "https://github.com/jodygarnett",
+     "followers_url": "https://api.github.com/users/jodygarnett/followers",
+     "following_url": "https://api.github.com/users/jodygarnett/following{/other_user}",
+     "gists_url": "https://api.github.com/users/jodygarnett/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/jodygarnett/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/jodygarnett/subscriptions",
+     "organizations_url": "https://api.github.com/users/jodygarnett/orgs",
+     "repos_url": "https://api.github.com/users/jodygarnett/repos",
+     "events_url": "https://api.github.com/users/jodygarnett/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/jodygarnett/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "coordinator"
+   }
+  ],
+  "comments": 5,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00604,
+   "percentile": 0.50564
+  }
+ },
+ {
+  "ghsa_id": "GHSA-ccgv-vj62-xf9h",
+  "cve_id": "CVE-2024-22243",
+  "url": "https://api.github.com/advisories/GHSA-ccgv-vj62-xf9h",
+  "html_url": "https://github.com/advisories/GHSA-ccgv-vj62-xf9h",
+  "summary": "Spring Web vulnerable to Open Redirect or Server Side Request Forgery",
+  "description": "Applications that use UriComponentsBuilder\u00a0to parse an externally provided URL (e.g. through a query parameter) AND\u00a0perform validation checks on the host of the parsed URL may be vulnerable to a  open redirect attack or to a SSRF attack if the URL is used after passing validation checks.",
+  "type": "reviewed",
+  "severity": "high",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/spring-projects/spring-framework",
+  "identifiers": [
+   {
+    "value": "GHSA-ccgv-vj62-xf9h",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2024-22243",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://nvd.nist.gov/vuln/detail/CVE-2024-22243",
+   "https://spring.io/security/cve-2024-22243",
+   "https://github.com/spring-projects/spring-framework/blob/main/spring-web/src/main/java/org/springframework/web/util/UriComponentsBuilder.java",
+   "https://security.netapp.com/advisory/ntap-20240524-0001",
+   "http://seclists.org/fulldisclosure/2024/Sep/24",
+   "https://github.com/advisories/GHSA-ccgv-vj62-xf9h"
+  ],
+  "published_at": "2024-02-23T06:30:31Z",
+  "updated_at": "2025-02-13T19:12:22Z",
+  "github_reviewed_at": "2024-02-23T18:03:48Z",
+  "nvd_published_at": "2024-02-23T05:15:08Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.1.0, < 6.1.4",
+    "first_patched_version": "6.1.4",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 6.0.0, < 6.0.17",
+    "first_patched_version": "6.0.17",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": ">= 5.3.0, < 5.3.32",
+    "first_patched_version": "5.3.32",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "maven",
+     "name": "org.springframework:spring-web"
+    },
+    "vulnerable_version_range": "<= 5.2.25.RELEASE",
+    "first_patched_version": null,
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+    "score": 8.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-601",
+    "name": "URL Redirection to Untrusted Site"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "yoshizawa-masatoshi",
+     "id": 60862739,
+     "node_id": "MDQ6VXNlcjYwODYyNzM5",
+     "avatar_url": "https://avatars.githubusercontent.com/u/60862739?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/yoshizawa-masatoshi",
+     "html_url": "https://github.com/yoshizawa-masatoshi",
+     "followers_url": "https://api.github.com/users/yoshizawa-masatoshi/followers",
+     "following_url": "https://api.github.com/users/yoshizawa-masatoshi/following{/other_user}",
+     "gists_url": "https://api.github.com/users/yoshizawa-masatoshi/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/yoshizawa-masatoshi/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/yoshizawa-masatoshi/subscriptions",
+     "organizations_url": "https://api.github.com/users/yoshizawa-masatoshi/orgs",
+     "repos_url": "https://api.github.com/users/yoshizawa-masatoshi/repos",
+     "events_url": "https://api.github.com/users/yoshizawa-masatoshi/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/yoshizawa-masatoshi/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "analyst"
+   }
+  ],
+  "comments": 0,
+  "cvss": {
+   "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+   "score": 8.1
+  },
+  "epss": {
+   "percentage": 0.03503,
+   "percentile": 0.89758
+  }
+ }
+]

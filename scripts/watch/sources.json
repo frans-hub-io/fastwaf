@@ -1,0 +1,156 @@
+{
+  "lookback_days": 14,
+  "overlap_hours": 48,
+  "heartbeat_max_age_hours": 48,
+  "min_severity": "high",
+  "ghsa": {
+    "url": "https://api.github.com/advisories",
+    "per_page": 100,
+    "max_pages": 5
+  },
+  "kev": {
+    "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    "other": true,
+    "max_other": 25,
+    "http_keywords": [
+      "\\bHTTP",
+      "\\bweb (?:server|application|interface|console|app)\\b",
+      "\\bURL\\b",
+      "\\bweb request",
+      "\\bendpoint",
+      "\\bserver-side request",
+      "\\bdeserialization",
+      "\\bpath traversal",
+      "\\bSQL injection",
+      "\\bremote (?:code|command) execution"
+    ],
+    "other_exclude_vendors": [
+      "microsoft",
+      "apple",
+      "qualcomm",
+      "samsung",
+      "meta platforms",
+      "linux",
+      "arm",
+      "mozilla",
+      "google",
+      "oracle",
+      "cisco",
+      "fortinet",
+      "palo alto",
+      "ivanti",
+      "vmware esxi"
+    ]
+  },
+  "crs": {
+    "url": "https://api.github.com/repos/coreruleset/coreruleset/releases?per_page=10"
+  },
+  "products": [
+    {
+      "id": "strapi",
+      "name": "Strapi",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "@strapi/strapi",
+          "@strapi/admin",
+          "@strapi/plugin-users-permissions",
+          "@strapi/utils"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "strapi"
+        }
+      ]
+    },
+    {
+      "id": "spring",
+      "name": "Spring",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.springframework:spring-web",
+          "org.springframework:spring-webmvc",
+          "org.springframework:spring-webflux",
+          "org.springframework.boot:spring-boot",
+          "org.springframework.boot:spring-boot-actuator",
+          "org.springframework.security:spring-security-web",
+          "org.springframework.cloud:spring-cloud-function-context",
+          "org.springframework.cloud:spring-cloud-gateway-server",
+          "org.springframework.cloud:spring-cloud-config-server"
+        ],
+        "package_prefixes": [
+          "org.springframework"
+        ]
+      },
+      "kev": [
+        {
+          "product": "spring"
+        }
+      ]
+    },
+    {
+      "id": "nextjs",
+      "name": "Next.js and React Server Components",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "next",
+          "react-server-dom-webpack",
+          "react-server-dom-turbopack",
+          "react-server-dom-parcel"
+        ]
+      },
+      "kev": [
+        {
+          "product": "next.js"
+        },
+        {
+          "product": "react server components"
+        }
+      ]
+    },
+    {
+      "id": "wordpress",
+      "name": "WordPress core",
+      "feed": {
+        "type": "wordpress",
+        "url": "https://wordpress.org/news/category/security/feed/"
+      },
+      "kev": [
+        {
+          "vendor": "wordpress",
+          "product": "core"
+        }
+      ]
+    },
+    {
+      "id": "drupal",
+      "name": "Drupal core",
+      "feed": {
+        "type": "drupal",
+        "url": "https://www.drupal.org/security/rss.xml"
+      },
+      "kev": [
+        {
+          "vendor": "drupal",
+          "product": "core"
+        }
+      ]
+    },
+    {
+      "id": "gitlab",
+      "name": "GitLab CE",
+      "feed": {
+        "type": "gitlab",
+        "url": "https://about.gitlab.com/security-releases.xml"
+      },
+      "kev": [
+        {
+          "vendor": "gitlab"
+        }
+      ]
+    }
+  ]
+}

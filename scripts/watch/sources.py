@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Pulls vulnerability sources for the covered products and writes a markdown digest.
+
+Sources: GitHub Advisory Database (REST, per package), the WordPress, Drupal and GitLab security feeds,
+the CISA Known Exploited Vulnerabilities catalog and OWASP CRS releases. Python 3 standard library only.
+
+Only items that are new since the last run, rated high or critical (or exploited, or without a machine
+readable rating) and reachable over HTTP (CVSS attack vector network, or a web application) are listed.
+A heartbeat file holds the time of the last run in which every source answered; the script exits with
+status 3 and a warning when that time is older than two days.
+
+Exit status: 0 success, 1 a source failed, 2 usage or configuration error, 3 stale heartbeat.
+An optional GITHUB_TOKEN environment variable raises the GitHub API rate limit; nothing is read from files.
+"""
+
+import argparse
+import datetime as dt
+import email.utils
+import html
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+USER_AGENT = "fastwaf-source-watcher/1"
+SEVERITY_RANK = {"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+EXIT_OK, EXIT_SOURCE, EXIT_USAGE, EXIT_STALE = 0, 1, 2, 3
+ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+class WatchError(Exception):
+    pass
+
+
+def parse_time(text):
+    text = text.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    value = dt.datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)
+
+
+def iso(value):
+    return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_rfc2822(text):
+    value = email.utils.parsedate_to_datetime(text.strip())
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)
+
+
+class Fetcher:
+    def __init__(self, fixtures=None, record=None, token=None, retries=3, timeout=45):
+        self.fixtures = Path(fixtures) if fixtures else None
+        self.record = Path(record) if record else None
+        self.token = token
+        self.retries = retries
+        self.timeout = timeout
+
+    def get(self, key, url):
+        if self.fixtures:
+            path = self.fixtures / key
+            if not path.is_file():
+                raise WatchError(f"no fixture {path}")
+            return path.read_bytes()
+        headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+        host = urllib.parse.urlparse(url).hostname
+        if host == "api.github.com":
+            headers["Accept"] = "application/vnd.github+json"
+            headers["X-GitHub-Api-Version"] = "2022-11-28"
+            if self.token:
+                headers["Authorization"] = "Bearer " + self.token
+        last = None
+        for attempt in range(self.retries):
+            try:
+                request = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    body = response.read()
+                if self.record:
+                    self.record.mkdir(parents=True, exist_ok=True)
+                    (self.record / key).write_bytes(body)
+                return body
+            except urllib.error.HTTPError as error:
+                last = f"HTTP {error.code} for {redact(url)}"
+                if error.code in (403, 429) and host == "api.github.com" and not self.token:
+                    last += " (rate limit? set GITHUB_TOKEN)"
+                if error.code in (401, 403, 404, 422):
+                    break
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                last = f"{type(error).__name__} for {redact(url)}: {error}"
+            time.sleep(2 ** attempt)
+        raise WatchError(last or f"cannot fetch {redact(url)}")
+
+
+def redact(url):
+    parts = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def vectors(advisory):
+    found = []
+    cvss = advisory.get("cvss") or {}
+    if cvss.get("vector_string"):
+        found.append(cvss["vector_string"])
+    for entry in (advisory.get("cvss_severities") or {}).values():
+        if entry and entry.get("vector_string"):
+            found.append(entry["vector_string"])
+    return found
+
+
+def reach_of(advisory):
+    found = vectors(advisory)
+    if not found:
+        return "unknown"
+    return "network" if any("/AV:N" in v or v.startswith("AV:N") for v in found) else "other"
+
+
+def ghsa_items(advisories, product, packages, prefixes, cutoff):
+    items = []
+    for advisory in advisories:
+        if advisory.get("withdrawn_at"):
+            continue
+        published = parse_time(advisory["published_at"])
+        if published < cutoff:
+            continue
+        names = {v["package"]["name"] for v in advisory.get("vulnerabilities", []) if v.get("package")}
+        matched = sorted(n for n in names if n in packages or any(n.startswith(p) for p in prefixes))
+        if not matched:
+            continue
+        ranges = []
+        for vulnerability in advisory["vulnerabilities"]:
+            if vulnerability["package"]["name"] in matched:
+                ranges.append(
+                    f"{vulnerability['package']['name']} {vulnerability.get('vulnerable_version_range') or '?'}"
+                    f" (fixed {vulnerability.get('first_patched_version') or 'n/a'})"
+                )
+        items.append(
+            {
+                "source": "GHSA",
+                "key": advisory["ghsa_id"],
+                "ids": [advisory["ghsa_id"]] + ([advisory["cve_id"]] if advisory.get("cve_id") else []),
+                "cve": advisory.get("cve_id"),
+                "title": advisory.get("summary", ""),
+                "product": product["name"],
+                "severity": advisory.get("severity") or "unknown",
+                "reach": reach_of(advisory),
+                "published": iso(published),
+                "url": advisory.get("html_url", ""),
+                "detail": "; ".join(dict.fromkeys(ranges))[:300],
+                "exploited": False,
+            }
+        )
+    return items
+
+
+def fetch_ghsa(fetcher, cfg, product, cutoff):
+    spec = product["ghsa"]
+    base = cfg["ghsa"]["url"]
+    per_page = cfg["ghsa"].get("per_page", 100)
+    packages = set(spec.get("packages", []))
+    prefixes = list(spec.get("package_prefixes", []))
+    items = []
+    for index, package in enumerate(sorted(packages)):
+        query = urllib.parse.urlencode(
+            {"ecosystem": spec["ecosystem"], "affects": package, "per_page": per_page, "sort": "published", "direction": "desc"}
+        )
+        body = fetcher.get(f"ghsa-{product['id']}-pkg{index}.json", f"{base}?{query}")
+        items += ghsa_items(json.loads(body), product, packages, prefixes, cutoff)
+    if prefixes:
+        for page in range(1, cfg["ghsa"].get("max_pages", 5) + 1):
+            query = urllib.parse.urlencode(
+                {"ecosystem": spec["ecosystem"], "per_page": per_page, "page": page, "sort": "published", "direction": "desc"}
+            )
+            body = fetcher.get(f"ghsa-{product['id']}-scan{page}.json", f"{base}?{query}")
+            advisories = json.loads(body)
+            items += ghsa_items(advisories, product, packages, prefixes, cutoff)
+            if len(advisories) < per_page or parse_time(advisories[-1]["published_at"]) < cutoff:
+                break
+    return items
+
+
+CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}")
+
+
+def rss_items(body):
+    root = ET.fromstring(body)
+    for item in root.iter("item"):
+        yield {
+            "title": (item.findtext("title") or "").strip(),
+            "link": (item.findtext("link") or "").strip(),
+            "date": (item.findtext("pubDate") or "").strip(),
+            "description": item.findtext("description") or "",
+            "categories": [c.text or "" for c in item.findall("category")],
+        }
+
+
+def fetch_wordpress(fetcher, product, cutoff):
+    body = fetcher.get(f"feed-{product['id']}.xml", product["feed"]["url"])
+    items = []
+    for entry in rss_items(body):
+        published = parse_rfc2822(entry["date"])
+        if published < cutoff:
+            continue
+        title = html.unescape(entry["title"])
+        items.append(
+            {
+                "source": "WordPress feed",
+                "key": entry["link"],
+                "ids": [entry["link"].rstrip("/").rsplit("/", 1)[-1]],
+                "cve": None,
+                "title": title,
+                "product": product["name"],
+                "severity": "critical" if re.search(r"\bcritical\b", title, re.I) else "unknown",
+                "reach": "web application",
+                "published": iso(published),
+                "url": entry["link"],
+                "detail": "severity is not published in the feed; read the release post",
+                "exploited": False,
+            }
+        )
+    return items
+
+
+DRUPAL_RISK = {"highly critical": "critical", "critical": "high"}
+
+
+def fetch_drupal(fetcher, product, cutoff):
+    body = fetcher.get(f"feed-{product['id']}.xml", product["feed"]["url"])
+    items = []
+    for entry in rss_items(body):
+        match = re.match(r"^Drupal core - (.+?) - (.+?) - (SA-CORE-\d{4}-\d+)\s*$", html.unescape(entry["title"]))
+        if not match:
+            continue
+        published = parse_rfc2822(entry["date"])
+        if published < cutoff:
+            continue
+        risk, kind, advisory_id = match.groups()
+        cves = sorted(set(CVE_RE.findall(html.unescape(entry["description"]))))
+        items.append(
+            {
+                "source": "Drupal feed",
+                "key": advisory_id,
+                "ids": [advisory_id] + cves,
+                "cve": cves[0] if cves else None,
+                "title": f"Drupal core: {kind}",
+                "product": product["name"],
+                "severity": DRUPAL_RISK.get(risk.lower(), risk.lower().replace(" ", "-")),
+                "reach": "web application",
+                "published": iso(published),
+                "url": entry["link"],
+                "detail": f"Drupal risk level: {risk}",
+                "exploited": False,
+            }
+        )
+    return items
+
+
+GITLAB_ROW = re.compile(
+    r'<tr>\s*<td><a href="[^"#]*#(?P<anchor>cve-[0-9-]+?)---[^"]*">(?P<title>.*?)</a></td>\s*<td>(?P<severity>[A-Za-z]+)</td>',
+    re.S,
+)
+
+
+def fetch_gitlab(fetcher, product, cutoff):
+    body = fetcher.get(f"feed-{product['id']}.xml", product["feed"]["url"])
+    root = ET.fromstring(body)
+    items = []
+    for entry in root.iter(ATOM + "entry"):
+        published = parse_time(entry.findtext(ATOM + "published") or entry.findtext(ATOM + "updated"))
+        if published < cutoff:
+            continue
+        link = entry.find(ATOM + "link")
+        url = link.get("href") if link is not None else ""
+        release = (entry.findtext(ATOM + "title") or "").strip()
+        content = entry.findtext(ATOM + "content") or ""
+        for row in GITLAB_ROW.finditer(content):
+            title = html.unescape(re.sub(r"<[^>]+>", "", row.group("title"))).strip()
+            if re.search(r"impacts GitLab EE\s*$", title):
+                continue
+            cve = row.group("anchor").upper()
+            items.append(
+                {
+                    "source": "GitLab feed",
+                    "key": f"gitlab:{cve}",
+                    "ids": [cve],
+                    "cve": cve,
+                    "title": title,
+                    "product": product["name"],
+                    "severity": row.group("severity").lower(),
+                    "reach": "web application",
+                    "published": iso(published),
+                    "url": f"{url}#{row.group('anchor')}",
+                    "detail": release,
+                    "exploited": False,
+                }
+            )
+    return items
+
+
+def kev_matches(entry, rules):
+    vendor = entry.get("vendorProject", "").lower()
+    name = entry.get("product", "").lower()
+    for rule in rules:
+        if rule.get("vendor", "").lower() in vendor and rule.get("product", "").lower() in name:
+            return True
+    return False
+
+
+def fetch_kev(fetcher, cfg, cutoff):
+    spec = cfg["kev"]
+    body = fetcher.get("kev.json", spec["url"])
+    catalog = json.loads(body)
+    keywords = re.compile("|".join(spec.get("http_keywords", ["http"])), re.I)
+    covered, other = [], []
+    for entry in catalog.get("vulnerabilities", []):
+        added = parse_time(entry["dateAdded"])
+        if added < cutoff - dt.timedelta(days=1):
+            continue
+        product = next((p for p in cfg["products"] if kev_matches(entry, p.get("kev", []))), None)
+        text = f"{entry.get('vulnerabilityName', '')} {entry.get('shortDescription', '')}"
+        item = {
+            "source": "CISA KEV",
+            "key": "kev:" + entry["cveID"],
+            "ids": [entry["cveID"]],
+            "cve": entry["cveID"],
+            "title": entry.get("vulnerabilityName", ""),
+            "product": product["name"] if product else f"{entry.get('vendorProject', '')} {entry.get('product', '')}".strip(),
+            "severity": "critical",
+            "reach": "network" if product else "network (keyword match)",
+            "published": iso(added),
+            "url": f"https://nvd.nist.gov/vuln/detail/{entry['cveID']}",
+            "detail": "exploited in the wild"
+            + ("; ransomware use: known" if entry.get("knownRansomwareCampaignUse") == "Known" else ""),
+            "exploited": True,
+        }
+        if product:
+            covered.append(item)
+        elif (
+            spec.get("other", False)
+            and keywords.search(text)
+            and not any(v.lower() in entry.get("vendorProject", "").lower() for v in spec.get("other_exclude_vendors", []))
+        ):
+            item["tier"] = "other"
+            other.append(item)
+    return covered + other[: spec.get("max_other", 25)]
+
+
+def version_key(tag):
+    return tuple(int(part) for part in re.findall(r"\d+", tag))
+
+
+def repo_crs_version():
+    base = REPO_ROOT / "rules" / "crs"
+    if not base.is_dir():
+        return None
+    versions = [p.name for p in base.iterdir() if p.is_dir() and re.fullmatch(r"v\d+\.\d+\.\d+", p.name)]
+    return max(versions, key=version_key) if versions else None
+
+
+def fetch_crs(fetcher, cfg, cutoff):
+    body = fetcher.get("crs.json", cfg["crs"]["url"])
+    current = repo_crs_version()
+    items = []
+    for release in json.loads(body):
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        published = parse_time(release["published_at"])
+        if published < cutoff:
+            continue
+        tag = release["tag_name"]
+        newer = current is None or version_key(tag) > version_key(current)
+        items.append(
+            {
+                "source": "CRS release",
+                "key": "crs:" + tag,
+                "ids": [tag],
+                "cve": None,
+                "title": release.get("name") or tag,
+                "product": "OWASP CRS",
+                "severity": "info",
+                "reach": "n/a",
+                "published": iso(published),
+                "url": release.get("html_url", ""),
+                "detail": f"repository carries {current or 'none'}" + ("" if newer else "; not newer"),
+                "exploited": False,
+                "newer": newer,
+            }
+        )
+    return items
+
+
+class State:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.path = self.directory / "state.json"
+        self.heartbeat = self.directory / "heartbeat"
+        self.data = {"version": 1, "last_success": None, "seen": {}}
+        if self.path.is_file():
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+
+    def heartbeat_time(self):
+        if not self.heartbeat.is_file():
+            return None
+        text = self.heartbeat.read_text(encoding="utf-8").strip()
+        return parse_time(text) if text else None
+
+    def save(self, now, success):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        horizon = now - dt.timedelta(days=180)
+        self.data["seen"] = {k: v for k, v in self.data["seen"].items() if parse_time(v) >= horizon}
+        if success:
+            self.data["last_success"] = iso(now)
+        write_atomic(self.path, json.dumps(self.data, indent=2, sort_keys=True) + "\n")
+        if success:
+            write_atomic(self.heartbeat, iso(now) + "\n")
+
+
+def write_atomic(path, text):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def heartbeat_status(state, now, max_age):
+    beat = state.heartbeat_time()
+    if beat is None:
+        return None, "no heartbeat yet: the watcher has never completed a run here"
+    age = now - beat
+    if age > max_age:
+        days = age.total_seconds() / 86400
+        return True, f"heartbeat is {days:.1f} days old (last successful run {iso(beat)}); the limit is {max_age.total_seconds() / 3600:.0f} hours"
+    return False, f"heartbeat ok: last successful run {iso(beat)}"
+
+
+def collect(cfg, fetcher, cutoff, now):
+    items, errors = [], {}
+    jobs = []
+    for product in cfg["products"]:
+        if "ghsa" in product:
+            jobs.append((f"GHSA {product['id']}", lambda p=product: fetch_ghsa(fetcher, cfg, p, cutoff)))
+        feed = product.get("feed")
+        if feed:
+            handler = {"wordpress": fetch_wordpress, "drupal": fetch_drupal, "gitlab": fetch_gitlab}[feed["type"]]
+            jobs.append((f"feed {product['id']}", lambda p=product, h=handler: h(fetcher, p, cutoff)))
+    jobs.append(("CISA KEV", lambda: fetch_kev(fetcher, cfg, cutoff)))
+    jobs.append(("CRS releases", lambda: fetch_crs(fetcher, cfg, cutoff)))
+    status = {}
+    for name, job in jobs:
+        try:
+            result = [i for i in job() if parse_time(i["published"]) <= now + dt.timedelta(days=1)]
+            items += result
+            status[name] = f"ok, {len(result)} in window"
+        except (WatchError, ET.ParseError, json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError) as error:
+            errors[name] = f"{type(error).__name__}: {error}"
+            status[name] = "FAILED"
+    return items, errors, status
+
+
+def select(items, min_rank, seen):
+    kept, skipped = [], {"seen": 0, "below threshold": 0, "not HTTP reachable": 0}
+    listed = set()
+    for item in items:
+        if item["key"] in listed:
+            continue
+        listed.add(item["key"])
+        if item["key"] in seen:
+            skipped["seen"] += 1
+            continue
+        if item["source"] == "CRS release":
+            if item.get("newer", True):
+                kept.append(item)
+            continue
+        if not item["exploited"] and item["severity"] != "unknown" and SEVERITY_RANK.get(item["severity"], 0) < min_rank:
+            skipped["below threshold"] += 1
+            continue
+        if item["reach"] == "other":
+            skipped["not HTTP reachable"] += 1
+            continue
+        kept.append(item)
+    return kept, skipped
+
+
+def merge_by_cve(items):
+    merged, order = {}, []
+    for item in items:
+        group = item["cve"] or item["key"]
+        if group not in merged:
+            merged[group] = dict(item, sources=[item["source"]], ids=list(item["ids"]))
+            order.append(group)
+            continue
+        target = merged[group]
+        target["sources"].append(item["source"])
+        target["ids"] = list(dict.fromkeys(target["ids"] + item["ids"]))
+        target["exploited"] = target["exploited"] or item["exploited"]
+        if SEVERITY_RANK.get(item["severity"], 0) > SEVERITY_RANK.get(target["severity"], 0):
+            target["severity"] = item["severity"]
+        if item["source"] == "GHSA":
+            target["url"], target["title"], target["detail"] = item["url"], item["title"], item["detail"]
+    return [merged[g] for g in order]
+
+
+def cell(text, limit=110):
+    text = re.sub(r"\s+", " ", str(text)).replace("|", "\\|")
+    return text if len(text) <= limit else text[: limit - 1] + "..."
+
+
+def table(rows):
+    lines = ["| Id | Product | Severity | Reach | Published | Summary | Source |", "|---|---|---|---|---|---|---|"]
+    for item in sorted(rows, key=lambda i: i["published"], reverse=True):
+        ids = ", ".join(item["ids"][:3])
+        link = f"[{cell(ids, 60)}]({item['url']})" if item["url"] else cell(ids, 60)
+        summary = cell(item["title"]) + (f" ({cell(item['detail'], 140)})" if item["detail"] else "")
+        lines.append(
+            f"| {link} | {cell(item['product'], 40)} | {item['severity']} | {cell(item['reach'], 30)} | {item['published'][:10]} | {summary} | {', '.join(dict.fromkeys(item['sources']))} |"
+        )
+    return lines
+
+
+def render(now, since, items, skipped, status, errors, warning):
+    merged = merge_by_cve(items)
+    exploited = [i for i in merged if i["exploited"] and i.get("tier") != "other"]
+    other = [i for i in merged if i.get("tier") == "other"]
+    crs = [i for i in merged if i["source"] == "CRS release"]
+    rest = [i for i in merged if i not in exploited and i not in other and i not in crs]
+    critical = [i for i in rest if i["severity"] == "critical"]
+    high = [i for i in rest if i["severity"] == "high"]
+    unknown = [i for i in rest if i["severity"] not in ("critical", "high")]
+    out = [f"# Advisory digest {iso(now)}", "", f"Window: new since {iso(since)}. New items listed: {len(merged)}.", ""]
+    if warning:
+        out += [f"**WARNING: {warning}**", ""]
+    for title, rows in (
+        ("Exploited in the wild (CISA KEV, covered products)", exploited),
+        ("Critical", critical),
+        ("High", high),
+        ("Vendor releases without a machine-readable severity", unknown),
+        ("Other KEV entries that look HTTP reachable (keyword match, check by hand)", other),
+        ("OWASP CRS releases", crs),
+    ):
+        out += [f"## {title}", ""]
+        out += table(rows) if rows else ["None."]
+        out.append("")
+    out += ["## Sources", "", "| Source | Result |", "|---|---|"]
+    out += [f"| {name} | {result} |" for name, result in status.items()]
+    out += ["", "Skipped: " + ", ".join(f"{count} {reason}" for reason, count in skipped.items()) + "."]
+    if errors:
+        out += ["", "## Errors", ""]
+        out += [f"- {name}: {cell(message, 300)}" for name, message in errors.items()]
+        out += ["", "The heartbeat was not updated because a source failed."]
+    return "\n".join(out) + "\n"
+
+
+def check_actions(fetcher, repository):
+    if not fetcher.token and not fetcher.fixtures:
+        return None, "GITHUB_TOKEN is not set; skipping the scheduled-workflow check"
+    body = fetcher.get("actions.json", f"https://api.github.com/repos/{repository}/actions/workflows")
+    disabled = [
+        w["path"] for w in json.loads(body).get("workflows", []) if w.get("state") == "disabled_inactivity"
+    ]
+    if disabled:
+        return True, "workflows disabled for inactivity: " + ", ".join(disabled)
+    return False, "no workflow is disabled for inactivity"
+
+
+def secret_keys(node):
+    found = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if re.search(r"token|password|secret|authorization|api[_-]?key", key, re.I):
+                found.append(key)
+            found += secret_keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            found += secret_keys(value)
+    return found
+
+
+def load_config(path):
+    try:
+        cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise WatchError(f"cannot read config {path}: {error}")
+    for field in ("ghsa", "kev", "crs", "products"):
+        if field not in cfg:
+            raise WatchError(f"config {path} has no '{field}'")
+    if secret_keys(cfg):
+        raise WatchError("the config must not contain tokens or credentials; use the GITHUB_TOKEN environment variable")
+    for product in cfg["products"]:
+        if not ("ghsa" in product or "feed" in product):
+            raise WatchError(f"product {product.get('id')} has neither 'ghsa' nor 'feed'")
+        if "ghsa" in product and not (product["ghsa"].get("packages") or product["ghsa"].get("package_prefixes")):
+            raise WatchError(f"product {product['id']} lists no packages")
+    return cfg
+
+
+def default_state_dir():
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return os.environ.get("FASTWAF_WATCH_DIR") or str(Path(base) / "fastwaf-watch")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--config", default=str(HERE / "sources.json"))
+    parser.add_argument("--state-dir", default=None, help="state and heartbeat (default: $FASTWAF_WATCH_DIR or ~/.local/state/fastwaf-watch)")
+    parser.add_argument("--out-dir", default=None, help="digest directory (default: <state-dir>/digests)")
+    parser.add_argument("--dry-run", action="store_true", help="print the digest; write no state, digest or heartbeat")
+    parser.add_argument("--check-heartbeat", action="store_true", help="only check the heartbeat age; exit 3 when stale or missing")
+    parser.add_argument("--check-actions", metavar="OWNER/REPO", help="also warn when scheduled workflows were disabled for inactivity")
+    parser.add_argument("--fixtures", help="read responses from this directory instead of the network")
+    parser.add_argument("--record", help="save every live response into this directory")
+    parser.add_argument("--now", help="override the current time (ISO 8601, for tests)")
+    parser.add_argument("--max-age-hours", type=float, help="heartbeat limit (default from the config, 48)")
+    return parser
+
+
+def main(argv=None, stdout=None, stderr=None):
+    stdout = stdout or sys.stdout
+    stderr = stderr or sys.stderr
+    args = build_parser().parse_args(argv)
+    try:
+        cfg = load_config(args.config)
+        now = parse_time(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
+    except (WatchError, ValueError) as error:
+        print(f"error: {error}", file=stderr)
+        return EXIT_USAGE
+    state_dir = Path(args.state_dir or default_state_dir())
+    out_dir = Path(args.out_dir) if args.out_dir else state_dir / "digests"
+    max_age = dt.timedelta(hours=args.max_age_hours or cfg.get("heartbeat_max_age_hours", 48))
+    state = State(state_dir)
+    fetcher = Fetcher(args.fixtures, args.record, os.environ.get("GITHUB_TOKEN"))
+
+    stale, message = heartbeat_status(state, now, max_age)
+    warning = message if stale else None
+    if args.check_heartbeat and stale is None:
+        warning = message
+    if warning:
+        print(f"WARNING: {warning}", file=stderr)
+    elif args.check_heartbeat:
+        print(message, file=stdout)
+    actions_stale = False
+    if args.check_actions:
+        try:
+            actions_stale, actions_message = check_actions(fetcher, args.check_actions)
+        except WatchError as error:
+            actions_stale, actions_message = None, f"cannot check workflows: {error}"
+        print(("WARNING: " if actions_stale else "") + actions_message, file=stderr if actions_stale else stdout)
+
+    if args.check_heartbeat:
+        return EXIT_STALE if stale or stale is None or actions_stale else EXIT_OK
+
+    last = state.data.get("last_success")
+    if last:
+        since = parse_time(last) - dt.timedelta(hours=cfg.get("overlap_hours", 48))
+    else:
+        since = now - dt.timedelta(days=cfg.get("lookback_days", 14))
+
+    items, errors, status = collect(cfg, fetcher, since, now)
+    min_rank = SEVERITY_RANK[cfg.get("min_severity", "high")]
+    fresh, skipped = select(items, min_rank, state.data["seen"])
+    digest = render(now, since, fresh, skipped, status, errors, warning)
+
+    if args.dry_run:
+        stdout.write(digest)
+        print(f"dry run: nothing written ({len(merge_by_cve(fresh))} new entries)", file=stderr)
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        name = "digest-" + now.strftime("%Y%m%dT%H%M%SZ") + ".md"
+        write_atomic(out_dir / name, digest)
+        write_atomic(out_dir / "latest.md", digest)
+        for item in fresh:
+            state.data["seen"][item["key"]] = iso(now)
+        state.save(now, success=not errors)
+        print(f"wrote {out_dir / name} ({len(merge_by_cve(fresh))} new entries)", file=stdout)
+    for name, message_text in errors.items():
+        print(f"ERROR: {name}: {message_text}", file=stderr)
+    if errors:
+        return EXIT_SOURCE
+    if stale or actions_stale:
+        return EXIT_STALE
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

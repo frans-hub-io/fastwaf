@@ -1,0 +1,207 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-lint-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-lint-
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  test:
+    name: test with Envoy and Traefik
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: gateway binaries
+        run: |
+          scripts/ci/tools.sh envoy traefik
+          envoy --version
+          traefik version
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-test-
+      - name: cargo test
+        run: |
+          set -euo pipefail
+          export FASTWAF_ENVOY_BIN="$HOME/.local/bin/envoy"
+          export FASTWAF_TRAEFIK_BIN="$HOME/.local/bin/traefik"
+          cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if grep -E 'skipped: FASTWAF_(ENVOY|TRAEFIK)_BIN' "$RUNNER_TEMP/test.log"; then
+            echo "a gated gateway end-to-end test was skipped" >&2
+            exit 1
+          fi
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  supply-chain:
+    name: cargo deny, cargo audit, community dependency tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: tools
+        run: scripts/ci/tools.sh cargo-deny cargo-audit
+      - name: cargo deny
+        run: cargo deny --locked check
+      - name: cargo audit
+        run: cargo audit
+      - name: no git or Enterprise dependency in the Community binary
+        run: scripts/ci/check-community-deps.sh fastwaf
+
+  chart:
+    name: chart check and generated docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v3.22.1
+      - name: tools
+        run: |
+          scripts/ci/tools.sh kubeconform
+          python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: chart check
+        run: scripts/chart-check.sh
+      - name: generated reference docs are current
+        run: |
+          python3 docs/tools/gen_crd_reference.py --check
+          python3 docs/tools/gen_helm_reference.py --check
+
+  fuzz-check:
+    name: fuzz targets build (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - fastwaf-dataplane
+          - fastwaf-engine
+          - fastwaf-libinjection
+          - fastwaf-openapi
+          - fastwaf-rules
+          - fastwaf-snapshot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/${{ matrix.crate }}/fuzz/target
+          key: cargo-${{ runner.os }}-fuzz-${{ matrix.crate }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', format('crates/{0}/fuzz/Cargo.toml', matrix.crate)) }}
+          restore-keys: |
+            cargo-${{ runner.os }}-fuzz-${{ matrix.crate }}-
+      - name: cargo check
+        run: cargo check --bins --manifest-path "crates/${{ matrix.crate }}/fuzz/Cargo.toml"
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/${{ matrix.crate }}/fuzz/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  workflows:
+    name: workflow lint, pins and script tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: tools
+        run: scripts/ci/tools.sh actionlint
+      - name: actionlint
+        run: actionlint
+      - name: action pins
+        run: scripts/ci/check-pins.sh
+      - name: shellcheck
+        run: shellcheck scripts/ci/*.sh
+      - name: watcher tests
+        run: python3 -I -m unittest discover -s scripts/watch/tests -v

@@ -1,0 +1,385 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  GHCR_IMAGE: ghcr.io/frans-hub-io/fastwaf
+  GHCR_CHART: ghcr.io/frans-hub-io/charts
+  DOCKERHUB_IMAGE: docker.io/franshub/fastwaf
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  verify:
+    name: verify the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      minor: ${{ steps.meta.outputs.minor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]] || fail "tag $TAG is not vMAJOR.MINOR.PATCH[-prerelease]"
+          version="${TAG#v}"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "tag $TAG is not on main"
+          cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"$/\1/p}' Cargo.toml)"
+          chart_version="$(sed -n 's/^version: *//p' deploy/helm/fastwaf/Chart.yaml)"
+          app_version="$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' deploy/helm/fastwaf/Chart.yaml)"
+          [ "$cargo_version" = "$version" ] || fail "Cargo.toml version $cargo_version differs from the tag"
+          [ "$chart_version" = "$version" ] || fail "Chart.yaml version $chart_version differs from the tag"
+          [ "$app_version" = "$version" ] || fail "Chart.yaml appVersion $app_version differs from the tag"
+          scripts/ci/changelog-section.py "$version" > /dev/null || fail "CHANGELOG.md has no section for $version"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: ci
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  binaries:
+    name: static binaries
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      - name: build tools
+        run: scripts/ci/tools.sh zig cargo-zigbuild
+      - name: build
+        run: scripts/build-binaries.sh
+      - name: tarballs
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          for arch in amd64 arm64; do
+            stage="$(mktemp -d)"
+            cp "dist/$arch/fastwaf" LICENSE "$stage/"
+            tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$stage" -cf - . | gzip -n -9 > "assets/fastwaf_${VERSION}_linux_${arch}.tar.gz"
+            rm -rf "$stage"
+          done
+          ls -l assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist
+          path: dist
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-binaries
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+
+  image:
+    name: multi-arch image, signatures, SBOMs, provenance
+    needs: [verify, binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist
+          path: dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: tags
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          MINOR: ${{ needs.verify.outputs.minor }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          {
+            echo "list<<EOF"
+            echo "$GHCR_IMAGE:$VERSION"
+            echo "$DOCKERHUB_IMAGE:$VERSION"
+            if [ "$PRERELEASE" = false ]; then
+              echo "$GHCR_IMAGE:$MINOR"
+              echo "$DOCKERHUB_IMAGE:$MINOR"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.list }}
+          build-args: |
+            BINARY_SOURCE=prebuilt
+            VERSION=${{ needs.verify.outputs.version }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.57.2
+      - name: put syft on PATH
+        env:
+          SYFT_CMD: ${{ steps.syft.outputs.cmd }}
+        run: dirname "$SYFT_CMD" >> "$GITHUB_PATH"
+      - name: sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for repo in "$GHCR_IMAGE" "$DOCKERHUB_IMAGE"; do
+            scripts/ci/retry.sh cosign sign --yes "$repo@$DIGEST"
+            scripts/ci/retry.sh cosign verify \
+              --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+              --certificate-oidc-issuer "$OIDC_ISSUER" \
+              "$repo@$DIGEST" > /dev/null
+            echo "signed and verified $repo@$DIGEST"
+          done
+      - name: SBOMs of the images, attested
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          scripts/ci/sbom-attest.sh "$GHCR_IMAGE" "$DIGEST" "$RUNNER_TEMP/sbom/ghcr"
+          scripts/ci/sbom-attest.sh "$DOCKERHUB_IMAGE" "$DIGEST" "$RUNNER_TEMP/sbom/dockerhub"
+      - name: SBOMs of the source tree
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-sbom"
+          cp "$RUNNER_TEMP"/sbom/ghcr/sbom-image-*.json "$RUNNER_TEMP/release-sbom/"
+          syft scan dir:. --exclude './dist/**' --exclude './.git/**' \
+            -o "spdx-json=$RUNNER_TEMP/release-sbom/sbom-source.spdx.json" \
+            -o "cyclonedx-json=$RUNNER_TEMP/release-sbom/sbom-source.cdx.json"
+          ls -l "$RUNNER_TEMP/release-sbom"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/fastwaf
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: index.docker.io/franshub/fastwaf
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-sbom
+          path: ${{ runner.temp }}/release-sbom
+          retention-days: 3
+          if-no-files-found: error
+
+  chart:
+    name: Helm chart as an OCI artifact
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v3.22.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - name: package
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          helm package deploy/helm/fastwaf --destination assets
+          ls -l assets
+      - name: push and sign
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
+          helm push "assets/fastwaf-$VERSION.tgz" "oci://$GHCR_CHART" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
+          digest="$(sed -n 's/^Digest: *//p' "$RUNNER_TEMP/helm-push.txt" | tail -n 1)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest in the helm push output"; exit 1; }
+          echo "CHART_DIGEST=$digest" >> "$GITHUB_ENV"
+          scripts/ci/retry.sh cosign sign --yes "$GHCR_CHART/fastwaf@$digest"
+          scripts/ci/retry.sh cosign verify \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$GHCR_CHART/fastwaf@$digest" > /dev/null
+          echo "signed and verified $GHCR_CHART/fastwaf@$digest"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/charts/fastwaf
+          subject-digest: ${{ env.CHART_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-chart
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+
+  rules:
+    name: signed rule pack
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - name: package and sign
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/ci/package-rules.sh "$VERSION" assets
+          archive="assets/fastwaf-rules-$VERSION.tar.gz"
+          scripts/ci/retry.sh cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive" > /dev/null
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$archive"
+          ls -l assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-rules
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [verify, binaries, image, chart, rules]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - name: checksums and signature
+        run: |
+          set -euo pipefail
+          cd assets
+          find . -maxdepth 1 -type f ! -name '*.sigstore.json' -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          cat SHA256SUMS
+          ../scripts/ci/retry.sh cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS > /dev/null
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-checksums: assets/SHA256SUMS
+          create-storage-record: false
+      - name: notes
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            scripts/ci/changelog-section.py "$VERSION"
+            echo
+            echo "## Artifacts"
+            echo
+            echo "- Image: \`$GHCR_IMAGE:$VERSION\` and \`$DOCKERHUB_IMAGE:$VERSION\`, digest \`$DIGEST\`"
+            echo "- Helm chart: \`oci://$GHCR_CHART/fastwaf\` version \`$VERSION\`"
+            echo "- Rule pack: \`fastwaf-rules-$VERSION.tar.gz\` with \`.sha256\` and \`.sigstore.json\`"
+            echo "- Binaries, SBOMs (SPDX and CycloneDX) and \`SHA256SUMS\` with its signature"
+            echo
+            echo "How to verify every artifact: https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/docs/operations/releases.md"
+          } > "$RUNNER_TEMP/notes.md"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" assets/*
+          gh release edit "$TAG" --draft=false
