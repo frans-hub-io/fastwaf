@@ -38,7 +38,9 @@ def render():
             raise SystemExit("section not found in chart README: " + name)
         title = name if name != "Values" else "All values"
         out += ["## " + title, "", body, ""]
-    return re.sub(r" \(contract [0-9.]+\)", "", "\n".join(out).rstrip() + "\n")
+    text = re.sub(r" \(contract [0-9.]+\)", "", "\n".join(out).rstrip() + "\n")
+    text = text.replace("](../../../docs/", "](../")
+    return text.replace("](https://github.com/frans-hub-io/fastwaf/blob/main/docs/", "](../")
 
 
 def main(argv):
