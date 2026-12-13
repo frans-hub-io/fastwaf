@@ -2,7 +2,8 @@
 
 A web application firewall for Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/), written in Rust.
 
-FastWAF protects HTTP and gRPC services at the gateway. It builds a positive security model from your
+FastWAF protects HTTP services at the gateway; for gRPC it applies path, header, limit and rate-limit rules but does
+not decode messages (see [what it does not inspect](docs/concepts/limits.md)). It builds a positive security model from your
 OpenAPI specifications, applies OWASP Core Rule Set signatures translated to a native rule format, and
 is configured with one Kubernetes object, `FastWafPolicy`.
 
@@ -10,7 +11,8 @@ is configured with one Kubernetes object, `FastWafPolicy`.
 - CRS v4.31.0 signatures, paranoia levels 1 to 4, anomaly scoring, type-aware scanning.
 - Works with Envoy Gateway, kgateway, Istio and Traefik; the controller writes the gateway configuration for you.
 - Data plane without Kubernetes API access and without egress; fail closed by default.
-- Prometheus metrics, JSON audit log, Grafana dashboard.
+- Prometheus metrics, JSON audit log, Grafana dashboard. Request-side only in Community: see
+  [what FastWAF does not inspect](docs/concepts/limits.md).
 
 ## How it works
 
@@ -68,7 +70,7 @@ The full walk-through, including a test Gateway and how to verify a block, is in
 | | |
 |---|---|
 | [Getting started](docs/getting-started/install.md) | Install, first policy, verify a block, uninstall |
-| [Concepts](docs/concepts/architecture.md) | Architecture, pipeline, positive model, scoring, request id |
+| [Concepts](docs/concepts/architecture.md) | Architecture, pipeline, positive model, scoring, request id, [limits](docs/concepts/limits.md) |
 | [Gateways](docs/gateways/index.md) | What is generated for each gateway, limits, troubleshooting |
 | [Reference](docs/reference/fastwafpolicy.md) | CRD fields, conditions, Helm values, metrics, audit log, CLI, rule format |
 | [Operations](docs/operations/sizing.md) | Sizing, upgrades, observability, tuning, security notes |

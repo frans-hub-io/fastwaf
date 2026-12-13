@@ -53,6 +53,7 @@ nav:
       - Request id: concepts/request-id.md
       - Client IP: concepts/client-ip.md
       - WebSocket, HTTP/2 and HTTP/3: concepts/protocols.md
+      - What FastWAF does not inspect: concepts/limits.md
       - Policy merging: concepts/merging.md
   - Gateways:
       - Overview: gateways/index.md
