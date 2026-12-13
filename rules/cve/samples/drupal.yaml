@@ -1,0 +1,90 @@
+pack: drupal
+attack:
+  - rule: drupal-0001
+    request: "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][abc]=x"
+  - rule: drupal-0001
+    request: "GET /jsonapi/user/user?filter[n][condition][path]=name&filter[n][condition][operator]=IN&filter[n][condition][value][a%20b]=x"
+  - rule: drupal-0001
+    request: "GET /jsonapi/node/article?filter%5Bt%5D%5Bcondition%5D%5Bvalue%5D%5Bk%5D=x&filter%5Bt%5D%5Bcondition%5D%5Bpath%5D=title&filter%5Bt%5D%5Bcondition%5D%5Boperator%5D=IN"
+  - rule: drupal-0001
+    request: "GET /jsonapi/node/article?filter[title][operator]=IN&filter[title][value][k]=x"
+  - rule: drupal-0001
+    request: "GET /en/jsonapi/node/page?filter[t][condition][path]=title&filter[t][condition][operator]=NOT%20IN&filter[t][condition][value][0]=a&filter[t][condition][value][1x]=b"
+  - rule: drupal-0001
+    request: "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][-1]=x"
+  - rule: drupal-0002
+    request:
+      method: POST
+      target: /user/login?_format=json
+      headers:
+        - [content-type, application/json]
+      body: "{\"name\":{\"k\":\"admin\"},\"pass\":\"example\"}"
+  - rule: drupal-0002
+    request:
+      method: POST
+      target: /en/user/login?_format=json
+      headers:
+        - [content-type, application/json]
+      body: "{\"pass\":\"example\",\"name\":{\"a b\":\"x\"}}"
+  - rule: drupal-0002
+    request:
+      method: POST
+      target: /user/login?_format=json
+      headers:
+        - [content-type, application/json]
+      body: "{\"n\\u0061me\":{\"k\":\"x\"},\"pass\":\"example\"}"
+  - rule: drupal-0002
+    request:
+      method: POST
+      target: /user/password?_format=json
+      headers:
+        - [content-type, application/json]
+      body: "{\"mail\":{\"k\":\"x\"}}"
+  - rule: drupal-0003
+    request: "GET /core/install.php"
+  - rule: drupal-0003
+    request: "GET /core/install.php?langcode=en&profile=standard"
+  - rule: drupal-0003
+    request:
+      method: POST
+      target: /core/install.php?langcode=en&profile=standard
+      headers:
+        - [content-type, application/x-www-form-urlencoded]
+      body: "form_id=install_settings_form&op=Save+and+continue"
+  - rule: drupal-0003
+    request: "GET /drupal/core/install.php"
+  - rule: drupal-0003
+    request: "GET /core/%69nstall.php"
+  - rule: drupal-0003
+    request: "GET /core//install.php/"
+legitimate:
+  - "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][0]=a&filter[t][condition][value][1]=b"
+  - "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][]=a&filter[t][condition][value][]=b"
+  - "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][value]=abc"
+  - "GET /jsonapi/node/article?filter[status][value]=1&page[limit]=10&sort=-created"
+  - "GET /jsonapi/node/article?filter[value][operator]=%3D&filter[value][value]=1"
+  - method: POST
+    target: /user/login?_format=json
+    headers:
+      - [content-type, application/json]
+    body: "{\"name\":\"admin\",\"pass\":\"correct-horse-battery\"}"
+  - method: POST
+    target: /user/register?_format=json
+    headers:
+      - [content-type, application/json]
+    body: "{\"name\":[{\"value\":\"ada\"}],\"mail\":[{\"value\":\"ada@example.com\"}],\"pass\":[{\"value\":\"correct-horse-battery\"}]}"
+  - method: POST
+    target: /user/password?_format=json
+    headers:
+      - [content-type, application/json]
+    body: "{\"mail\":\"ada@example.com\"}"
+  - method: PATCH
+    target: /user/2?_format=json
+    headers:
+      - [content-type, application/json]
+    body: "{\"name\":[{\"value\":\"ada\"}]}"
+  - "GET /core/misc/drupal.js?v=11.3.22"
+  - "GET /core/authorize.php"
+  - "GET /update.php"
+  - "GET /core/install.php.txt"
+  - "GET /user/login?destination=/core/install.php"

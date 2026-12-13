@@ -1,0 +1,34 @@
+pack: spring
+attack:
+  - rule: spring-0001
+    request: "GET /classpath:views/example"
+  - rule: spring-0001
+    request: "GET /file:/tmp/example"
+  - rule: spring-0001
+    request: "GET /https:/example.com/example"
+  - rule: spring-0001
+    request: "GET /app/url:file:/tmp/example"
+  - rule: spring-0001
+    request: "GET /%66ile:/tmp/example"
+  - rule: spring-0001
+    request: "GET /jar:file:/tmp/example.jar!/example"
+  - rule: spring-0002
+    request: "GET /..%5c..%5cexample"
+  - rule: spring-0002
+    request: "GET /views/..;/..;/example"
+  - rule: spring-0002
+    request: "GET /%2e%2e/%2e%2e/example"
+  - rule: spring-0002
+    request: "GET /WEB-INF/views/example"
+  - rule: spring-0002
+    request: "GET /static/META-INF/example"
+legitimate:
+  - "GET /api/items/123:cancel"
+  - "GET /v1/projects/p1/locations/l1:batchGet"
+  - "GET /api/files/report..final.pdf"
+  - "GET /docs/web-information"
+  - "GET /files/classpath-guide"
+  - "GET /api/meta/inf"
+  - "GET /api/v1/links?target=https://example.com/a"
+  - "GET /actuator/health"
+  - "GET /urls/file-name"

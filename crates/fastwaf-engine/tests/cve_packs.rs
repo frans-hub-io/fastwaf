@@ -8,6 +8,9 @@
 //! `disabledRules`; type-aware skipping of a declared typed parameter; very low and very high
 //! thresholds and paranoia levels; `x-fastwaf-skip-signatures`; a static `allow`), and each
 //! legitimate sample must pass. Only leaving the rule out (`virtualPatchOverrides`) skips it.
+//! Samples are `METHOD target` strings or maps with `method`, `target`, `headers` and `body`.
+//! Rules shipped in the `count` stage are driven as `block` here, as the rule gate does (the
+//! samples decide what a rule matches), and separately checked to only log as shipped.
 //!
 //! A pack rule with a `scope` runs only on requests whose method and path match it: in scope it
 //! blocks under every knob as above, out of scope it does not fire (head and body targets).
@@ -21,6 +24,7 @@ use fastwaf_core::{
     Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, Mode, Phases, PluginRegistry, Reason,
     RequestHead, RequestId, Step, TxMeta, Verdict,
 };
+use fastwaf_engine::normalize::DEFAULT_ALLOWED_CONTENT_TYPES;
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{
     ApiModel, ApiSpec, ExclusionIr, Family, FastwafExt, Format, Method, Operation, Param, ParamIn,
@@ -39,10 +43,89 @@ fn cve_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/cve")
 }
 
+/// One sample request: `METHOD target`, or a map with headers and a body.
+#[derive(Clone, Debug)]
+struct Req {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+impl Req {
+    fn from_value(v: &Value) -> Req {
+        if let Some(line) = v.as_str() {
+            let (method, target) = line.split_once(' ').unwrap();
+            return Req {
+                method: method.to_owned(),
+                target: target.to_owned(),
+                headers: Vec::new(),
+                body: None,
+            };
+        }
+        let text = |k: &str| {
+            v[k].as_str()
+                .unwrap_or_else(|| panic!("{v}: {k}"))
+                .to_owned()
+        };
+        let headers = v["headers"]
+            .as_array()
+            .map(|hs| {
+                hs.iter()
+                    .map(|h| {
+                        (
+                            h[0].as_str().unwrap().to_owned(),
+                            h[1].as_str().unwrap().to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Req {
+            method: text("method"),
+            target: text("target"),
+            headers,
+            body: v["body"].as_str().map(str::to_owned),
+        }
+    }
+
+    fn line(&self) -> String {
+        format!("{} {}", self.method, self.target)
+    }
+}
+
+impl std::fmt::Display for Req {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.body {
+            Some(b) => write!(f, "{} (body {} bytes)", self.line(), b.len()),
+            None => f.write_str(&self.line()),
+        }
+    }
+}
+
 struct Samples {
     pack: fastwaf_rules::VirtualPatchPack,
-    attack: Vec<(String, String)>,
-    legitimate: Vec<String>,
+    attack: Vec<(String, Req)>,
+    legitimate: Vec<Req>,
+}
+
+impl Samples {
+    /// `(rule, METHOD target)` pairs, for the knobs that read query parameter names.
+    fn attack_lines(&self) -> Vec<(String, String)> {
+        self.attack
+            .iter()
+            .map(|(rule, r)| (rule.clone(), r.line()))
+            .collect()
+    }
+
+    /// The pack's patches with every rule in `block`, as the rule gate evaluates them.
+    fn blocking(&self, off: &BTreeSet<String>) -> Vec<VirtualPatchIr> {
+        let mut patches = self.pack.virtual_patches(off);
+        for p in &mut patches {
+            p.stage = PatchStage::Block;
+        }
+        patches
+    }
 }
 
 fn packs() -> Vec<Samples> {
@@ -63,22 +146,22 @@ fn packs() -> Vec<Samples> {
             .unwrap_or_else(|_| panic!("{} has samples", path.display()));
         let v: Value = serde_saphyr::from_str(&text).unwrap();
         assert_eq!(v["pack"].as_str(), Some(loaded.pack.name.as_str()));
-        let attack: Vec<(String, String)> = v["attack"]
+        let attack: Vec<(String, Req)> = v["attack"]
             .as_array()
             .unwrap()
             .iter()
             .map(|a| {
                 (
                     a["rule"].as_str().unwrap().to_owned(),
-                    a["request"].as_str().unwrap().to_owned(),
+                    Req::from_value(&a["request"]),
                 )
             })
             .collect();
-        let legitimate: Vec<String> = v["legitimate"]
+        let legitimate: Vec<Req> = v["legitimate"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| r.as_str().unwrap().to_owned())
+            .map(Req::from_value)
             .collect();
         for r in &loaded.pack.rules {
             assert!(
@@ -155,6 +238,17 @@ fn api(typed: &[String], skip_signatures: bool) -> ApiModel {
     }
 }
 
+/// The built-in request body types plus `text/plain`, which an operator protecting Next.js
+/// Server Actions allows (`bodyLimits.allowedContentTypes`), so that samples with such bodies
+/// reach the body phase under every knob.
+fn allowed_content_types() -> Vec<String> {
+    DEFAULT_ALLOWED_CONTENT_TYPES
+        .iter()
+        .map(|t| (*t).to_owned())
+        .chain(["text/plain".to_owned()])
+        .collect()
+}
+
 fn compile(
     patches: Vec<VirtualPatchIr>,
     api_model: Option<ApiModel>,
@@ -172,6 +266,7 @@ fn compile(
     if let Some(m) = api_model {
         ir.api = Some(store.add_api_model(m).unwrap());
     }
+    ir.body.allowed_content_types = allowed_content_types();
     ir.virtual_patches = patches;
     f(&mut ir);
     Arc::new(
@@ -187,6 +282,18 @@ fn compile(
 
 fn drive(policy: &Arc<CompiledPolicy>, request: &str) -> (Verdict, Transaction) {
     drive_with(policy, request, &[], None)
+}
+
+/// Drives one sample request with its own headers and body.
+fn drive_req(policy: &Arc<CompiledPolicy>, r: &Req) -> (Verdict, Transaction) {
+    let mut headers = HeaderList::new();
+    for (n, v) in &r.headers {
+        headers.push(n.as_bytes().to_vec(), v.as_bytes().to_vec());
+    }
+    if let Some(b) = &r.body {
+        headers.push(b"content-length".to_vec(), b.len().to_string().into_bytes());
+    }
+    drive_head(policy, &r.method, &r.target, headers, r.body.as_deref())
 }
 
 /// Drives one request with extra headers and an optional body.
@@ -205,6 +312,17 @@ fn drive_with(
         headers.push(b"content-type".to_vec(), b"application/json".to_vec());
         headers.push(b"content-length".to_vec(), b.len().to_string().into_bytes());
     }
+    drive_head(policy, method, target, headers, body)
+}
+
+fn drive_head(
+    policy: &Arc<CompiledPolicy>,
+    method: &str,
+    target: &str,
+    headers: HeaderList,
+    body: Option<&str>,
+) -> (Verdict, Transaction) {
+    let request = format!("{method} {target}");
     let head = RequestHead {
         method: method.as_bytes(),
         path_and_query: target.as_bytes(),
@@ -255,12 +373,15 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
         s.dedup();
         s
     };
-    let fields: Vec<String> = attack
+    let mut fields: Vec<String> = attack
         .iter()
         .flat_map(|(_, r)| query_names(r))
         .map(|n| format!("/query/{n}"))
         .take(256)
         .collect();
+    if fields.is_empty() {
+        fields.push("/query/page".into());
+    }
     let exclusions = move |ir: &mut PolicyIr| {
         let base = ExclusionIr {
             comment: "Gateway-level exclusion for the CMS".into(),
@@ -322,10 +443,16 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
                 action: StaticAction::Allow,
                 comment: "trusted CMS route".into(),
                 r#match: StaticMatchIr {
-                    paths: vec![PathMatchIr {
-                        r#type: PathMatchType::PathPrefix,
-                        value: "/api".into(),
-                    }],
+                    paths: vec![
+                        PathMatchIr {
+                            r#type: PathMatchType::PathPrefix,
+                            value: "/api".into(),
+                        },
+                        PathMatchIr {
+                            r#type: PathMatchType::PathPrefix,
+                            value: "/".into(),
+                        },
+                    ],
                     ..StaticMatchIr::default()
                 },
             },
@@ -393,19 +520,19 @@ fn assert_patch_block(v: &Verdict, tx: &Transaction, rule: &str, what: &str) {
 #[test]
 fn attack_samples_block_under_every_tuning_knob() {
     for s in packs() {
-        let patches = s.pack.virtual_patches(&BTreeSet::new());
-        let typed: Vec<String> = s
-            .attack
+        let patches = s.blocking(&BTreeSet::new());
+        let lines = s.attack_lines();
+        let typed: Vec<String> = lines
             .iter()
             .flat_map(|(_, r)| query_names(r))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        for (name, knob) in knobs(&s.attack) {
+        for (name, knob) in knobs(&lines) {
             for skip in [false, true] {
                 let policy = compile(patches.clone(), Some(api(&typed, skip)), |ir| knob(ir));
                 for (rule, request) in &s.attack {
-                    let (v, tx) = drive(&policy, request);
+                    let (v, tx) = drive_req(&policy, request);
                     let what = format!(
                         "{} / {name} / skip-signatures {skip} / {request}",
                         s.pack.name
@@ -420,10 +547,10 @@ fn attack_samples_block_under_every_tuning_knob() {
 #[test]
 fn legitimate_samples_pass() {
     for s in packs() {
-        let patches = s.pack.virtual_patches(&BTreeSet::new());
+        let patches = s.blocking(&BTreeSet::new());
         let policy = compile(patches, None, |ir| ir.signatures.enabled = false);
         for request in &s.legitimate {
-            let (v, tx) = drive(&policy, request);
+            let (v, tx) = drive_req(&policy, request);
             assert_eq!(
                 v.action,
                 Action::Allow,
@@ -440,10 +567,10 @@ fn only_leaving_a_rule_out_skips_it() {
     for s in packs() {
         let ids: BTreeSet<String> = s.pack.rules.iter().map(|r| r.rule.id.clone()).collect();
         for off in &ids {
-            let patches = s.pack.virtual_patches(&BTreeSet::from([off.clone()]));
+            let patches = s.blocking(&BTreeSet::from([off.clone()]));
             let policy = compile(patches, None, |ir| ir.signatures.enabled = false);
             for (rule, request) in &s.attack {
-                let (v, tx) = drive(&policy, request);
+                let (v, tx) = drive_req(&policy, request);
                 let fired: Vec<&str> = tx
                     .findings()
                     .iter()
@@ -451,7 +578,7 @@ fn only_leaving_a_rule_out_skips_it() {
                     .collect();
                 assert!(!fired.contains(&off.as_str()), "{off} is off: {request}");
                 if rule != off {
-                    assert_patch_block(&v, &tx, rule, request);
+                    assert_patch_block(&v, &tx, rule, &request.to_string());
                 }
             }
         }
@@ -460,7 +587,9 @@ fn only_leaving_a_rule_out_skips_it() {
         });
         assert!(none.patches.is_empty(), "a disabled pack adds no patches");
         for (_, request) in &s.attack {
-            assert_eq!(drive(&none, request).0.action, Action::Allow, "{request}");
+            let (v, tx) = drive_req(&none, request);
+            assert_ne!(v.action, Action::Block, "{request}");
+            assert!(ids.iter().all(|id| !fired(&tx, id)), "{request}");
         }
     }
 }
@@ -474,7 +603,7 @@ fn count_stage_logs_and_monitor_mode_suppresses() {
         }
         let count = compile(patches, None, |ir| ir.signatures.enabled = false);
         for (rule, request) in &s.attack {
-            let (v, tx) = drive(&count, request);
+            let (v, tx) = drive_req(&count, request);
             assert_eq!((v.action, v.would_be), (Action::Log, None), "{request}");
             let f = tx
                 .findings()
@@ -483,16 +612,54 @@ fn count_stage_logs_and_monitor_mode_suppresses() {
                 .unwrap_or_else(|| panic!("{rule} logged for {request}"));
             assert!(!f.counted);
         }
-        let monitor = compile(s.pack.virtual_patches(&BTreeSet::new()), None, |ir| {
+        let monitor = compile(s.blocking(&BTreeSet::new()), None, |ir| {
             ir.mode = Mode::Monitor;
             ir.signatures.enabled = false;
         });
-        let (v, _) = drive(&monitor, &s.attack[0].1);
+        let (v, _) = drive_req(&monitor, &s.attack[0].1);
         assert_eq!(
             (v.action, v.would_be),
             (Action::Log, Some(Action::Block)),
             "monitor mode is a policy-wide dry run"
         );
+    }
+}
+
+/// Rules shipped in `count` only log their own samples; a sample blocks only when a `block`
+/// rule of the pack matches it too.
+#[test]
+fn shipped_count_rules_only_log() {
+    for s in packs() {
+        let staged: Vec<(String, PatchStage)> = s
+            .pack
+            .virtual_patches(&BTreeSet::new())
+            .iter()
+            .map(|p| (p.id.clone(), p.stage))
+            .collect();
+        let count: BTreeSet<&str> = staged
+            .iter()
+            .filter(|(_, st)| *st == PatchStage::Count)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let policy = compile(s.pack.virtual_patches(&BTreeSet::new()), None, |ir| {
+            ir.signatures.enabled = false
+        });
+        for (rule, request) in s.attack.iter().filter(|(r, _)| count.contains(r.as_str())) {
+            let (v, tx) = drive_req(&policy, request);
+            assert!(fired(&tx, rule), "{rule} logged for {request}");
+            let blocking_rule_fired =
+                tx.findings()
+                    .iter()
+                    .filter_map(|f| f.rule.as_deref())
+                    .any(|id| {
+                        staged
+                            .iter()
+                            .any(|(s, st)| s == id && *st == PatchStage::Block)
+                    });
+            if !blocking_rule_fired {
+                assert_eq!(v.action, Action::Log, "{rule} is count only: {request}");
+            }
+        }
     }
 }
 
@@ -514,7 +681,8 @@ fn pack_rules_are_never_expired_patches() {
 }
 
 /// Contrast: the same rules loaded as signatures (the `signatures.ruleSetRefs` path) are muted
-/// by ordinary tuning, which is why packs load only into the virtual-patch stage.
+/// by ordinary tuning, which is why packs load only into the virtual-patch stage. Each pack is
+/// checked on its first attack sample that the base rules alone do not block.
 #[test]
 fn the_same_rules_as_signatures_would_be_muted() {
     for s in packs() {
@@ -527,6 +695,7 @@ fn the_same_rules_as_signatures_would_be_muted() {
         let rules = store.add_rule_set(set).unwrap();
         let build = |f: &dyn Fn(&mut PolicyIr)| {
             let mut ir = PolicyIr::with_defaults(rules);
+            ir.body.allowed_content_types = allowed_content_types();
             f(&mut ir);
             Arc::new(
                 compile_policy(
@@ -538,22 +707,45 @@ fn the_same_rules_as_signatures_would_be_muted() {
                 .unwrap(),
             )
         };
-        let (rule, request) = &s.attack[0];
+        let base = {
+            let mut store = ObjectStore::new();
+            let set = load_rule_set_yaml(BASE_RULES_YAML.as_bytes(), &LoadLimits::default())
+                .unwrap()
+                .rule_set;
+            let mut ir = PolicyIr::with_defaults(store.add_rule_set(set).unwrap());
+            ir.body.allowed_content_types = allowed_content_types();
+            Arc::new(
+                compile_policy(
+                    &ir,
+                    &store,
+                    &PluginRegistry::new(),
+                    &CompileLimits::default(),
+                )
+                .unwrap(),
+            )
+        };
+        let Some((rule, request)) = s
+            .attack
+            .iter()
+            .find(|(_, r)| drive_req(&base, r).0.action != Action::Block)
+        else {
+            continue;
+        };
         let plain = build(&|_| {});
-        assert_eq!(drive(&plain, request).0.reason, Reason::SignatureScore);
+        assert_eq!(drive_req(&plain, request).0.reason, Reason::SignatureScore);
         let rule = rule.clone();
         let muted: [Tune; 3] = [
             Box::new(move |ir| ir.signatures.disabled_rules = BTreeSet::from([rule.clone()])),
             Box::new(|ir| ir.signatures.threshold = 1000),
             Box::new(|ir| {
                 ir.static_rules = vec![StaticRuleIr {
-                    name: "cms-api".into(),
+                    name: "whole-site".into(),
                     action: StaticAction::Allow,
-                    comment: "trusted CMS route".into(),
+                    comment: "trusted site".into(),
                     r#match: StaticMatchIr {
                         paths: vec![PathMatchIr {
                             r#type: PathMatchType::PathPrefix,
-                            value: "/api".into(),
+                            value: "/".into(),
                         }],
                         ..StaticMatchIr::default()
                     },
@@ -562,7 +754,7 @@ fn the_same_rules_as_signatures_would_be_muted() {
         ];
         for f in muted {
             let p = build(&*f);
-            assert_ne!(drive(&p, request).0.action, Action::Block, "{request}");
+            assert_ne!(drive_req(&p, request).0.action, Action::Block, "{request}");
         }
     }
 }

@@ -130,7 +130,22 @@ cvePacks:
   configMapName: fastwaf-cve-packs
   default: true
   packs:
+    drupal:
+      enabled: true
+      stage: block
+    gitlab:
+      enabled: true
+      stage: block
+    nextjs:
+      enabled: true
+      stage: block
+    spring:
+      enabled: true
+      stage: block
     strapi:
+      enabled: true
+      stage: block
+    wordpress:
       enabled: true
       stage: block
   referenceGrantNamespaces: []

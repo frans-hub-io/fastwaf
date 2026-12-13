@@ -62,17 +62,32 @@ echo "rendered cert-manager-issuer: $(grep -c '^kind:' "$out/cert-manager-issuer
 
 echo "== CVE rule packs"
 grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"
-grep -q '^  strapi.yaml: |$' "$out/default.yaml" || fail "the shipped strapi pack is not in the ConfigMap by default"
-if grep -q 'stage: count' "$out/default.yaml"; then fail "default packs are not in block"; fi
+shipped_packs=()
+shipped_count=0
+for f in "$root"/rules/cve/*.yaml; do
+  name="$(basename "$f" .yaml)"
+  shipped_packs+=("$name")
+  grep -q "^  $name.yaml: |\$" "$out/default.yaml" || fail "the shipped $name pack is not in the ConfigMap by default"
+  shipped_count=$((shipped_count + $(grep -c '^    stage: count$' "$f" || true)))
+done
+default_count="$(grep -o 'stage: count' "$out/default.yaml" | wc -l | tr -d ' ')"
+[ "$default_count" -eq "$shipped_count" ] || fail "default packs do not keep the shipped stages ($default_count count rules rendered, $shipped_count shipped)"
 packs_out="$work/cve-packs"
 mkdir -p "$packs_out"
+strapi_rules="$(grep -c '^  - id: ' "$root/rules/cve/strapi.yaml")"
 "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=count \
   --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/count.yaml"
-grep -q 'stage: count' "$packs_out/count.yaml" || fail "cvePacks.packs.strapi.stage=count did not rewrite the rules"
+count_count="$(grep -o 'stage: count' "$packs_out/count.yaml" | wc -l | tr -d ' ')"
+[ "$count_count" -eq $((shipped_count + strapi_rules)) ] || fail "cvePacks.packs.strapi.stage=count did not rewrite the rules"
 grep -q '^kind: ReferenceGrant$' "$packs_out/count.yaml" || fail "cvePacks.referenceGrantNamespaces did not render a ReferenceGrant"
 "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.enabled=false \
+  --show-only templates/cve-packs.yaml > "$packs_out/one-off.yaml"
+if grep -q '^  strapi.yaml: |$' "$packs_out/one-off.yaml"; then fail "a disabled pack is still rendered"; fi
+none_args=()
+for name in "${shipped_packs[@]}"; do none_args+=(--set "cvePacks.packs.$name.enabled=false"); done
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" "${none_args[@]}" \
   --show-only templates/cve-packs.yaml > "$packs_out/none.yaml"
-grep -q '^data: {}$' "$packs_out/none.yaml" || fail "a disabled pack is still rendered"
+grep -q '^data: {}$' "$packs_out/none.yaml" || fail "disabled packs are still rendered"
 "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/configmaps.yaml > "$packs_out/config-on.yaml"
 grep -q '"default": "on"' "$packs_out/config-on.yaml" || fail "the shipped packs do not apply by default"
 grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-on.yaml" || fail "the controller does not read the pack ConfigMap"

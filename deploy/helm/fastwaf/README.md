@@ -347,8 +347,8 @@ starts keeps no label and is not removed automatically; find it with
 | `cvePacks.install` | `true` | render the shipped CVE rule packs into a ConfigMap in the release namespace |
 | `cvePacks.configMapName` | `fastwaf-cve-packs` | name of that ConfigMap (`virtualPatchRefs[].configMapRef.name`) |
 | `cvePacks.default` | `true` | apply every pack of the ConfigMap to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
-| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`strapi`) | include the pack (it then applies by default); a name without a shipped file fails the install |
-| `cvePacks.packs.<pack>.stage` | `block` | `block` or `count` (every rule of the pack only logs) |
+| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | include the pack (it then applies by default); a name without a shipped file fails the install |
+| `cvePacks.packs.<pack>.stage` | `block` | `count` makes every rule of the pack only log; `block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
 | `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may read the ConfigMap; renders a ReferenceGrant when not empty |
 
 YAML 1.1 reads unquoted `on` and `off` as booleans; the chart accepts both spellings in

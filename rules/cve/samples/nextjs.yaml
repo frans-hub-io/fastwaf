@@ -1,0 +1,103 @@
+pack: nextjs
+attack:
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+        - [accept, text/x-component]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"1\"\r\n\r\n{}\r\n------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$1:__proto__:valueOf\"]\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /dashboard/settings
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+        - [next-action, 60a4c3b2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n{\"a\":\"$2:constructor:name\"}\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$Q1:prototype\"]\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$1:\\u005f\\u005fproto\\u005f\\u005f:valueOf\"]\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n{\"value\":\"{\\\"a\\\":\\\"$1:__proto__:valueOf\\\"}\"}\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /contact
+      headers:
+        - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+      body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"$ACTION_REF_1\"\r\n\r\n\r\n------FastWafSample0001\r\nContent-Disposition: form-data; name=\"$ACTION_1:0\"\r\n\r\n{\"id\":\"7f3a9c1d2e4b5a69788796a5b4c3d2e1f0a9b8c7d6\",\"bound\":\"$@1\"}\r\n------FastWafSample0001\r\nContent-Disposition: form-data; name=\"$ACTION_1:1\"\r\n\r\n[\"$2:constructor:name\"]\r\n------FastWafSample0001--\r\n"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "application/x-www-form-urlencoded"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+      body: "1=%7B%7D&0=%5B%22%241%3A__proto__%3AvalueOf%22%5D"
+  - rule: nextjs-0001
+    request:
+      method: POST
+      target: /
+      headers:
+        - [content-type, "text/plain;charset=UTF-8"]
+        - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+      body: "[{\"a\":\"$0:constructor:name\"}]"
+  - rule: nextjs-0002
+    request: "GET /_next/data/build-1/pages-cache/..%5c..%5cexample.json"
+  - rule: nextjs-0002
+    request: "GET /_next/data/build-1/en/blog/..%5C..%5C..%5Cexample.json?slug=a"
+  - rule: nextjs-0002
+    request: "GET /_next/data/build-1/blog/%2e%2e%5c%2E%2E%5cexample.json"
+  - rule: nextjs-0002
+    request: "GET /shop/_next/data/build-1/p/..%5c..%5cexample.json"
+  - rule: nextjs-0003
+    request: "GET /blog/..%5c..%5cexample"
+  - rule: nextjs-0003
+    request: "GET /docs/a/b/..%5C..%5C..%5Cexample?lang=en"
+  - rule: nextjs-0003
+    request: "GET /p/%2e%2e%5cexample"
+legitimate:
+  - method: POST
+    target: /
+    headers:
+      - [content-type, "multipart/form-data; boundary=----FastWafSample0001"]
+      - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+    body: "------FastWafSample0001\r\nContent-Disposition: form-data; name=\"1\"\r\n\r\n{\"items\":[{\"id\":1}],\"constructor\":\"Ada\"}\r\n------FastWafSample0001\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$1\",\"$1:items:0\",\"$K2\"]\r\n------FastWafSample0001--\r\n"
+  - method: POST
+    target: /
+    headers:
+      - [content-type, "text/plain;charset=UTF-8"]
+      - [next-action, 4001f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d]
+    body: "[\"Kits from $5: constructor sets and prototype boards\",\"$1:prototypeName\",\"$undefined\"]"
+  - method: POST
+    target: /
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"title\":\"Object.prototype and the constructor property\",\"price\":\"$12:99\"}"
+  - "GET /_next/data/build-1/blog/a%5cb.json"
+  - "GET /_next/data/build-1/en/search.json?q=a%5c..%5cb"
+  - "GET /_next/data/build-1/files/report..v2.json"
+  - "GET /blog/release..notes"
+  - "GET /search?q=..%5c..%5cwindows-paths"

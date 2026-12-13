@@ -1,0 +1,45 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: nextjs
+  version: 2026.12.0
+  product: Next.js and React Server Components
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: nextjs-0001
+    description: "React Server Components reply payload (Server Function or Server Action body) with a reference path that walks into an inherited property (__proto__, constructor or prototype); the fixed decoder accepts only own properties on reference paths"
+    advisories: [CVE-2025-55182, GHSA-fv66-9v8q-g76r]
+    affects: "react-server-dom-webpack, react-server-dom-turbopack, react-server-dom-parcel 19.0.0, 19.1.0 to 19.1.1, 19.2.0 (and the Next.js App Router releases that bundle them)"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [body.freeText, body.raw]
+    transforms: [jsDecode]
+    match:
+      rx: '(?:^|")\$[^"]*?:(?:__proto__|constructor|prototype)(?:[:"]|$)'
+    tags: [attack-cve, product/nextjs, product/react]
+  - id: nextjs-0002
+    description: "Encoded or literal backslash next to a dot-dot segment in a Next.js data route (/_next/data/...); on Windows hosts the incremental cache resolves it outside the cache root"
+    advisories: [CVE-2026-75604, GHSA-p293-qw3h-jr36]
+    affects: "next >= 13.4.0, < 15.5.24 and >= 16.0.0, < 16.3.3 on Windows hosts, without Cache Components"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [path.raw]
+    transforms: [urlDecodeUni, urlDecodeUni]
+    match:
+      rx: '\.\.\\|\\\.\.'
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/_next/data/.*'}
+    tags: [attack-cve, product/nextjs]
+  - id: nextjs-0003
+    description: "Encoded or literal backslash next to a dot-dot segment in any route path (dynamic App Router and Pages Router routes); count only, because the marker is not unique to Next.js and the routes are application-defined"
+    advisories: [CVE-2026-75604, GHSA-p293-qw3h-jr36]
+    affects: "next >= 13.4.0, < 15.5.24 and >= 16.0.0, < 16.3.3 on Windows hosts, without Cache Components"
+    reviewBy: "2027-06-30"
+    stage: count
+    severity: critical
+    targets: [path.raw]
+    transforms: [urlDecodeUni, urlDecodeUni]
+    match:
+      rx: '\.\.\\|\\\.\.'
+    tags: [attack-cve, product/nextjs]

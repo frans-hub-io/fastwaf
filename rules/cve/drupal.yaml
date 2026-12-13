@@ -1,0 +1,44 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: drupal
+  version: 2026.12.0
+  product: Drupal core
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: drupal-0001
+    description: "JSON:API filter whose condition value is an array with a non-numeric key (filter[...][value][<key>]); legitimate filters send list values with numeric or empty keys only. Covers the published JSON:API entry point, not every path into an entity query"
+    advisories: [CVE-2026-9082, SA-CORE-2026-004]
+    affects: "Drupal core 8.9.0 to 10.4.9, 10.5.0 to 10.5.9, 10.6.0 to 10.6.8, 11.0.0 to 11.1.9, 11.2.0 to 11.2.11, 11.3.0 to 11.3.9, on PostgreSQL"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.raw]
+    transforms: [urlDecodeUni, lowercase]
+    match:
+      rx: '(?:^|&)[ ]*filter\[[^&=]*?\]\[value\]\[[^\]&=]*[^\]&=0-9][^\]&=]*\]'
+    tags: [attack-cve, product/drupal]
+  - id: drupal-0002
+    description: "JSON login or password reset request (user/login, user/password) whose name or mail member is an object instead of a string; covers the published login entry point"
+    advisories: [CVE-2026-9082, SA-CORE-2026-004]
+    affects: "Drupal core 8.9.0 to 10.4.9, 10.5.0 to 10.5.9, 10.6.0 to 10.6.8, 11.0.0 to 11.1.9, 11.2.0 to 11.2.11, 11.3.0 to 11.3.9, on PostgreSQL"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['body.names:/^\/(?:name|mail)\//']
+    match:
+      rx: '^'
+    scope:
+      methods: [POST]
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/user/(?:login|password)/?'}
+    tags: [attack-cve, product/drupal]
+  - id: drupal-0003
+    description: "Request to the Drupal installer (core/install.php); on an installed site the installer can be used to attempt a reinstall. Blocks fresh installations behind the gateway too: turn this rule off with virtualPatchOverrides.disabledRules while installing"
+    advisories: [CVE-2026-132165, SA-CORE-2026-017]
+    affects: "Drupal core before 10.6.22, 11.0.0 to 11.3.21, 11.4.0 to 11.4.12"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [path.normalized]
+    transforms: [lowercase]
+    match:
+      rx: '/core/install\.php(?:[/;]|$)'
+    tags: [attack-cve, product/drupal]

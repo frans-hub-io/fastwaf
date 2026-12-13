@@ -1,0 +1,57 @@
+pack: gitlab
+attack:
+  - rule: gitlab-0001
+    request:
+      method: POST
+      target: /api/v4/projects/1/repository/commits
+      headers:
+        - [content-type, "multipart/form-data; boundary=FastWafSample0001"]
+      body: "--FastWafSample0001\r\nContent-Disposition: form-data; name=\"branch\"\r\n\r\nmain\r\n--FastWafSample0001\r\nContent-Disposition: form-data; name=\"file.path\"\r\n\r\n/tmp/example.txt\r\n--FastWafSample0001--\r\n"
+  - rule: gitlab-0001
+    request:
+      method: POST
+      target: /api/v4/projects/1/repository/commits/
+      headers:
+        - [content-type, application/x-www-form-urlencoded]
+      body: "file=x&file.path=%2Ftmp%2Fexample.txt&file.size=1"
+  - rule: gitlab-0001
+    request:
+      method: PUT
+      target: /api/v4/projects/example-group%2Fexample-project/repository/files/README.md
+      headers:
+        - [content-type, "multipart/form-data; boundary=FastWafSample0001"]
+      body: "--FastWafSample0001\r\nContent-Disposition: form-data; name=\"branch\"\r\n\r\nmain\r\n--FastWafSample0001\r\nContent-Disposition: form-data; name=\"file.path\"\r\n\r\n/tmp/example.txt\r\n--FastWafSample0001--\r\n"
+  - rule: gitlab-0001
+    request: "POST /api/v4/projects/1/repository/commits.json?branch=main&file.path=/tmp/example.txt"
+  - rule: gitlab-0001
+    request:
+      method: POST
+      target: /api/v4/projects/1/repository/files/docs%2Fa.md
+      headers:
+        - [content-type, application/json]
+      body: "{\"branch\":\"main\",\"file.path\":\"/tmp/example.txt\"}"
+  - rule: gitlab-0001
+    request:
+      method: POST
+      target: /gitlab/api/v4/projects/1/repository/%63ommits
+      headers:
+        - [content-type, application/x-www-form-urlencoded]
+      body: "branch=main&file%2Epath=%2Ftmp%2Fexample.txt"
+legitimate:
+  - method: POST
+    target: /api/v4/projects/1/repository/commits
+    headers:
+      - [content-type, application/json]
+    body: "{\"branch\":\"main\",\"commit_message\":\"docs\",\"actions\":[{\"action\":\"create\",\"file_path\":\"docs/file.path.md\",\"content\":\"file.path=x\"}]}"
+  - method: POST
+    target: /api/v4/projects/1/uploads
+    headers:
+      - [content-type, "multipart/form-data; boundary=FastWafSample0001"]
+    body: "--FastWafSample0001\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file.path.txt\"\r\nContent-Type: text/plain\r\n\r\nexample\r\n--FastWafSample0001--\r\n"
+  - "GET /api/v4/projects/1/repository/files/file.path?ref=main"
+  - "GET /api/v4/projects/1/repository/tree?path=file.path&ref=main"
+  - method: POST
+    target: /upload
+    headers:
+      - [content-type, application/x-www-form-urlencoded]
+    body: "file.path=reports%2F2026.csv&file.name=report"

@@ -18,9 +18,9 @@ First public release, planned as 0.1.0.
   malformed bodies are caught, in `monitor`, `enforce-known` or `strict` mode.
 - OWASP Core Rule Set v4.31.0 signatures translated to a native rule format, paranoia levels 1 to 4, anomaly scoring,
   type-aware scanning and an SQL injection and XSS detector.
-- CVE rule packs for protected products (Strapi first), delivered by the Helm chart apart from the binary, on by
-  default in `block`, with per-policy and per-installation switches (`virtualPatchDefaults`, `virtualPatchRefs`,
-  `cvePacks.*`).
+- CVE rule packs for protected products (Strapi, Spring, Next.js, WordPress, Drupal and GitLab), delivered by the
+  Helm chart apart from the binary, on by default in `block`, with per-policy and per-installation switches
+  (`virtualPatchDefaults`, `virtualPatchRefs`, `cvePacks.*`).
 - Limits for body, headers, JSON and multipart input; local rate limiting; static rules and virtual patches;
   `failClosed` and `failOpen` per route.
 - Observability: Prometheus metrics, JSON audit log with a request id that also appears in the block response,
@@ -76,5 +76,20 @@ First public release, planned as 0.1.0.
   (`overrides.bodyLimits.maxBodyBytes` of the Gateway policy, else `maxTenantBodyBytes`, default 4 MiB).
 - `file` spec sources are read per namespace: `<fileRoot>/<policy namespace>/...`, plus directories listed in
   `sources.fileSourcesSharedDirs`.
+
+### Rule updates
+
+CVE rule packs 2026.12.0, on by default. Every pack covers a product whose legitimate traffic is in the rule gate:
+Strapi, Spring, Next.js, WordPress, Drupal and GitLab.
+
+- `strapi` (new): `strapi-0001`, `strapi-0002` (CVE-2026-27886), block.
+- `nextjs` (new): `nextjs-0001` (CVE-2025-55182, React Server Components), block; `nextjs-0002` (CVE-2026-75604,
+  `/_next/data/` routes), block; `nextjs-0003` (CVE-2026-75604, any route), count.
+- `spring` (new): `spring-0001`, `spring-0002` (CVE-2026-47884, `XsltView`), count.
+- `wordpress` (new): `wordpress-0001` (CVE-2026-87902), `wordpress-0002` (CVE-2026-63030 with CVE-2026-60137),
+  `wordpress-0003` (CVE-2026-63030), block.
+- `drupal` (new): `drupal-0001`, `drupal-0002` (CVE-2026-9082), `drupal-0003` (CVE-2026-132165, also blocks a fresh
+  install behind the gateway until the rule is turned off), block.
+- `gitlab` (new): `gitlab-0001` (CVE-2026-85706), block.
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/commits/main
