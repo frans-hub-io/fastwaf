@@ -76,6 +76,11 @@ Client address, for every gateway and with the default configuration: a request 
 `X-Forwarded-For: 198.51.100.77` is blocked and its audit event has a `request.clientIp` other than
 198.51.100.77 and `request.clientIpSource` `peer` (`client-ip-spoof`).
 
+Rate limits, for every gateway: a per-client limit (5 per 60 s, burst 5) is added to the policy; 40 requests from the
+curl pod give at least 20 answers of 429 with `Retry-After` (`rate-limit`), 10 more requests with a changing
+`X-Forwarded-For` are all 429 (`rate-limit-spoof`), a request from the load generator pod, another client address,
+is still 200 (`rate-limit-other`), and traffic passes again once the limit is removed (`rate-limit-removed`).
+
 With `GATEWAY_TLS=1` the same scenarios run with mTLS between the gateway and the data plane
 (so clean traffic is allowed and attacks are blocked over TLS), plus, from a probe pod that the
 NetworkPolicy lets through and that carries the gateway client certificate: handshake with the
@@ -83,7 +88,10 @@ client certificate completes (`gt-mtls-ok`); no client certificate on 8081 and o
 (`gt-no-client-cert`, `gt-no-client-cert-9002`); plain-text connections to 8081 and 9002 are
 refused (`gt-plaintext-8081`, `gt-plaintext-9002`); the data-plane handshake counters show `ok`,
 `no_client_cert` and `plaintext` results (`gt-metrics-ok`, `gt-metrics-refused`); the clean and the
-SQLi scenarios passed (`gt-inspected`). With `eg` the active health check on the data-plane
+SQLi scenarios passed (`gt-inspected`). `GATEWAY_TLS_CLIENT_AUTH` sets `tls.gateway.clientAuth` (default `required`,
+`none` for `eg`: Envoy Gateway 1.10 does not send the client certificate to ext_proc clusters, so `eg` runs with
+server-authenticated TLS and the no-client-certificate checks expect the handshake to complete). With `istio` the
+chart gets `tls.gateway.istio.gatewayServiceAccounts` for the gateway pods. With `eg` the active health check on the data-plane
 cluster is dropped when gateway TLS is on, so `eg-health` is reported as INFO. Whether the
 `kgateway` BackendConfigPolicy TLS applies to the extension's gRPC cluster is checked by
 `allow` and `sqli-query` passing in this mode.
