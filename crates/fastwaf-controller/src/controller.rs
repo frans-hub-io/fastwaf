@@ -2331,7 +2331,7 @@ pub async fn run_controller_with(
                 span.record("otel.status_code", "ERROR");
                 span.record("otel.status_description", e.to_string().as_str());
             }
-            drop(span);
+            let _entered = span.enter();
             match result {
                 Ok(()) => {
                     ctl.metrics
