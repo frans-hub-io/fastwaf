@@ -73,6 +73,9 @@ skip them. A request that fails a protocol check or a header limit is not counte
 - **Order.** Limits keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits, each group
   in policy order. The first limit that refuses the request decides it, and the limits after it do not count it, so
   one client over its own limit does not use up a route's shared budget.
+- **Per operation.** A limit that an OpenAPI operation names in `x-fastwaf-rate-limit` counts only the requests of the
+  operations that name it, each operation on its own, and is checked right after route matching instead of at step 3;
+  see [OpenAPI extensions](../reference/openapi-extensions.md#x-fastwaf-rate-limit).
 - **Outcome.** Reason `rate_limited`: 429 with `Retry-After`, the seconds until the key may send again, rounded up.
   The block body follows `blockResponse` (a custom template gets `{status}` 429). In `monitor` mode or with `shadow`
   the request passes and is logged with `wouldBe: block`; it still counts, so the log shows what enforcement would

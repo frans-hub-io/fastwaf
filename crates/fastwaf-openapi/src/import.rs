@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{Diagnostic, Digest, ImportError, MediaRange, Mode};
 use fastwaf_ir::{
-    ApiLimits, ApiSpec, FastwafExt, Method, ObjectC, Operation, Param, ParamIn, PatternId,
-    RequestBodyIr, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr, ServerBinding,
-    SpecVersion, Style, TypeSet,
+    ApiLimits, ApiSpec, FastwafExt, Method, OPERATION_EXTENSIONS, ObjectC, Operation, Param,
+    ParamIn, PatternId, RequestBodyIr, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr,
+    ServerBinding, SpecVersion, Style, TypeSet, VALUE_EXTENSIONS,
 };
 use serde_json::{Map, Value};
 
@@ -424,17 +424,18 @@ pub(crate) fn check_ext_keys(
         let ptr = push(pointer, key);
         let op_level = matches!(scope, ExtScope::PathItem | ExtScope::Operation);
         let value_level = op_level || matches!(scope, ExtScope::Schema | ExtScope::Parameter);
-        let allowed = match name {
-            "mode" | "max-body" | "rate-limit" => op_level,
-            "skip-signatures" | "sensitive" => value_level,
-            _ => {
-                cx.diags.warn(
-                    codes::SPEC_UNKNOWN_EXTENSION,
-                    &ptr,
-                    format!("unknown extension {key}"),
-                );
-                continue;
-            }
+        if !OPERATION_EXTENSIONS.contains(&key.as_str()) {
+            cx.diags.warn(
+                codes::SPEC_UNKNOWN_EXTENSION,
+                &ptr,
+                format!("unknown extension {key}"),
+            );
+            continue;
+        }
+        let allowed = if VALUE_EXTENSIONS.contains(&key.as_str()) {
+            value_level
+        } else {
+            op_level
         };
         if !allowed {
             cx.diags.warn(

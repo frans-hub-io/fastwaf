@@ -58,6 +58,11 @@ First release line, planned as 0.1.0. Nothing is published yet.
   checks, status fields in `status.openapi[]`, the `policy.sourceStale` warning and source metrics; the fetchers ship in
   the Enterprise image.
 - Enterprise: per-class actions for OpenAPI violations, `openapi.violationActions` (`block`, `log`, `ignore`), enforced by the data plane.
+- Every `x-fastwaf-*` OpenAPI extension takes effect, with a published JSON Schema
+  ([OpenAPI extensions](docs/reference/openapi-extensions.md)): `x-fastwaf-skip-signatures` also on properties and on
+  query, header and cookie parameters; `x-fastwaf-rate-limit` names a `rateLimits` entry that then counts per operation;
+  `x-fastwaf-sensitive` keeps payload snippets out. `status.warnings` now shows route conflicts (`route.conflict`),
+  unknown operation limits (`policy.rateLimitUnknown`) and the number of skip-signatures places (`spec.skipSignatures`).
 - `fastwaf migrate ingress-nginx` translates ModSecurity annotations and ConfigMap keys of ingress-nginx into
   `FastWafPolicy` objects and reports what it did not translate.
 

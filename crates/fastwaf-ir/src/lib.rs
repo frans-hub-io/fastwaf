@@ -29,8 +29,9 @@ pub mod schema;
 pub mod validate;
 
 pub use api::{
-    ApiModel, ApiSpec, FastwafExt, Method, Operation, Param, ParamIn, RequestBodyIr, SecurityReq,
-    SecuritySchemeIr, ServerBinding, SpecVersion, Style,
+    ApiModel, ApiSpec, FastwafExt, Method, OPERATION_EXTENSIONS, Operation, Param, ParamIn,
+    RequestBodyIr, SecurityReq, SecuritySchemeIr, ServerBinding, SpecVersion, Style,
+    VALUE_EXTENSIONS,
 };
 pub use canonical::{
     CanonicalError, CanonicalJson, canonicalize_bytes, from_canonical_slice, to_canonical_vec,
