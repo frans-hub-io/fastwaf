@@ -2407,10 +2407,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn route_conflicts_and_unknown_operation_limits_reach_the_status_warnings() {
+    async fn route_conflicts_unknown_extensions_and_operation_limits_reach_the_status_warnings() {
         const CONFLICT: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{
             "/orders/{id}":{"get":{"operationId":"getOrder","x-fastwaf-rate-limit":"orders","responses":{"200":{"description":"ok"}}}},
-            "/orders/{orderId}":{"get":{"operationId":"getOrderAgain","responses":{"200":{"description":"ok"}}}}}}"#;
+            "/orders/{orderId}":{"get":{"operationId":"getOrderAgain","x-fastwaf-made-up":true,"responses":{"200":{"description":"ok"}}}}}}"#;
         let mut r = Resolver::new(
             ControllerPlugins::community("/nonexistent"),
             small_rules(),
@@ -2450,6 +2450,14 @@ mod tests {
         assert!(
             conflict[0].contains("GET /orders/{orderId}"),
             "{conflict:?}"
+        );
+        assert!(
+            rp.warnings
+                .iter()
+                .any(|d| d.code == codes::SPEC_UNKNOWN_EXTENSION
+                    && d.message.contains("x-fastwaf-made-up")),
+            "{:?}",
+            rp.warnings
         );
         assert!(
             !rp.warnings
