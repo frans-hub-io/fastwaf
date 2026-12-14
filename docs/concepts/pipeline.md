@@ -62,8 +62,11 @@ skip them. A request that fails a protocol check or a header limit is not counte
 - **Keys** (Community): `clientIP` is the [resolved client address](client-ip.md), never a client-sent header that the
   data plane does not trust; `route` is the binding the request resolved to, the audit event's `binding.ref`: an HTTPRoute or
   GRPCRoute rule on Envoy Gateway, otherwise the glue object (kgateway `TrafficPolicy`, Istio `EnvoyFilter`, Traefik
-  `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `clientIPAndRoute` is both. A `clientIP` or `clientIPAndRoute`
-  limit does not apply to a request without a client address. `jwtClaim` and `apiKey` are Enterprise.
+  `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `clientIPAndRoute` is both. In a
+  `clientIP` or `clientIPAndRoute` limit, all requests without a client address share one key, so they are limited together
+  (`fastwaf_rate_limit_no_client_total` counts them). IPv6 clients count by their /64 prefix; an IPv6 address that carries an
+  IPv4 address (IPv4-mapped or -compatible, NAT64 `64:ff9b::/96` and `64:ff9b:1::/96`, 6to4, Teredo) counts as that IPv4
+  address. `jwtClaim` and `apiKey` are Enterprise.
 - **Scope.** Limits count per effective policy: routes whose effective policy differs (another policy merged on top)
   count separately, even for a `clientIP` limit inherited from the Gateway. They count per data-plane pod: see
   [Rate limits and replicas](../operations/sizing.md#rate-limits-and-replicas).

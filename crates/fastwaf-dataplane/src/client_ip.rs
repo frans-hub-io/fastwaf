@@ -185,13 +185,21 @@ fn xff_entries(headers: &dyn HeaderSource) -> Vec<Option<IpAddr>> {
         .collect()
 }
 
-/// Splits on `sep` outside double quotes.
+/// Splits on `sep` outside quoted strings (RFC 7230 `quoted-string`, with `\` quoted pairs).
+/// A value whose quote is still open at the end is not valid; it is split on every `sep`, so
+/// the elements after the broken one keep their own boundaries.
 fn split_unquoted(v: &[u8], sep: u8) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut quoted = false;
+    let mut escaped = false;
     let mut start = 0;
     for (i, c) in v.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match *c {
+            b'\\' if quoted => escaped = true,
             b'"' => quoted = !quoted,
             c if c == sep && !quoted => {
                 out.push(&v[start..i]);
@@ -199,6 +207,9 @@ fn split_unquoted(v: &[u8], sep: u8) -> Vec<&[u8]> {
             }
             _ => {}
         }
+    }
+    if quoted || escaped {
+        return v.split(|c| *c == sep).collect();
     }
     out.push(&v[start..]);
     out

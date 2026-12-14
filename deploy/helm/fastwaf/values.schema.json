@@ -325,6 +325,14 @@
             "wallCeilingMillis": {"type": "integer", "minimum": 1, "maximum": 600000}
           }
         },
+        "rateLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxKeysPerLimit": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+            "maxKeys": {"type": "integer", "minimum": 1024, "maximum": 67108864}
+          }
+        },
         "audit": {
           "type": "object",
           "additionalProperties": false,

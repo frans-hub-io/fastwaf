@@ -26,6 +26,8 @@ pub struct DataPlaneConfig {
     pub snapshot: SnapshotConfig,
     /// Concurrent evaluations, their queue and the wall-clock ceiling.
     pub evaluation: EvaluationConfig,
+    /// Memory of the local rate-limit key tables.
+    pub rate_limits: RateLimitsConfig,
     /// Audit output.
     pub audit: AuditConfig,
     /// Test mode (FW-R83).
@@ -53,6 +55,7 @@ impl Default for DataPlaneConfig {
             adapters: AdaptersConfig::default(),
             snapshot: SnapshotConfig::default(),
             evaluation: EvaluationConfig::default(),
+            rate_limits: RateLimitsConfig::default(),
             audit: AuditConfig::default(),
             test_mode: TestModeConfig::default(),
             client_ip: ClientIpConfig::default(),
@@ -539,6 +542,25 @@ impl Default for EvaluationConfig {
     }
 }
 
+/// `rateLimits`: key table sizes of the local rate limiter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct RateLimitsConfig {
+    /// Keys one limit of one effective policy tracks before it evicts the least recently seen.
+    pub max_keys_per_limit: usize,
+    /// Keys all limits of the pod track together (about 128 bytes each).
+    pub max_keys: usize,
+}
+
+impl Default for RateLimitsConfig {
+    fn default() -> Self {
+        RateLimitsConfig {
+            max_keys_per_limit: fastwaf_engine::ratelimit::DEFAULT_MAX_KEYS,
+            max_keys: fastwaf_engine::ratelimit::DEFAULT_PROCESS_MAX_KEYS,
+        }
+    }
+}
+
 /// `audit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -677,6 +699,17 @@ impl DataPlaneConfig {
         if self.evaluation.wall_ceiling_millis == 0 || self.evaluation.wall_ceiling_millis > 600_000
         {
             return Err(err("evaluation.wallCeilingMillis", "must be 1 to 600000"));
+        }
+        if !(1024..=1_048_576).contains(&self.rate_limits.max_keys_per_limit) {
+            return Err(err("rateLimits.maxKeysPerLimit", "must be 1024 to 1048576"));
+        }
+        if self.rate_limits.max_keys < self.rate_limits.max_keys_per_limit
+            || self.rate_limits.max_keys > 67_108_864
+        {
+            return Err(err(
+                "rateLimits.maxKeys",
+                "must be maxKeysPerLimit to 67108864",
+            ));
         }
         match (self.snapshot.source(), &self.snapshot.dir) {
             (SourceKind::Dir, None) => {

@@ -231,19 +231,26 @@ impl PeerTrust {
     }
 
     /// The identity of a client chain (leaf first): the row whose anchor verifies the chain on
-    /// its own and whose SAN the leaf carries. `None` when no row matches both.
+    /// its own and whose SAN the leaf carries. `None` when no row matches both, and when the
+    /// anchor of another row verifies the chain too (one CA issued by or through the other),
+    /// so a certificate never takes an identity its own issuer does not have.
     pub fn identify(&self, chain: &[CertificateDer<'_>]) -> Option<PeerIdentity> {
         let (leaf, intermediates) = chain.split_first()?;
         let now = UnixTime::now();
-        self.anchors
+        let verifies = |a: &Anchor| {
+            a.verifier
+                .verify_client_cert(leaf, intermediates, now)
+                .is_ok()
+        };
+        let found = self
+            .anchors
             .iter()
-            .find(|a| {
-                san_matches(leaf.as_ref(), &a.san)
-                    && a.verifier
-                        .verify_client_cert(leaf, intermediates, now)
-                        .is_ok()
-            })
-            .map(|a| a.identity)
+            .position(|a| san_matches(leaf.as_ref(), &a.san) && verifies(a))?;
+        let ambiguous =
+            self.anchors.iter().enumerate().any(|(i, a)| {
+                i != found && a.identity != self.anchors[found].identity && verifies(a)
+            });
+        (!ambiguous).then_some(self.anchors[found].identity)
     }
 }
 

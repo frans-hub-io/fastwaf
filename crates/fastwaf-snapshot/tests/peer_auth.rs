@@ -355,6 +355,41 @@ async fn identical_ca_names_are_told_apart() {
     assert_eq!(sync(&pod, "console").await, Code::PermissionDenied);
 }
 
+/// A console CA issued by the controller CA cannot hand out the controller identity: a chain
+/// that both anchors verify gets no identity.
+#[test]
+fn console_ca_under_the_controller_ca_gives_no_controller_identity() {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let read = |n: &str| std::fs::read(cert(n)).unwrap();
+    let trust = PeerTrust::from_pem(
+        (
+            &cert("nested-controller-ca.crt"),
+            &read("nested-controller-ca.crt"),
+        ),
+        CONTROLLER_SAN,
+        Some((
+            &cert("nested-console-ca.crt"),
+            &read("nested-console-ca.crt"),
+            CONSOLE_SAN,
+        )),
+    )
+    .unwrap();
+    let chain = |n: &str| -> Vec<CertificateDer<'static>> {
+        CertificateDer::pem_slice_iter(&read(n))
+            .map(|c| c.unwrap().into_owned())
+            .collect()
+    };
+    let crafted = chain("nested-console-as-controller-chain.crt");
+    assert_eq!(crafted.len(), 2);
+    assert_eq!(trust.identify(&crafted), None);
+    assert_eq!(trust.identify(&crafted[..1]), None);
+    assert_eq!(
+        trust.identify(&chain("nested-controller.crt")),
+        Some(PeerIdentity::Controller)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn undeclared_methods_are_denied() {
     let pod = pod().await;

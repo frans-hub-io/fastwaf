@@ -28,6 +28,12 @@ First release line, planned as 0.1.0. Nothing is published yet.
   (default) leaves the decision to each route's own gateway fail mode; `failClosed` keeps the old behaviour.
 - With `watchNamespaces`, glue write rights are limited to `glueNamespaces`; generated objects carry an installation id
   label and cleanup removes only the controller's own objects.
+- `Forwarded` header parsing follows the quoted-string rules (escapes, unbalanced quotes), so one element can no longer
+  run into the next.
+- The gateway TLS listeners close connections that send nothing within one second, limit handshakes in progress per
+  source address, and make room for new connections when full (handshake results `limited` and `evicted`).
+- `fastwaf_streams_total{adapter="ext_proc"}` counts a stream that Envoy resets after the decision as `completed`, not
+  `gateway_error`.
 
 ### Detection
 
@@ -78,6 +84,12 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - The audit event gains `hardContext` (kind `rateLimit`); new metrics `fastwaf_rate_limit_keys` and
   `fastwaf_rate_limit_evictions_total`, and a `binding` label on `fastwaf_rate_limited_total`.
 - The controller warns (`policy.rateLimitIgnored`) when `identity` or `distributed` cannot apply; both are later Enterprise releases.
+- Key tables of a pod share one memory budget, `rateLimits.maxKeys` (1,048,576 keys, about 128 MiB), next to the
+  per-limit `rateLimits.maxKeysPerLimit`; keys that do not fit share an overflow bucket
+  (`fastwaf_rate_limit_overflow_total`). The sizing guide now gives the measured memory per key.
+- Requests without a client address share one key in `clientIP` and `clientIPAndRoute` limits instead of skipping them
+  (`fastwaf_rate_limit_no_client_total`), and IPv6 addresses that carry an IPv4 address (NAT64, 6to4, Teredo,
+  IPv4-compatible) count as that IPv4 client.
 
 ### Operations
 
@@ -113,6 +125,14 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - The data plane's internal listener authorizes each call by identity (controller or console), each with its own CA and
   exact SAN; metric `fastwaf_peer_rpc_total`. The console reads decisions over the decision-stream plugin.
 - Not in 0.1: console multi-cluster overview, change approval, SIEM export and compliance evidence.
+- Namespace-scoped console users see only their namespaces in the coverage view and spec counts; cluster-wide rule hit
+  counts need `packs:read` in every namespace.
+- The live tail re-checks the caller's sign-in and permissions about every minute and ends after 15 minutes; one user or
+  token may keep three tails per replica, and a replica runs two exports at once.
+- The decision stream sends its key dictionary in messages of at most 1 MiB, ends when the collector's certificate
+  expires, and the collector ignores key ids beyond the announced table size.
+- The console refuses a mask key shorter than 32 bytes. Overview WAF-time percentiles cover at most the last 24 hours.
+- An internal-listener certificate gets no identity when both the controller and the console CA verify it.
 
 ### Licensing
 

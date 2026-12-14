@@ -373,6 +373,44 @@ fn forwarded_header() {
 }
 
 #[test]
+fn forwarded_quoted_strings_keep_element_boundaries() {
+    let r = resolver(ClientIpRule {
+        header: ForwardHeader::Forwarded,
+        ..trusted(&["10.0.0.0/8"])
+    });
+    for value in [
+        "for=198.51.100.7, for=203.0.113.9",
+        r#"for="198.51.100.7, for=203.0.113.9"#,
+        r#"for="\"198.51.100.7", for=203.0.113.9"#,
+        r#"for="198.51.100.7\", for=203.0.113.9"#,
+        r#"for=x;by="a,b", for=203.0.113.9"#,
+        r#"for="\\", for=203.0.113.9"#,
+        "for=198.51.100.7\\, for=203.0.113.9",
+    ] {
+        let got = run(&r, PeerKind::Envoy, "10.0.0.1", &[("forwarded", value)]);
+        assert_eq!(
+            got,
+            (ip("203.0.113.9"), "forwarded[1]".into(), false),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        forwarded_entries(&headers(&[(
+            "forwarded",
+            r#"for="198.51.100.7, for=203.0.113.9;by=10.0.0.9"#
+        )])),
+        vec![None, Some(ip("203.0.113.9"))]
+    );
+    assert_eq!(
+        forwarded_entries(&headers(&[(
+            "forwarded",
+            r#"by="x;for=198.51.100.1";for=203.0.113.9"#
+        )])),
+        vec![Some(ip("203.0.113.9"))]
+    );
+}
+
+#[test]
 fn single_value_headers() {
     let cdn = resolver(ClientIpRule {
         header: ForwardHeader::Custom,

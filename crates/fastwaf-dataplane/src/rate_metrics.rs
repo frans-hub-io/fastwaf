@@ -2,7 +2,7 @@
 //! binding, and the key tables of the process (read from the engine at scrape time).
 
 use fastwaf_core::names::metrics as m;
-use fastwaf_engine::ratelimit::{evictions_total, tracked_keys};
+use fastwaf_engine::ratelimit::{evictions_total, no_client_total, overflow_total, tracked_keys};
 use prometheus_client::collector::Collector;
 use prometheus_client::encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric};
 use prometheus_client::metrics::counter::{ConstCounter, Counter};
@@ -53,6 +53,26 @@ impl Collector for KeyTables {
                 evictions.metric_type(),
             )?,
         )?;
+        for (name, help, value) in [
+            (
+                m::RATE_LIMIT_OVERFLOW_TOTAL,
+                "Requests counted in a shared overflow bucket because the pod's rate-limit key budget was spent",
+                overflow_total(),
+            ),
+            (
+                m::RATE_LIMIT_NO_CLIENT_TOTAL,
+                "Requests without a client address counted under the shared unknown-client key of a client-keyed limit",
+                no_client_total(),
+            ),
+        ] {
+            let counter = ConstCounter::new(value);
+            counter.encode(encoder.encode_descriptor(
+                name.strip_suffix("_total").unwrap_or(name),
+                help,
+                None,
+                counter.metric_type(),
+            )?)?;
+        }
         Ok(())
     }
 }

@@ -84,6 +84,8 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `evaluation.maxQueued` | 256 | evaluations waiting for a slot (FIFO); beyond it a request gets `overloaded` at once; `0` disables the queue |
 | `evaluation.queueTimeoutMillis` | 100 | longest wait for a slot (1 to 60000); the per-message deadline also bounds it; a request that waits longer gets `overloaded` |
 | `evaluation.wallCeilingMillis` | 1000 | wall-clock safety net for one request's evaluation (1 to 600000), never below the policy's `timeouts.requestCpuBudget`; queue wait is not counted |
+| `rateLimits.maxKeysPerLimit` | 65536 | keys one rate limit of one effective policy tracks per pod (1024 to 1048576); the least recently seen go first |
+| `rateLimits.maxKeys` | 1048576 | keys all rate limits of the pod track together (`maxKeysPerLimit` to 67108864), about 128 bytes each; see [sizing](../operations/sizing.md) |
 | `audit.stdout` | `true` | audit log to stdout |
 | `testMode.enabled`, `testMode.ftwMarkers` | `false` | for the [CRS harness](../operations/crs-ftw.md); never in production |
 | `shutdown.drainSeconds` | 15 | readiness goes false, existing streams continue |
