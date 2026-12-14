@@ -13,6 +13,7 @@ members = [
     "crates/fastwaf-glue",
     "crates/fastwaf-controller",
     "crates/fastwaf-observe",
+    "crates/fastwaf-memcheck",
     "crates/fastwaf",
 ]
 exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz"]

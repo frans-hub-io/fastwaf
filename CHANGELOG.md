@@ -130,6 +130,11 @@ First release line, planned as 0.1.0. Nothing is published yet.
   8 KiB cap with `detailTruncated`. Computed only for recorded events. `fastwaf-libinjection` gains
   `detect_xss_reason` and `detect_sqli_span`.
 
+- New pages: [Gateway hardening](docs/operations/gateway-hardening.md) (HTTP/2 flood settings per gateway and FastWAF's
+  own connection limits), measured memory per policy and per in-flight request in
+  [Sizing and limits](docs/operations/sizing.md) (`fastwaf-memcheck` reproduces the figures), and where `x-request-id`
+  appears per gateway in [Request id](docs/concepts/request-id.md).
+
 ### Console (Enterprise)
 
 - Helm templates behind `console.enabled` (off by default, `edition: enterprise` only): Deployment and Service in the
@@ -164,10 +169,14 @@ First release line, planned as 0.1.0. Nothing is published yet.
   the controller only, with no phone-home. An expired license freezes Enterprise settings and never weakens protection.
 - Edition binaries can add subcommands and `check-config` roles to the `fastwaf` parser and plug into the data plane
   (exporters, internal services, a read-only snapshot view); the Community command line is unchanged.
+- A root `NOTICE` lists the bundled third-party material (OWASP CRS, libinjection); the image carries `LICENSE` and the
+  notices under `/usr/share/doc/fastwaf/`.
 - `MERGE_CODE_VERSION` names the behaviour of chain building, merge and lowering; a golden test guards it.
 
 ### Security
 
+- `cargo vet` runs in CI with audits imported from public audit sets; the remaining crates are recorded as exemptions in
+  `supply-chain/`.
 - Release binaries embed their dependency list (cargo-auditable), so the image SBOMs name the Rust crates compiled into
   FastWAF, not only the base image packages.
 - The data plane has no Kubernetes API access and no egress; block responses name neither the rule nor the product.

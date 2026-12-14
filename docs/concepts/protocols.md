@@ -36,7 +36,7 @@ Compressed request bodies are handled by `bodyLimits.decompression`: `decompress
 ## WebSocket
 
 The WebSocket **handshake** is a normal HTTP request. It goes through the full header pipeline: path, query,
-headers (you can write static rules on headers such as `Origin`), and limits. After the handshake succeeds, the data plane tells
+headers, and limits. After the handshake succeeds, the data plane tells
 the gateway to stop sending the body (`mode_override`), so frames after `101 Switching Protocols` never reach
 FastWAF and the connection is not broken by body buffering.
 
@@ -48,6 +48,14 @@ FastWAF and the connection is not broken by body buffering.
   not part of this release.
 - If a gateway cannot honour the override, a route that carries WebSocket traffic would break, so the controller
   reports `GatewayUnsupported` for it rather than create a broken connection.
+
+**Origin checks.** A static rule matches a header with `Exact` or `RegularExpression` (the regular expression must
+match the whole value and has no look-around), and a rule applies when all its conditions hold. There is no negated
+match, so an allowlist of origins ("deny every `Origin` except these") cannot be written as static rules in 0.1. What
+you can write is a **deny** rule for origins you know to be unwanted, for example an `Origin` header with the regular
+expression `https?://([^/]*\.)?bad\.example\.com(:[0-9]+)?`. Enforce an allowlist of origins where the gateway or
+the application can express it, for example in the WebSocket server's handshake handler or in the gateway's own
+header-matching features, and use FastWAF for the rest of the handshake.
 
 ## Server-Sent Events and long-lived responses
 

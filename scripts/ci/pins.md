@@ -41,6 +41,7 @@ Dates are the release publication dates reported by the GitHub API when the pin 
 | Tool | Version | Released | SHA-256 of the downloaded file | Where the checksum comes from |
 |---|---|---|---|---|
 | cargo-deny | 0.22.2 | 2026-11-27 | `9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf` | published `.sha256` asset, matches |
+| cargo-vet | 0.10.4 | 2026-11-18 | `e367f8ac156208711511274abab0c309e19ed0f11ef2bbe8a7b0294f824cb032` | published `sha256.sum`, matches (linux-gnu build; 0.10.5 of 2026-12-11 is younger than 14 days) |
 | cargo-audit | 0.23.0 | 2026-11-10 | `4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811` | computed on first download (no checksum published) |
 | cargo-zigbuild | 0.24.1 | 2026-11-04 | `f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2` | published `sha256.sum`, matches |
 | Zig | 0.17.1 | see Dockerfile | `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a` | same value as `ZIG_SHA256_AMD64` in the Dockerfile, matches the download |

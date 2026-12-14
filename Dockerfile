@@ -45,6 +45,9 @@ LABEL org.opencontainers.image.title="fastwaf" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="FransHub" \
       org.opencontainers.image.version="${VERSION}"
+COPY --chmod=0444 LICENSE NOTICE /usr/share/doc/fastwaf/
+COPY --chmod=0444 crates/fastwaf-libinjection/LICENSE-libinjection /usr/share/doc/fastwaf/LICENSE-libinjection
+COPY --chmod=0444 rules/crs/v4.31.0/NOTICE /usr/share/doc/fastwaf/NOTICE-crs
 COPY --from=binary --chmod=0555 /out/fastwaf /usr/local/bin/fastwaf
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/fastwaf"]

@@ -15,6 +15,43 @@ client, and present in every log**. A block is a 4xx that tells the client its r
 
 Backend responses, including 5xx, pass through unchanged. FastWAF does not turn errors into 200 responses.
 
+## Where the id appears, per gateway
+
+Measured on the four supported gateways (kind lab, one run per gateway):
+
+| Where | Envoy Gateway | kgateway | Istio | Traefik |
+|---|---|---|---|---|
+| Blocked response: header and body carry FastWAF's id | yes | yes | yes | yes |
+| Client-sent `x-request-id` is not adopted at the edge | yes | yes | yes | yes |
+| Same id in the block body, the response header and the audit event | yes | yes | yes | yes |
+| Allowed response carries `x-request-id` | yes, the id the backend saw | no | no | no |
+| Gateway-local 500, 502, 503, 504 carry the id (header and body) | yes | no | no | no |
+
+"No" means the gateway does not add the header to that response by itself and FastWAF has no hook there: the backend's
+own `x-request-id` echo, if any, is all a client gets. The id is still in the audit event (`requestId`,
+`gatewayRequestId`), so a request that was allowed can be found by the id the gateway logged. The id in a gateway
+access log was not verified in the lab.
+
+Access logs: the id that FastWAF adopts is the one the gateway put in `x-request-id`, so a gateway access log that
+prints `%REQ(X-REQUEST-ID)%` (Envoy-based gateways) shows the same value as `gatewayRequestId` in the audit event. Add
+the field to the access log format of the gateway you run; FastWAF does not change access logs.
+
+### Adding the id to responses yourself
+
+These settings belong to the gateway, are written by you, and are not generated or tested by FastWAF.
+
+- **Envoy Gateway:** nothing to do, the generated `ClientTrafficPolicy` sets `headers.requestID: Generate` and a late
+  response header. Keep both when you write your own `ClientTrafficPolicy`.
+- **kgateway 2.5:** the `ListenerPolicy` has `spec.default.httpSettings.generateRequestId`,
+  `preserveExternalRequestId` and `uuidRequestIdConfig`, and `localReplies.mappers[].headers`, which can add or set
+  headers on gateway-local replies. It has no equivalent of Envoy's `always_set_request_id_in_response`, so the id on
+  allowed responses cannot be added through the kgateway API in 0.1.
+- **Istio 1.32:** an `EnvoyFilter` that merges `always_set_request_id_in_response: true` into the
+  `HttpConnectionManager` of the gateway (see the filter in [Gateway hardening](../operations/gateway-hardening.md#istio))
+  makes Envoy add the id to every response, including gateway-local errors. Envoy documents the field in the
+  `HttpConnectionManager` reference.
+- **Traefik 3.7:** Traefik does not generate a request id. Allowed responses carry one only if the backend sets it.
+
 ## What a client sees
 
 API clients (`Accept` without `text/html`):

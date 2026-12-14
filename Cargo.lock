@@ -1031,6 +1031,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastwaf-memcheck"
+version = "0.1.0"
+dependencies = [
+ "fastwaf-core",
+ "fastwaf-engine",
+ "fastwaf-ir",
+ "fastwaf-openapi",
+ "fastwaf-rules",
+ "mimalloc",
+]
+
+[[package]]
 name = "fastwaf-observe"
 version = "0.1.0"
 dependencies = [
