@@ -24,6 +24,13 @@ BUILD_IMAGE=${BUILD_IMAGE:-1}
 FASTWAF_BINARY=${FASTWAF_BINARY:-}
 KEEP_CLUSTER=${KEEP_CLUSTER:-0}
 gateway_tls=${GATEWAY_TLS:-0}
+tls_client_auth=${GATEWAY_TLS_CLIENT_AUTH:-}
+if [ -z "$tls_client_auth" ]; then
+  case "$gw" in
+    eg) tls_client_auth=none ;;
+    *) tls_client_auth=required ;;
+  esac
+fi
 LATENCY_QPS=${LATENCY_QPS:-200}
 LATENCY_DURATION=${LATENCY_DURATION:-30s}
 LATENCY_CONNECTIONS=${LATENCY_CONNECTIONS:-8}
@@ -315,6 +322,42 @@ client_ip_check() {
     "$( [ "$st" = 403 ] && [ -n "$ip" ] && [ "$ip" != 198.51.100.77 ] && [ "$src" = peer ] && echo PASS || echo FAIL)"
 }
 
+rate_limit_check() {
+  local over spoof retry other n
+  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"rateLimits":[{"name":"kind-per-client","key":"clientIP","requests":5,"period":"60s","burst":5}]}}}' > /dev/null
+  wait_policy web || true
+  sleep 8
+  over=$(k exec -n shop curl -- sh -c '
+    i=0; n=0
+    while [ $i -lt 40 ]; do
+      c=$(curl -sS --max-time 10 -o /dev/null -D /tmp/rl.h -w "%{http_code}" -H "Host: $1" "$2")
+      [ "$c" = 429 ] && n=$((n+1)) && cp /tmp/rl.h /tmp/rl.429
+      i=$((i+1))
+    done
+    echo "$n"
+    grep -i "^retry-after" /tmp/rl.429 | tr -d "\r"' sh "$host" "$(url_for /get)" 2>"$ev/rate-limit.err")
+  printf '%s\n' "$over" > "$ev/rate-limit.txt"
+  n=$(printf '%s' "$over" | head -1)
+  retry=$(printf '%s' "$over" | sed -n 2p)
+  record rate-limit "local rate limit (5 per 60 s per client, burst 5, two pods): 429 with Retry-After after the quota" ">= 20 of 40 are 429, Retry-After present" "${n:-0} of 40 are 429, ${retry:-no Retry-After}" \
+    "$( [ "${n:-0}" -ge 20 ] && [ -n "$retry" ] && echo PASS || echo FAIL)"
+  spoof=$(k exec -n shop curl -- sh -c '
+    i=0; n=0
+    while [ $i -lt 10 ]; do
+      c=$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" -H "Host: $1" -H "X-Forwarded-For: 203.0.113.$((i+1))" "$2")
+      [ "$c" = 429 ] && n=$((n+1))
+      i=$((i+1))
+    done
+    echo "$n"' sh "$host" "$(url_for /get)" 2>/dev/null)
+  record rate-limit-spoof "a spoofed X-Forwarded-For does not give a fresh rate-limit key" "10 of 10 are 429" "${spoof:-0} of 10 are 429" "$( [ "${spoof:-0}" = 10 ] && echo PASS || echo FAIL)"
+  other=$(k exec -n shop loadgen -- fortio curl -quiet -H "Host: $host" "$(url_for /get)" 2>/dev/null | head -1)
+  record rate-limit-other "another client address is not limited" "HTTP 200" "${other:-none}" "$(case "$other" in *" 200"*) echo PASS ;; *) echo FAIL ;; esac)"
+  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"rateLimits":null}}}' > /dev/null
+  wait_policy web || true
+  got=$(wait_code 200 60 rate-limit-off -H "Host: $host" "$(url_for /get)") || true
+  record rate-limit-removed "requests pass again after the limit is removed" 200 "$got" "$(verdict "$got" 200)"
+}
+
 gt_probe_ns() {
   case "$gw" in
     eg) echo envoy-gateway-system ;;
@@ -392,8 +435,13 @@ EOF
 
   st=$(gt_probe gt-no-client-cert --cacert /client/ca.crt "$base")
   curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-no-client-cert.txt" | head -1)
-  record gt-no-client-cert "client without a client certificate is refused on 8081 (TLS error)" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
-    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+  if [ "$tls_client_auth" = none ]; then
+    record gt-no-client-cert "clientAuth none: server-authenticated TLS on 8081 completes without a client certificate" "any HTTP status" "$st, curl exit ${curl_exit:-none}" \
+      "$( [ -n "$st" ] && [ "$st" != 000 ] && echo PASS || echo FAIL)"
+  else
+    record gt-no-client-cert "client without a client certificate is refused on 8081 (TLS error)" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+      "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+  fi
 
   st=$(gt_probe gt-plaintext-8081 "http://$svc:8081/healthz")
   curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-plaintext-8081.txt" | head -1)
@@ -407,19 +455,29 @@ EOF
 
   st=$(gt_probe gt-no-client-cert-9002 --cacert /client/ca.crt --http2 "https://$svc:9002/")
   curl_exit=$(sed -n 's/^curl-exit: //p' "$ev/gt-no-client-cert-9002.txt" | head -1)
-  record gt-no-client-cert-9002 "client without a client certificate is refused on 9002" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
-    "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+  if [ "$tls_client_auth" = none ]; then
+    record gt-no-client-cert-9002 "clientAuth none: server-authenticated TLS on 9002 completes without a client certificate" "TLS handshake completes (HTTP status or HTTP/2 error)" "$st, curl exit ${curl_exit:-none}" \
+      "$( [ "${curl_exit:-0}" != 35 ] && [ "${curl_exit:-0}" != 55 ] && [ "${curl_exit:-0}" != 60 ] && echo PASS || echo FAIL)"
+  else
+    record gt-no-client-cert-9002 "client without a client certificate is refused on 9002" "000, curl exit != 0" "$st, curl exit ${curl_exit:-none}" \
+      "$( [ "$st" = 000 ] && [ -n "$curl_exit" ] && [ "$curl_exit" != 0 ] && echo PASS || echo FAIL)"
+  fi
 
   rm -f "$ev"/gt-metrics-*.txt
   pods=$(k get pods -n fastwaf-system -l app.kubernetes.io/component=dataplane -o jsonpath='{.items[*].metadata.name}')
   for pod in $pods; do
     admin_dump fastwaf-system "$pod" 9090 /metrics "$ev/gt-metrics-$pod.txt"
   done
-  record gt-metrics-ok "handshakes with the gateway client certificate counted (the gateway reaches the data plane over TLS)" "result=ok > 0" \
+  record gt-metrics-ok "TLS handshakes counted (the gateway reaches the data plane over TLS)" "result=ok > 0" \
     "ok $(gt_counter ok)" "$( [ "$(gt_counter ok)" -gt 0 ] && echo PASS || echo FAIL)"
-  record gt-metrics-refused "refused connections counted by reason" "no_client_cert > 0 and plaintext > 0" \
-    "no_client_cert $(gt_counter no_client_cert), plaintext $(gt_counter plaintext)" \
-    "$( [ "$(gt_counter no_client_cert)" -gt 0 ] && [ "$(gt_counter plaintext)" -gt 0 ] && echo PASS || echo FAIL)"
+  if [ "$tls_client_auth" = none ]; then
+    record gt-metrics-refused "refused plain-text connections counted" "plaintext > 0" \
+      "plaintext $(gt_counter plaintext)" "$( [ "$(gt_counter plaintext)" -gt 0 ] && echo PASS || echo FAIL)"
+  else
+    record gt-metrics-refused "refused connections counted by reason" "no_client_cert > 0 and plaintext > 0" \
+      "no_client_cert $(gt_counter no_client_cert), plaintext $(gt_counter plaintext)" \
+      "$( [ "$(gt_counter no_client_cert)" -gt 0 ] && [ "$(gt_counter plaintext)" -gt 0 ] && echo PASS || echo FAIL)"
+  fi
   record gt-inspected "traffic is still inspected over TLS (clean allowed, SQLi blocked)" "allow PASS, sqli-query PASS" \
     "allow $(awk -F'\t' '$1=="allow"{print $5}' "$results"), sqli-query $(awk -F'\t' '$1=="sqli-query"{print $5}' "$results")" \
     "$( [ "$(awk -F'\t' '$1=="allow"{print $5}' "$results")" = PASS ] && [ "$(awk -F'\t' '$1=="sqli-query"{print $5}' "$results")" = PASS ] && echo PASS || echo FAIL)"
@@ -477,7 +535,7 @@ wait_code 200 90 warmup -H "Host: $host" "$(url_for /get)" > /dev/null
 step "FastWAF chart (Community)"
 gt_args=()
 if [ "$gateway_tls" = 1 ]; then
-  gt_args=(--set tls.gateway.enabled=true --set tls.gateway.mode=helm)
+  gt_args=(--set tls.gateway.enabled=true --set tls.gateway.mode=helm --set "tls.gateway.clientAuth=$tls_client_auth")
   case "$gw" in
     eg) gt_args+=(--set tls.gateway.envoyGateway.backend=true) ;;
     istio|traefik) gt_args+=(--set 'tls.gateway.clientSecretNamespaces={shop}') ;;
@@ -570,6 +628,7 @@ client_ip_check
 if [ "$gateway_tls" = 1 ]; then
   gateway_tls_checks
 fi
+rate_limit_check
 
 step "gateway-specific checks ($gw)"
 "gw_checks_$gw"
