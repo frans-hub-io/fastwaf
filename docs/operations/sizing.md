@@ -13,10 +13,77 @@ Rolling updates use `maxUnavailable: 0`, so capacity is kept during upgrades.
 
 ## Data-plane memory
 
-Keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus the compiled policies. A rule set
-and large OpenAPI documents are compiled in memory; compiled policies are shared by digest between policies that use
-the same specification or rule set. If you import very large specifications (several megabytes of JSON), raise
-the memory limit and watch `fastwaf_snapshot_bytes`.
+Keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus the compiled policies and the
+in-flight requests described below. A rule set and large OpenAPI documents are compiled in memory; compiled policies
+are shared by digest between policies that use the same specification or rule set. If you import very large
+specifications (several megabytes of JSON), raise the memory limit and watch `fastwaf_snapshot_bytes`.
+
+### Measured figures
+
+The figures are bytes of heap that the engine allocated, counted by a counting allocator around mimalloc (the shipped
+allocator) on a release build of 0.1.0 on one development machine. Resident memory is higher by the allocator's
+overhead; plan 20 to 30 % on top. Reproduce them with:
+
+```sh
+cargo run --release -p fastwaf-memcheck
+```
+
+**Compiled policies.**
+
+| Item | Memory |
+|---|---|
+| Embedded CRS 4.31.0 rule set (237 rules), compiled once per process and shared by every policy that uses it | 20.4 MiB |
+| Base rules only, compiled once | 0.3 MiB |
+| Each further policy over a rule set that is already compiled, without OpenAPI | about 2.5 KiB |
+| OpenAPI document of 3.5 KB (Petstore, 3 operations): imported model, shared by digest | 18 KiB |
+| OpenAPI document of about 190 KB (200 operations with bodies): imported model, shared by digest | 1.5 MiB |
+| Each further policy over an imported model | 3 to 6 KiB |
+
+So a policy costs its rule set once and its OpenAPI model once, whatever the number of policies that use them. A
+document of N bytes costs roughly 5 to 8 times N bytes as a model. 100 policies over the CRS and one 190 KB document
+measured about 22 MiB in total.
+
+**No copy of the policy per worker.** The data plane holds the compiled policies in one snapshot,
+`fastwaf_snapshot::Snapshot`, which maps the policy digest to `Arc<CompiledPolicy>`; the current snapshot sits in an
+`ArcSwap` (`fastwaf_snapshot::Store`). A request takes a reference with a lock-free load, and
+`fastwaf_engine::Transaction::new` takes an `Arc<CompiledPolicy>`. The compiled rule set (`Arc<CompiledRuleSet>`) and
+the compiled OpenAPI model (`Arc<CompiledApi>`) are shared inside it. Adding workers or CPUs does not add policy
+memory. During a snapshot update the previous snapshot stays in memory until the requests that hold it finish.
+
+**In-flight requests.** A request holds a `Transaction` while the gateway streams its headers and body. Measured with
+the CRS at paranoia 1, a client at 198.51.100.7, a browser-like header set (about 600 bytes of headers):
+
+| Request | Peak heap during evaluation | Retained after the verdict |
+|---|---|---|
+| GET, headers only | 7 KiB | 6.5 KiB |
+| JSON, 4 KiB | 130 KiB | 100 KiB |
+| JSON, 64 KiB | 1.8 MiB (28 times the body) | 1.3 MiB |
+| JSON, 256 KiB | 3.8 MiB (14 times) | 1.9 MiB |
+| JSON, 1 MB | 11.5 MiB (11.5 times) | 4.4 MiB |
+| urlencoded form, 4 KiB | 98 KiB | 78 KiB |
+| urlencoded form, 64 KiB | 160 KiB (2.5 times) | 5.5 KiB |
+| urlencoded form, 256 KiB | 350 KiB (1.4 times) | 5.5 KiB |
+| urlencoded form, 1 MB | 1.1 MB (1.1 times) | 5.5 KiB |
+
+`size_of::<Transaction>()` is 2696 bytes; the rest of the fixed state is the request's headers and its findings.
+
+Use this formula per stream that is in flight:
+
+```text
+memory per request  =  about 7 KiB fixed
+                     + the request headers (their size, up to limits.maxTotalHeaderBytes)
+                     + the buffered body, up to bodyLimits.maxBodyBytes
+                     + parse state, about 1.1 times the body for forms and up to 30 times
+                       the body for JSON with many short fields (the figures above)
+```
+
+Bodies dominate. The gateway buffers the body as well, up to `maxBodyBytes` plus 1 MiB per connection, in its own
+memory; that is the gateway's, not FastWAF's. Only `evaluation.maxConcurrent` evaluations (the CPUs of the pod) run
+at a time, so the parse state is paid by that many requests at once, while the other streams hold what they have
+buffered so far. For a pod limit, the worst case is `maxStreams` streams each holding a full body, which the default
+limits do not make likely; size it from your traffic instead: concurrent requests with a body (requests per second
+times the latency of the slowest uploads) times the typical body size, plus one parse state per CPU of the pod.
+Lowering `bodyLimits.maxBodyBytes` is the effective way to bound it.
 
 ## CPU and cost
 
