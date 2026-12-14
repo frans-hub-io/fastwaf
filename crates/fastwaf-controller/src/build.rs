@@ -369,7 +369,7 @@ fn defaults_unavailable(message: String) -> Diagnostic {
 struct CompileState {
     store: ObjectStore,
     inserted: HashSet<Digest>,
-    results: HashMap<Digest, Result<(), Vec<Diagnostic>>>,
+    results: HashMap<Digest, Result<Vec<Diagnostic>, Vec<Diagnostic>>>,
 }
 
 /// Caches and builders across reconciles.
@@ -1833,13 +1833,17 @@ impl Resolver {
             }
         };
         let digest = Digest::sha256(&bytes);
-        if let Err(diagnostics) = self
+        match self
             .compile_checks(vec![(digest, lowered.ir)])
             .await
             .remove(&digest)
-            .unwrap_or(Ok(()))
         {
-            return Resolution::Invalid { diagnostics };
+            Some(Err(diagnostics)) => return Resolution::Invalid { diagnostics },
+            Some(Ok(ws)) => warnings.extend(
+                ws.into_iter()
+                    .filter(|d| d.code != codes::POLICY_RATE_LIMIT_UNKNOWN),
+            ),
+            None => {}
         }
         Resolution::Ok(Box::new(ResolvedPolicy {
             key: p.key.clone(),
@@ -1996,12 +2000,13 @@ impl Resolver {
         Ok(digest)
     }
 
-    /// Compile-checks policies with `fastwaf_engine::compile_policy` on a blocking thread.
-    /// Results are cached by digest.
+    /// Compile-checks policies with `fastwaf_engine::compile_policy` on a blocking thread:
+    /// the errors of a policy that does not compile, or the compile warnings that belong in
+    /// the policy status ([`STATUS_COMPILE_WARNINGS`]). Results are cached by digest.
     pub async fn compile_checks(
         &mut self,
         policies: Vec<(Digest, PolicyIr)>,
-    ) -> HashMap<Digest, Result<(), Vec<Diagnostic>>> {
+    ) -> HashMap<Digest, Result<Vec<Diagnostic>, Vec<Diagnostic>>> {
         let objects: Vec<(Digest, ObjectKind, Arc<[u8]>)> = self
             .objects
             .iter()
@@ -2043,14 +2048,19 @@ impl Resolver {
                 }
                 ir.extensions.clear();
                 let r = compile_policy(&ir, &st.store, &registry, &limits)
-                    .map(|_| ())
+                    .map(|c| {
+                        c.warnings
+                            .into_iter()
+                            .filter(|d| STATUS_COMPILE_WARNINGS.contains(&d.code))
+                            .collect::<Vec<_>>()
+                    })
                     .map_err(|ds| {
                         ds.into_iter()
                             .filter(Diagnostic::is_error)
                             .collect::<Vec<_>>()
                     });
                 let r = match r {
-                    Err(ds) if ds.is_empty() => Ok(()),
+                    Err(ds) if ds.is_empty() => Ok(Vec::new()),
                     other => other,
                 };
                 if st.results.len() > 4096 {
@@ -2064,6 +2074,12 @@ impl Resolver {
         tokio::task::spawn_blocking(run).await.unwrap_or_default()
     }
 }
+
+/// Engine compile warnings shown in the policy status; the others repeat import or lowering
+/// warnings. A policy checked on its own does not report `policy.rateLimitUnknown`, because a
+/// Gateway or listener policy may define the limit: the effective policy reports it.
+pub const STATUS_COMPILE_WARNINGS: [&str; 2] =
+    [codes::ROUTE_CONFLICT, codes::POLICY_RATE_LIMIT_UNKNOWN];
 
 /// `prefix: first error (and N more)`; never document content.
 pub fn summarize(prefix: &str, diagnostics: &[Diagnostic]) -> String {
@@ -2388,6 +2404,73 @@ mod tests {
         let objects = r.take_objects();
         assert!(objects.contains_key(&eff.digest));
         assert!(objects.values().any(|(k, _)| *k == ObjectKind::ApiModel));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn route_conflicts_and_unknown_operation_limits_reach_the_status_warnings() {
+        const CONFLICT: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{
+            "/orders/{id}":{"get":{"operationId":"getOrder","x-fastwaf-rate-limit":"orders","responses":{"200":{"description":"ok"}}}},
+            "/orders/{orderId}":{"get":{"operationId":"getOrderAgain","responses":{"200":{"description":"ok"}}}}}}"#;
+        let mut r = Resolver::new(
+            ControllerPlugins::community("/nonexistent"),
+            small_rules(),
+            SourceLimits::default(),
+        );
+        r.begin(&HashSet::from(["uid-p".to_owned()]));
+        let settings = PolicySettings {
+            openapi: Some(OpenApiSpec {
+                sources: Some(vec![OpenApiSourceSpec {
+                    name: "orders".into(),
+                    inline: Some(CONFLICT.into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let p = policy(
+            "shop",
+            "p",
+            1,
+            vec![target("HTTPRoute", "orders", None)],
+            settings,
+        );
+        let ent = EntitlementState::community();
+        let res = r.resolve_policy(&p, &ent, None, &env(), crate::now()).await;
+        let Resolution::Ok(rp) = &res.current else {
+            panic!("{:?}", res.current)
+        };
+        let conflict: Vec<String> = rp
+            .warnings
+            .iter()
+            .filter(|d| d.code == codes::ROUTE_CONFLICT)
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(conflict.len(), 1, "{:?}", rp.warnings);
+        assert!(
+            conflict[0].contains("GET /orders/{orderId}"),
+            "{conflict:?}"
+        );
+        assert!(
+            !rp.warnings
+                .iter()
+                .any(|d| d.code == codes::POLICY_RATE_LIMIT_UNKNOWN),
+            "a Gateway policy may define the limit: {:?}",
+            rp.warnings
+        );
+        let (eff, ir, _) = r
+            .effective(&[(Level::Route, rp)], &env(), crate::now())
+            .await
+            .unwrap();
+        let checks = r.compile_checks(vec![(eff.digest, ir)]).await;
+        let Some(Ok(ws)) = checks.get(&eff.digest) else {
+            panic!("{checks:?}")
+        };
+        let codes_seen: Vec<&str> = ws.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes_seen,
+            [codes::ROUTE_CONFLICT, codes::POLICY_RATE_LIMIT_UNKNOWN]
+        );
     }
 
     const STRAPI: &str = include_str!("../../../rules/cve/strapi.yaml");
