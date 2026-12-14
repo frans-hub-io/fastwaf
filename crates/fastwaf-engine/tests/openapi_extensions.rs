@@ -95,6 +95,12 @@ paths:
       x-fastwaf-mode: monitor
       parameters:
         - {name: term, in: query, schema: {type: string}}
+  /tokens:
+    post:
+      operationId: createToken
+      x-fastwaf-sensitive: true
+      parameters:
+        - {name: term, in: query, schema: {type: string}}
   /cards:
     post:
       operationId: addCard
@@ -603,4 +609,26 @@ fn sensitive_fields_keep_no_payload_snippet() {
         "sensitive"
     );
     assert!(snippet(&head("referer"), Location::Header, "referer"));
+}
+
+#[test]
+fn sensitive_operation_keeps_no_payload_snippet() {
+    let p = policy();
+    let (v, tx) = drive(
+        &p,
+        req("POST", &format!("/v1/tokens?term={SQLI_Q}"))
+            .header("referer", SQLI)
+            .capture(64),
+    );
+    assert_eq!(v.action, Action::Block);
+    let sig: Vec<_> = tx
+        .findings()
+        .iter()
+        .filter(|f| f.rule.as_deref() == Some("fw-100"))
+        .collect();
+    assert!(!sig.is_empty());
+    assert!(
+        sig.iter()
+            .all(|f| f.match_meta.as_ref().is_some_and(|m| m.snippet.is_none()))
+    );
 }

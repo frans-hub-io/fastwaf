@@ -1068,6 +1068,20 @@ impl Transaction {
 
     /// Drops the payload snippets of findings in `x-fastwaf-sensitive` fields.
     fn withhold_sensitive(&mut self) {
+        let whole = self
+            .policy
+            .as_ref()
+            .and_then(|p| p.api.as_ref())
+            .and_then(|a| a.operations.get(self.operation?))
+            .is_some_and(|op| op.sensitive);
+        if whole {
+            for f in self.findings.iter_mut() {
+                if let Some(m) = f.match_meta.as_mut() {
+                    m.snippet = None;
+                }
+            }
+            return;
+        }
         if self.sensitive.is_empty() {
             return;
         }

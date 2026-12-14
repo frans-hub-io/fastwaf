@@ -97,6 +97,9 @@ pub struct CompiledOperation {
     pub skip_signatures: bool,
     /// `x-fastwaf-rate-limit`: the name of a policy rate limit.
     pub rate_limit: Option<String>,
+    /// `x-fastwaf-sensitive` on the operation: no finding of its requests keeps a payload
+    /// snippet.
+    pub sensitive: bool,
     pub(crate) params: Vec<CParam>,
     pub(crate) path_names: Vec<String>,
     pub(crate) body: Option<CBody>,
@@ -543,6 +546,7 @@ fn compile_operation(
         max_body: op.ext.max_body,
         skip_signatures: op.ext.skip_signatures,
         rate_limit: op.ext.rate_limit.clone(),
+        sensitive: op.ext.sensitive,
         params,
         path_names: path_names.to_vec(),
         body,
