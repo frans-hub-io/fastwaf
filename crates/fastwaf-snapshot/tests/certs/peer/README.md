@@ -21,6 +21,10 @@ that identities are told apart by the CA key, not by the issuer name.
 | `console-as-controller.crt` / `.key` | `console-ca` | `fastwaf-controller.fastwaf-system.svc` | clientAuth |
 | `controller-as-console.crt` / `.key` | `controller-ca` | `fastwaf-console-collector.fastwaf-console.svc` | clientAuth |
 | `other.crt` / `.key` | `other-ca` | `fastwaf-controller.fastwaf-system.svc` | clientAuth |
+| `nested-controller-ca.crt` | self | CN `FastWAF peer nested root CA` | CA |
+| `nested-console-ca.crt` | `nested-controller-ca` | CN `FastWAF peer nested sub CA` | CA |
+| `nested-controller.crt` | `nested-controller-ca` | `fastwaf-controller.fastwaf-system.svc` | clientAuth |
+| `nested-console-as-controller-chain.crt` | `nested-console-ca` (leaf, then `nested-console-ca.crt`) | `fastwaf-controller.fastwaf-system.svc` | clientAuth |
 
 Keys are ECDSA P-256 (PKCS#8); validity is 100 years. Generated with OpenSSL 3.0:
 
@@ -53,4 +57,21 @@ leaf console-as-controller console-ca fastwaf-controller.fastwaf-system.svc clie
 leaf controller-as-console controller-ca fastwaf-console-collector.fastwaf-console.svc clientAuth
 leaf other other-ca fastwaf-controller.fastwaf-system.svc clientAuth
 rm -f ./*-ca.key ./*-ca-next.key ./*.srl
+```
+
+The `nested-*` files (keys discarded, the leaves need none) come from a CA whose sub-CA serves as the console CA:
+
+```sh
+set -eu
+DAYS=36500
+ca nested-controller-ca "FastWAF peer nested root CA"
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout nested-console-ca.key -out nested-console-ca.csr \
+  -subj "/CN=FastWAF peer nested sub CA"
+printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" > ca.ext
+openssl x509 -req -in nested-console-ca.csr -CA nested-controller-ca.crt -CAkey nested-controller-ca.key -CAcreateserial \
+  -out nested-console-ca.crt -days $DAYS -extfile ca.ext
+leaf nested-controller nested-controller-ca fastwaf-controller.fastwaf-system.svc clientAuth
+leaf nested-console-as-controller nested-console-ca fastwaf-controller.fastwaf-system.svc clientAuth
+cat nested-console-as-controller.crt nested-console-ca.crt > nested-console-as-controller-chain.crt
+rm -f nested-*.key nested-*.csr nested-console-as-controller.crt ca.ext ./*.srl
 ```
