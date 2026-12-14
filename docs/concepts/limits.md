@@ -15,7 +15,7 @@ those parts another way. Items marked "later release" are planned and not in 0.1
 | **Bots and JavaScript challenges** | There is no bot scoring, CAPTCHA, JavaScript challenge or IP reputation. Static rules can match headers and source CIDRs | [FastWafPolicy](../reference/fastwafpolicy.md) |
 | **TLS** | The gateway terminates TLS; FastWAF sees decrypted requests and does not inspect TLS parameters | [Architecture](architecture.md) |
 | **Traffic that bypasses the gateway** | Only requests that pass through a Gateway with a `FastWafPolicy` are inspected; keep the data plane unreachable from workloads | [Security notes](../operations/security.md) |
-| **Telemetry export over OTLP** | Not implemented in 0.1. Use Prometheus metrics and the JSON audit log | [Observability](../operations/observability.md#tracing) |
+| **Telemetry export over OTLP** | Traces and logs only, no OTLP metrics (use Prometheus). Head sampling only; `http/json` and compression are not supported. Spans hold no header values, cookies, query values or bodies | [Observability](../operations/observability.md#otlp-traces-and-logs) |
 
 Anything that is not inspected is still subject to the gateway's own protections, such as its timeouts and
 connection limits.

@@ -52,6 +52,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_snapshot_bytes` | gauge | kind |
 | `fastwaf_controller_connected` | gauge 1 or 0 | whether the data-plane pod has a live controller stream |
 | `fastwaf_audit_dropped_total` | counter | exporter |
+| `fastwaf_otlp_dropped_total` | counter: spans and log records not exported over OTLP; only while OTLP export is on, see [Observability](../operations/observability.md#delivery-drops-and-failures) | signal (`traces`, `logs`), reason (`queue_full`, `export_failed`) |
 | `fastwaf_gateway_tls_handshakes_total` | counter | listener (`grpc`, `http`), result (`ok`, `ok_no_client_cert`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `san_mismatch`, `peer_alert`, `timeout`, `limited`, `evicted`, `protocol`, `io`); handshakes on the gateway-facing listeners when `tls.gateway.enabled`, see [gateway TLS](../operations/gateway-tls.md#metrics) |
 | `fastwaf_gateway_tls_reloads_total` | counter | result (`ok`, `error`) |
 | `fastwaf_gateway_tls_cert_expiry_timestamp_seconds` | gauge: `notAfter` of the served gateway certificate | |
@@ -84,6 +85,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_license_state` | gauge 1 for the current state (Enterprise) | state |
 | `fastwaf_license_expiry_timestamp_seconds` | gauge (Enterprise) | |
 | `fastwaf_license_dev_keys` | gauge, 1 when the build accepts development license keys (Enterprise; never in a release image) | |
+| `fastwaf_otlp_dropped_total` | counter, as in the data plane | signal, reason |
 
 The exact label sets above are the contract; the chart dashboard and alerts use them. See
 [Observability](../operations/observability.md).
