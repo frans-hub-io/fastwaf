@@ -500,6 +500,9 @@ pub struct Transaction {
     scored_classes: Vec<ViolationClass>,
     body: Option<BodyState>,
     head_free: Vec<HeadField>,
+    /// Fields under `x-fastwaf-sensitive` (parameter names, body pointers): their findings
+    /// keep no payload snippet.
+    sensitive: Vec<(Location, String)>,
     body_free: FreeTextSet,
     flat_body: FlatBody,
     xml_body: bool,
@@ -565,6 +568,7 @@ impl Transaction {
             scored_classes: Vec::new(),
             body: None,
             head_free: Vec::new(),
+            sensitive: Vec::new(),
             body_free: FreeTextSet::default(),
             flat_body: FlatBody::None,
             xml_body: false,
@@ -1053,12 +1057,48 @@ impl Transaction {
 
     fn done(&mut self) -> Step {
         self.cur_step = detail::TraceStep::Score;
+        self.withhold_sensitive();
         self.step8_exclusions();
         let v = self.decide();
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
         self.body = None;
         Step::Done(v)
+    }
+
+    /// Drops the payload snippets of findings in `x-fastwaf-sensitive` fields.
+    fn withhold_sensitive(&mut self) {
+        if self.sensitive.is_empty() {
+            return;
+        }
+        for f in self.findings.iter_mut() {
+            if f.match_meta.as_ref().is_none_or(|m| m.snippet.is_none()) {
+                continue;
+            }
+            let Some(field) = f.field.as_deref() else {
+                continue;
+            };
+            let hit = self.sensitive.iter().any(|(loc, name)| {
+                *loc == f.location
+                    && match field.get(..name.len()) {
+                        Some(head) => {
+                            let same = if *loc == Location::Header {
+                                head.eq_ignore_ascii_case(name)
+                            } else {
+                                head == name
+                            };
+                            same && matches!(
+                                field.as_bytes().get(name.len()),
+                                None | Some(b'/' | b'[')
+                            )
+                        }
+                        None => false,
+                    }
+            });
+            if hit && let Some(m) = f.match_meta.as_mut() {
+                m.snippet = None;
+            }
+        }
     }
 
     /// Step 1: static deny/allow rules. Returns true when a deny rule decided the request.
@@ -1099,65 +1139,97 @@ impl Transaction {
     /// each group in policy order; the first that refuses the request decides it
     /// (`rate_limited`, 429), and the limits after it do not count the request, so a client over
     /// its own limit does not use up a route's shared budget. Requests without a client address
-    /// share one unknown-client key in each client-keyed limit. Returns true when the request
-    /// is decided.
+    /// share one unknown-client key in each client-keyed limit. Limits an operation names
+    /// (`x-fastwaf-rate-limit`) are not checked here but after route matching
+    /// ([`Self::operation_rate_limit`]). Returns true when the request is decided.
     fn step3_rate_limits(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
         if policy.limiters.is_empty() {
             return false;
         }
-        let route = self.route_key.as_deref().unwrap_or("");
         let limits = || {
             policy
                 .ir
                 .rate_limits
                 .iter()
-                .zip(&policy.limiters)
                 .enumerate()
+                .filter(|(i, _)| !policy.op_scoped.get(*i).copied().unwrap_or(false))
         };
         let client_first = limits()
-            .filter(|(_, (r, _))| r.key != RateLimitKey::Route)
-            .chain(limits().filter(|(_, (r, _))| r.key == RateLimitKey::Route));
-        for (index, (rule, limiter)) in client_first {
-            let key = match (rule.key, head.client_ip) {
-                (RateLimitKey::Route, _) => LimitKey::route(route),
-                (RateLimitKey::ClientIp, Some(ip)) => LimitKey::client_ip(ip),
-                (RateLimitKey::ClientIpAndRoute, Some(ip)) => {
-                    LimitKey::client_ip_and_route(ip, route)
-                }
-                (RateLimitKey::ClientIp, None) => {
-                    crate::ratelimit::note_no_client();
-                    LimitKey::unknown_client()
-                }
-                (RateLimitKey::ClientIpAndRoute, None) => {
-                    crate::ratelimit::note_no_client();
-                    LimitKey::unknown_client_and_route(route)
-                }
-            };
-            let outcome = match limiter.check(&key) {
-                LimitCheck::Ready(o) => o,
-                LimitCheck::Pending(_) => LimitOutcome::BackendError,
-            };
-            match outcome {
-                LimitOutcome::Allowed => {}
-                LimitOutcome::Limited {
-                    retry_after,
-                    observed,
-                } => {
-                    self.rate_limit = Some(RateLimitHit {
-                        index,
-                        retry_after,
-                        observed,
-                    });
-                    self.set_hard(Reason::RateLimited, 429, "rateLimit.exceeded");
-                    return true;
-                }
-                LimitOutcome::BackendError => {
-                    self.set_failure(Reason::InternalError, "rateLimit.backend");
-                    return true;
-                }
+            .filter(|(_, r)| r.key != RateLimitKey::Route)
+            .chain(limits().filter(|(_, r)| r.key == RateLimitKey::Route));
+        for (index, rule) in client_first {
+            let key = self.limit_key(rule.key, head);
+            if self.check_limit(policy, index, &key) {
+                return true;
             }
         }
         false
+    }
+
+    /// The operation's own rate limit (`x-fastwaf-rate-limit`), after route matching: the
+    /// named limit counted for this operation only. Returns true when the request is decided.
+    fn operation_rate_limit(
+        &mut self,
+        policy: &CompiledPolicy,
+        head: &RequestHead<'_>,
+        operation: usize,
+    ) -> bool {
+        let Some(index) = policy.op_limits.get(operation).copied().flatten() else {
+            return false;
+        };
+        let Some(rule) = policy.ir.rate_limits.get(index) else {
+            return false;
+        };
+        let key = LimitKey::for_operation(operation as u32, &self.limit_key(rule.key, head));
+        self.check_limit(policy, index, &key)
+    }
+
+    fn limit_key(&self, kind: RateLimitKey, head: &RequestHead<'_>) -> LimitKey {
+        let route = self.route_key.as_deref().unwrap_or("");
+        match (kind, head.client_ip) {
+            (RateLimitKey::Route, _) => LimitKey::route(route),
+            (RateLimitKey::ClientIp, Some(ip)) => LimitKey::client_ip(ip),
+            (RateLimitKey::ClientIpAndRoute, Some(ip)) => LimitKey::client_ip_and_route(ip, route),
+            (RateLimitKey::ClientIp, None) => {
+                crate::ratelimit::note_no_client();
+                LimitKey::unknown_client()
+            }
+            (RateLimitKey::ClientIpAndRoute, None) => {
+                crate::ratelimit::note_no_client();
+                LimitKey::unknown_client_and_route(route)
+            }
+        }
+    }
+
+    /// Counts the request in limit `index` under `key`; true when the limit refused it
+    /// (`rate_limited`, 429) or its backend failed.
+    fn check_limit(&mut self, policy: &CompiledPolicy, index: usize, key: &LimitKey) -> bool {
+        let Some(limiter) = policy.limiters.get(index) else {
+            return false;
+        };
+        let outcome = match limiter.check(key) {
+            LimitCheck::Ready(o) => o,
+            LimitCheck::Pending(_) => LimitOutcome::BackendError,
+        };
+        match outcome {
+            LimitOutcome::Allowed => false,
+            LimitOutcome::Limited {
+                retry_after,
+                observed,
+            } => {
+                self.rate_limit = Some(RateLimitHit {
+                    index,
+                    retry_after,
+                    observed,
+                });
+                self.set_hard(Reason::RateLimited, 429, "rateLimit.exceeded");
+                true
+            }
+            LimitOutcome::BackendError => {
+                self.set_failure(Reason::InternalError, "rateLimit.backend");
+                true
+            }
+        }
     }
 
     /// Takes virtual patch findings: `block` stage patches set the hard reason, `count` stage
@@ -1278,23 +1350,36 @@ impl Transaction {
             return;
         }
         let mut pointers = String::new();
-        let free: Vec<(usize, usize, &str)> = self
+        let free: Vec<(usize, usize, &str, bool)> = self
             .body_free
             .iter()
-            .map(|f| self.flat_body.push_pointer(f, &mut pointers))
+            .map(|f| {
+                let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
+                (s, e, v, f.skips_signatures())
+            })
             .collect();
-        let names: Vec<(usize, usize, &str)> = if self.xml_body {
+        let names: Vec<(usize, usize, &str, bool)> = if self.xml_body {
             Vec::new()
         } else {
             self.body_free
                 .names()
-                .map(|f| self.flat_body.push_pointer(f, &mut pointers))
+                .map(|f| {
+                    let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
+                    (s, e, v, f.skips_signatures())
+                })
                 .collect()
         };
+        let partial = free.iter().chain(&names).any(|x| x.3);
+        for (f, &(s, e, _, _)) in self.body_free.iter().zip(&free) {
+            if f.is_sensitive() {
+                let ptr = pointers.get(s..e).unwrap_or("").to_owned();
+                self.sensitive.push((Location::Body, ptr));
+            }
+        }
         let pointer = |s: usize, e: usize| pointers.get(s..e).unwrap_or("").as_bytes();
         let free_pairs: Vec<Pair<'_>> = free
             .iter()
-            .map(|&(s, e, v)| Pair::new(pointer(s, e), v.as_bytes()))
+            .map(|&(s, e, v, _)| Pair::new(pointer(s, e), v.as_bytes()))
             .chain(
                 self.body_text
                     .iter()
@@ -1303,8 +1388,28 @@ impl Transaction {
             .collect();
         let name_pairs: Vec<Pair<'_>> = names
             .iter()
-            .map(|&(s, e, v)| Pair::new(pointer(s, e), v.as_bytes()))
+            .map(|&(s, e, v, _)| Pair::new(pointer(s, e), v.as_bytes()))
             .collect();
+        let (sig_free, sig_names): (Vec<Pair<'_>>, Vec<Pair<'_>>) = if partial {
+            (
+                free.iter()
+                    .filter(|x| !x.3)
+                    .map(|&(s, e, v, _)| Pair::new(pointer(s, e), v.as_bytes()))
+                    .chain(
+                        self.body_text
+                            .iter()
+                            .map(|(n, v)| Pair::new(n.as_bytes(), v.as_slice())),
+                    )
+                    .collect(),
+                names
+                    .iter()
+                    .filter(|x| !x.3)
+                    .map(|&(s, e, v, _)| Pair::new(pointer(s, e), v.as_bytes()))
+                    .collect(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let file_pairs: Vec<Pair<'_>> = self
             .multipart_filenames
             .iter()
@@ -1334,8 +1439,19 @@ impl Transaction {
             && let (Some(set), Some(sel)) =
                 (policy.signatures.rule_set(), policy.signatures.selection())
         {
-            sig_result = eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget);
+            let sig_fields = if partial {
+                RequestFields {
+                    body_names: &sig_names,
+                    body_free_text: &sig_free,
+                    ..fields
+                }
+            } else {
+                fields
+            };
+            sig_result = eval_rules(set, sel, &sig_fields, &mut self.sig_state, &mut self.budget);
         }
+        drop(sig_free);
+        drop(sig_names);
         drop(free_pairs);
         drop(name_pairs);
         drop(file_pairs);
@@ -1589,6 +1705,9 @@ impl Transaction {
                                 };
                             }
                         }
+                        if self.operation_rate_limit(&policy, head, operation) {
+                            return self.done();
+                        }
                         op_ref = Some((api, op));
                         self.validate_params(api, op, head.headers, &path_params);
                     }
@@ -1601,6 +1720,18 @@ impl Transaction {
                         None,
                     );
                 }
+            }
+        }
+        if self.skip_inspection
+            && policy.op_limits.iter().any(Option::is_some)
+            && let Some(api) = policy.api.as_ref()
+        {
+            let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
+            if let RouteLookup::Matched { operation, .. } =
+                api.route(head.method, head.authority, canonical)
+                && self.operation_rate_limit(&policy, head, operation)
+            {
+                return self.done();
             }
         }
         if op_ref.is_none() && !self.skip_inspection {
@@ -1936,6 +2067,17 @@ impl Transaction {
         };
         let mut used_query: Vec<bool> = vec![false; self.query.len()];
         for p in &op.params {
+            if schemas.is_sensitive(p.node) {
+                let location = match p.location {
+                    ParamIn::Path => Location::Path,
+                    ParamIn::Query => Location::Query,
+                    ParamIn::Header => Location::Header,
+                    ParamIn::Cookie => Location::Cookie,
+                };
+                self.sensitive.push((location, p.name.clone()));
+            }
+        }
+        for p in &op.params {
             let location = match p.location {
                 ParamIn::Path => Location::Path,
                 ParamIn::Query => Location::Query,
@@ -1959,7 +2101,7 @@ impl Transaction {
                     for v in &values {
                         let value = cookie_text_value(schemas, p, v);
                         self.check_param_value(schemas, op, p, location, Some(value));
-                        if !op.skip_signatures {
+                        if !op.skip_signatures && !schemas.skips_signatures(p.node) {
                             self.head_free.push(HeadField {
                                 location,
                                 name: p.name.clone(),
@@ -2095,7 +2237,7 @@ impl Transaction {
                         );
                     }
                 }
-                for f in state.free_text().iter() {
+                for f in state.free_text().iter().filter(|f| !f.skips_signatures()) {
                     self.head_free.push(HeadField {
                         location,
                         name: format!("{}{}", p.name, f.pointer()),

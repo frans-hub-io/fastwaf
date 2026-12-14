@@ -134,6 +134,8 @@ pub(crate) struct CNode {
     pub one_of: Vec<u32>,
     pub not: Option<u32>,
     pub string_constrained: bool,
+    pub skip_signatures: bool,
+    pub sensitive: bool,
     pub has_object_kw: bool,
     pub has_array_kw: bool,
 }
@@ -173,6 +175,8 @@ impl CNode {
             one_of: Vec::new(),
             not: None,
             string_constrained: false,
+            skip_signatures: false,
+            sensitive: false,
             has_object_kw: false,
             has_array_kw: false,
         }
@@ -218,6 +222,18 @@ impl CompiledSchemas {
         self.nodes
             .get(id as usize)
             .is_some_and(|n| n.string_constrained)
+    }
+
+    /// True when the node carries `x-fastwaf-skip-signatures`.
+    pub(crate) fn skips_signatures(&self, id: u32) -> bool {
+        self.nodes
+            .get(id as usize)
+            .is_some_and(|n| n.skip_signatures)
+    }
+
+    /// True when the node carries `x-fastwaf-sensitive`.
+    pub(crate) fn is_sensitive(&self, id: u32) -> bool {
+        self.nodes.get(id as usize).is_some_and(|n| n.sensitive)
     }
 
     /// True when the node declares an opaque binary string (`format: binary`).
@@ -449,6 +465,8 @@ impl CompiledSchemas {
                 || c.const_val.is_some()
                 || c.format.is_some_and(Format::is_constrained)
                 || safe_pattern;
+            c.skip_signatures = s.skip_signatures;
+            c.sensitive = s.sensitive;
             nodes.push(c);
         }
         if false_id.is_some() {

@@ -977,6 +977,7 @@ dependencies = [
  "chrono",
  "fastwaf-core",
  "fastwaf-ir",
+ "fastwaf-openapi",
  "fastwaf-rules",
  "flate2",
  "ipnet",

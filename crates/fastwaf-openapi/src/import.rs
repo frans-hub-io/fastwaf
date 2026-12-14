@@ -1413,6 +1413,13 @@ fn parameter(cx: &mut Ctx<'_>, p: &RawParam<'_>) -> Result<Option<Param>, Fatal>
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let pext = check_ext_keys(cx, map, &p.ptr, ExtScope::Parameter);
+    if location == ParamIn::Path && pext.skip_signatures == Some(true) {
+        cx.diags.warn(
+            codes::SPEC_EXTENSION_INVALID,
+            &push(&p.ptr, "x-fastwaf-skip-signatures"),
+            "x-fastwaf-skip-signatures has no effect on a path parameter: signatures inspect the request path as a whole",
+        );
+    }
 
     let (style, explode, schema) = if cx.version == SpecVersion::Swagger20 {
         let is_array = map.get("type").and_then(Value::as_str) == Some("array");

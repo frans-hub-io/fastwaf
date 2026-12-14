@@ -29,6 +29,7 @@ serde_json.workspace = true
 profile = ["fastwaf-rules/profile"]
 
 [dev-dependencies]
+fastwaf-openapi.workspace = true
 mimalloc.workspace = true
 jsonschema.workspace = true
 proptest.workspace = true
