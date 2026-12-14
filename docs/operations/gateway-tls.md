@@ -150,6 +150,12 @@ spec:
     alpnProtocols: [h2]
 ```
 
+Known limit: Envoy Gateway up to 1.10 does not deliver the client certificate Secret to `extProc` clusters
+([envoyproxy/gateway#9726](https://github.com/envoyproxy/gateway/issues/9726)). Envoy keeps waiting for the Secret and
+every request on the affected routes fails closed with 500. Until it is fixed in Envoy Gateway, use `clientAuth: none`
+with Envoy Gateway (server-authenticated TLS, the chart then leaves `clientCertificateRef` out of the `Backend`) and
+keep NetworkPolicy tight. The controller warns when the `Backend` carries a client certificate.
+
 `caCertificateRefs` names the data-plane server Secret; Envoy Gateway reads only its `ca.crt`. The client Secret is in
 the same namespace as the `Backend`, as Envoy Gateway requires.
 

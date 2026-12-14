@@ -153,6 +153,12 @@ fn tls_warnings(dp: &DataPlaneEndpoint, health_checks: bool, warnings: &mut Vec<
             ),
         ));
     }
+    if tls.envoy_gateway_backend.is_some() && tls.client_certificate {
+        warnings.push(Diagnostic::warning(
+            codes::TLS_EG_CLIENT_CERT_UNDELIVERED,
+            "gateway TLS with a client certificate on Envoy Gateway: up to 1.10 Envoy Gateway does not deliver the client certificate Secret to ext_proc clusters (envoyproxy/gateway#9726), so the data plane refuses or never receives the connection and requests fail closed; use clientAuth none until it is fixed",
+        ));
+    }
     if health_checks {
         warnings.push(Diagnostic::warning(
             codes::TLS_ACTIVE_HEALTH_DROPPED,
