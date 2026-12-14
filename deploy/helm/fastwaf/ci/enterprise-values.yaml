@@ -68,4 +68,13 @@ networkPolicy:
         - port: 4317
           protocol: TCP
 otel:
-  endpoint: http://otel-collector.observability.svc:4317
+  endpoint: https://otel-collector.observability.svc:4317
+  protocol: grpc
+  sampler: parentbased_traceidratio
+  samplerArg: "0.1"
+  resourceAttributes: deployment.environment=staging
+  headers:
+    existingSecret: otel-collector-auth
+  tls:
+    existingSecret: otel-collector-tls
+    clientCertificate: true
