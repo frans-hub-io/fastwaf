@@ -48,18 +48,12 @@ pub fn run_controller_wired(args: &ControllerArgs, wiring: &Wiring) -> ExitCode 
     } else {
         LogFormat::Json
     };
-    crate::cli::init_logging(format);
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("cannot start the runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    rt.block_on(async {
+    let (rt, telemetry) =
+        match crate::cli::runtime_with_telemetry(format, crate::cli::CONTROLLER_SERVICE) {
+            Ok(r) => r,
+            Err(code) => return code,
+        };
+    let code = rt.block_on(async {
         let token = CancellationToken::new();
         tokio::spawn(crate::cli::shutdown_signal(token.clone()));
         let plugins = (wiring.controller_plugins)(&cfg);
@@ -85,5 +79,7 @@ pub fn run_controller_wired(args: &ControllerArgs, wiring: &Wiring) -> ExitCode 
                 ExitCode::FAILURE
             }
         }
-    })
+    });
+    telemetry.shutdown();
+    code
 }
