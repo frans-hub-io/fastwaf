@@ -124,6 +124,9 @@ pub mod codes {
     pub const SPEC_UNKNOWN_EXTENSION: &str = "spec.unknownExtension";
     /// Invalid `x-fastwaf-*` extension value.
     pub const SPEC_EXTENSION_INVALID: &str = "spec.extensionInvalid";
+    /// A spec turns signatures off somewhere with `x-fastwaf-skip-signatures` (the count of
+    /// places, shown in the policy status).
+    pub const SPEC_SKIP_SIGNATURES: &str = "spec.skipSignatures";
     /// Route conflict in the trie.
     pub const ROUTE_CONFLICT: &str = "route.conflict";
     /// Server variable problem.

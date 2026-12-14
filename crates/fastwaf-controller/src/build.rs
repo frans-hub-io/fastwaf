@@ -1525,6 +1525,23 @@ impl Resolver {
                     .filter(|d| !d.is_error())
                     .cloned(),
             );
+            if imported.stats.skip_signatures > 0 {
+                warnings.push(
+                    Diagnostic::warning(
+                        codes::SPEC_SKIP_SIGNATURES,
+                        format!(
+                            "x-fastwaf-skip-signatures turns signatures off at {} place{}",
+                            imported.stats.skip_signatures,
+                            if imported.stats.skip_signatures == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        ),
+                    )
+                    .with_source(format!("openapi:{}", src.name)),
+                );
+            }
             let remote = self.source_status(&spec, &reader.namespace);
             if let Some(err) = remote.as_ref().and_then(|r| r.last_error.as_ref()) {
                 warnings.push(
@@ -2409,7 +2426,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn route_conflicts_unknown_extensions_and_operation_limits_reach_the_status_warnings() {
         const CONFLICT: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{
-            "/orders/{id}":{"get":{"operationId":"getOrder","x-fastwaf-rate-limit":"orders","responses":{"200":{"description":"ok"}}}},
+            "/orders/{id}":{"get":{"operationId":"getOrder","x-fastwaf-rate-limit":"orders","x-fastwaf-skip-signatures":true,"responses":{"200":{"description":"ok"}}}},
             "/orders/{orderId}":{"get":{"operationId":"getOrderAgain","x-fastwaf-made-up":true,"responses":{"200":{"description":"ok"}}}}}}"#;
         let mut r = Resolver::new(
             ControllerPlugins::community("/nonexistent"),
@@ -2450,6 +2467,13 @@ mod tests {
         assert!(
             conflict[0].contains("GET /orders/{orderId}"),
             "{conflict:?}"
+        );
+        assert!(
+            rp.warnings
+                .iter()
+                .any(|d| d.code == codes::SPEC_SKIP_SIGNATURES && d.message.ends_with("at 1 place")),
+            "{:?}",
+            rp.warnings
         );
         assert!(
             rp.warnings
