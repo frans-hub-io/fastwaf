@@ -190,6 +190,7 @@ impl ControllerMetrics {
                 role: "controller",
             })
             .set(1);
+        fastwaf_observe::register_metrics(&mut registry);
         ControllerMetrics {
             registry,
             reconcile,

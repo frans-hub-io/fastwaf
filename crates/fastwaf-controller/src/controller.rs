@@ -45,6 +45,7 @@ use serde_json::json;
 use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::analyze::{Analysis, analyze};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
@@ -1219,6 +1220,7 @@ impl Ctl {
         let now = crate::now();
         let mut resolutions = self
             .resolve_all(&world, &ent, &stored, &env, &live, now)
+            .instrument(phase_span("fastwaf.reconcile.resolve"))
             .await;
         let wanted: Vec<Digest> = self.resolver.wanted().keys().copied().collect();
         if !wanted.is_empty() && self.leading() {
@@ -1258,7 +1260,9 @@ impl Ctl {
             max_tenant_body_bytes: self.cfg.max_tenant_body_bytes,
         };
         let compile_started = Instant::now();
-        let mut plan = plan(&input, &mut self.resolver).await;
+        let mut plan = plan(&input, &mut self.resolver)
+            .instrument(phase_span("fastwaf.reconcile.compile"))
+            .await;
         self.metrics
             .compile_duration
             .get_or_create(&crate::metrics::KindLabels { kind: "POLICY" })
@@ -1266,13 +1270,17 @@ impl Ctl {
         if !self.leading() {
             return Ok(());
         }
-        self.apply_glue(&mut plan).await;
+        self.apply_glue(&mut plan)
+            .instrument(phase_span("fastwaf.reconcile.glue"))
+            .await;
         if !self.leading() {
             return Ok(());
         }
         self.report_fail_open(&plan).await;
         if lost.is_empty() {
-            self.publish(&plan).await?;
+            self.publish(&plan)
+                .instrument(phase_span("fastwaf.reconcile.publish"))
+                .await?;
         } else {
             tracing::warn!(
                 policies = lost.len(),
@@ -1288,7 +1296,9 @@ impl Ctl {
             resolutions,
             plan,
         });
-        self.write_statuses(&world).await;
+        self.write_statuses(&world)
+            .instrument(phase_span("fastwaf.reconcile.status"))
+            .await;
         self.target_conditions(&world).await;
         self.metrics
             .reconcile_duration
@@ -2315,7 +2325,14 @@ pub async fn run_controller_with(
         }
         if ctl.leading() && Instant::now() >= next_full {
             let started = Instant::now();
-            match ctl.reconcile().await {
+            let span = reconcile_span();
+            let result = ctl.reconcile().instrument(span.clone()).await;
+            if let Err(e) = &result {
+                span.record("otel.status_code", "ERROR");
+                span.record("otel.status_description", e.to_string().as_str());
+            }
+            drop(span);
+            match result {
                 Ok(()) => {
                     ctl.metrics
                         .reconcile
@@ -2364,6 +2381,30 @@ pub async fn run_controller_with(
     election_stop.cancel();
     let _ = election.await;
     Ok(())
+}
+
+/// The span of one full reconcile when OTLP trace export is on, else a disabled span (no cost,
+/// and stdout log lines stay as they are).
+fn reconcile_span() -> tracing::Span {
+    if fastwaf_observe::traces_active() {
+        tracing::info_span!(
+            "reconcile",
+            otel.name = "fastwaf.reconcile",
+            otel.status_code = tracing::field::Empty,
+            otel.status_description = tracing::field::Empty,
+        )
+    } else {
+        tracing::Span::none()
+    }
+}
+
+/// A child span of [`reconcile_span`] for one phase.
+fn phase_span(name: &'static str) -> tracing::Span {
+    if fastwaf_observe::traces_active() {
+        tracing::info_span!("reconcile_phase", otel.name = name)
+    } else {
+        tracing::Span::none()
+    }
 }
 
 /// When the next full reconcile runs after a successful one: after `resync`, or earlier when a
