@@ -186,6 +186,9 @@ pub struct Plan {
     pub fail_open_extensions: Vec<FailOpenExtension>,
     /// `GatewayFailMode` condition messages per policy and Gateway.
     pub fail_mode: BTreeMap<PolicyKey, BTreeMap<NsName, Vec<String>>>,
+    /// `RoutePolicies` condition messages per Gateway-owner policy and ancestor: routes
+    /// served without their route-level policies because the merge failed.
+    pub merge_fallbacks: BTreeMap<PolicyKey, BTreeMap<ParentReference, Vec<String>>>,
 }
 
 impl Plan {
@@ -213,6 +216,7 @@ impl Plan {
             gateways: BTreeMap::new(),
             fail_open_extensions: Vec::new(),
             fail_mode: BTreeMap::new(),
+            merge_fallbacks: BTreeMap::new(),
         }
     }
 }
@@ -443,70 +447,119 @@ impl Planner<'_, '_> {
         self.generator(g).ok().map(|x| x.gateway_kind())
     }
 
+    /// The effective policy of a chain. When the merge of the whole serving chain fails, the
+    /// most specific layers are dropped one at a time until a merge succeeds: a route-level
+    /// policy that cannot merge with the Gateway owner's policies never takes the route out of
+    /// those policies (the route keeps the owner's `defaults` and `overrides`).
     async fn effective(&mut self, chain: &[(Level, PolicyKey)]) -> Option<Effective> {
         let serving = serving_chain(chain, self.input.resolutions);
-        if serving.is_empty() {
-            return None;
-        }
         let key: Vec<(Level, PolicyKey)> =
             serving.iter().map(|(l, rp)| (*l, rp.key.clone())).collect();
-        if let Some(e) = self.plan.effective.get(&key) {
+        for n in (1..=key.len()).rev() {
+            if let Some(e) = Box::pin(self.effective_exact(&key[..n])).await {
+                return Some(e);
+            }
+        }
+        None
+    }
+
+    /// The merge of exactly the serving chain `key` (no fallback); failures are recorded on
+    /// the most specific member.
+    async fn effective_exact(&mut self, key: &[(Level, PolicyKey)]) -> Option<Effective> {
+        if let Some(e) = self.plan.effective.get(key) {
             return Some(e.clone());
         }
-        if self.failed.contains(&key) {
+        if self.failed.contains(key) {
             return None;
         }
-        let owned: Vec<(Level, crate::build::ResolvedPolicy)> =
-            serving.into_iter().map(|(l, rp)| (l, rp.clone())).collect();
+        let owned: Vec<(Level, crate::build::ResolvedPolicy)> = key
+            .iter()
+            .filter_map(|(l, k)| {
+                self.input
+                    .resolutions
+                    .get(k)
+                    .and_then(|r| r.serving.as_ref())
+                    .map(|rp| (*l, rp.clone()))
+            })
+            .collect();
         let refs: Vec<(Level, &crate::build::ResolvedPolicy)> =
             owned.iter().map(|(l, rp)| (*l, rp)).collect();
-        match self
+        let chain_s = key
+            .iter()
+            .map(|(_, k)| format!("{}/{}", k.namespace, k.name))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let blame = key.last().map(|(_, k)| k.clone());
+        let failure = match self
             .resolver
             .effective(&refs, self.input.env, self.input.now)
             .await
         {
             Ok((eff, ir, warnings)) => {
-                let blame = key.last().map(|(_, k)| k.clone());
                 if let Some(b) = &blame {
                     for w in warnings {
                         self.warn(b, w.to_string());
                     }
                 }
                 let checks = self.resolver.compile_checks(vec![(eff.digest, ir)]).await;
-                if let Some(Err(d)) = checks.get(&eff.digest) {
-                    if let Some(b) = blame {
-                        let chain_s = key
-                            .iter()
-                            .map(|(_, k)| format!("{}/{}", k.namespace, k.name))
-                            .collect::<Vec<_>>()
-                            .join(" + ");
-                        self.plan
-                            .merge_errors
-                            .entry(b)
-                            .or_default()
-                            .push(summarize(&format!("merged policy {chain_s}"), d));
+                match checks.get(&eff.digest) {
+                    Some(Err(d)) => d.clone(),
+                    _ => {
+                        self.plan.effective.insert(key.to_vec(), eff.clone());
+                        return Some(eff);
                     }
-                    self.failed.insert(key);
-                    return None;
                 }
-                self.plan.effective.insert(key, eff.clone());
-                Some(eff)
             }
-            Err(d) => {
-                if let Some((_, b)) = key.last() {
-                    let chain_s = key
-                        .iter()
-                        .map(|(_, k)| format!("{}/{}", k.namespace, k.name))
-                        .collect::<Vec<_>>()
-                        .join(" + ");
-                    self.plan
-                        .merge_errors
-                        .entry(b.clone())
-                        .or_default()
-                        .push(summarize(&format!("merged policy {chain_s}"), &d));
-                }
-                self.failed.insert(key);
-                None
+            Err(d) => d,
+        };
+        if let Some(b) = blame {
+            self.plan
+                .merge_errors
+                .entry(b)
+                .or_default()
+                .push(summarize(&format!("merged policy {chain_s}"), &failure));
+        }
+        self.failed.insert(key.to_vec());
+        None
+    }
+
+    /// Records, on the Gateway-owner policies that serve a route without its route-level
+    /// policies (their merge failed), which route and policies were left out.
+    fn note_fallback(&mut self, anchor: &Anchor, chain: &[(Level, PolicyKey)], eff: &Effective) {
+        let (Some(g), Some(route)) = (&anchor.gateway, &anchor.route) else {
+            return;
+        };
+        let serving: Vec<PolicyKey> = serving_chain(chain, self.input.resolutions)
+            .into_iter()
+            .map(|(_, rp)| rp.key.clone())
+            .collect();
+        if serving.len() <= eff.chain.len() {
+            return;
+        }
+        let dropped: Vec<String> = serving[eff.chain.len()..]
+            .iter()
+            .map(|k| format!("{}/{}", k.namespace, k.name))
+            .collect();
+        let message = format!(
+            "{}: route-level policy {} does not merge with the Gateway policies and is not applied; the route uses the Gateway policies without it",
+            route.display(),
+            dropped.join(", ")
+        );
+        for (level, p) in &eff.chain {
+            let anc = match level {
+                Level::Gateway => gateway_ref(g, None),
+                Level::Listener => gateway_ref(g, anchor.listener.as_deref()),
+                Level::Route | Level::RouteRule => continue,
+            };
+            let list = self
+                .plan
+                .merge_fallbacks
+                .entry(p.clone())
+                .or_default()
+                .entry(anc)
+                .or_default();
+            if !list.contains(&message) {
+                list.push(message.clone());
             }
         }
     }
@@ -570,6 +623,7 @@ impl Planner<'_, '_> {
     async fn at(&mut self, anchor: Anchor) -> Option<Effective> {
         let chain = self.input.analysis.chain(&anchor);
         let eff = self.effective(&chain).await?;
+        self.note_fallback(&anchor, &chain, &eff);
         self.contribute(&anchor, &chain, &eff);
         Some(eff)
     }

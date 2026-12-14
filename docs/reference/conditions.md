@@ -23,6 +23,7 @@ kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancesto
 | `fastwaf.franshub.io/VirtualPatchPacks` (on policies with `virtualPatchRefs`, and on every policy while installed packs apply by default) | True | `Enabled`, `ReviewDue`, `AllDisabled` |
 | `fastwaf.franshub.io/ClientIP` (present only while a binding of the policy looks like it has a shared peer) | False | `ProxyHeadersIgnored` |
 | `fastwaf.franshub.io/GatewayFailMode` (only on Gateway ancestors where a gateway extension that FastWAF did not write sends the policy's traffic to the data plane fail-open) | False | `GatewayFailOpen` |
+| `fastwaf.franshub.io/RoutePolicies` (only on Gateway ancestors of a Gateway or listener policy that serves routes without their route-level policy, because the merge failed) | False | `TenantMergeFailed` |
 
 `Programmed=True` means every data-plane pod that is Ready (or has a stream from the controller) has applied a snapshot that
 contains the current policy. The message says how many pods are at which sequence.
@@ -32,7 +33,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | Reason | Meaning | What to do |
 |---|---|---|
 | `Conflicted` | another, older policy targets the same object at the same level | merge the policies or change targets; see [Policy merging](../concepts/merging.md) |
-| `Invalid` | the policy failed validation after merging, or the OpenAPI document failed import; the message has the field path or diagnostic code | fix the field; the previous generation, if any, keeps running |
+| `Invalid` | the policy failed validation after merging, or the OpenAPI document failed import; the message has the field path or diagnostic code | fix the field; the previous generation, if any, keeps running. When only the merge with a Gateway or listener policy fails, the route uses those policies without this one (see `TenantMergeFailed`) |
 | `TargetNotFound` | a target does not exist (or is in another namespace) | create the target or fix `targetRefs` |
 | `LicenseRequired` | the policy uses an Enterprise field without entitlement, or changed one while the license is frozen | see [Editions](../editions.md) |
 | `RefNotFound`, `RefNotPermitted` | a ConfigMap, rule set or CVE rule pack reference is missing, or a cross-namespace reference lacks a `ReferenceGrant` | create the object or the grant |
@@ -52,6 +53,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | `AllDisabled` | every referenced CVE rule pack is in `virtualPatchOverrides.disabledPacks` | remove the reference or the override |
 | `GatewayFailOpen` | a kgateway `GatewayExtension` that FastWAF did not write sends this policy's traffic to the data plane with `failOpen: true` while the policy is `failClosed`, or without `failOpen` (kgateway's default is `true`); requests pass uninspected while the data plane is unreachable or a pod has no snapshot. The message names the extension and its `TrafficPolicy`; `Programmed` is not affected | set `failOpen: false` in the extension, or remove it and let the controller write the glue; see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions) |
 | `ProxyHeadersIgnored` | most requests of a binding come from a private peer address shared by many users (a load balancer) and carry forwarding headers that FastWAF did not use, so rate limits and CIDR rules see one client. The condition is present only while this holds, and `status.warnings` has the entry `clientIp.sharedPeer` with the binding and the counts. `Programmed` is not affected | configure the gateway's client IP detection or `clientIp.trustedProxies`; see [Client IP](../concepts/client-ip.md#shared-peer-warning) |
+| `TenantMergeFailed` | a route-level policy does not merge with this Gateway or listener policy (for example the merged `rateLimits` list exceeds 16 entries, or `shadow: true` meets an enforcing `overrides.mode`). The route keeps this policy's settings without the route-level policy, which reports `Invalid` with the merge error. The message names up to five routes; `Programmed` is not affected | ask the route owner to fix the policy; see [Policy merging](../concepts/merging.md#re-validation) |
 | `EnterpriseStateLost` | Enterprise state needed to keep applying a frozen subset could not be recovered | contact support; protection is not downgraded silently |
 
 ## Rejected and serving generations

@@ -80,6 +80,9 @@ pub struct PolicyTargetRef {
     pub kind: String,
     /// Target name.
     #[schemars(length(min = 1, max = 253))]
+    #[schemars(regex(
+        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    ))]
     pub name: String,
     /// Listener name (Gateway) or rule name (route).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -699,9 +702,10 @@ pub struct OpenApiSourceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oci: Option<OciSourceSpec>,
     /// Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
-    /// `sources.remote.minRefreshSeconds`).
+    /// `sources.remote.minRefreshSeconds`, at most 24h).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) <= duration('24h')", "message": "refreshInterval must be at most 24h"}]))]
     pub refresh_interval: Option<String>,
     /// Signature verification of remote sources (Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]

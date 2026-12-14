@@ -7,6 +7,7 @@
 //! every policy (FW-R71: an invalid generation keeps the previous one serving).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use fastwaf_rules::{
     LoadLimits, VirtualPatchPack, load_rule_set_yaml, load_virtual_patch_pack_yaml,
 };
 use fastwaf_snapshot::ObjectKind;
+use tokio::sync::{Notify, Semaphore};
 
 use crate::config::{CvePackSettings, OnOff};
 use crate::crd::{
@@ -229,8 +231,54 @@ struct RemoteState {
     failures: u32,
     /// The last error while failing.
     last_error: Option<SourceError>,
-    /// Last time a policy used the source.
-    seen: Instant,
+    /// Namespace of the reading policies (quotas).
+    namespace: String,
+    /// A background fetch is running.
+    in_flight: bool,
+}
+
+/// The outcome of a background fetch of a remote source.
+struct Completed {
+    key: String,
+    kind: SourceKind,
+    policy: PolicyKey,
+    source_name: String,
+    refresh: Duration,
+    result: Result<FetchedDocument, SourceError>,
+    seconds: f64,
+}
+
+/// Background fetches of remote sources: a reconcile pass never waits on an origin longer
+/// than its fetch budget, fetches run with bounded concurrency overall and per namespace (one
+/// namespace's slow origins cannot take every slot), and results are applied by the next pass.
+struct FetchPool {
+    global: Arc<Semaphore>,
+    namespaces: HashMap<String, Arc<Semaphore>>,
+    done: Arc<Mutex<Vec<Completed>>>,
+    /// Fetches started in the current pass and still running.
+    pass: Arc<AtomicUsize>,
+    /// A fetch started in the current pass.
+    started: bool,
+    /// The pass waits for its fetches (completions then need no wake-up).
+    waiting: Arc<AtomicBool>,
+    done_notify: Arc<Notify>,
+    /// Woken when a fetch completes outside a pass (the controller then reconciles).
+    wake: Option<Arc<Notify>>,
+}
+
+impl FetchPool {
+    fn new() -> Self {
+        FetchPool {
+            global: Arc::new(Semaphore::new(MAX_REMOTE_FETCHES)),
+            namespaces: HashMap::new(),
+            done: Arc::default(),
+            pass: Arc::default(),
+            started: false,
+            waiting: Arc::default(),
+            done_notify: Arc::new(Notify::new()),
+            wake: None,
+        }
+    }
 }
 
 /// What [`Resolver::source_status`] reports for a remote source.
@@ -247,8 +295,24 @@ pub struct RemoteStatus {
 pub const FIRST_BACKOFF: Duration = Duration::from_secs(10);
 /// Longest retry delay after failed remote fetches.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
-/// Remote fetch state unused for this long is dropped.
-const REMOTE_IDLE: Duration = Duration::from_secs(3600);
+/// Remote fetches running at once, over every namespace.
+pub const MAX_REMOTE_FETCHES: usize = 8;
+/// Remote fetches running at once for the policies of one namespace.
+pub const MAX_REMOTE_FETCHES_PER_NAMESPACE: usize = 2;
+/// Distinct remote sources (source entries) the policies of one namespace may use.
+pub const MAX_REMOTE_SOURCES_PER_NAMESPACE: usize = 64;
+/// Bytes of remote documents cached for one namespace (at least one largest document).
+pub const NAMESPACE_REMOTE_BYTES: u64 = 64 * 1024 * 1024;
+/// Bytes of remote documents cached overall (at least four largest documents).
+pub const TOTAL_REMOTE_BYTES: u64 = 256 * 1024 * 1024;
+/// Longest refresh interval of a remote source.
+pub const MAX_REFRESH: Duration = Duration::from_secs(24 * 3600);
+/// How long a pass waits for the fetches it started (the rest apply in a later pass).
+pub const PASS_FETCH_WAIT: Duration = Duration::from_secs(2);
+/// How long the first pass after start waits for the fetches it started.
+pub const FIRST_PASS_FETCH_WAIT: Duration = Duration::from_secs(30);
+/// Source bytes behind the cached imports before the import cache is cleared.
+const IMPORT_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Delay before retry number `failures` (1 = first failure).
 pub fn backoff(failures: u32) -> Duration {
@@ -341,6 +405,16 @@ pub struct Resolver {
     fetch_counts: BTreeMap<(&'static str, &'static str), u64>,
     /// Remote fetch durations since the last [`Resolver::take_fetch_counts`], by kind.
     fetch_seconds: Vec<(&'static str, f64)>,
+    /// Background fetches of remote sources.
+    pool: FetchPool,
+    /// Document cache keys used in the current pass (the others are dropped at the next one).
+    touched: HashSet<String>,
+    /// Passes started.
+    passes: u64,
+    /// Source bytes behind `imports`.
+    import_bytes: usize,
+    /// Byte limits of the remote document cache: per namespace and overall.
+    remote_quota: (u64, u64),
 }
 
 /// Key of an API model in the §5.5 recovery index: sha256 over the canonical JSON of the
@@ -425,6 +499,19 @@ fn valid_config_map_ref(ns: &str, name: &str, key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
 }
 
+/// The API client of a fetch (a client to nowhere when the environment has none).
+fn client_for(env: &FetchEnv) -> Result<kube::Client, SourceError> {
+    match &env.client {
+        Some(c) => Ok(c.clone()),
+        None => kube::Client::try_from(kube::Config::new(
+            "http://127.0.0.1:1"
+                .parse()
+                .map_err(|_| SourceError::Fetch("client".into()))?,
+        ))
+        .map_err(|e| SourceError::Fetch(e.to_string())),
+    }
+}
+
 /// Checks the `sha256` pin of a source against a document, wherever the document came from.
 fn check_pin(spec: &SourceSpec, doc: &FetchedDocument) -> Result<(), SourceError> {
     match &spec.source.sha256 {
@@ -487,6 +574,10 @@ impl Resolver {
             max_document_bytes: usize::try_from(limits.max_document_bytes).unwrap_or(usize::MAX),
             ..ImportLimits::default()
         };
+        let remote_quota = (
+            NAMESPACE_REMOTE_BYTES.max(limits.max_document_bytes),
+            TOTAL_REMOTE_BYTES.max(limits.max_document_bytes.saturating_mul(4)),
+        );
         Resolver {
             plugins,
             limits,
@@ -514,7 +605,241 @@ impl Resolver {
             remote: HashMap::new(),
             fetch_counts: BTreeMap::new(),
             fetch_seconds: Vec::new(),
+            pool: FetchPool::new(),
+            touched: HashSet::new(),
+            passes: 0,
+            import_bytes: 0,
+            remote_quota,
         }
+    }
+
+    /// Wakes `notify` when a background fetch completes outside a pass, so the controller
+    /// reconciles with the new document.
+    pub fn set_wake(&mut self, notify: Arc<Notify>) {
+        self.pool.wake = Some(notify);
+    }
+
+    /// True when the current pass started a background fetch.
+    pub fn fetches_started(&self) -> bool {
+        self.pool.started
+    }
+
+    /// How long the current pass should wait for the fetches it started.
+    pub fn fetch_wait(&self) -> Duration {
+        if self.passes <= 1 {
+            FIRST_PASS_FETCH_WAIT
+        } else {
+            PASS_FETCH_WAIT
+        }
+    }
+
+    /// Waits up to `budget` for the fetches the current pass started, then applies every
+    /// completed fetch. Fetches still running apply in a later pass.
+    pub async fn wait_for_fetches(&mut self, budget: Duration) {
+        let deadline = tokio::time::Instant::now() + budget;
+        self.pool.waiting.store(true, Ordering::SeqCst);
+        while self.pool.pass.load(Ordering::SeqCst) > 0 {
+            if tokio::time::timeout_at(deadline, self.pool.done_notify.notified())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        self.pool.waiting.store(false, Ordering::SeqCst);
+        self.drain_fetches();
+    }
+
+    /// Bytes of cached remote documents: for namespace `ns` and overall, without `skip`.
+    fn remote_bytes(&self, ns: &str, skip: &str) -> (u64, u64) {
+        let mut in_ns = 0u64;
+        let mut total = 0u64;
+        for (k, st) in &self.remote {
+            if k == skip {
+                continue;
+            }
+            let n = self.docs.get(k).map_or(0, |c| c.doc.bytes.len() as u64);
+            total += n;
+            if st.namespace == ns {
+                in_ns += n;
+            }
+        }
+        (in_ns, total)
+    }
+
+    /// Refuses a document that would take the namespace's or the controller's remote document
+    /// cache over its limit.
+    fn check_quota(&self, key: &str, ns: &str, doc: &FetchedDocument) -> Result<(), SourceError> {
+        let (ns_max, total_max) = self.remote_quota;
+        let (in_ns, total) = self.remote_bytes(ns, key);
+        let n = doc.bytes.len() as u64;
+        if in_ns + n > ns_max {
+            return Err(SourceError::Invalid(format!(
+                "the remote documents of namespace {ns} would exceed {ns_max} bytes"
+            )));
+        }
+        if total + n > total_max {
+            return Err(SourceError::Fetch(
+                "the controller's remote document cache is full".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Applies the background fetches that completed.
+    fn drain_fetches(&mut self) {
+        let done = std::mem::take(&mut *self.pool.done.lock().unwrap_or_else(|e| e.into_inner()));
+        for c in done {
+            self.apply_fetch(c);
+        }
+    }
+
+    fn apply_fetch(&mut self, c: Completed) {
+        let Some(st) = self.remote.get(&c.key) else {
+            return;
+        };
+        let (failures, ns) = (st.failures, st.namespace.clone());
+        self.fetch_seconds.push((c.kind.as_str(), c.seconds));
+        let now = Instant::now();
+        let key = c.key;
+        let cached = self.docs.get(&key).map(|d| d.doc.clone());
+        let result = c
+            .result
+            .and_then(|doc| self.check_quota(&key, &ns, &doc).map(|()| doc));
+        match result {
+            Ok(doc) => {
+                let unchanged = cached
+                    .as_ref()
+                    .is_some_and(|x| x.digest == doc.digest && x.version == doc.version);
+                self.count_fetch(c.kind, if unchanged { "unchanged" } else { "ok" });
+                let wait = with_jitter(c.refresh, &key);
+                self.remote.insert(
+                    key.clone(),
+                    RemoteState {
+                        next_attempt: now + wait,
+                        next_at: crate::now()
+                            + chrono::Duration::from_std(wait).unwrap_or_default(),
+                        failures: 0,
+                        last_error: None,
+                        namespace: ns,
+                        in_flight: false,
+                    },
+                );
+                self.docs.insert(
+                    key,
+                    CachedDoc {
+                        doc,
+                        at: now,
+                        refresh: Some(c.refresh),
+                    },
+                );
+            }
+            Err(e) => {
+                self.count_fetch(c.kind, "error");
+                let failures = failures.saturating_add(1);
+                let wait = with_jitter(backoff(failures).min(c.refresh), &key);
+                let keep = !matches!(e, SourceError::NotPermitted(_));
+                if !keep {
+                    self.docs.remove(&key);
+                }
+                tracing::warn!(
+                    policy = %format!("{}/{}", c.policy.namespace, c.policy.name),
+                    source = %c.source_name,
+                    kind = c.kind.as_str(),
+                    failures,
+                    retry_in_s = wait.as_secs(),
+                    error = %e,
+                    serving_last_good = keep && cached.is_some(),
+                    "remote spec source fetch failed"
+                );
+                self.remote.insert(
+                    key,
+                    RemoteState {
+                        next_attempt: now + wait,
+                        next_at: crate::now()
+                            + chrono::Duration::from_std(wait).unwrap_or_default(),
+                        failures,
+                        last_error: Some(e),
+                        namespace: ns,
+                        in_flight: false,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Starts a background fetch of `spec` for `policy`.
+    fn spawn_fetch(
+        &mut self,
+        source: Arc<dyn crate::plugin::PolicySource>,
+        spec: &SourceSpec,
+        policy: &PolicyKey,
+        ctx: SourceCtx,
+        key: String,
+    ) {
+        let refresh = source
+            .refresh_interval(spec)
+            .unwrap_or(Duration::from_secs(300))
+            .clamp(Duration::from_secs(1), MAX_REFRESH);
+        let ns = policy.namespace.clone();
+        let st = self
+            .remote
+            .entry(key.clone())
+            .or_insert_with(|| RemoteState {
+                next_attempt: Instant::now(),
+                next_at: crate::now(),
+                failures: 0,
+                last_error: None,
+                namespace: ns.clone(),
+                in_flight: false,
+            });
+        st.in_flight = true;
+        let ns_slots = Arc::clone(
+            self.pool
+                .namespaces
+                .entry(ns)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_REMOTE_FETCHES_PER_NAMESPACE))),
+        );
+        let global = Arc::clone(&self.pool.global);
+        let done = Arc::clone(&self.pool.done);
+        let pass = Arc::clone(&self.pool.pass);
+        let waiting = Arc::clone(&self.pool.waiting);
+        let done_notify = Arc::clone(&self.pool.done_notify);
+        let wake = self.pool.wake.clone();
+        pass.fetch_add(1, Ordering::SeqCst);
+        self.pool.started = true;
+        let spec = spec.clone();
+        let policy = policy.clone();
+        tokio::spawn(async move {
+            let ns_permit = ns_slots.acquire_owned().await;
+            let global_permit = global.acquire_owned().await;
+            let started = Instant::now();
+            let result = source
+                .fetch(&spec, &ctx)
+                .await
+                .and_then(|doc| check_pin(&spec, &doc).map(|()| doc));
+            let seconds = started.elapsed().as_secs_f64();
+            drop(global_permit);
+            drop(ns_permit);
+            done.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Completed {
+                    key,
+                    kind: spec.kind,
+                    policy,
+                    source_name: spec.source.name.clone(),
+                    refresh,
+                    result,
+                    seconds,
+                });
+            pass.fetch_sub(1, Ordering::SeqCst);
+            done_notify.notify_one();
+            if !waiting.load(Ordering::SeqCst)
+                && let Some(w) = wake
+            {
+                w.notify_one();
+            }
+        });
     }
 
     /// Sets the §5.5 recovery index (API model digest by [`api_key`]) for this pass.
@@ -559,14 +884,21 @@ impl Resolver {
         self.built_api.clear();
         self.wanted.clear();
         self.last_good.retain(|uid, _| live_uids.contains(uid));
-        let idle: HashSet<String> = self
-            .remote
-            .iter()
-            .filter(|(_, s)| s.seen.elapsed() > REMOTE_IDLE)
-            .map(|(k, _)| k.clone())
-            .collect();
-        self.remote.retain(|k, _| !idle.contains(k));
-        self.docs.retain(|k, _| !idle.contains(k));
+        self.drain_fetches();
+        if self.passes > 0 {
+            let touched = std::mem::take(&mut self.touched);
+            self.remote.retain(|k, _| touched.contains(k));
+            self.docs.retain(|k, _| touched.contains(k));
+        }
+        self.touched.clear();
+        self.passes += 1;
+        self.pool.pass = Arc::default();
+        self.pool.started = false;
+        let remote = &self.remote;
+        self.pool.namespaces.retain(|ns, slots| {
+            slots.available_permits() < MAX_REMOTE_FETCHES_PER_NAMESPACE
+                || remote.values().any(|s| &s.namespace == ns)
+        });
         self.objects.insert(
             self.builtin.digest,
             (ObjectKind::Ruleset, Arc::clone(&self.builtin.bytes)),
@@ -607,6 +939,7 @@ impl Resolver {
             }
         }
         let key = doc_key(spec);
+        self.touched.insert(key.clone());
         if let Some(c) = self.docs.get(&key) {
             let fresh = match spec.kind {
                 SourceKind::Inline => true,
@@ -677,9 +1010,14 @@ impl Resolver {
         )
     }
 
-    /// When the next remote source fetch is due (`None` without remote sources).
+    /// When the next remote source fetch is due (`None` without remote sources). Running
+    /// fetches are left out: their completion wakes the controller.
     pub fn next_remote_due(&self) -> Option<Instant> {
-        self.remote.values().map(|s| s.next_attempt).min()
+        self.remote
+            .values()
+            .filter(|s| !s.in_flight)
+            .map(|s| s.next_attempt)
+            .min()
     }
 
     /// The fetch state of a remote source as read by a policy in `namespace`.
@@ -691,9 +1029,10 @@ impl Resolver {
         })
     }
 
-    /// Fetches a source that keeps its last good document: at most once per refresh interval
-    /// (with jitter), with backoff after failures, serving the last good document while the
-    /// origin fails (never after `NotPermitted`).
+    /// Serves a source that keeps its last good document. Fetches run in the background
+    /// ([`FetchPool`]) at most once per refresh interval (with jitter), with backoff after
+    /// failures; the pass serves the last good document (never after `NotPermitted`) after
+    /// [`crate::plugin::PolicySource::authorize`] confirms the policy may still read it.
     async fn fetch_remote(
         &mut self,
         source: Arc<dyn crate::plugin::PolicySource>,
@@ -701,107 +1040,61 @@ impl Resolver {
         policy: &PolicyKey,
         env: &FetchEnv,
     ) -> Result<FetchedDocument, SourceError> {
+        self.drain_fetches();
         let key = remote_key(spec, &policy.namespace);
-        let now = Instant::now();
-        let cached = self.docs.get(&key).map(|c| c.doc.clone());
-        if let Some(st) = self.remote.get_mut(&key) {
-            st.seen = now;
-            if now < st.next_attempt {
-                return match (cached, &st.last_error) {
-                    (Some(doc), _) => Ok(doc),
-                    (None, Some(e)) => Err(e.clone()),
-                    (None, None) => Err(SourceError::Fetch("not fetched yet".into())),
-                };
-            }
+        self.touched.insert(key.clone());
+        if !self.remote.contains_key(&key)
+            && self
+                .remote
+                .values()
+                .filter(|s| s.namespace == policy.namespace)
+                .count()
+                >= MAX_REMOTE_SOURCES_PER_NAMESPACE
+        {
+            return Err(SourceError::Invalid(format!(
+                "the policies of namespace {} use more than {MAX_REMOTE_SOURCES_PER_NAMESPACE} remote sources",
+                policy.namespace
+            )));
         }
-        let client = match &env.client {
-            Some(c) => c.clone(),
-            None => kube::Client::try_from(kube::Config::new(
-                "http://127.0.0.1:1"
-                    .parse()
-                    .map_err(|_| SourceError::Fetch("client".into()))?,
-            ))
-            .map_err(|e| SourceError::Fetch(e.to_string()))?,
-        };
+        let cached = self.docs.get(&key).map(|c| c.doc.clone());
         let ctx = SourceCtx {
             policy: policy.clone(),
-            client,
+            client: client_for(env)?,
             limits: self.limits.clone(),
             grants: Arc::clone(&env.grants),
             previous: cached.clone(),
         };
-        let refresh = source
-            .refresh_interval(spec)
-            .unwrap_or(Duration::from_secs(300))
-            .max(Duration::from_secs(1));
-        let result = source
-            .fetch(spec, &ctx)
-            .await
-            .and_then(|doc| check_pin(spec, &doc).map(|()| doc));
-        self.fetch_seconds
-            .push((spec.kind.as_str(), now.elapsed().as_secs_f64()));
-        let failures = self.remote.get(&key).map_or(0, |s| s.failures);
-        match result {
-            Ok(doc) => {
-                let unchanged = cached
-                    .as_ref()
-                    .is_some_and(|c| c.digest == doc.digest && c.version == doc.version);
-                self.count_fetch(spec.kind, if unchanged { "unchanged" } else { "ok" });
-                let wait = with_jitter(refresh, &key);
-                self.remote.insert(
-                    key.clone(),
-                    RemoteState {
-                        next_attempt: now + wait,
-                        next_at: crate::now()
-                            + chrono::Duration::from_std(wait).unwrap_or_default(),
-                        failures: 0,
-                        last_error: None,
-                        seen: now,
-                    },
-                );
-                self.docs.insert(
-                    key,
-                    CachedDoc {
-                        doc: doc.clone(),
-                        at: now,
-                        refresh: Some(refresh),
-                    },
-                );
-                Ok(doc)
+        let now = Instant::now();
+        let due = self
+            .remote
+            .get(&key)
+            .is_none_or(|st| !st.in_flight && now >= st.next_attempt);
+        if due {
+            self.spawn_fetch(Arc::clone(&source), spec, policy, ctx.clone(), key.clone());
+        }
+        let last_error = self.remote.get(&key).and_then(|s| s.last_error.clone());
+        let Some(doc) = cached else {
+            return Err(
+                last_error.unwrap_or_else(|| SourceError::Fetch("first fetch in progress".into()))
+            );
+        };
+        match source.authorize(spec, &ctx).await {
+            Ok(()) => Ok(doc),
+            Err(e @ SourceError::NotPermitted(_)) => {
+                self.docs.remove(&key);
+                if let Some(st) = self.remote.get_mut(&key) {
+                    st.last_error = Some(e.clone());
+                }
+                Err(e)
             }
             Err(e) => {
-                self.count_fetch(spec.kind, "error");
-                let failures = failures.saturating_add(1);
-                let wait = with_jitter(backoff(failures).min(refresh), &key);
-                let keep = !matches!(e, SourceError::NotPermitted(_));
-                if !keep {
-                    self.docs.remove(&key);
-                }
                 tracing::warn!(
                     policy = %format!("{}/{}", policy.namespace, policy.name),
                     source = %spec.source.name,
-                    kind = spec.kind.as_str(),
-                    failures,
-                    retry_in_s = wait.as_secs(),
                     error = %e,
-                    serving_last_good = keep && cached.is_some(),
-                    "remote spec source fetch failed"
+                    "remote source access re-check failed; serving the last good document"
                 );
-                self.remote.insert(
-                    key,
-                    RemoteState {
-                        next_attempt: now + wait,
-                        next_at: crate::now()
-                            + chrono::Duration::from_std(wait).unwrap_or_default(),
-                        failures,
-                        last_error: Some(e.clone()),
-                        seen: now,
-                    },
-                );
-                match cached {
-                    Some(doc) if keep => Ok(doc),
-                    _ => Err(e),
-                }
+                Ok(doc)
             }
         }
     }
@@ -830,9 +1123,11 @@ impl Resolver {
         let r = import(&doc.bytes, &opts)
             .map(Arc::new)
             .map_err(|e| e.diagnostics);
-        if self.imports.len() > 512 {
+        if self.imports.len() > 512 || self.import_bytes > IMPORT_CACHE_BYTES {
             self.imports.clear();
+            self.import_bytes = 0;
         }
+        self.import_bytes += doc.bytes.len();
         self.imports.insert(key, r.clone());
         r
     }
@@ -1245,8 +1540,14 @@ impl Resolver {
                 fetched_at: remote
                     .as_ref()
                     .map(|_| doc.fetched_at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                revision: remote.as_ref().and(doc.version.clone()),
-                verified_by: remote.as_ref().and(doc.verified_by.clone()),
+                revision: remote
+                    .as_ref()
+                    .and(doc.version.as_ref())
+                    .map(|v| v.chars().take(256).collect()),
+                verified_by: remote
+                    .as_ref()
+                    .and(doc.verified_by.as_ref())
+                    .map(|v| v.chars().take(256).collect()),
                 next_refresh_at: remote
                     .as_ref()
                     .and_then(|r| r.next_at)
@@ -2252,10 +2553,20 @@ mod tests {
     }
 
     /// A remote source that answers from a script and counts its calls.
+    #[derive(Default)]
     struct Scripted {
         answers: Mutex<Vec<Result<&'static str, SourceError>>>,
         calls: std::sync::atomic::AtomicUsize,
         seen_previous: Mutex<Vec<bool>>,
+        /// Each fetch takes this long (tokio time).
+        delay: Duration,
+        /// Refresh interval (default 300 s).
+        refresh: Option<Duration>,
+        /// `authorize` refuses.
+        deny: std::sync::atomic::AtomicBool,
+        /// Fetches running now and the most seen at once, per namespace and overall.
+        running: Mutex<(BTreeMap<String, usize>, usize)>,
+        peak: Mutex<(BTreeMap<String, usize>, usize)>,
     }
 
     impl crate::plugin::PolicySource for Scripted {
@@ -2277,7 +2588,29 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(ctx.previous.is_some());
-                let text = self.answers.lock().unwrap().remove(0)?;
+                let ns = ctx.policy.namespace.clone();
+                {
+                    let mut r = self.running.lock().unwrap();
+                    *r.0.entry(ns.clone()).or_default() += 1;
+                    r.1 += 1;
+                    let mut p = self.peak.lock().unwrap();
+                    let n = r.0[&ns];
+                    let e = p.0.entry(ns.clone()).or_default();
+                    *e = (*e).max(n);
+                    p.1 = p.1.max(r.1);
+                }
+                if !self.delay.is_zero() {
+                    tokio::time::sleep(self.delay).await;
+                }
+                {
+                    let mut r = self.running.lock().unwrap();
+                    *r.0.get_mut(&ns).unwrap() -= 1;
+                    r.1 -= 1;
+                }
+                let text = {
+                    let mut a = self.answers.lock().unwrap();
+                    if a.is_empty() { Ok(SPEC) } else { a.remove(0) }
+                }?;
                 Ok(FetchedDocument {
                     bytes: bytes::Bytes::from_static(text.as_bytes()),
                     media_type: Some("application/json".into()),
@@ -2290,23 +2623,51 @@ mod tests {
             })
         }
         fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
-            Some(Duration::from_secs(300))
+            Some(self.refresh.unwrap_or(Duration::from_secs(300)))
         }
         fn keeps_last_good(&self) -> bool {
             true
         }
+        fn authorize<'a>(
+            &'a self,
+            _spec: &'a SourceSpec,
+            _ctx: &'a SourceCtx,
+        ) -> fastwaf_core::BoxFut<'a, Result<(), SourceError>> {
+            let deny = self.deny.load(std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move {
+                if deny {
+                    Err(SourceError::NotPermitted("secret no longer allowed".into()))
+                } else {
+                    Ok(())
+                }
+            })
+        }
     }
 
     fn url_spec() -> SourceSpec {
+        url_spec_at("https://specs.example.com/a.json")
+    }
+
+    fn url_spec_at(url: &str) -> SourceSpec {
         SourceSpec::from_openapi(&OpenApiSourceSpec {
             name: "orders".into(),
             url: Some(crate::crd::UrlSourceSpec {
-                url: "https://specs.example.com/a.json".into(),
+                url: url.into(),
                 ..Default::default()
             }),
             ..Default::default()
         })
         .unwrap()
+    }
+
+    fn resolver_with(src: &Arc<Scripted>) -> Resolver {
+        let mut plugins = ControllerPlugins::community("/nonexistent");
+        plugins.sources.push(src.clone());
+        Resolver::new(plugins, small_rules(), SourceLimits::default())
+    }
+
+    async fn settle(r: &mut Resolver) {
+        r.wait_for_fetches(Duration::from_secs(5)).await;
     }
 
     #[tokio::test]
@@ -2318,17 +2679,18 @@ mod tests {
                 Ok(SPEC),
                 Err(SourceError::NotPermitted("secret not allowed".into())),
             ]),
-            calls: Default::default(),
-            seen_previous: Mutex::default(),
+            ..Default::default()
         });
-        let mut plugins = ControllerPlugins::community("/nonexistent");
-        plugins.sources.push(src.clone());
-        let mut r = Resolver::new(plugins, small_rules(), SourceLimits::default());
+        let mut r = resolver_with(&src);
         let shop = PolicyKey::new("shop", "orders");
         let spec = url_spec();
         let key = remote_key(&spec, "shop");
         let calls = || src.calls.load(std::sync::atomic::Ordering::Relaxed);
 
+        let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
+        assert!(e.to_string().contains("in progress"), "{e}");
+        assert!(r.fetches_started());
+        settle(&mut r).await;
         let doc = r.fetch(&spec, &shop, &env()).await.unwrap();
         assert_eq!(calls(), 1);
         let st = r.source_status(&spec, "shop").unwrap();
@@ -2336,9 +2698,12 @@ mod tests {
         assert!(r.next_remote_due().is_some());
 
         r.fetch(&spec, &shop, &env()).await.unwrap();
+        settle(&mut r).await;
         assert_eq!(calls(), 1, "not fetched again before the refresh is due");
 
         r.remote.get_mut(&key).unwrap().next_attempt = Instant::now();
+        r.fetch(&spec, &shop, &env()).await.unwrap();
+        settle(&mut r).await;
         let stale = r.fetch(&spec, &shop, &env()).await.unwrap();
         assert_eq!(stale.digest, doc.digest, "the last good document serves");
         assert_eq!(calls(), 2);
@@ -2348,6 +2713,8 @@ mod tests {
         assert!(wait <= FIRST_BACKOFF + FIRST_BACKOFF / 10, "{wait:?}");
 
         let other = PolicyKey::new("payments", "orders");
+        assert!(r.fetch(&spec, &other, &env()).await.is_err());
+        settle(&mut r).await;
         r.fetch(&spec, &other, &env()).await.unwrap();
         assert_eq!(calls(), 3, "another namespace never shares the cached copy");
         assert!(
@@ -2358,6 +2725,8 @@ mod tests {
         );
 
         r.remote.get_mut(&key).unwrap().next_attempt = Instant::now();
+        r.fetch(&spec, &shop, &env()).await.unwrap();
+        settle(&mut r).await;
         let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
         assert!(matches!(e, SourceError::NotPermitted(_)), "{e}");
         assert!(
@@ -2366,6 +2735,7 @@ mod tests {
         );
         let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
         assert!(matches!(e, SourceError::NotPermitted(_)), "{e}");
+        settle(&mut r).await;
         assert_eq!(calls(), 4, "the error is kept until the retry is due");
         assert_eq!(
             *src.seen_previous.lock().unwrap(),
@@ -2376,6 +2746,123 @@ mod tests {
         assert!(counts.contains(&(("url", "error"), 2)), "{counts:?}");
         assert!(counts.contains(&(("url", "ok"), 2)), "{counts:?}");
         assert_eq!(seconds.len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_remote_sources_do_not_hold_the_pass() {
+        let src = Arc::new(Scripted {
+            delay: Duration::from_secs(60),
+            ..Default::default()
+        });
+        let mut r = resolver_with(&src);
+        r.begin(&HashSet::new());
+        let started = tokio::time::Instant::now();
+        for ns in ["t1", "t2", "t3", "t4", "t5", "t6"] {
+            for i in 0..4 {
+                let spec = url_spec_at(&format!("https://slow.example.com/{i}.json"));
+                assert!(
+                    r.fetch(&spec, &PolicyKey::new(ns, "p"), &env())
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the pass did not wait"
+        );
+        r.wait_for_fetches(PASS_FETCH_WAIT).await;
+        assert!(started.elapsed() <= PASS_FETCH_WAIT + Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        settle(&mut r).await;
+        let peak = src.peak.lock().unwrap().clone();
+        assert!(peak.1 <= MAX_REMOTE_FETCHES, "{peak:?}");
+        assert!(
+            peak.0
+                .values()
+                .all(|n| *n <= MAX_REMOTE_FETCHES_PER_NAMESPACE),
+            "{peak:?}"
+        );
+        assert_eq!(src.calls.load(std::sync::atomic::Ordering::Relaxed), 24);
+        let spec = url_spec_at("https://slow.example.com/0.json");
+        assert!(
+            r.fetch(&spec, &PolicyKey::new("t6", "p"), &env())
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_documents_leave_with_their_policies_and_stay_within_quota() {
+        let src = Arc::new(Scripted::default());
+        let mut r = resolver_with(&src);
+        let shop = PolicyKey::new("shop", "orders");
+        r.begin(&HashSet::new());
+        let a = url_spec_at("https://specs.example.com/a.json");
+        let b = url_spec_at("https://specs.example.com/b.json");
+        let _ = r.fetch(&a, &shop, &env()).await;
+        settle(&mut r).await;
+        assert!(r.fetch(&a, &shop, &env()).await.is_ok());
+
+        r.remote_quota = (SPEC.len() as u64 + 10, u64::MAX);
+        let _ = r.fetch(&b, &shop, &env()).await;
+        settle(&mut r).await;
+        let e = r.fetch(&b, &shop, &env()).await.unwrap_err();
+        assert!(e.to_string().contains("would exceed"), "{e}");
+        let other = PolicyKey::new("payments", "orders");
+        let _ = r.fetch(&b, &other, &env()).await;
+        settle(&mut r).await;
+        assert!(
+            r.fetch(&b, &other, &env()).await.is_ok(),
+            "quota is per namespace"
+        );
+
+        r.begin(&HashSet::new());
+        let _ = r.fetch(&a, &shop, &env()).await;
+        r.begin(&HashSet::new());
+        assert!(r.docs.contains_key(&remote_key(&a, "shop")), "still used");
+        assert!(!r.docs.contains_key(&remote_key(&b, "payments")));
+        r.begin(&HashSet::new());
+        assert!(
+            r.remote.is_empty() && r.docs.is_empty(),
+            "nothing references them"
+        );
+
+        r.remote_quota = (u64::MAX, u64::MAX);
+        for i in 0..MAX_REMOTE_SOURCES_PER_NAMESPACE {
+            let spec = url_spec_at(&format!("https://specs.example.com/{i}.json"));
+            let _ = r.fetch(&spec, &shop, &env()).await;
+        }
+        let spec = url_spec_at("https://specs.example.com/one-more.json");
+        let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
+        assert!(e.to_string().contains("remote sources"), "{e}");
+        settle(&mut r).await;
+    }
+
+    #[tokio::test]
+    async fn cached_remote_documents_recheck_access_and_refresh_is_capped() {
+        let src = Arc::new(Scripted {
+            refresh: Some(Duration::from_secs(100 * 365 * 24 * 3600)),
+            ..Default::default()
+        });
+        let mut r = resolver_with(&src);
+        let shop = PolicyKey::new("shop", "orders");
+        let spec = url_spec();
+        let key = remote_key(&spec, "shop");
+        let _ = r.fetch(&spec, &shop, &env()).await;
+        settle(&mut r).await;
+        assert!(r.fetch(&spec, &shop, &env()).await.is_ok());
+        let wait = r.remote[&key].next_attempt - Instant::now();
+        assert!(wait <= MAX_REFRESH + MAX_REFRESH / 10, "{wait:?}");
+
+        src.deny.store(true, std::sync::atomic::Ordering::Relaxed);
+        let e = r.fetch(&spec, &shop, &env()).await.unwrap_err();
+        assert!(matches!(e, SourceError::NotPermitted(_)), "{e}");
+        assert!(
+            !r.docs.contains_key(&key),
+            "a revoked reader loses the cached copy"
+        );
+        assert_eq!(src.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

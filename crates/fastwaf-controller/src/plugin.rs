@@ -307,10 +307,22 @@ pub trait PolicySource: Send + Sync + 'static {
     /// Remote sources: when a fetch fails (other than [`SourceError::NotPermitted`]), the
     /// resolver keeps serving the last good document, reports the error in
     /// `status.openapi[].lastError` and retries with backoff; fetches are scheduled by
-    /// [`PolicySource::refresh_interval`] with jitter, and the document cache is per policy
-    /// namespace. Default: false.
+    /// [`PolicySource::refresh_interval`] with jitter (at most 24 hours), run in the
+    /// background with bounded concurrency, and the document cache is per policy namespace.
+    /// Default: false.
     fn keeps_last_good(&self) -> bool {
         false
+    }
+    /// Sources that keep their last good document: re-checks that `ctx.policy` may still read
+    /// it (credential Secret annotations, ReferenceGrants of referenced ConfigMaps) before the
+    /// resolver serves the cached copy, on every use. [`SourceError::NotPermitted`] drops the
+    /// cached copy; other errors keep it serving. Default: permitted.
+    fn authorize<'a>(
+        &'a self,
+        _spec: &'a SourceSpec,
+        _ctx: &'a SourceCtx,
+    ) -> BoxFut<'a, Result<(), SourceError>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

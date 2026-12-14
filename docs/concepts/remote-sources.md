@@ -51,7 +51,9 @@ memory: no `git` binary, no working tree, no history. Every object below the com
 - Annotated tags are followed to their commit. Symbolic links and submodules are not followed.
 
 When the ref still points at the commit already loaded, the pack is not downloaded again. The pack size is capped by
-`sources.remote.maxGitPackBytes` (64 MiB): keep specifications in a repository whose files fit in it. Repositories
+`sources.remote.maxGitPackBytes` (64 MiB), and the unpacked objects of the commit together by the larger of
+`maxGitPackBytes` and four times `sources.maxSpecBytes`; a pack holds at most 100,000 objects. Keep specifications in a
+small repository of their own. Repositories
 in SHA-256 object format are not supported.
 
 ### OCI
@@ -76,14 +78,29 @@ downloaded again.
 ## Refresh, failures and status
 
 - `refreshInterval` (default `5m`) is how often a source is fetched, plus up to 10 % jitter. It cannot be shorter than
-  `sources.remote.minRefreshSeconds` (30 s). The controller reconciles when a source is due, not only on its periodic
-  resync.
+  `sources.remote.minRefreshSeconds` (30 s) or longer than `24h`. The controller reconciles when a source is due, not
+  only on its periodic resync.
+- Fetches run in the background: at most 8 at once, and at most 2 at once for the policies of one namespace, so slow
+  origins of one namespace do not delay policy changes of the others. A reconcile waits at most 2 seconds for the fetches
+  it started (30 seconds right after the controller starts); a fetch that takes longer applies as soon as it completes.
+  Until the first fetch of a new source completes, the policy reports `fastwaf.franshub.io/ResolvedRefs=False`
+  (`SourceFetchFailed`, "first fetch in progress") and its previous generation, if any, keeps serving.
+- The policies of one namespace may use at most 64 distinct remote sources. The controller keeps at most 64 MiB of
+  remote documents per namespace (at least one document of `sources.maxSpecBytes`) and 256 MiB in total; a document
+  over these limits counts as a failed fetch. The cached document of a source that no policy uses any more is dropped
+  at the next reconcile.
 - A failed fetch never drops protection. The last good document keeps serving, `status.openapi[].lastError` shows the
   error and the policy gets the warning `policy.sourceStale`. Retries back off from 10 seconds up to 10 minutes, never
   longer than the refresh interval. A source that never fetched successfully reports
   `fastwaf.franshub.io/ResolvedRefs=False`, reason `SourceFetchFailed`, `RefNotFound`, `RefNotPermitted` or `SpecInvalid`.
-- When a reference becomes forbidden (`RefNotPermitted`: the Secret no longer allows the namespace, the ReferenceGrant
-  was removed, the address is refused), the cached copy is dropped instead of kept.
+- When a reference becomes forbidden (`RefNotPermitted`: the Secret no longer allows the namespace or the host, the
+  Secret was removed from `credentialSecrets` or deleted, the ReferenceGrant of `caConfigMapRef` or
+  `signature.publicKeyRef` was removed, the address is refused), the cached copy is dropped instead of kept. The
+  controller re-checks these references on every reconcile, not only when the source is fetched again (a credential
+  Secret's annotations are read again at most every 15 seconds).
+- Connection errors appear in `status.openapi[].lastError` as one message ("connection failed"), whatever the cause, so
+  that policy authors cannot probe which names resolve or which ports answer inside the cluster. The controller log
+  has the cause.
 - After a controller restart, while a source cannot be fetched, the controller serves the model it recovers from the
   data-plane pods when one of them still holds it (the same recovery as for frozen Enterprise settings).
 - A signature that does not verify, a pin that does not match or a document over the size limit counts as a failed
@@ -139,7 +156,7 @@ metadata:
   namespace: fastwaf-system
   annotations:
     fastwaf.franshub.io/source-namespaces: "shop, payments"   # required; "*" for every namespace
-    fastwaf.franshub.io/source-hosts: "registry.example.com"  # optional: hosts the credentials may go to
+    fastwaf.franshub.io/source-hosts: "registry.example.com"  # required: where the credentials may be sent
 stringData:
   username: reader
   password: <access token>
@@ -148,9 +165,12 @@ stringData:
 
 - A Secret must be listed in the controller configuration (`sources.remote.credentialSecrets`); the chart grants the
   controller `get` on exactly these names and on no other Secret.
-- A policy may use it only when its namespace is named in `fastwaf.franshub.io/source-namespaces`. Without
-  `fastwaf.franshub.io/source-hosts`, a policy author in an allowed namespace can make the controller send the
-  credentials to any host the policy names, so set the annotation for anything sensitive.
+- A policy may use it only when its namespace is named in `fastwaf.franshub.io/source-namespaces`.
+- `fastwaf.franshub.io/source-hosts` is required: a Secret without it is not used, and the policy reports
+  `RefNotPermitted`. It lists where the credentials may be sent, comma-separated: `host` (HTTPS on port 443),
+  `host:port` (HTTPS on that port), or `http://host[:port]` / `https://host[:port]`. Scheme, host and port must all
+  match the source URL (for OCI, the registry). Credentials are sent only to listed places: redirects to another host
+  and OCI token endpoints (`realm`) on a host that is not listed get no credentials.
 - URL sources send `token` as `Authorization: Bearer` and `username`/`password` as Basic. Git uses Basic (an access
   token as the password). OCI uses them for the registry token endpoint, or `token` directly as a bearer token.
 - Documents fetched for one namespace are never served to policies of another namespace from the cache.
@@ -167,6 +187,10 @@ stringData:
 | Timeouts | connect `sources.remote.connectTimeoutSeconds` (10), whole fetch `sources.remote.timeoutSeconds` (60) |
 | Sizes | document `sources.maxSpecBytes` (8 MiB), Git pack `sources.remote.maxGitPackBytes`, manifests and signatures 4 MiB and 16 KiB |
 | TLS | public roots, or only the CA bundle of `caConfigMapRef` when it is set |
+
+`sources.remote.allowedCIDRs` applies to every namespace whose policies may use remote sources: a range opened for one
+team's Git server can be reached by the sources of every such namespace. Open only the addresses of the servers that
+hold specifications, not whole internal networks.
 
 With the chart's NetworkPolicy on, allow the controller to reach the hosts in `networkPolicy.controllerExtraEgress`.
 

@@ -1313,12 +1313,13 @@ impl Ctl {
         self.resolver
             .refresh_installed_packs(&self.cfg.cve_packs, &self.cfg.pod.namespace, env)
             .await;
-        let mut resolutions = BTreeMap::new();
-        for p in &world.policies {
-            let r = self
-                .resolver
-                .resolve_policy(p, ent, stored.get(&p.uid), env, now)
-                .await;
+        let mut resolutions = Box::pin(self.resolve_each(world, ent, stored, env, now)).await;
+        if self.resolver.fetches_started() {
+            let wait = self.resolver.fetch_wait();
+            Box::pin(self.resolver.wait_for_fetches(wait)).await;
+            resolutions = Box::pin(self.resolve_each(world, ent, stored, env, now)).await;
+        }
+        for r in resolutions.values() {
             let result = match &r.current {
                 crate::build::Resolution::Ok(_) => "ok",
                 crate::build::Resolution::RefsFailed { .. } => "error",
@@ -1331,9 +1332,29 @@ impl Ctl {
                     result,
                 })
                 .inc();
-            resolutions.insert(p.key.clone(), r);
         }
         self.record_fetches();
+        resolutions
+    }
+
+    /// Resolves every policy once (remote documents from the cache; due fetches start in the
+    /// background).
+    async fn resolve_each(
+        &mut self,
+        world: &World,
+        ent: &EntitlementState,
+        stored: &HashMap<String, EnterpriseSubset>,
+        env: &FetchEnv,
+        now: DateTime<Utc>,
+    ) -> BTreeMap<PolicyKey, PolicyResolution> {
+        let mut resolutions = BTreeMap::new();
+        for p in &world.policies {
+            let r = self
+                .resolver
+                .resolve_policy(p, ent, stored.get(&p.uid), env, now)
+                .await;
+            resolutions.insert(p.key.clone(), r);
+        }
         resolutions
     }
 
@@ -1804,6 +1825,7 @@ impl Ctl {
                     || c.r#type == crate::status::PROGRAMMED
                     || c.r#type == crate::status::GATEWAY_FAIL_MODE
                     || c.r#type == crate::status::CLIENT_IP
+                    || c.r#type == crate::status::ROUTE_POLICIES
                 {
                     let k = format!("{}|{}", c.r#type, a.ancestor_ref.name);
                     current.insert(k, format!("{}|{}|{}", c.status, c.reason, c.message));
@@ -1844,6 +1866,7 @@ impl Ctl {
                     "Accept".into()
                 } else if k.starts_with(crate::status::GATEWAY_FAIL_MODE)
                     || k.starts_with(crate::status::CLIENT_IP)
+                    || k.starts_with(crate::status::ROUTE_POLICIES)
                 {
                     "Check".into()
                 } else {
@@ -2245,7 +2268,11 @@ pub async fn run_controller_with(
     );
     let mut ctl = Ctl {
         client: client.clone(),
-        resolver: Resolver::new(plugins.clone(), builtin, limits),
+        resolver: {
+            let mut r = Resolver::new(plugins.clone(), builtin, limits);
+            r.set_wake(Arc::clone(&notify));
+            r
+        },
         cfg: cfg.clone(),
         plugins,
         entitlements,
@@ -2352,6 +2379,7 @@ fn next_reconcile(resync: Duration, remote_due: Option<Instant>) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ManagedFieldsEntry, ObjectMeta, Time};
 
     #[test]

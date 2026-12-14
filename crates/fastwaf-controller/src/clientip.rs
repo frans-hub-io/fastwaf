@@ -180,6 +180,7 @@ pub fn report(
         if digests.is_empty() {
             continue;
         }
+        let gateway = gateway_kind(gateway).map_or("unknown", GatewayKind::as_str);
         let warning = Diagnostic::warning(
             WARNING_CODE,
             format!(
