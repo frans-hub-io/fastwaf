@@ -139,15 +139,112 @@ Map `fields.requestId` as `keyword` (with dynamic mapping use `fields.requestId.
 shipper stores the parsed line under a key (for example `json.` or `log_processed.`), prefix the field names with it.
 The request id also answers "which rules fired": the same document holds `fields.findings[].rule`.
 
-## Tracing
+## OTLP traces and logs
 
-OTLP export of traces and logs is **not implemented in 0.1**: the binaries do not send telemetry anywhere. The audit
-event carries the W3C trace id (`traceId`) when the request has a `traceparent` header, so you can correlate audit
-lines with your traces. Rely on metrics and the JSON audit log, shipped by your log collector.
+Both components export traces and logs over OTLP when an OTLP endpoint is configured. Without one nothing changes: no
+exporter runs, and stdout logs, metrics and the audit log stay as they are.
 
-The chart values `otel.endpoint` and `networkPolicy.otelEgress` are reserved for a later release: `otel.endpoint` only
-sets `OTEL_EXPORTER_OTLP_ENDPOINT`, which nothing reads yet, and `otelEgress` adds an egress rule to a collector that
-nothing calls. Leave both empty in 0.1.
+### Turn it on
+
+With the chart, point `otel.endpoint` at your OpenTelemetry Collector and allow the egress:
+
+```yaml
+otel:
+  endpoint: http://otel-collector.observability.svc:4317
+  protocol: grpc
+networkPolicy:
+  otelEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+      ports:
+        - port: 4317
+          protocol: TCP
+```
+
+The data plane has no egress otherwise, so with `networkPolicy.enabled` the export fails (and is counted, see below)
+until `otelEgress` allows the collector. All chart values are in the [Helm values](../reference/helm-values.md)
+(`otel.*`): `protocol`, `traces` and `logs`, `sampler` and `samplerArg`, `resourceAttributes`, a Secret with collector
+headers (`otel.headers.existingSecret`) and a Secret with TLS files (`otel.tls.existingSecret`).
+
+Without the chart, set the standard OpenTelemetry variables on the `fastwaf dataplane` and `fastwaf controller`
+processes:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset (export off) | collector URL, `http://` or `https://`; over `http/protobuf` the paths `/v1/traces` and `/v1/logs` are appended |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | full URL of one signal, used as given; setting only one exports only that signal |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` (and `_TRACES_`, `_LOGS_` variants) | `http/protobuf` | `grpc` or `http/protobuf`; the chart sets `grpc` |
+| `OTEL_EXPORTER_OTLP_HEADERS` (and `_TRACES_`, `_LOGS_` variants) | unset | `name=value` pairs sent with every export, for collector credentials; never logged |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` (and `_TRACES_`, `_LOGS_` variants) | `10000` | time limit of one export request in milliseconds (at most 60000) |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | unset | PEM CA bundle trusted for an `https://` endpoint, in addition to the system roots |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` | unset | PEM client certificate and key for mutual TLS (both or neither) |
+| `OTEL_SERVICE_NAME` | `fastwaf-dataplane`, `fastwaf-controller` | `service.name` |
+| `OTEL_RESOURCE_ATTRIBUTES` | unset | extra resource attributes, for example `deployment.environment=prod`; `service.version` and, from the pod, `k8s.pod.name`, `k8s.namespace.name` and `k8s.pod.uid` are added |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, `parentbased_traceidratio`; the argument is the ratio from 0 to 1 |
+| `OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` | `none` turns one signal off |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns export off |
+| `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE`, `OTEL_BSP_SCHEDULE_DELAY` | `2048`, `512`, `5000` ms | span queue, batch size and export interval |
+| `OTEL_BLRP_MAX_QUEUE_SIZE`, `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, `OTEL_BLRP_SCHEDULE_DELAY` | `2048`, `512`, `1000` ms | the same for log records |
+
+An invalid value stops the process at start-up with a configuration error (exit code 2), and
+`fastwaf check-config --role dataplane` or `--role controller` reports it. The `http/json` protocol and OTLP
+compression are not supported. TLS uses rustls; the system roots come from the image (`/etc/ssl/certs`).
+
+### Traces
+
+The data plane starts one span per inspected request, `fastwaf.inspect` (kind `SERVER`). When the request carries a
+W3C `traceparent`, the span is its child, so it appears inside the gateway's trace; configure tracing in your gateway
+to see the whole request. Attributes:
+
+| Attribute | Value |
+|---|---|
+| `fastwaf.request_id` | the FastWAF request id, as in `x-request-id` and the audit event |
+| `fastwaf.adapter`, `fastwaf.gateway` | `ext_proc`, `ext_authz` or `forward_auth`; the gateway kind |
+| `http.request.method`, `server.address` | method and host of the inspected request |
+| `http.route` | route template of the matched OpenAPI operation, when one matched |
+| `fastwaf.binding`, `fastwaf.policy` | binding reference (for example `httproute/shop/orders`) and policy (`<namespace>/<name>`) |
+| `fastwaf.decision.action`, `.reason`, `.enforcement`, `.score`, `.status` | the decision, as in the audit event; `status` only for a block |
+| `fastwaf.decided_by` | the pipeline step that decided (`decidedBy`) |
+| `fastwaf.rule_ids` | ids of the counted rules that matched, for a block (at most 16) |
+| `fastwaf.body_bytes`, `fastwaf.waf_time_us` | inspected body bytes; WAF time in microseconds |
+| `fastwaf.stream_end` | `completed`, `client_aborted`, `gateway_error` or `timeout` |
+
+The span status is `ERROR` when a failure mode decided (timeouts, overload, internal errors); a block is not an error.
+Spans never contain header values, cookies, query values, bodies, payload snippets or the client address; string
+attributes are cut at 256 bytes and control characters replaced.
+
+The controller exports a `fastwaf.reconcile` span per full reconcile, with children `fastwaf.reconcile.resolve`,
+`.compile`, `.glue`, `.publish` and `.status`; a failed reconcile has status `ERROR`.
+
+**Sampling.** The default `parentbased_always_on` follows the gateway: a request whose `traceparent` is not sampled
+gets no exported span, and requests without a `traceparent` are all sampled. At high request rates either sample in
+the gateway or set `otel.sampler: parentbased_traceidratio` with, for example, `otel.samplerArg: "0.01"`. Attributes of
+an unsampled request are never built.
+
+### Logs
+
+With log export on, every log event that passes `RUST_LOG` is also sent as an OTLP log record, and every audit event
+too: event name `fastwaf.audit`, target `audit`, body the same `fields` JSON as the audit line on stdout (payload
+envelopes only with `audit.payloadEnvelopes`). Audit records go to OTLP also when `audit.stdout` is off. Records emitted
+for a request carry its trace and span ids: the `fastwaf.inspect` span's, or the gateway's `traceparent` when trace
+export is off. The controller's log events inside a reconcile carry the reconcile span's ids. stdout logging is
+unchanged.
+
+### Delivery, drops and failures
+
+Request handling never waits for the collector: spans and log records go into bounded queues that background threads
+export in batches. When a queue is full, new items are dropped; items of an export that failed (collector unreachable,
+timeout, rejected) are lost too. Both are counted:
+
+```promql
+sum by (signal, reason) (rate(fastwaf_otlp_dropped_total[5m]))
+```
+
+`reason` is `queue_full` or `export_failed`, `signal` is `traces` or `logs`; the metric exists only while OTLP export is
+on. Export errors are also logged on stdout at `warn` (target `opentelemetry_sdk`). An unavailable collector does not
+change readiness, and on shutdown the components flush for at most five seconds per signal.
 
 ## Useful queries
 

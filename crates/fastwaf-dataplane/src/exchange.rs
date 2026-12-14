@@ -196,6 +196,8 @@ pub struct Facts {
     /// Safe request context from the head (contract §15.12.3), taken by
     /// [`Exchange::headers`] for requests that may be recorded.
     pub head: Option<Box<crate::detail::HeadDetail>>,
+    /// The `traceparent` context, parsed only while OTLP export is on.
+    pub span_parent: Option<fastwaf_observe::SpanParent>,
 }
 
 fn printable_token(v: &[u8], max: usize) -> Option<String> {
@@ -254,6 +256,12 @@ impl Facts {
             },
             accept: head.headers.first(b"accept").map(<[u8]>::to_vec),
             head: None,
+            span_parent: if fastwaf_observe::active() {
+                head.trace_parent
+                    .and_then(fastwaf_observe::SpanParent::parse)
+            } else {
+                None
+            },
         }
     }
 }
@@ -280,6 +288,7 @@ pub struct Exchange {
     body_bytes: u64,
     message_timeout: Duration,
     gateway_decides: bool,
+    otel: Option<Box<fastwaf_observe::RequestSpan>>,
 }
 
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
@@ -443,6 +452,7 @@ impl Exchange {
                 facts.client_ip_shared_peer,
             );
         }
+        let otel = fastwaf_observe::RequestSpan::start(facts.span_parent.as_ref());
         let mut ex = Exchange {
             shared,
             adapter,
@@ -458,6 +468,7 @@ impl Exchange {
             body_bytes: 0,
             message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
             gateway_decides: false,
+            otel,
         };
         if ex.snapshot.is_none() {
             ex.shared
@@ -878,6 +889,7 @@ impl Exchange {
             waf_time,
             body_bytes,
             gateway_decides,
+            otel,
             ..
         } = self;
         let rec = Record {
@@ -903,6 +915,7 @@ impl Exchange {
             waf_time,
             body_bytes,
             gateway_decides,
+            otel,
         };
         match slot {
             Slot::Idle(tx) => finish_tx(&shared, rec, tx, end),
@@ -933,6 +946,7 @@ struct TxFacts {
     backtrack_limited: Vec<String>,
     hard: Option<HardContext>,
     summary: Option<(Action, Reason, u32, Enforcement)>,
+    decided_by: Option<&'static str>,
 }
 
 fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: StreamEnd) {
@@ -944,6 +958,7 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
         || rec.test_mode
         || shared.cfg.test_mode.enabled
         || sampled(&rec.request_id, rec.allow_sample_permille);
+    let span_records = rec.otel.as_ref().is_some_and(|s| s.is_recording());
     let r = catch_unwind(AssertUnwindSafe(move || {
         let mut facts = TxFacts {
             trace: None,
@@ -959,12 +974,16 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
             backtrack_limited: tx.backtrack_limited_rules(),
             hard: tx.hard(),
             summary: None,
+            decided_by: None,
         };
         if want_detail {
             facts.trace = tx.decision_trace();
             facts.rule_sets = tx.rule_sets();
             facts.body_names = tx.body_names();
             facts.cookie_names = tx.cookie_names();
+            facts.decided_by = facts.trace.as_ref().and_then(|t| t.decided_by);
+        } else if span_records {
+            facts.decided_by = tx.decision_trace().and_then(|t| t.decided_by);
         }
         let s = tx.finish(end);
         facts.summary = Some((s.action, s.reason, s.score, s.enforcement));
@@ -999,6 +1018,7 @@ struct Record {
     waf_time: Duration,
     body_bytes: u64,
     gateway_decides: bool,
+    otel: Option<Box<fastwaf_observe::RequestSpan>>,
 }
 
 fn end_label(end: StreamEnd) -> &'static str {
@@ -1025,7 +1045,8 @@ fn sampled(id: &RequestId, permille: u16) -> bool {
 }
 
 impl Record {
-    fn emit(self, shared: &Shared, tx: Option<TxFacts>, end: StreamEnd) {
+    fn emit(mut self, shared: &Shared, tx: Option<TxFacts>, end: StreamEnd) {
+        let mut otel = self.otel.take();
         let metrics = &shared.metrics;
         let policy_label = policy_label(self.policy.as_ref());
         let (action, would_be, status, reason, score, threshold) = match &self.verdict {
@@ -1196,6 +1217,51 @@ impl Record {
                 FindingKind::Normalization => {}
             }
         }
+        if let Some(span) = otel.as_mut() {
+            span.record(|| {
+                let mut rule_ids: Vec<&str> = Vec::new();
+                if action == Action::Block {
+                    for f in findings.iter().filter(|f| f.counted) {
+                        if let Some(r) = f.rule.as_deref()
+                            && !rule_ids.contains(&r)
+                        {
+                            rule_ids.push(r);
+                        }
+                    }
+                }
+                let route = tx
+                    .as_ref()
+                    .and_then(|t| t.operation_id.as_deref())
+                    .and_then(|id| {
+                        self.policy
+                            .as_ref()
+                            .and_then(|p| p.api.as_ref())
+                            .and_then(|api| api.operations.iter().find(|o| o.id == id))
+                            .map(|o| o.template.as_str())
+                    });
+                fastwaf_observe::RequestAttributes {
+                    request_id: self.request_id.as_str(),
+                    adapter: self.adapter.as_str(),
+                    gateway: self.gateway.as_str(),
+                    method: &self.facts.method,
+                    host: &self.facts.host,
+                    route,
+                    binding: self.binding.reference.as_deref(),
+                    policy: self.policy.is_some().then_some(policy_label.as_str()),
+                    action: action.as_str(),
+                    reason: reason.as_str(),
+                    enforcement: enforcement.as_str(),
+                    score,
+                    status,
+                    decided_by: tx.as_ref().and_then(|t| t.decided_by),
+                    rule_ids,
+                    body_bytes: self.body_bytes,
+                    waf_time_us: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
+                    stream_end: end_label(end),
+                    failure: reason.is_failure_mode(),
+                }
+            });
+        }
 
         let test_mode = self.test_mode || shared.cfg.test_mode.enabled;
         let audited = action != Action::Allow
@@ -1221,6 +1287,8 @@ impl Record {
         if !audited {
             return;
         }
+        let _log_context =
+            fastwaf_observe::enter_log_context(otel.as_deref(), self.facts.span_parent.as_ref());
         let mut tx = tx;
         let mut findings = tx
             .as_mut()

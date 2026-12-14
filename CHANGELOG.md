@@ -98,8 +98,13 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Data-plane autoscaling on by default (`cpu`, 2 to 10 replicas); modes `keda` and `prometheusAdapter` scale on a
   saturation ratio and an admission delay exported by the data plane.
 - Prometheus metrics, JSON audit log with a request id that also appears in the block response, the W3C trace id in
-  audit events, a Grafana dashboard with a "Find request" row, and go-ftw markers. OTLP export of traces and logs is
-  not implemented in 0.1 (`otel.endpoint` is reserved).
+  audit events, a Grafana dashboard with a "Find request" row, and go-ftw markers.
+- OTLP export of traces and logs over gRPC or HTTP/protobuf, configured by the standard `OTEL_*` variables or
+  the chart's `otel.*` values: a `fastwaf.inspect` span per inspected request as a child of the gateway's
+  `traceparent` (decision, policy, binding, route, deciding step, rule ids of a block, body size, WAF time; no header
+  values, cookies, query values or bodies), `fastwaf.reconcile` spans in the controller, and every log event and audit
+  event as an OTLP log record with trace and span ids. Bounded queues and batch export off the request path; drops
+  are counted in `fastwaf_otlp_dropped_total`. Off, with no exporter, when no endpoint is set.
 - Offline commands that run the controller's and the data plane's own code: `fastwaf compile`, `test` (HAR files),
   `conformance` (go-ftw tests from OpenAPI), `glue`, `snapshot inspect`, `check-config` and `rules gate`.
 - The controller re-checks references and pins on every pass, keeps the last good rules and license state across
