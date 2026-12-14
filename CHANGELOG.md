@@ -10,11 +10,19 @@ First public release, planned as 0.1.0.
 
 ### Added
 
+- Event detail in the audit event (contract §15.12): `decidedBy` and a compact per-step `trace`; per-finding
+  `severity`, `aboveBlockingParanoia` and `match` metadata (target, operator, the rule's own phrase, libinjection
+  fingerprint, XSS context and blacklist entry, match position, which transforms changed the value) on at most eight
+  findings; `hardContext` for static rules, body, header and parser limits, protocol checks, parser errors, virtual
+  patches and the failure mode besides rate limits; the safe request context `request.headers` (a normalised allowlist,
+  withheld when an injection rule matched in it), `headerNames`, `cookieNames`, `bodyNames`, `sizes`; `ruleSets`; an
+  8 KiB cap with `detailTruncated`. Computed only for recorded events. `fastwaf-libinjection` gains
+  `detect_xss_reason` and `detect_sqli_span`. The audit field `hard` is renamed `hardContext`.
 - Local rate limits are enforced (FW-R28): `rateLimits` with the keys `clientIP` (the resolved client address; IPv6 by
   /64 prefix), `route` (the binding) and `clientIPAndRoute` are checked at step 3, after protocol checks and header
   limits and before route matching and signatures, and answer 429 with `Retry-After` (`rate_limited`); monitor and
   shadow mode log them as `wouldBe: block`. Each data-plane pod counts on its own in a bounded key table (65,536 keys
-  per limit). The audit event gains `hard` (kind `rateLimit`: limit, window, burst, key, observed count,
+  per limit). The audit event gains `hardContext` (kind `rateLimit`: limit, window, burst, key, observed count,
   `Retry-After`, scope `pod`); `fastwaf_rate_limited_total` gains a `binding` label, with the new
   `fastwaf_rate_limit_keys` and `fastwaf_rate_limit_evictions_total`. The controller warns
   (`policy.rateLimitIgnored`) when `identity` or `distributed` cannot apply. Before this, `rateLimits` was accepted

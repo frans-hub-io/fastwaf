@@ -22,9 +22,9 @@ use fastwaf_core::{
     AuditOrigin, AuditPolicy, AuditRequest, BindingKey, BindingResolution, BlockResponse,
     BodyChunk, BodyFlavor, ClientIpSource, DecisionKey, Enforcement, Finding, FindingKind,
     Findings, GatewayKind, HardContext, HeaderList, Mode, PendingOutcome, Phases, Reason,
-    RequestHead, RequestId, RouteKind, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
+    RequestHead, RequestId, RouteKind, RuleSetRef, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
 };
-use fastwaf_engine::{CompiledPolicy, PolicySelection, PolicySource, Transaction};
+use fastwaf_engine::{CompiledPolicy, DecisionTrace, PolicySelection, PolicySource, Transaction};
 use fastwaf_ir::FailureMode;
 use fastwaf_snapshot::EngineSnapshot;
 use tokio::task::JoinHandle;
@@ -79,10 +79,28 @@ pub trait Inspect: Phases + Send + 'static {
     fn backtrack_limited_rules(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Context of the hard reason for the audit event (rate limits).
+    /// Context of the hard reason for the audit event.
     fn hard(&self) -> Option<HardContext> {
         None
     }
+    /// The decision trace (contract §15.12.2).
+    fn decision_trace(&self) -> Option<DecisionTrace> {
+        None
+    }
+    /// Rule sets the request ran on.
+    fn rule_sets(&self) -> Vec<RuleSetRef> {
+        Vec::new()
+    }
+    /// Body field names (bounded).
+    fn body_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Cookie names (bounded).
+    fn cookie_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Keep plaintext snippets of at most `max_bytes` for payload capture.
+    fn set_capture(&mut self, _max_bytes: usize) {}
 }
 
 impl Inspect for Transaction {
@@ -119,6 +137,35 @@ impl Inspect for Transaction {
     fn hard(&self) -> Option<HardContext> {
         self.hard_context()
     }
+    fn decision_trace(&self) -> Option<DecisionTrace> {
+        Some(Transaction::decision_trace(self))
+    }
+    fn rule_sets(&self) -> Vec<RuleSetRef> {
+        Transaction::rule_sets(self)
+    }
+    fn body_names(&self) -> Vec<String> {
+        Transaction::body_names(
+            self,
+            crate::detail::MAX_BODY_NAMES,
+            crate::detail::MAX_BODY_NAME_BYTES,
+        )
+    }
+    fn cookie_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in self.cookies() {
+            if out.len() >= crate::detail::MAX_COOKIE_NAMES {
+                break;
+            }
+            let n = crate::detail::clean(&c.name, crate::detail::MAX_COOKIE_NAME_BYTES);
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+    fn set_capture(&mut self, max_bytes: usize) {
+        Transaction::set_capture(self, max_bytes);
+    }
 }
 
 /// Request facts for the audit event (never values beyond the contract's list).
@@ -146,6 +193,9 @@ pub struct Facts {
     pub ftw_marker: Option<String>,
     /// `Accept` (block page flavor).
     pub accept: Option<Vec<u8>>,
+    /// Safe request context from the head (contract §15.12.3), taken by
+    /// [`Exchange::headers`] for requests that may be recorded.
+    pub head: Option<Box<crate::detail::HeadDetail>>,
 }
 
 fn printable_token(v: &[u8], max: usize) -> Option<String> {
@@ -203,6 +253,7 @@ impl Facts {
                 None
             },
             accept: head.headers.first(b"accept").map(<[u8]>::to_vec),
+            head: None,
         }
     }
 }
@@ -306,6 +357,9 @@ impl Exchange {
                     _ => None,
                 };
                 let mut tx = Transaction::from_selection(selection, meta);
+                if let Some(p) = &shared.payload {
+                    tx.set_capture(p.max_bytes());
+                }
                 tx.set_wall_ceiling(Duration::from_millis(
                     shared.cfg.evaluation.wall_ceiling_millis,
                 ));
@@ -600,12 +654,43 @@ impl Exchange {
         self.run_sync(phase, f)
     }
 
-    /// Request headers; `deadline` bounds the wait for an evaluation slot.
+    /// Request headers; `deadline` bounds the wait for an evaluation slot. The safe request
+    /// context of the head is kept unless the request was decided here as an allow that
+    /// will not be recorded.
     pub async fn headers(&mut self, head: &RequestHead<'_>, deadline: Instant) -> Step {
-        self.run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
-            tx.on_request_headers(head)
-        })
-        .await
+        let step = self
+            .run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
+                tx.on_request_headers(head)
+            })
+            .await;
+        let keep = match &step {
+            Step::Done(v) => v.action != Action::Allow || self.allow_recorded(),
+            _ => true,
+        };
+        if keep && self.facts.head.is_none() {
+            self.facts.head = Some(Box::new(crate::detail::HeadDetail::capture(head)));
+        }
+        step
+    }
+
+    /// Whether an allow of this request would be recorded (test mode or allow sampling).
+    fn allow_recorded(&self) -> bool {
+        let test_mode = self.shared.cfg.test_mode.enabled
+            || self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.settings.test_mode.enabled);
+        let permille = self
+            .policy
+            .as_ref()
+            .map(|p| p.ir.audit.allow_sample_permille)
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .map(|s| s.settings.allow_sample_permille)
+            })
+            .unwrap_or(0);
+        test_mode || sampled(&self.request_id, permille)
     }
 
     /// Request trailers; `deadline` bounds the wait for an evaluation slot.
@@ -832,6 +917,10 @@ impl Exchange {
 }
 
 struct TxFacts {
+    trace: Option<DecisionTrace>,
+    rule_sets: Vec<RuleSetRef>,
+    body_names: Vec<String>,
+    cookie_names: Vec<String>,
     findings: Vec<Finding>,
     operation_id: Option<String>,
     path: Option<String>,
@@ -844,8 +933,20 @@ struct TxFacts {
 }
 
 fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: StreamEnd) {
+    let want_detail = rec
+        .verdict
+        .as_ref()
+        .is_none_or(|v| v.action != Action::Allow)
+        || !tx.findings().is_empty()
+        || rec.test_mode
+        || shared.cfg.test_mode.enabled
+        || sampled(&rec.request_id, rec.allow_sample_permille);
     let r = catch_unwind(AssertUnwindSafe(move || {
         let mut facts = TxFacts {
+            trace: None,
+            rule_sets: Vec::new(),
+            body_names: Vec::new(),
+            cookie_names: Vec::new(),
             findings: tx.findings().iter().cloned().collect(),
             operation_id: tx.operation_id().map(str::to_owned),
             path: tx.canonical_path().map(str::to_owned),
@@ -856,6 +957,12 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
             hard: tx.hard(),
             summary: None,
         };
+        if want_detail {
+            facts.trace = tx.decision_trace();
+            facts.rule_sets = tx.rule_sets();
+            facts.body_names = tx.body_names();
+            facts.cookie_names = tx.cookie_names();
+        }
         let s = tx.finish(end);
         facts.summary = Some((s.action, s.reason, s.score, s.enforcement));
         facts
@@ -1038,9 +1145,11 @@ impl Record {
                 .rate_limits
                 .limited(&policy_label, &c.name, self.binding.reference.as_deref());
         }
-        let no_rules = Vec::new();
-        let limited = tx.as_ref().map_or(&no_rules, |t| &t.backtrack_limited);
-        for rule in limited {
+        let limited: Vec<String> = tx
+            .as_ref()
+            .map(|t| t.backtrack_limited.clone())
+            .unwrap_or_default();
+        for rule in &limited {
             metrics
                 .rule_backtrack_limit
                 .get_or_create(&RuleIdLabels { rule: rule.clone() })
@@ -1109,6 +1218,38 @@ impl Record {
         if !audited {
             return;
         }
+        let mut tx = tx;
+        let mut findings = tx
+            .as_mut()
+            .map(|t| std::mem::take(&mut t.findings))
+            .unwrap_or_default();
+        crate::detail::limit_match_metadata(&mut findings);
+        let at = std::time::SystemTime::now();
+        let at_unix_ms = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let (payload, capture_results) = match &shared.payload {
+            Some(p) => {
+                let (pc, r) = p.capture(
+                    &mut findings,
+                    action == Action::Allow,
+                    &self.request_id,
+                    at_unix_ms,
+                    self.facts.client_ip,
+                );
+                (Some(pc), r)
+            }
+            None => {
+                for m in findings.iter_mut().filter_map(|f| f.match_meta.as_mut()) {
+                    m.snippet = None;
+                }
+                (None, Vec::new())
+            }
+        };
+        for r in capture_results {
+            metrics.payload_capture(r.as_str());
+        }
+        let head = self.facts.head.as_deref();
         let path = tx.as_ref().and_then(|t| t.path.clone()).unwrap_or_else(|| {
             let (raw, _) = fastwaf_engine::normalize::split_path_query(&self.facts.raw_path);
             fastwaf_engine::normalize::normalize_path(raw).canonical
@@ -1161,6 +1302,17 @@ impl Record {
                     .as_ref()
                     .map(|t| t.query_names.clone())
                     .unwrap_or_default(),
+                headers: head.and_then(|h| h.safe_headers(&findings)),
+                header_names: head.map(|h| h.header_names().to_vec()).unwrap_or_default(),
+                cookie_names: tx
+                    .as_mut()
+                    .map(|t| std::mem::take(&mut t.cookie_names))
+                    .unwrap_or_default(),
+                body_names: tx
+                    .as_mut()
+                    .map(|t| std::mem::take(&mut t.body_names))
+                    .unwrap_or_default(),
+                sizes: head.map(|h| h.sizes(self.body_bytes)),
             },
             decision: AuditDecision {
                 action,
@@ -1175,8 +1327,17 @@ impl Record {
                     .map(|t| t.mode)
                     .or_else(|| self.policy.as_ref().map(|p| p.ir.mode)),
             },
-            hard,
-            findings: findings.clone(),
+            decided_by: tx
+                .as_ref()
+                .and_then(|t| t.trace.as_ref())
+                .and_then(|t| t.decided_by),
+            trace: tx
+                .as_mut()
+                .and_then(|t| t.trace.take())
+                .map(|t| t.entries)
+                .unwrap_or_default(),
+            hard_context: hard,
+            findings,
             duration_micros: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
             ftw_marker: if test_mode {
                 self.facts.ftw_marker.clone()
@@ -1189,10 +1350,21 @@ impl Record {
                 .into_iter()
                 .chain(limited.iter().map(|r| AuditNote::backtrack_limit(r)))
                 .collect(),
+            rule_sets: tx
+                .as_mut()
+                .map(|t| std::mem::take(&mut t.rule_sets))
+                .unwrap_or_default(),
+            payload,
+            detail_truncated: false,
         };
-        shared.audit.emit(&event);
+        let mut event = event;
+        crate::detail::cap_event(&mut event);
+        shared.audit.emit_at(&event, at);
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod detail_tests;

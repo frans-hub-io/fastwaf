@@ -73,7 +73,7 @@ skip them. A request that fails a protocol check or a header limit is not counte
 - **Outcome.** Reason `rate_limited`: 429 with `Retry-After`, the seconds until the key may send again, rounded up.
   The block body follows `blockResponse` (a custom template gets `{status}` 429). In `monitor` mode or with `shadow`
   the request passes and is logged with `wouldBe: block`; it still counts, so the log shows what enforcement would
-  do. The audit event carries the limit in `hard` (see [Audit log](../reference/audit-log.md#hard-rule-context)),
+  do. The audit event carries the limit in `hardContext` (see [Audit log](../reference/audit-log.md#hard-rule-context)),
   and `fastwaf_rate_limited_total` counts refusals by policy, limit and binding.
 - **State.** Counters live in the pod's memory. A pod restart starts them from zero, and so does a change to the
   policy (any change gives a new effective policy); an unchanged policy keeps its counters across snapshot updates.

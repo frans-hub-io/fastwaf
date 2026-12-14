@@ -43,8 +43,12 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 | `decision.enforcement` | `enforced`, `monitor`, `shadow` |
 | `decision.wouldBe` | `block` when monitor or shadow mode suppressed a block |
 | `decision.status`, `reason`, `score`, `threshold`, `mode` | the verdict |
-| `hard` | only when a hard rule with context decided the request: see [Hard-rule context](#hard-rule-context) |
-| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment) |
+| `decidedBy`, `trace` | the pipeline step that decided and a compact per-step trace: see [Decision trace](#decision-trace) |
+| `hardContext` | only when a hard rule decided the request: see [Hard-rule context](#hard-rule-context) |
+| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment), `severity`, `aboveBlockingParanoia` (only when true), `match` (see [Match metadata](#match-metadata)) |
+| `request.headers`, `headerNames`, `cookieNames`, `bodyNames`, `sizes` | the safe request context: see [Safe request context](#safe-request-context) |
+| `ruleSets` | name and version of the rule sets the request ran on |
+| `detailTruncated` | only when true: optional detail was dropped to keep the event under 8 KiB |
 | `durationMicros` | WAF time for the request |
 | `notes[]` | only when present: conditions that did not change the decision, `code` and `ruleId`; `rule.backtrackLimit` means a backtracking rule hit its backtrack limit and counted as no match; `failureMode.gateway` means the data plane had no snapshot and left the request to the gateway's own fail mode (`noSnapshotAction: gateway`), so the outcome is in the gateway's access log under the same request id. The rule id is `ruleId`, not `rule`, so log scrapers that read fired rules from `"rule":"<id>"` do not count notes |
 | `ftwMarker` | only in test mode, see [CRS conformance harness](../operations/crs-ftw.md) |
@@ -67,8 +71,53 @@ If `clientIp` is a load balancer address and the source is `peer`, see [Client I
 
 ## What is never logged
 
-Values: no query values, header values, cookies, bodies or matched text. The path is normalized and truncated.
-Only names, locations and rule ids are recorded. Logging of matched snippets is not available in 0.1.
+Values: no query values, cookies, bodies or matched text, and no header values outside the fixed allowlist of
+[Safe request context](#safe-request-context). The path is normalized and truncated. Logging of matched snippets is
+not available in 0.1.
+
+## Decision trace
+
+`trace` has one entry per pipeline step, in order: `rt` route, `bd` binding, `po` policy, `st` static rules, `vp`
+virtual patches, `lm` protocol checks, header, body and parser limits and rate limits, `pm` positive model, `sg`
+signatures, `sc` score, `dc` decision. An entry is `<step>:<outcome>[<findings>|:<skip>]` with the outcome `p`
+(ran, nothing found), `h` (findings, or for `dc` the verdict was applied), `d` (this step decided), `s` (skipped,
+with a reason such as `decided_earlier`, `static_allow`, `no_spec`, `no_operation`, `no_rules`, `unmapped`) or `e`
+(the failure mode applied in this step). Exactly one entry is `d` or `e`; `decidedBy` names it.
+
+```json
+"decidedBy": "sc",
+"trace": ["rt:p", "bd:p", "po:p", "st:s:no_rules", "vp:s:no_rules", "lm:p", "pm:s:no_spec", "sg:h2", "sc:d", "dc:h"]
+```
+
+## Match metadata
+
+At most eight findings, the highest-scoring first, carry `match`: the rule's side of the match, never request bytes.
+
+| Field | Description |
+|---|---|
+| `variable` | the rule target that matched, for example `query.values` or `headers.values:user-agent` |
+| `operator` | `rx`, `pm`, `contains`, `beginsWith`, `endsWith`, `eq`, `detect`, `ipMatch`, `lengthGt`, `allOf` |
+| `phrase` | `pm` and `contains`: the entry of the rule's own list that matched (at most 64 bytes) |
+| `fingerprint` | `detect: sqli`: the libinjection fingerprint, for example `s&sos` |
+| `xss` | `detect: xss`: `context` (where the tokenizer started), `trigger` (`tag`, `attribute`, `url`, `style`, ...) and `entry`, the detector's own blacklist entry (`script`, `onerror`, `javascript:`) |
+| `offset`, `length` | byte position of the match in the inspected (transformed) value |
+| `valueLength` | length of the inspected value after the transforms |
+| `transformsChanged` | bit *i* set when `transforms[i]` changed the value |
+
+## Safe request context
+
+`request.headers` holds a fixed allowlist, normalised: `userAgent` (at most 256 bytes, control characters replaced),
+`referer` (`scheme://host[:port]/path`, without user information, query or fragment, path at most 128 bytes),
+`contentType` (without the `boundary` parameter), `origin`, `accept`, `contentLength` and `xffHops` (the number of
+`X-Forwarded-For` entries; the addresses are not kept). Nothing else: no `authorization`, `cookie`, API key or custom
+header values. When an injection rule (`sqli`, `xss`, `rce`, `lfi`, `rfi`, `php`, `java`) matched in the User-Agent or
+Referer, its value is left out and listed in `withheld` (`{"header": "user-agent", "reason": "matched"}`); a scanner
+rule match keeps the User-Agent.
+
+`headerNames` (lowercased, at most 64), `cookieNames` (at most 32) and `bodyNames` (JSON pointers or form field names,
+at most 64) hold names only; long names are cut with `…`. `sizes` has `pathBytes`, `queryBytes`, `headerBytes`,
+`headerCount`, `bodyBytes` and `declaredBodyBytes`. When an event would exceed 8 KiB, the cookie names, the header
+and body names beyond 16 and then other optional detail are dropped, and `detailTruncated` is set.
 
 ## Searching
 
@@ -83,13 +132,19 @@ query on `fields.requestId` with `target: audit`. The Grafana dashboard has a **
 
 ## Hard-rule context
 
-`hard` describes the hard rule that decided the request, tagged by `kind`. It is present for local rate limits
-(`rateLimit`), also when monitor or shadow mode let the request through.
+`hardContext` describes the hard rule that decided the request, tagged by `kind`, also when monitor or shadow mode
+let the request through: `rateLimit`, `static` (rule name, `match` with the rule's own CIDR, method or path, or the
+header name only, and the rule's comment), `bodyLimit`, `headerLimit` and `parserLimit` (`setting`, `limit`, `actual`,
+`atLeast` when `actual` is a lower bound; body limits add `measuredBy` and `action`, header limits the header name),
+`protocol` (`check` and a fixed `detail`), `parse` (`parser` and the error code), `virtualPatch` (patch and rule) and
+`failure` (`failureMode`, CPU budget and time spent).
 
 ```json
-"hard": {"kind": "rateLimit", "name": "per-client", "limit": 100, "windowSeconds": 1.0, "burst": 200,
-         "key": "clientIP", "observed": 214, "retryAfterSeconds": 1, "scope": "pod"}
+"hardContext": {"kind": "rateLimit", "name": "per-client", "limit": 100, "windowSeconds": 1.0, "burst": 200,
+                "key": "clientIP", "observed": 214, "retryAfterSeconds": 1, "scope": "pod"}
 ```
+
+The rate-limit fields:
 
 | Field | Description |
 |---|---|

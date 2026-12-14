@@ -269,3 +269,32 @@ fn external_samples() {
     let t = check_dir(Path::new(&samples), Path::new(&expected));
     assert_totals(&t);
 }
+
+#[test]
+fn reason_and_span_variants_agree_with_the_detectors() {
+    let mut n = 0usize;
+    for sub in ["samples"] {
+        let dir = data_dir(sub);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let raw = std::fs::read(entry.path()).unwrap_or_default();
+            for (_, input) in sample_inputs(&raw) {
+                n += 1;
+                let x = fastwaf_libinjection::detect_xss_reason(&input);
+                assert_eq!(x.is_some(), detect_xss(&input));
+                if let Some(r) = x {
+                    assert!(r.offset + r.length <= input.len());
+                    assert!(!r.entry.is_empty() && r.entry.len() <= 32);
+                }
+                let s = fastwaf_libinjection::detect_sqli_span(&input);
+                assert_eq!(s.map(|s| s.matched), detect_sqli(&input));
+                if let Some(s) = s {
+                    assert!(s.offset + s.length <= input.len());
+                }
+            }
+        }
+    }
+    assert!(n > 1000, "{n}");
+}

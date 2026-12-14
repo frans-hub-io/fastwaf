@@ -43,9 +43,11 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, Reason};
+use std::sync::Arc;
+
+use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, MatchMeta, Reason};
 use fastwaf_ir::{Family, SignatureIr};
-use regex_automata::{Input, PatternSet};
+use regex_automata::{Input, PatternSet, meta};
 
 use crate::backtrack::BacktrackOutcome;
 use crate::compile::{
@@ -610,6 +612,63 @@ struct Scratch {
     patset: Option<PatternSet>,
     limited: Vec<String>,
     rec: Recorder,
+    explain: Explain,
+}
+
+/// Match metadata settings and count of one state (contract §15.12.3).
+#[derive(Debug, Default)]
+struct Explain {
+    /// Match metadata the detectors returned with their hits in the current field (rule
+    /// index, metadata), taken by [`CompiledRuleSet::report`] so a detector does not run twice.
+    detected: Vec<(u32, Box<MatchMeta>)>,
+    /// Findings given match metadata so far.
+    count: usize,
+    /// Payload capture: most snippet bytes (0: off).
+    capture: usize,
+    /// Match metadata off.
+    off: bool,
+}
+
+impl Explain {
+    /// Most findings per state that get match metadata.
+    const MAX: usize = 64;
+}
+
+/// The values a rule fired on: the raw field value and the chain output it saw, and the
+/// group it fired in (for `pm` phrases).
+#[derive(Clone, Copy)]
+struct Fired<'v> {
+    raw: &'v [u8],
+    val: &'v [u8],
+    group: Option<&'v GroupMatcher>,
+}
+
+/// Header names whose values are never captured.
+const NEVER_CAPTURE_HEADERS: [&[u8]; 4] = [
+    b"authorization",
+    b"cookie",
+    b"proxy-authorization",
+    b"x-api-key",
+];
+
+fn severity_name(s: fastwaf_ir::RuleSeverity) -> &'static str {
+    match s {
+        fastwaf_ir::RuleSeverity::Critical => "critical",
+        fastwaf_ir::RuleSeverity::Error => "error",
+        fastwaf_ir::RuleSeverity::Warning => "warning",
+        fastwaf_ir::RuleSeverity::Notice => "notice",
+    }
+}
+
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn lossy_cut(b: &[u8], max: usize) -> String {
+    let s = String::from_utf8_lossy(&b[..b.len().min(max)]).into_owned();
+    s.chars()
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect()
 }
 
 /// One step of a recorded field evaluation (see [`Memo`]).
@@ -814,6 +873,7 @@ impl ScanState {
     /// next request.
     pub fn reset(&mut self) {
         self.owner = 0;
+        self.scratch.explain.count = 0;
         self.matched.clear();
         self.scratch.limited.clear();
         self.memo.clear();
@@ -825,6 +885,18 @@ impl ScanState {
     /// as not matching that field; the request was not failed for it.
     pub fn backtrack_limited(&self) -> &[String] {
         &self.scratch.limited
+    }
+
+    /// Payload capture (contract §15.12.5): findings with a match position keep a plaintext
+    /// snippet of at most `max_bytes` around the match (0 turns it off). Never for cookie
+    /// values or the `authorization`, `cookie`, `proxy-authorization` and `x-api-key` headers.
+    pub fn set_capture(&mut self, max_bytes: usize) {
+        self.scratch.explain.capture = max_bytes.min(256);
+    }
+
+    /// Turns match metadata off (it is on by default; measurements and differential tests).
+    pub fn set_match_metadata(&mut self, on: bool) {
+        self.scratch.explain.off = !on;
     }
 
     fn prepare(&mut self, set: &CompiledRuleSet) {
@@ -1188,9 +1260,25 @@ impl CompiledRuleSet {
             if !scratch.hits.is_empty() {
                 scratch.rec.on = false;
                 let hits = std::mem::take(&mut scratch.hits);
+                let fired = Fired {
+                    raw: value,
+                    val,
+                    group: Some(m),
+                };
                 let r = self.report(
-                    &hits, kind, name, path, sel, matched, generation, budget, out,
+                    &hits,
+                    kind,
+                    name,
+                    path,
+                    sel,
+                    matched,
+                    generation,
+                    budget,
+                    out,
+                    Some(fired),
+                    &mut scratch.explain,
                 );
+                scratch.explain.detected.clear();
                 scratch.hits = hits;
                 r?;
             } else if scratch.rec.group_detects {
@@ -1207,8 +1295,10 @@ impl CompiledRuleSet {
         Ok(())
     }
 
-    /// Reports the rules in `hits` that did not fire yet and are not excluded for this field.
+    /// Reports the rules in `hits` that did not fire yet and are not excluded for this field,
+    /// with match metadata from `fired` (the first [`Explain::MAX`] findings of the state).
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn report(
         &self,
         hits: &[u32],
@@ -1220,6 +1310,8 @@ impl CompiledRuleSet {
         generation: &mut u64,
         budget: &mut ScanBudget,
         out: &mut Findings,
+        fired: Option<Fired<'_>>,
+        explain: &mut Explain,
     ) -> Result<(), EvalError> {
         let mut hits = hits.to_vec();
         hits.sort_unstable();
@@ -1234,6 +1326,25 @@ impl CompiledRuleSet {
             }
             set_bit(matched, r);
             *generation = generation.wrapping_add(1);
+            let detected = explain
+                .detected
+                .iter()
+                .position(|(x, _)| *x == r)
+                .map(|i| explain.detected.swap_remove(i).1);
+            let match_meta = match fired {
+                Some(f) if !explain.off && explain.count < Explain::MAX => {
+                    explain.count += 1;
+                    Some(Box::new(self.explain(
+                        r,
+                        kind,
+                        name,
+                        f,
+                        explain.capture,
+                        detected.as_deref(),
+                    )))
+                }
+                _ => None,
+            };
             out.push(Finding {
                 kind: FindingKind::Signature,
                 rule: Some(rule.id.clone()),
@@ -1247,6 +1358,9 @@ impl CompiledRuleSet {
                 field: field_path(path),
                 transforms: rule.transforms.clone(),
                 excluded_by: None,
+                severity: Some(severity_name(rule.severity).to_owned()),
+                above_blocking_paranoia: rule.paranoia > sel.blocking_paranoia,
+                match_meta,
             });
         }
         Ok(())
@@ -1271,6 +1385,7 @@ impl CompiledRuleSet {
             generation,
             chains,
             memo,
+            scratch,
             ..
         } = state;
         chains.start();
@@ -1302,7 +1417,17 @@ impl CompiledRuleSet {
                 Step::Flush => {
                     if !hits.is_empty() {
                         self.report(
-                            &hits, kind, name, path, sel, matched, generation, budget, out,
+                            &hits,
+                            kind,
+                            name,
+                            path,
+                            sel,
+                            matched,
+                            generation,
+                            budget,
+                            out,
+                            None,
+                            &mut scratch.explain,
                         )?;
                         hits.clear();
                     }
@@ -1312,8 +1437,179 @@ impl CompiledRuleSet {
         Ok(())
     }
 
+    /// A find-capable regex of a linear `rx` rule, built on first use and cached (bounded).
+    #[cold]
+    fn explain_regex(&self, r: u32) -> Option<Arc<meta::Regex>> {
+        let src = self.rules[r as usize].rx_source.as_deref()?;
+        let mut cache = self.explain_rx.lock().ok()?;
+        if let Some(re) = cache.get(&r) {
+            return re.clone();
+        }
+        if cache.len() >= Self::MAX_EXPLAIN_REGEXES {
+            cache.clear();
+        }
+        let re = meta::Builder::new()
+            .syntax(regex_automata::util::syntax::Config::new().utf8(false))
+            .build(src)
+            .ok()
+            .map(Arc::new);
+        cache.insert(r, re.clone());
+        re
+    }
+
+    /// Match metadata of rule `r` that fired on `fired` (contract §15.12.3): the operator, the
+    /// rule's own phrase, the libinjection fingerprint or XSS reason, the match position in
+    /// the inspected value, which transforms changed the value, and the capture snippet.
+    #[cold]
+    #[inline(never)]
+    fn explain(
+        &self,
+        r: u32,
+        kind: TargetKind,
+        name: &[u8],
+        fired: Fired<'_>,
+        capture: usize,
+        detected: Option<&MatchMeta>,
+    ) -> MatchMeta {
+        use fastwaf_core::{MatchOperator as O, XssMeta};
+        let rule = &self.rules[r as usize];
+        let val = fired.val;
+        let mut variable = kind.as_str().to_owned();
+        if matches!(kind, TargetKind::HeadersValues | TargetKind::HeadersNames) && !name.is_empty()
+        {
+            variable.push(':');
+            variable.push_str(&lossy_cut(&name.to_ascii_lowercase(), 64));
+        }
+        let mut meta = MatchMeta {
+            variable,
+            value_length: Some(len32(val.len())),
+            ..MatchMeta::default()
+        };
+        let mut span: Option<(usize, usize)> = None;
+        match &rule.op {
+            Op::Rx(_) => {
+                meta.operator = Some(O::Rx);
+                span = self
+                    .explain_regex(r)
+                    .and_then(|re| re.find(Input::new(val)))
+                    .map(|m| (m.start(), m.len()));
+            }
+            Op::Backtrack(_) => meta.operator = Some(O::Rx),
+            Op::Pm => {
+                meta.operator = Some(O::Pm);
+                if let Some(pm) = fired.group.and_then(|g| g.pm.as_ref()) {
+                    for mat in pm.ac.find_overlapping_iter(val) {
+                        let p = mat.pattern().as_usize();
+                        if pm.pattern_rules[p].contains(&r) {
+                            meta.phrase = Some(lossy_cut(&pm.phrases[p], 64));
+                            span = Some((mat.start(), mat.len()));
+                            break;
+                        }
+                    }
+                }
+            }
+            Op::Contains(f) => {
+                meta.operator = Some(O::Contains);
+                meta.phrase = Some(lossy_cut(f.needle(), 64));
+                span = f.find(val).map(|at| (at, f.needle().len()));
+            }
+            Op::BeginsWith(p) => {
+                meta.operator = Some(O::BeginsWith);
+                span = Some((0, p.len().min(val.len())));
+            }
+            Op::EndsWith(p) => {
+                meta.operator = Some(O::EndsWith);
+                let n = p.len().min(val.len());
+                span = Some((val.len() - n, n));
+            }
+            Op::Eq(_) => {
+                meta.operator = Some(O::Eq);
+                span = Some((0, val.len()));
+            }
+            Op::Detect(_) if detected.is_some() => {
+                meta.operator = Some(O::Detect);
+                if let Some(m) = detected {
+                    meta.fingerprint.clone_from(&m.fingerprint);
+                    meta.xss.clone_from(&m.xss);
+                    if let (Some(o), Some(l)) = (m.offset, m.length) {
+                        span = Some((o as usize, l as usize));
+                    }
+                }
+            }
+            Op::Detect(d) => {
+                meta.operator = Some(O::Detect);
+                match self.detectors[*d].0.as_str() {
+                    "sqli" => {
+                        if let Some(s) = fastwaf_libinjection::detect_sqli_span(val) {
+                            meta.fingerprint = Some(s.matched.as_str().to_owned());
+                            span = Some((s.offset, s.length));
+                        }
+                    }
+                    "xss" => {
+                        if let Some(x) = fastwaf_libinjection::detect_xss_reason(val) {
+                            meta.xss = Some(XssMeta {
+                                context: x.context.as_str().to_owned(),
+                                trigger: x.trigger.as_str().to_owned(),
+                                entry: x.entry,
+                            });
+                            span = Some((x.offset, x.length));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Op::IpMatch(_) => meta.operator = Some(O::IpMatch),
+            Op::LengthGt(_) => meta.operator = Some(O::LengthGt),
+            Op::AllOf(_) => meta.operator = Some(O::AllOf),
+        }
+        let mut changed = 0u32;
+        let mut cur: Vec<u8> = fired.raw.to_vec();
+        let mut next: Vec<u8> = Vec::new();
+        for (i, t) in rule.transforms.iter().enumerate().take(32) {
+            if let Some(t) = crate::transform::Transform::from_name(t)
+                && t.apply(&cur, &mut next)
+            {
+                changed |= 1 << i;
+                std::mem::swap(&mut cur, &mut next);
+            }
+        }
+        meta.transforms_changed = changed;
+        meta.from_transformed = changed != 0 || fired.val != fired.raw;
+        if let Some((at, len)) = span {
+            meta.offset = Some(len32(at));
+            meta.length = Some(len32(len));
+            let never = matches!(kind, TargetKind::CookiesValues | TargetKind::CookiesNames)
+                || (matches!(kind, TargetKind::HeadersValues)
+                    && NEVER_CAPTURE_HEADERS
+                        .iter()
+                        .any(|h| name.eq_ignore_ascii_case(h)));
+            if capture > 0 && !never {
+                meta.snippet = Some(Box::new(fastwaf_core::Snippet::cut(
+                    val,
+                    at,
+                    len,
+                    capture,
+                    meta.from_transformed,
+                )));
+            }
+        }
+        meta
+    }
+
     /// Runs detector `d` on the field value `v`.
     fn detect(&self, d: usize, kind: TargetKind, path: PathKind<'_>, v: &[u8]) -> bool {
+        self.detect_meta(d, kind, path, v).is_some()
+    }
+
+    /// Runs detector `d` on `v`: `None` without a hit, else the match metadata the detector
+    /// gave with its finding (fingerprint, XSS reason, position), when it gave any.
+    fn detect_meta(
+        &self,
+        d: usize,
+        kind: TargetKind,
+        path: PathKind<'_>,
+        v: &[u8],
+    ) -> Option<Option<Box<MatchMeta>>> {
         let name = match path {
             PathKind::Name(n) => String::from_utf8_lossy(n),
             PathKind::Index(i) => Cow::Owned(i.to_string()),
@@ -1326,7 +1622,8 @@ impl CompiledRuleSet {
         };
         let mut tmp = Findings::new();
         self.detectors[d].1.inspect_field(&field, &mut tmp);
-        !tmp.is_empty()
+        let first = tmp.into_vec().into_iter().next()?;
+        Some(first.match_meta)
     }
 
     fn selector_matches(
@@ -1558,7 +1855,13 @@ impl CompiledRuleSet {
                         rec.group_detects = true;
                     }
                     budget.charge(len, 0)?;
-                    let hit = self.detect(*d, kind, path, v);
+                    let found = self.detect_meta(*d, kind, path, v);
+                    let hit = found.is_some();
+                    if let Some(Some(m)) = found
+                        && !scratch.explain.off
+                    {
+                        scratch.explain.detected.push((r, m));
+                    }
                     if rec.on {
                         rec.mark = (budget.bytes_scanned(), budget.regex_calls());
                         if self.detectors[*d].1.value_only()

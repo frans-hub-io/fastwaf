@@ -95,6 +95,10 @@ use crate::schema::{
 use crate::statics::{StaticOutcome, StaticRequest};
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
+mod detail;
+
+pub use detail::DecisionTrace;
+
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
     /// The policy (or the unmapped action) for this binding resolution.
@@ -525,6 +529,19 @@ pub struct Transaction {
     route_key: Option<Arc<str>>,
     rate_limit: Option<RateLimitHit>,
     verdict: Option<Verdict>,
+    /// Context of a hard reason recorded where it was decided (static, protocol, header and
+    /// body limits); rate limits and parser limits are derived in [`Transaction::hard_context`].
+    hard_ctx: Option<Box<HardContext>>,
+    /// Declared `content-length`.
+    content_length: Option<u64>,
+    /// The body limit in force (operation or policy).
+    body_limit: u64,
+    /// Body bytes received.
+    body_seen: u64,
+    /// Pipeline step in progress, for the decision trace.
+    cur_step: detail::TraceStep,
+    /// The step the failure mode was set in.
+    failure_step: Option<detail::TraceStep>,
 }
 
 impl Transaction {
@@ -575,6 +592,12 @@ impl Transaction {
             route_key: None,
             rate_limit: None,
             verdict: None,
+            hard_ctx: None,
+            content_length: None,
+            body_limit: 0,
+            body_seen: 0,
+            cur_step: detail::TraceStep::Route,
+            failure_step: None,
         }
     }
 
@@ -616,9 +639,27 @@ impl Transaction {
         self.route_key = Some(key);
     }
 
-    /// The context of the hard reason for the audit event (`hard`, contract §15.12): set when a
-    /// rate limit refused the request, also when monitor or shadow mode let it through.
+    /// Match metadata on findings (contract §15.12.3), on by default; off only for
+    /// measurements.
+    pub fn set_match_metadata(&mut self, on: bool) {
+        self.sig_state.set_match_metadata(on);
+        self.patch_state.set_match_metadata(on);
+    }
+
+    /// Payload capture (contract §15.12.5): findings with a match position keep a plaintext
+    /// snippet of at most `max_bytes` (≤ 256) around the match for the data plane to seal; 0
+    /// (the default) keeps none.
+    pub fn set_capture(&mut self, max_bytes: usize) {
+        self.sig_state.set_capture(max_bytes);
+        self.patch_state.set_capture(max_bytes);
+    }
+
+    /// The context of the hard reason for the audit event (`hardContext`, contract §15.12.3),
+    /// also when monitor or shadow mode let the request through.
     pub fn hard_context(&self) -> Option<HardContext> {
+        if self.rate_limit.is_none() {
+            return self.other_hard_context();
+        }
         let hit = self.rate_limit?;
         let rule = self.policy.as_ref()?.ir.rate_limits.get(hit.index)?;
         let key_value = match rule.key {
@@ -774,6 +815,7 @@ impl Transaction {
     fn set_failure(&mut self, reason: Reason, code: &'static str) {
         if self.failure.is_none() {
             self.failure = Some(reason);
+            self.failure_step = Some(self.cur_step);
             self.detail.get_or_insert(code);
         }
     }
@@ -879,6 +921,9 @@ impl Transaction {
             field: field.map(|f| f.chars().take(512).collect()),
             transforms: Vec::new(),
             excluded_by: None,
+            severity: None,
+            above_blocking_paranoia: false,
+            match_meta: None,
         });
     }
 
@@ -1007,6 +1052,7 @@ impl Transaction {
     }
 
     fn done(&mut self) -> Step {
+        self.cur_step = detail::TraceStep::Score;
         self.step8_exclusions();
         let v = self.decide();
         self.verdict = Some(v.clone());
@@ -1032,6 +1078,8 @@ impl Transaction {
         match outcome {
             StaticOutcome::None => false,
             StaticOutcome::Deny(name) => {
+                self.hard_ctx = detail::static_context(policy, name, head)
+                    .map(|c| Box::new(HardContext::Static(c)));
                 self.static_rule = Some(name.to_owned());
                 let status = policy.ir.block_response.status;
                 self.set_hard(Reason::StaticDeny, status, "static.deny");
@@ -1207,6 +1255,7 @@ impl Transaction {
         if self.hard.is_some() || self.failure.is_some() {
             return;
         }
+        self.cur_step = detail::TraceStep::Signatures;
         let skip_sigs = self.skip_inspection
             || self
                 .policy
@@ -1447,6 +1496,9 @@ impl Transaction {
                     field: None,
                     transforms: Vec::new(),
                     excluded_by: None,
+                    severity: None,
+                    above_blocking_paranoia: false,
+                    match_meta: None,
                 });
             }
         }
@@ -1477,13 +1529,16 @@ impl Transaction {
         self.path = Some(np);
         self.client_ip_text = head.client_ip.map(|ip| ip.to_string());
 
+        self.cur_step = detail::TraceStep::Static;
         if self.step1_static_rules(&policy, head) {
             return self.done();
         }
+        self.cur_step = detail::TraceStep::Vpatch;
         if self.step2_virtual_patches(&policy, head) {
             return self.done();
         }
 
+        self.cur_step = detail::TraceStep::Limits;
         let framing = match check_protocol(head) {
             Ok(f) => f,
             Err(issue) => {
@@ -1491,13 +1546,18 @@ impl Transaction {
                 return self.done();
             }
         };
+        self.content_length = framing.content_length;
         if let Err(issue) = check_header_limits(head, &ir.limits) {
+            self.hard_ctx = Some(Box::new(detail::header_limit_context(
+                issue, head, &ir.limits,
+            )));
             self.set_hard(Reason::HeaderLimit, 431, issue.code());
             return self.done();
         }
         if self.step3_rate_limits(&policy, head) {
             return self.done();
         }
+        self.cur_step = detail::TraceStep::Positive;
 
         let mut op_ref: Option<(&CompiledApi, &CompiledOperation)> = None;
         if !self.skip_inspection
@@ -1545,9 +1605,11 @@ impl Transaction {
             }
         }
 
+        self.cur_step = detail::TraceStep::Signatures;
         if self.step5_head_signatures(&policy, head, op_ref.map(|(_, op)| op)) {
             return self.done();
         }
+        self.cur_step = detail::TraceStep::Limits;
 
         if head.end_of_stream {
             if let Some((_, op)) = op_ref
@@ -1565,6 +1627,7 @@ impl Transaction {
         let limit = op_ref
             .and_then(|(_, op)| op.max_body)
             .unwrap_or(ir.body.max_body_bytes);
+        self.body_limit = limit;
         if let Some(cl) = framing.content_length
             && cl > limit
         {
@@ -2404,6 +2467,9 @@ impl Transaction {
             field: Some(field.chars().take(512).collect()),
             transforms: Vec::new(),
             excluded_by: None,
+            severity: None,
+            above_blocking_paranoia: false,
+            match_meta: None,
         });
     }
 
@@ -2530,6 +2596,9 @@ impl Transaction {
                 field: Some(field.chars().take(512).collect()),
                 transforms: Vec::new(),
                 excluded_by: None,
+                severity: None,
+                above_blocking_paranoia: false,
+                match_meta: None,
             });
         }
         false
@@ -2909,6 +2978,8 @@ impl Transaction {
             return self.done();
         };
         body.received = body.received.saturating_add(chunk.data.len() as u64);
+        self.body_seen = body.received;
+        self.body_limit = body.limit;
         if body.received > body.limit {
             return self.oversize("body.tooLarge");
         }

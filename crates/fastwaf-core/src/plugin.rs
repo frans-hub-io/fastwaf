@@ -69,11 +69,14 @@ pub enum Feature {
     /// `compliance.evidence`.
     #[serde(rename = "compliance.evidence")]
     ComplianceEvidence,
+    /// `events.payloadCapture` (encrypted payload capture, contract §15.12.5).
+    #[serde(rename = "events.payloadCapture")]
+    EventsPayloadCapture,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 14] = [
         Feature::OpenapiRemoteSources,
         Feature::OpenapiViolationActions,
         Feature::ResponseValidation,
@@ -87,6 +90,7 @@ impl Feature {
         Feature::ExportSiem,
         Feature::Console,
         Feature::ComplianceEvidence,
+        Feature::EventsPayloadCapture,
     ];
 
     /// The feature id string.
@@ -105,6 +109,7 @@ impl Feature {
             Feature::ExportSiem => "export.siem",
             Feature::Console => "console",
             Feature::ComplianceEvidence => "compliance.evidence",
+            Feature::EventsPayloadCapture => "events.payloadCapture",
         }
     }
 

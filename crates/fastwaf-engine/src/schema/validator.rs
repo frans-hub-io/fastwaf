@@ -114,6 +114,11 @@ impl<'a> FreeTextField<'a> {
         list.get(self.index).copied().unwrap_or((NONE, 0, 0))
     }
 
+    /// The path node of the field: fields with the same node have the same pointer.
+    pub fn node(&self) -> u32 {
+        self.entry().0
+    }
+
     /// The string value (for a member name: the name itself).
     pub fn value(&self) -> &'a str {
         let (_, s, e) = self.entry();

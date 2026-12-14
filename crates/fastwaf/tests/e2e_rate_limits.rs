@@ -81,7 +81,7 @@ async fn limited_event(dp: &RunningDataPlane, r: &HttpResponse, client: &str) {
         ev.request.client_ip.map(|i| i.to_string()).as_deref(),
         Some(client)
     );
-    let Some(HardContext::RateLimit(c)) = &ev.hard else {
+    let Some(HardContext::RateLimit(c)) = &ev.hard_context else {
         panic!("no rate-limit context: {ev:?}");
     };
     assert_eq!(c.name, "per-client");

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
     CompileError, CompiledDetector, Detector, Diagnostic, Feature, FieldRef, Finding, FindingKind,
-    Findings, InspectError, MediaRange, TxView,
+    Findings, InspectError, MatchMeta, MediaRange, TxView, XssMeta,
 };
 
 /// The `sqli` detector (libinjection SQLi tokenizer and fingerprints).
@@ -94,14 +94,31 @@ impl CompiledDetector for CompiledLibinjection {
     }
 
     fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings) {
-        let (hit, id) = match self.kind {
+        let (meta, id) = match self.kind {
             Kind::Sqli => (
-                fastwaf_libinjection::detect_sqli(field.value).is_some(),
+                fastwaf_libinjection::detect_sqli_span(field.value).map(|s| MatchMeta {
+                    fingerprint: Some(s.matched.as_str().to_owned()),
+                    offset: u32::try_from(s.offset).ok(),
+                    length: u32::try_from(s.length).ok(),
+                    ..MatchMeta::default()
+                }),
                 "sqli",
             ),
-            Kind::Xss => (fastwaf_libinjection::detect_xss(field.value), "xss"),
+            Kind::Xss => (
+                fastwaf_libinjection::detect_xss_reason(field.value).map(|x| MatchMeta {
+                    xss: Some(XssMeta {
+                        context: x.context.as_str().to_owned(),
+                        trigger: x.trigger.as_str().to_owned(),
+                        entry: x.entry,
+                    }),
+                    offset: u32::try_from(x.offset).ok(),
+                    length: u32::try_from(x.length).ok(),
+                    ..MatchMeta::default()
+                }),
+                "xss",
+            ),
         };
-        if hit {
+        if let Some(meta) = meta {
             out.push(Finding {
                 kind: FindingKind::Detector,
                 rule: Some(id.to_owned()),
@@ -115,6 +132,9 @@ impl CompiledDetector for CompiledLibinjection {
                 field: (!field.name.is_empty()).then(|| field.name.to_owned()),
                 transforms: Vec::new(),
                 excluded_by: None,
+                severity: None,
+                above_blocking_paranoia: false,
+                match_meta: Some(Box::new(meta)),
             });
         }
     }

@@ -82,6 +82,7 @@ pub struct AuditSink {
     stdout: Option<SyncSender<String>>,
     exporters: Vec<Arc<dyn DecisionExporter>>,
     line_wanted: bool,
+    payload_envelopes: bool,
     metrics: Arc<Metrics>,
 }
 
@@ -114,9 +115,16 @@ impl AuditSink {
         AuditSink {
             stdout: stdout.flatten(),
             line_wanted: exporters.iter().any(|e| e.wants_line()),
+            payload_envelopes: false,
             exporters,
             metrics,
         }
+    }
+
+    /// Puts payload envelopes on the stdout line too (`audit.payloadEnvelopes`).
+    pub fn with_payload_envelopes(mut self, on: bool) -> Self {
+        self.payload_envelopes = on;
+        self
     }
 
     /// True when an exporter observes decisions (Community registers none).
@@ -131,17 +139,37 @@ impl AuditSink {
         }
     }
 
-    /// Emits one event: serialises its `fields` once when stdout or an exporter needs them.
+    /// Emits one event at the current time.
     pub fn emit(&self, event: &AuditEvent) {
-        let at = SystemTime::now();
+        self.emit_at(event, SystemTime::now());
+    }
+
+    /// Emits one event with its time `at` (the time payload envelopes are bound to):
+    /// serialises its `fields` once when stdout or an exporter needs them. An event with
+    /// payload envelopes gets a second serialisation for stdout without them, unless
+    /// `audit.payloadEnvelopes` is set.
+    pub fn emit_at(&self, event: &AuditEvent, at: SystemTime) {
         let line = if self.stdout.is_some() || self.line_wanted {
             audit_fields(event).map(|fields| AuditLine { fields, at })
         } else {
             None
         };
         if let Some(tx) = &self.stdout {
-            match &line {
-                Some(l) => match tx.try_send(wrap_fields(&l.fields, at)) {
+            let has_envelopes = event
+                .payload
+                .as_ref()
+                .is_some_and(|p| !p.envelopes.is_empty());
+            let stdout_fields = if has_envelopes && !self.payload_envelopes {
+                let mut e = event.clone();
+                if let Some(p) = e.payload.as_mut() {
+                    p.envelopes.clear();
+                }
+                audit_fields(&e)
+            } else {
+                line.as_ref().map(|l| l.fields.clone())
+            };
+            match stdout_fields {
+                Some(f) => match tx.try_send(wrap_fields(&f, at)) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                         self.dropped("stdout")
@@ -213,6 +241,11 @@ mod tests {
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec!["q".into()],
+                headers: None,
+                header_names: vec![],
+                cookie_names: vec![],
+                body_names: vec![],
+                sizes: None,
             },
             decision: AuditDecision {
                 action: Action::Block,
@@ -224,11 +257,16 @@ mod tests {
                 threshold: 5,
                 mode: None,
             },
-            hard: None,
+            decided_by: None,
+            trace: Vec::new(),
+            hard_context: None,
             findings: Vec::new(),
             duration_micros: 12,
             ftw_marker: None,
             notes: Vec::new(),
+            rule_sets: Vec::new(),
+            payload: None,
+            detail_truncated: false,
         }
     }
 

@@ -38,7 +38,7 @@ mod sqli_data;
 #[rustfmt::skip]
 mod xss_data;
 
-pub use xss::detect_xss;
+pub use xss::{XssContext, XssReason, XssTrigger, detect_xss, detect_xss_reason};
 
 /// Upstream libinjection version this crate is a port of.
 pub const UPSTREAM_VERSION: &str = "4.0.3";
@@ -68,6 +68,52 @@ impl SqliMatch {
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(self.as_bytes()).unwrap_or("")
     }
+}
+
+/// A SQL injection detection with the byte range of its fingerprint's tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SqliSpan {
+    /// The fingerprint that matched.
+    pub matched: SqliMatch,
+    /// Byte offset of the first token of the fingerprint.
+    pub offset: usize,
+    /// Bytes from `offset` to the end of the last token (token values are capped at 31
+    /// bytes, so a long last token ends the range early).
+    pub length: usize,
+}
+
+/// [`detect_sqli`] with the byte range of the fingerprint's tokens: `Some` exactly when
+/// [`detect_sqli`] returns `Some`, with the same fingerprint.
+pub fn detect_sqli_span(input: &[u8]) -> Option<SqliSpan> {
+    if !precheck::sqli_may_match(input) {
+        return None;
+    }
+    let mut state = sqli::SqliState::new(input, sqli::Flags::NONE);
+    if !state.is_sqli() {
+        return None;
+    }
+    let fp = state.fingerprint_bytes();
+    let mut fingerprint = [0u8; 8];
+    let len = fp.len().min(fingerprint.len());
+    fingerprint[..len].copy_from_slice(&fp[..len]);
+    let mut lo = input.len();
+    let mut hi = 0usize;
+    for i in 0..len {
+        if let Some(t) = state.token(i).filter(|t| t.token_type != 0) {
+            lo = lo.min(t.pos);
+            hi = hi.max(t.pos.saturating_add(t.len.max(1)));
+        }
+    }
+    let hi = hi.min(input.len());
+    let lo = lo.min(hi);
+    Some(SqliSpan {
+        matched: SqliMatch {
+            fingerprint,
+            len: len as u8,
+        },
+        offset: lo,
+        length: hi - lo,
+    })
 }
 
 /// Detects SQL injection in `input` (upstream `libinjection_sqli`).

@@ -72,6 +72,9 @@ pub struct CompiledRuleSet {
     /// and not on its name (except through `detect` rules), see `eval::Memo`.
     pub(crate) memo_kinds: Vec<bool>,
     memory: usize,
+    /// Single-pattern regexes of set-only `rx` rules, built when a rule fires and its match
+    /// metadata is wanted (bounded by [`CompiledRuleSet::MAX_EXPLAIN_REGEXES`]).
+    pub(crate) explain_rx: std::sync::Mutex<HashMap<u32, Option<std::sync::Arc<meta::Regex>>>>,
 }
 
 /// The multi-byte prefilter literals and the phrases of the `pm` rules of every group of one
@@ -270,6 +273,9 @@ pub(crate) struct CompiledRule {
     pub(crate) op: Op,
     /// Exclusions (`!kind:selector`): target kind and selector index.
     pub(crate) exclusions: Vec<(TargetKind, u32)>,
+    /// Pattern of a linear `rx` rule, compiled on demand for the match position of match
+    /// metadata (the evaluation regexes are built without capture slots).
+    pub(crate) rx_source: Option<Box<str>>,
 }
 
 /// A compiled field-name selector (`kind:<name>` or `kind:/regex/`).
@@ -679,10 +685,14 @@ impl CompiledRuleSet {
                 merged,
                 memo_kinds,
                 memory,
+                explain_rx: std::sync::Mutex::new(HashMap::new()),
             },
             diagnostics: diags,
         })
     }
+
+    /// Most cached single-pattern regexes for match metadata.
+    pub(crate) const MAX_EXPLAIN_REGEXES: usize = 256;
 
     /// Rule set name.
     pub fn name(&self) -> &str {
@@ -1049,6 +1059,10 @@ fn compile_rule(
                 transforms: chain.iter().map(|t| t.name().to_owned()).collect(),
                 op,
                 exclusions,
+                rx_source: match (&rule.r#match.op, rule.engine) {
+                    (Operator::Rx(p), RegexEngine::Linear) => Some(p.clone().into_boxed_str()),
+                    _ => None,
+                },
             },
             targets,
             chain,

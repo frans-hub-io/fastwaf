@@ -22,6 +22,7 @@ pub mod admin;
 pub mod audit;
 pub mod client_ip;
 pub mod config;
+pub mod detail;
 pub mod exchange;
 pub mod ext_authz;
 pub mod ext_proc;
@@ -30,6 +31,7 @@ pub mod gateway_tls;
 pub mod limiter;
 pub mod mapping;
 pub mod metrics;
+pub mod payload;
 pub mod peer;
 pub mod rate_metrics;
 pub mod saturation;
@@ -139,7 +141,8 @@ impl DataPlane {
             cfg.audit.stdout,
             registry.exporters.clone(),
             Arc::clone(&metrics),
-        );
+        )
+        .with_payload_envelopes(cfg.audit.payload_envelopes);
         let adapters = cfg
             .adapters
             .order
@@ -239,6 +242,9 @@ impl DataPlane {
         }
         let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
         let client_ip = ClientIpResolver::from_config(&cfg.client_ip);
+        let payload = crate::payload::PayloadCapturer::new(&cfg.payload_capture)
+            .map_err(|m| anyhow::anyhow!("payloadCapture: {m}"))?
+            .map(Arc::new);
         let shared = Arc::new(Shared {
             streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
             limiter: EvalLimiter::from_config(&cfg.evaluation),
@@ -250,6 +256,7 @@ impl DataPlane {
             audit,
             adapters,
             readiness: Readiness::default(),
+            payload,
         });
         shared
             .metrics
