@@ -121,7 +121,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key`, so all replicas mask client addresses alike |
 | `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
-| `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | reserved for the data-plane decision stream; no effect yet |
+| `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
 | `console.git`, `approvals`, `writeNamespaces`, `hub`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
@@ -254,7 +254,9 @@ settings when its merge-code version differs from the `mergeCodeVersion` there. 
 Console identity on the internal port 9444 (`console.tls.mode`): the collector presents a client certificate from a
 CA dedicated to the console (Secret `fastwaf-console-collector-tls` in the console namespace); the public CA
 certificate goes to ConfigMap `fastwaf-console-ca` in the release namespace for the data plane, and the data-plane
-serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. `helm` generates both and keeps them across
+serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. The data-plane pods mount
+`fastwaf-console-ca`, accept the collector SAN on 9444 (`tls.snapshot.console`) and turn on the decision stream
+(`plugins.decision-stream`, sized by `console.ingest`). `helm` generates both certificates and keeps them across
 upgrades (renewal inside `renewBeforeDays`, the previous CA stays in the bundle); `certManager` keeps a
 chart-generated CA key pair in Secret `fastwaf-console-ca` behind a CA Issuer in the console namespace that issues
 the collector Certificate; `existing` takes your Secret and CA bundle. The console's ServiceAccount has no access to

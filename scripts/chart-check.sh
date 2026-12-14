@@ -75,11 +75,17 @@ grep -q 'helm.sh/hook: pre-install,pre-upgrade' "$c" || fail "the migration Job 
 grep -A1 -- '- console$' "$c" | grep -q -- '- migrate$' || fail "the migration Job does not run fastwaf console migrate"
 grep -q 'resourceNames: \[fastwaf-entitlements\]' "$c" || fail "the console Role does not name the entitlements ConfigMap"
 grep -q '^  name: fastwaf-dataplane-console$' "$c" || fail "no data-plane NetworkPolicy for the console on 9444"
+grep -q '"decision-stream": {' "$c" || fail "the console does not turn on the data-plane decision stream"
+grep -q '"ringBytes": 16777216' "$c" || fail "console.ingest.ringBytes is not passed to the decision stream in bytes"
+grep -q '"san": "fastwaf-console-collector.fastwaf-console.svc"' "$c" || fail "the data plane does not accept the console collector SAN"
+grep -q 'mountPath: /etc/fastwaf/console-ca' "$c" || fail "the data plane does not mount the console CA"
+if grep -q 'decision-stream\|console-ca' "$out/enterprise.yaml"; then fail "the decision stream or the console CA is rendered without the console"; fi
 grep -q '"engine": "greptimedb"' "$c" || fail "store.events.engine greptimedb is not rendered"
 grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.1.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
 grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
 t="$out/console-trial.yaml"
 grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"
+grep -q -- '- name: PGUSER$' "$t" || fail "the trial database probes do not connect as the trial login (pg_isready would log a missing role on every probe)"
 grep -q '^kind: Namespace$' "$t" || fail "console.createNamespace did not render the Namespace"
 if grep -q '^kind: Job$' "$t"; then fail "the trial database renders a migration Job (it migrates in an init container)"; fi
 if grep -q '"events":.*"engine"' "$t"; then fail "store.events is rendered for the PostgreSQL engine"; fi
@@ -111,7 +117,8 @@ reject_console "console route without parentRefs" --set 'console.route.parentRef
 reject_console "console network policy without ingressFrom" --set 'console.networkPolicy.ingressFrom=null'
 reject_console "unknown console key" --set console.unknown=1
 reject_console "console events retention above 90 days" --set console.events.retentionDays=120
-echo "console ok: off by default, Deployment, hook Job, RBAC by name, 9444 policy, engines, trial, cert-manager"
+reject_console "decision stream ring size that is not whole bytes" --set-string console.ingest.ringBytes=1.5Mi
+echo "console ok: off by default, Deployment, hook Job, RBAC by name, 9444 policy, decision stream, engines, trial, cert-manager"
 
 echo "== CVE rule packs"
 grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"

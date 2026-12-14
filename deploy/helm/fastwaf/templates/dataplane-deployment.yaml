@@ -109,6 +109,11 @@ spec:
               mountPath: /etc/fastwaf/gateway-tls
               readOnly: true
             {{- end }}
+            {{- if include "fastwaf.consoleEnabled" . }}
+            - name: console-ca
+              mountPath: /etc/fastwaf/console-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -129,6 +134,14 @@ spec:
           secret:
             secretName: {{ include "fastwaf.gatewayTlsSecret" . }}
             defaultMode: 0440
+        {{- end }}
+        {{- if include "fastwaf.consoleEnabled" . }}
+        - name: console-ca
+          configMap:
+            name: fastwaf-console-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
         {{- end }}
       topologySpreadConstraints:
         {{- include "fastwaf.topologySpread" (dict "root" . "component" "dataplane") | nindent 8 }}
