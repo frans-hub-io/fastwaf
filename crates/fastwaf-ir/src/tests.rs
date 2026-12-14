@@ -22,6 +22,7 @@ fn sample_policy() -> PolicyIr {
         name: "block-scanner-range".into(),
         action: StaticAction::Deny,
         comment: "abusive range".into(),
+        tags: Vec::new(),
         r#match: StaticMatchIr {
             source_cidrs: vec!["203.0.113.0/24".parse().unwrap()],
             methods: vec!["GET".into()],

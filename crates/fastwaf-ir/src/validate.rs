@@ -7,7 +7,7 @@ use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 
 use crate::api::{ApiModel, ApiSpec};
-use crate::policy::{PathMatchType, PolicyIr};
+use crate::policy::{PathMatchType, PolicyIr, StaticAction, is_static_tag};
 use crate::rules::RuleSet;
 use crate::schema::{JsonLiteral, Schema, SchemaId, SchemaNode, is_lexical_number};
 
@@ -489,6 +489,22 @@ impl PolicyIr {
             }
             if !names.insert(r.name.as_str()) {
                 bad(&format!("/staticRules/{i}/name"), "duplicate name");
+            }
+            match (r.action, r.tags.len()) {
+                (StaticAction::Tag, 1..=8) => {
+                    if !r.tags.iter().all(|t| is_static_tag(t)) {
+                        bad(
+                            &format!("/staticRules/{i}/tags"),
+                            "a tag is 1 to 63 letters, digits and ._:/- starting with a letter or digit",
+                        );
+                    }
+                }
+                (StaticAction::Tag, _) => bad(
+                    &format!("/staticRules/{i}/tags"),
+                    "action tag needs 1 to 8 tags",
+                ),
+                (_, 0) => {}
+                _ => bad(&format!("/staticRules/{i}/tags"), "tags need action tag"),
             }
             for (j, p) in r.r#match.paths.iter().enumerate() {
                 if p.r#type == PathMatchType::RegularExpression && p.value.len() > 1024 {

@@ -12,7 +12,7 @@ use fastwaf_ir::{FailureMode, UnmappedAction};
 use super::*;
 use crate::config::DataPlaneConfig;
 use crate::mapping::EXT_AUTHZ_BINDING_KEY;
-use crate::testutil::{shared, snapshot_with};
+use crate::testutil::{shared, snapshot_tuned, snapshot_with, tag_everything};
 
 async fn client(shared: Arc<Shared>) -> AuthorizationClient<tonic::transport::Channel> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -186,4 +186,37 @@ async fn ext_authz_allow_block_partial() {
         Some(7),
         "unmapped runs the baseline"
     );
+}
+
+#[tokio::test]
+async fn tag_rules_send_tags_upstream_and_remove_client_tags() {
+    let (snap, _) = snapshot_tuned(
+        UnmappedAction::Baseline,
+        FailureMode::FailClosed,
+        tag_everything,
+    );
+    let (shared, _) = shared(DataPlaneConfig::default(), Some(snap));
+    let r = client(shared)
+        .await
+        .check(check(
+            "/api/orders/1",
+            b"",
+            Some("demo/ea"),
+            &[("x-fastwaf-tags", "spoofed")],
+        ))
+        .await
+        .expect("check")
+        .into_inner();
+    let Some(HttpResponse::OkResponse(ok)) = r.http_response else {
+        panic!("ok response expected");
+    };
+    assert_eq!(ok.headers_to_remove, vec!["x-fastwaf-tags"]);
+    let tags: Vec<String> = ok
+        .headers
+        .iter()
+        .filter_map(|o| o.header.as_ref())
+        .filter(|h| h.key == TAGS_HEADER)
+        .map(|h| String::from_utf8_lossy(&h.raw_value).into_owned())
+        .collect();
+    assert_eq!(tags, ["office,trusted"]);
 }

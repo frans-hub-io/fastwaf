@@ -260,15 +260,60 @@ pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, Co
     Ok(cfg)
 }
 
-/// Initializes logging.
+/// Default `service.name` of the data plane's OTLP traces and logs.
+pub const DATAPLANE_SERVICE: &str = "fastwaf-dataplane";
+/// Default `service.name` of the controller's OTLP traces and logs.
+pub const CONTROLLER_SERVICE: &str = "fastwaf-controller";
+
+fn observe_format(format: LogFormat) -> fastwaf_observe::LogFormat {
+    match format {
+        LogFormat::Json => fastwaf_observe::LogFormat::Json,
+        LogFormat::Text => fastwaf_observe::LogFormat::Text,
+    }
+}
+
+/// Initializes stdout logging only.
 pub fn init_logging(format: LogFormat) {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    let _ = match format {
-        LogFormat::Json => builder.json().flatten_event(false).try_init(),
-        LogFormat::Text => builder.try_init(),
+    let _ = fastwaf_observe::init_with(observe_format(format), None);
+}
+
+/// Initializes stdout logging and, when the `OTEL_*` environment asks for it, OTLP export of
+/// traces and logs with `service` as the default `service.name`. Call it with the runtime
+/// entered (gRPC export runs on it); shut the result down before the runtime stops.
+pub fn init_telemetry(
+    format: LogFormat,
+    service: &str,
+) -> Result<fastwaf_observe::Telemetry, fastwaf_observe::InitError> {
+    fastwaf_observe::init(observe_format(format), service)
+}
+
+/// Builds the multi-thread runtime and starts telemetry on it; `Err` is the exit code after
+/// the message was printed.
+pub fn runtime_with_telemetry(
+    format: LogFormat,
+    service: &str,
+) -> Result<(tokio::runtime::Runtime, fastwaf_observe::Telemetry), ExitCode> {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("cannot start the runtime: {e}");
+            return Err(ExitCode::FAILURE);
+        }
     };
+    let telemetry = {
+        let _entered = rt.enter();
+        init_telemetry(format, service)
+    };
+    match telemetry {
+        Ok(t) => Ok((rt, t)),
+        Err(e) => {
+            eprintln!("configuration error: {e}");
+            Err(ExitCode::from(2))
+        }
+    }
 }
 
 /// Cancels `token` on SIGTERM or Ctrl-C.
@@ -304,18 +349,11 @@ fn run_dataplane(args: &DataplaneArgs, wiring: &crate::Wiring) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    init_logging(cfg.log_format);
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("cannot start the runtime: {e}");
-            return ExitCode::FAILURE;
-        }
+    let (rt, telemetry) = match runtime_with_telemetry(cfg.log_format, DATAPLANE_SERVICE) {
+        Ok(r) => r,
+        Err(code) => return code,
     };
-    rt.block_on(async {
+    let code = rt.block_on(async {
         let token = CancellationToken::new();
         tokio::spawn(shutdown_signal(token.clone()));
         let mut registry = (wiring.registry)();
@@ -333,7 +371,9 @@ fn run_dataplane(args: &DataplaneArgs, wiring: &crate::Wiring) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-    })
+    });
+    telemetry.shutdown();
+    code
 }
 
 /// Runs an [`ExtraCommand`] with the matches of its subcommand.

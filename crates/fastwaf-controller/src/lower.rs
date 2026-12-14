@@ -435,8 +435,10 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             action: match r.action {
                 StaticActionSpec::Deny => StaticAction::Deny,
                 StaticActionSpec::Allow => StaticAction::Allow,
+                StaticActionSpec::Tag => StaticAction::Tag,
             },
             comment: r.comment.clone(),
+            tags: r.tags.clone().unwrap_or_default(),
             r#match: m,
         });
     }

@@ -134,7 +134,7 @@ pub fn verdict_response(rid: &RequestId, v: &Verdict) -> Response {
     if let Ok(id) = HeaderValue::from_str(rid.as_str()) {
         r.headers_mut().insert(REQUEST_ID_HEADER, id);
     }
-    if v.action == Action::Tag
+    if v.action != Action::Block
         && !v.tags.is_empty()
         && let Ok(t) = HeaderValue::from_str(&v.tags.join(","))
     {

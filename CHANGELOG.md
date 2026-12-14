@@ -43,6 +43,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   and `DOCTYPE`, duplicate cookies, path parameters with static rules, JSON keys that differ only in case
   (`limits.json.caseVariantKeys`) and `bodyLimits.allowedContentTypes`.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
+- Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
+  `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
+  the audit event lists them in `decision.tags`.
 - The request budget counts the CPU time of the request's own evaluation, with a wall-clock ceiling; at most one
   evaluation runs per CPU and the rest queue. A full queue or an expired deadline gives the reason `overloaded`.
 - Not inspected in 0.1: gRPC message bodies, WebSocket frames after the handshake, response bodies, layer 3 and 4 DDoS,
@@ -58,6 +61,11 @@ First release line, planned as 0.1.0. Nothing is published yet.
   checks, status fields in `status.openapi[]`, the `policy.sourceStale` warning and source metrics; the fetchers ship in
   the Enterprise image.
 - Enterprise: per-class actions for OpenAPI violations, `openapi.violationActions` (`block`, `log`, `ignore`), enforced by the data plane.
+- Every `x-fastwaf-*` OpenAPI extension takes effect, with a published JSON Schema
+  ([OpenAPI extensions](docs/reference/openapi-extensions.md)): `x-fastwaf-skip-signatures` also on properties and on
+  query, header and cookie parameters; `x-fastwaf-rate-limit` names a `rateLimits` entry that then counts per operation;
+  `x-fastwaf-sensitive` keeps payload snippets out. `status.warnings` now shows route conflicts (`route.conflict`),
+  unknown operation limits (`policy.rateLimitUnknown`) and the number of skip-signatures places (`spec.skipSignatures`).
 - `fastwaf migrate ingress-nginx` translates ModSecurity annotations and ConfigMap keys of ingress-nginx into
   `FastWafPolicy` objects and reports what it did not translate.
 
@@ -98,8 +106,13 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Data-plane autoscaling on by default (`cpu`, 2 to 10 replicas); modes `keda` and `prometheusAdapter` scale on a
   saturation ratio and an admission delay exported by the data plane.
 - Prometheus metrics, JSON audit log with a request id that also appears in the block response, the W3C trace id in
-  audit events, a Grafana dashboard with a "Find request" row, and go-ftw markers. OTLP export of traces and logs is
-  not implemented in 0.1 (`otel.endpoint` is reserved).
+  audit events, a Grafana dashboard with a "Find request" row, and go-ftw markers.
+- OTLP export of traces and logs over gRPC or HTTP/protobuf, configured by the standard `OTEL_*` variables or
+  the chart's `otel.*` values: a `fastwaf.inspect` span per inspected request as a child of the gateway's
+  `traceparent` (decision, policy, binding, route, deciding step, rule ids of a block, body size, WAF time; no header
+  values, cookies, query values or bodies), `fastwaf.reconcile` spans in the controller, and every log event and audit
+  event as an OTLP log record with trace and span ids. Bounded queues and batch export off the request path; drops
+  are counted in `fastwaf_otlp_dropped_total`. Off, with no exporter, when no endpoint is set.
 - Offline commands that run the controller's and the data plane's own code: `fastwaf compile`, `test` (HAR files),
   `conformance` (go-ftw tests from OpenAPI), `glue`, `snapshot inspect`, `check-config` and `rules gate`.
 - The controller re-checks references and pins on every pass, keeps the last good rules and license state across

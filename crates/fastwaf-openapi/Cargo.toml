@@ -21,6 +21,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+jsonschema.workspace = true
 oas3 = { workspace = true, default-features = false }
 openapiv3.workspace = true
 proptest.workspace = true

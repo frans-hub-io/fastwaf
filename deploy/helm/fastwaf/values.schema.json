@@ -731,7 +731,25 @@
     "otel": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"endpoint": {"type": "string", "description": "Reserved: sets OTEL_EXPORTER_OTLP_ENDPOINT, but the 0.1 binaries do not export over OTLP yet."}}
+      "properties": {
+        "endpoint": {"type": "string", "pattern": "^$|^https?://[^\\s]+$", "description": "OTLP collector endpoint (OTEL_EXPORTER_OTLP_ENDPOINT); empty turns OTLP export off."},
+        "protocol": {"type": "string", "enum": ["grpc", "http/protobuf"]},
+        "traces": {"type": "boolean"},
+        "logs": {"type": "boolean"},
+        "sampler": {"type": "string", "enum": ["", "always_on", "always_off", "traceidratio", "parentbased_always_on", "parentbased_always_off", "parentbased_traceidratio"]},
+        "samplerArg": {"type": "string", "pattern": "^$|^(0(\\.[0-9]+)?|1(\\.0+)?)$"},
+        "resourceAttributes": {"type": "string"},
+        "headers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"existingSecret": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"existingSecret": {"type": "string"}, "caKey": {"type": "string", "minLength": 1}, "clientCertificate": {"type": "boolean"}}
+        }
+      }
     },
     "crds": {
       "type": "object",

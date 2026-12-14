@@ -113,6 +113,13 @@ fn tls(files: TlsFiles, what: &str, out: &mut CheckOutcome) {
     }
 }
 
+/// The `OTEL_*` variables as the role reads them at start-up.
+fn otel(service: &str, out: &mut CheckOutcome) {
+    if let Err(e) = fastwaf_observe::OtlpConfig::from_env(service) {
+        out.errors.push(e.to_string());
+    }
+}
+
 /// The controller's start-up checks: file and environment (`FASTWAF_WATCH_NAMESPACES`,
 /// `FASTWAF_LOG_FORMAT`), consistency, and with `in_pod` the pod identity (`POD_NAME`,
 /// `POD_NAMESPACE`), the snapshot client TLS files and the spec root.
@@ -125,6 +132,7 @@ pub fn check_controller(config: Option<&std::path::Path>, in_pod: bool) -> Check
             return out;
         }
     };
+    otel(crate::cli::CONTROLLER_SERVICE, &mut out);
     if in_pod {
         if let Err(e) = cfg.check_identity() {
             out.errors.push(format!("{}: {}", e.path, e.message));
@@ -147,7 +155,7 @@ pub fn check_controller(config: Option<&std::path::Path>, in_pod: bool) -> Check
 }
 
 /// The data plane's start-up checks: file, environment (`FASTWAF_CONFIG`,
-/// `FASTWAF_LOG_FORMAT`), validation, the snapshot source and, with `in_pod`, the pod identity
+/// `FASTWAF_LOG_FORMAT`, `OTEL_*`), validation, the snapshot source and, with `in_pod`, the pod identity
 /// (`POD_NAME`, `POD_UID`) and the TLS files of `source: sink`.
 pub fn check_dataplane(args: &DataplaneArgs, in_pod: bool) -> CheckOutcome {
     let mut out = CheckOutcome::default();
@@ -158,6 +166,7 @@ pub fn check_dataplane(args: &DataplaneArgs, in_pod: bool) -> CheckOutcome {
             return out;
         }
     };
+    otel(crate::cli::DATAPLANE_SERVICE, &mut out);
     match (cfg.snapshot.source(), &cfg.snapshot.dir) {
         (SourceKind::Dir, None) => out
             .errors

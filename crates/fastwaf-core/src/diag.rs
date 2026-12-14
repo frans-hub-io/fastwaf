@@ -124,6 +124,9 @@ pub mod codes {
     pub const SPEC_UNKNOWN_EXTENSION: &str = "spec.unknownExtension";
     /// Invalid `x-fastwaf-*` extension value.
     pub const SPEC_EXTENSION_INVALID: &str = "spec.extensionInvalid";
+    /// A spec turns signatures off somewhere with `x-fastwaf-skip-signatures` (the count of
+    /// places, shown in the policy status).
+    pub const SPEC_SKIP_SIGNATURES: &str = "spec.skipSignatures";
     /// Route conflict in the trie.
     pub const ROUTE_CONFLICT: &str = "route.conflict";
     /// Server variable problem.
@@ -160,6 +163,9 @@ pub mod codes {
     /// not use it, `distributed` counting without the Enterprise limiter); the limit itself
     /// applies, counted per data-plane pod.
     pub const POLICY_RATE_LIMIT_IGNORED: &str = "policy.rateLimitIgnored";
+    /// An operation's `x-fastwaf-rate-limit` names a rate limit the policy does not define; the
+    /// operation has no limit of its own.
+    pub const POLICY_RATE_LIMIT_UNKNOWN: &str = "policy.rateLimitUnknown";
 
     /// Spec document is not valid JSON or YAML (or not UTF-8, or has duplicate keys).
     pub const SPEC_PARSE: &str = "spec.parse";

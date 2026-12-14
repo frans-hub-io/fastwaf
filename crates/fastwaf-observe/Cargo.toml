@@ -1,0 +1,30 @@
+[package]
+name = "fastwaf-observe"
+description = "FastWAF observability: stdout logging and optional OTLP export of traces and logs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+opentelemetry = { workspace = true, features = ["trace", "logs"] }
+opentelemetry_sdk = { workspace = true, features = ["trace", "logs", "internal-logs"] }
+opentelemetry-otlp = { workspace = true, features = ["trace", "logs", "internal-logs", "grpc-tonic", "tls-aws-lc", "http-proto", "reqwest-blocking-client"] }
+opentelemetry-appender-tracing.workspace = true
+tracing-opentelemetry.workspace = true
+reqwest = { workspace = true, features = ["blocking", "rustls"] }
+tonic = { workspace = true, features = ["tls-aws-lc", "tls-native-roots"] }
+percent-encoding.workspace = true
+prometheus-client.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "json", "fmt"] }
+
+[dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["trace", "logs", "testing"] }
+
+[lints]
+workspace = true

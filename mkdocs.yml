@@ -64,6 +64,7 @@ nav:
       - Gateway API ExternalAuth: gateways/external-auth.md
   - Reference:
       - FastWafPolicy: reference/fastwafpolicy.md
+      - OpenAPI extensions: reference/openapi-extensions.md
       - Conditions and reasons: reference/conditions.md
       - Helm values: reference/helm-values.md
       - Metrics: reference/metrics.md

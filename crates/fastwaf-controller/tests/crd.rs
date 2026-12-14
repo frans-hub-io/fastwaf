@@ -57,6 +57,7 @@ fn metadata_and_validation_rules() {
         "isCIDR(c)",
         "shadow requires mode monitor",
         "body requires contentType",
+        "self.action == 'tag' ? has(self.tags) : !has(self.tags)",
         "maxItems: 16",
         "self.all(a, self.exists_one(b, a.pack == b.pack))",
         "virtualPatchRefs:",

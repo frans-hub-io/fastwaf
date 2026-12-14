@@ -472,7 +472,7 @@ starts keeps no label and is not removed automatically; find it with
 | `networkPolicy.kubeApiCIDRs` | `[]` | API server CIDRs for controller egress |
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
-| `networkPolicy.otelEgress` | `[]` | reserved with `otel.endpoint`: egress rules (`to`, `ports`) for an OTLP collector, both components; unused until OTLP export ships |
+| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
@@ -483,7 +483,13 @@ starts keeps no label and is not removed automatically; find it with
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
 | `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` / `sheddingFor` | `false` / `{}` / `10m` / `5m` | `sheddingFor`: how long a data-plane pod must shed requests before `FastWafShedding` fires |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
-| `otel.endpoint` | `""` | reserved: only sets `OTEL_EXPORTER_OTLP_ENDPOINT` on both components; 0.1 binaries do not export traces or logs over OTLP yet, so it has no effect |
+| `otel.endpoint` | `""` | OTLP collector (`OTEL_EXPORTER_OTLP_ENDPOINT`) for traces and logs of both components, for example `http://otel-collector.observability.svc:4317`; empty turns OTLP export off and no `OTEL_*` variable is set. See [Observability](../../../docs/operations/observability.md#otlp-traces-and-logs) |
+| `otel.protocol` | `grpc` | `grpc` or `http/protobuf` (`OTEL_EXPORTER_OTLP_PROTOCOL`); with `http/protobuf` the components append `/v1/traces` and `/v1/logs` to the endpoint |
+| `otel.traces` / `otel.logs` | `true` / `true` | export that signal; `false` sets `OTEL_TRACES_EXPORTER=none` or `OTEL_LOGS_EXPORTER=none` |
+| `otel.sampler` / `otel.samplerArg` | `""` / `""` | `OTEL_TRACES_SAMPLER` and its argument; empty keeps the default `parentbased_always_on` (follow the gateway's sampled flag, sample requests without `traceparent`). For example `parentbased_traceidratio` with `"0.1"` |
+| `otel.resourceAttributes` | `""` | `OTEL_RESOURCE_ATTRIBUTES`, for example `deployment.environment=prod`; `service.name` defaults to `fastwaf-dataplane` and `fastwaf-controller` |
+| `otel.headers.existingSecret` / `key` | `""` / `headers` | Secret key holding `OTEL_EXPORTER_OTLP_HEADERS` (`name=value,name2=value2`, values percent-encoded), for collector credentials |
+| `otel.tls.existingSecret` / `caKey` / `clientCertificate` | `""` / `ca.crt` / `false` | Secret mounted at `/etc/fastwaf/otel-tls` for an `https://` endpoint: `caKey` is trusted in addition to the system roots (`OTEL_EXPORTER_OTLP_CERTIFICATE`); `clientCertificate: true` presents `tls.crt` and `tls.key` (mutual TLS) |
 | `crds.install` / `crds.keep` | `true` / `true` | |
 | `cvePacks.install` | `true` | render the shipped CVE rule packs into a ConfigMap in the release namespace |
 | `cvePacks.configMapName` | `fastwaf-cve-packs` | name of that ConfigMap (`virtualPatchRefs[].configMapRef.name`) |

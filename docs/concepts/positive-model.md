@@ -93,9 +93,11 @@ This removes most false positives from identifiers and dates while keeping scann
 
 ## Vendor extensions
 
-Operations and properties can carry `x-fastwaf-*` extensions; for example `x-fastwaf-skip-signatures: true`
-disables scanning at that place (the number of such places is reported as a warning). Use sparingly: it removes
-protection.
+Operations, parameters and schemas can carry `x-fastwaf-*` extensions: `x-fastwaf-mode`, `x-fastwaf-max-body` and
+`x-fastwaf-rate-limit` per operation, `x-fastwaf-skip-signatures` and `x-fastwaf-sensitive` per operation or per
+value. For example `x-fastwaf-skip-signatures: true` on a property turns signatures off for that value while schema
+validation still applies; the number of such places is reported as a warning. Use it sparingly: it removes
+protection. See [OpenAPI extensions](../reference/openapi-extensions.md) for every extension and its JSON Schema.
 
 ## Reading the status
 

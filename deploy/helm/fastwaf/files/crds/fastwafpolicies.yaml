@@ -1008,15 +1008,16 @@ spec:
                     - message: blockingParanoia must not exceed detectionParanoia
                       rule: "!has(self.blockingParanoia) || !has(self.detectionParanoia) || self.blockingParanoia <= self.detectionParanoia"
                   staticRules:
-                    description: Static allow/deny rules.
+                    description: Static allow, deny and tag rules.
                     items:
                       description: "`staticRules[]`."
                       properties:
                         action:
-                          description: "`deny` or `allow`."
+                          description: "`deny`, `allow` or `tag`."
                           enum:
                           - deny
                           - allow
+                          - tag
                           type: string
                         comment:
                           description: Why the rule exists.
@@ -1099,11 +1100,23 @@ spec:
                           maxLength: 63
                           minLength: 1
                           type: string
+                        tags:
+                          description: "`tag` only: values added to `X-Fastwaf-Tags` towards the backend."
+                          items:
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                          maxItems: 8
+                          minItems: 1
+                          nullable: true
+                          type: array
                       required:
                       - action
                       - comment
                       - name
                       type: object
+                      x-kubernetes-validations:
+                      - message: action tag requires tags, and tags require action tag
+                        rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
                     maxItems: 256
                     nullable: true
                     type: array
@@ -2311,15 +2324,16 @@ spec:
                     - message: blockingParanoia must not exceed detectionParanoia
                       rule: "!has(self.blockingParanoia) || !has(self.detectionParanoia) || self.blockingParanoia <= self.detectionParanoia"
                   staticRules:
-                    description: Static allow/deny rules.
+                    description: Static allow, deny and tag rules.
                     items:
                       description: "`staticRules[]`."
                       properties:
                         action:
-                          description: "`deny` or `allow`."
+                          description: "`deny`, `allow` or `tag`."
                           enum:
                           - deny
                           - allow
+                          - tag
                           type: string
                         comment:
                           description: Why the rule exists.
@@ -2402,11 +2416,23 @@ spec:
                           maxLength: 63
                           minLength: 1
                           type: string
+                        tags:
+                          description: "`tag` only: values added to `X-Fastwaf-Tags` towards the backend."
+                          items:
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                          maxItems: 8
+                          minItems: 1
+                          nullable: true
+                          type: array
                       required:
                       - action
                       - comment
                       - name
                       type: object
+                      x-kubernetes-validations:
+                      - message: action tag requires tags, and tags require action tag
+                        rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
                     maxItems: 256
                     nullable: true
                     type: array

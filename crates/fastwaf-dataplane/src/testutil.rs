@@ -61,6 +61,17 @@ pub(crate) fn snapshot_with(
     snapshot_tuned(unmapped, failure, |_| {})
 }
 
+/// A static `tag` rule that matches every request.
+pub(crate) fn tag_everything(ir: &mut PolicyIr) {
+    ir.static_rules.push(fastwaf_ir::StaticRuleIr {
+        name: "tag-all".into(),
+        action: fastwaf_ir::StaticAction::Tag,
+        comment: "tag every request".into(),
+        tags: vec!["office".into(), "trusted".into()],
+        r#match: fastwaf_ir::StaticMatchIr::default(),
+    });
+}
+
 /// [`snapshot_with`] with `tune` applied to the `demo/orders-api` policy.
 pub(crate) fn snapshot_tuned(
     unmapped: UnmappedAction,

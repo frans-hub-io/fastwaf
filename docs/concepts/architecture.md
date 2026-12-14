@@ -65,7 +65,7 @@ the objects a data-plane pod does not already have, so changing one exclusion do
 
 The data plane never fetches specifications or rules, and it never contacts the Kubernetes API. All it needs is
 pushed to it. The chart NetworkPolicy denies its egress; the only optional exception is the egress rule for a telemetry
-collector (`networkPolicy.otelEgress`), which is reserved: 0.1 does not export over OTLP.
+collector (`networkPolicy.otelEgress`) when OTLP export is on, see [Observability](../operations/observability.md#otlp-traces-and-logs).
 Specifications, rule files and license material are untrusted input and are
 validated by the controller with size, depth and node limits before they reach a snapshot.
 
