@@ -482,8 +482,27 @@ pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpReques
 /// Prints the offline notes to stderr.
 pub fn print_notes(result: &OfflineResult) {
     for n in &result.notes {
-        eprintln!("note: {n}");
+        eprintln!("note: {}", printable(n));
     }
+}
+
+/// `s` for human-readable output: control characters (terminal escapes, line breaks) and
+/// Unicode line or paragraph separators are written as escapes, so text from the input can
+/// neither rewrite the terminal nor start a new line (or a new YAML document after a `#`).
+pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
+    let unsafe_char = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !s.chars().any(unsafe_char) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if unsafe_char(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// A route binding key in the `--route` syntax.

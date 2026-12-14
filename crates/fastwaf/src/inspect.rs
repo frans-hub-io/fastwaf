@@ -101,6 +101,17 @@ fn check_object(
         problem: None,
         content: None,
     };
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_file() => {
+            r.problem = Some("not a regular file".to_owned());
+            return (r, None);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            r.problem = Some(format!("{}: {e}", path.display()));
+            return (r, None);
+        }
+    }
     let bytes = match read_limited(path, MAX_OBJECT_BYTES) {
         Ok(b) => b,
         Err(e) => {
@@ -121,7 +132,7 @@ fn check_object(
         None
     };
     r.ok = r.problem.is_none();
-    if with_content {
+    if with_content && r.ok {
         r.content = canonical(&bytes);
     }
     (r, Some(bytes))
@@ -137,14 +148,18 @@ pub fn inspect_dir(dir: &Path, with_content: bool) -> InspectReport {
         build_problem: None,
         ok: false,
     };
-    let bytes = match read_limited(&dir.join(MANIFEST_FILE), 16 * 1024 * 1024) {
+    let manifest_path = dir.join(MANIFEST_FILE);
+    if std::fs::symlink_metadata(&manifest_path).is_ok_and(|m| !m.file_type().is_file()) {
+        report.manifest_problem = Some(format!("{}: not a regular file", manifest_path.display()));
+        return report;
+    }
+    let bytes = match read_limited(&manifest_path, 16 * 1024 * 1024) {
         Ok(b) => b,
         Err(e) => {
             report.manifest_problem = Some(e);
             return report;
         }
     };
-    report.manifest = canonical(&bytes);
     let manifest: Manifest = match serde_json::from_slice(&bytes) {
         Ok(m) => m,
         Err(e) => {
@@ -152,6 +167,7 @@ pub fn inspect_dir(dir: &Path, with_content: bool) -> InspectReport {
             return report;
         }
     };
+    report.manifest = canonical(&bytes);
     if let Err(e) = manifest.verify() {
         report.manifest_problem = Some(e.to_string());
     }

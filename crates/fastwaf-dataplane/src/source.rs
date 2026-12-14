@@ -273,22 +273,48 @@ pub fn write_snapshot_dir<B: AsRef<[u8]>>(
 ) -> Result<(), std::io::Error> {
     let objects_dir = dir.join(OBJECTS_DIR);
     std::fs::create_dir_all(&objects_dir)?;
+    if std::fs::symlink_metadata(&objects_dir)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(std::io::Error::other(format!(
+            "{} is a symbolic link",
+            objects_dir.display()
+        )));
+    }
     for o in &manifest.objects {
         let bytes = objects
             .get(&o.digest)
             .ok_or_else(|| std::io::Error::other(format!("object {} is missing", o.digest)))?;
         let path = objects_dir.join(object_file_name(&o.digest));
         let tmp = objects_dir.join(format!(".{}.tmp", o.digest.to_hex()));
-        std::fs::write(&tmp, bytes.as_ref())?;
+        write_new(&tmp, bytes.as_ref())?;
         std::fs::rename(&tmp, &path)?;
     }
     let bytes = manifest
         .to_canonical_bytes()
         .map_err(std::io::Error::other)?;
     let tmp = dir.join(".manifest.json.tmp");
-    std::fs::write(&tmp, bytes)?;
+    write_new(&tmp, &bytes)?;
     std::fs::rename(&tmp, dir.join(MANIFEST_FILE))?;
     Ok(())
+}
+
+/// Writes `bytes` to a file that this call creates: whatever was at `path` before (a stale
+/// temporary file or a symbolic link) is removed, never followed.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 /// File name of an object inside [`OBJECTS_DIR`]: `<64 hex>.json`.

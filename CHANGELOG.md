@@ -121,6 +121,18 @@ First release line, planned as 0.1.0. Nothing is published yet.
   (license, remote-source credentials), through Roles scoped to those names.
 - `fastwaf rules gate` checks CVE rule packs against attack samples, variants, legitimate corpora and a time budget
   before release.
+- A route-level policy that does not merge with the Gateway owner's policy no longer takes its routes out of the
+  owner's settings: the route keeps the Gateway and listener policies, and the owner's policy reports
+  `RoutePolicies=False` (reason `TenantMergeFailed`).
+- Remote specification sources (Enterprise) are fetched in the background with bounded concurrency per namespace, so
+  slow origins no longer delay other policies; the remote document cache has per-namespace and total limits and drops
+  documents no policy uses; access to credential Secrets and referenced ConfigMaps is re-checked on every reconcile;
+  `refreshInterval` is at most `24h`.
+- Credential Secrets of remote sources must list where the credentials may be sent
+  (`fastwaf.franshub.io/source-hosts`, scheme, host and port).
+- Offline commands validate object and reference names like the API server, escape control characters in text
+  output, write output files without following existing symbolic links, show only verified objects in
+  `snapshot inspect`, and bound the size of generated conformance samples.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD

@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use crate::tooling::{
     HttpRequest, OfflineArgs, default_route, engine_snapshot, evaluate, offline_input, parse_route,
-    policy_arc, print_notes, resolve_route, route_text, run_offline,
+    policy_arc, print_notes, printable, resolve_route, route_text, run_offline,
 };
 
 /// `fastwaf conformance` flags.
@@ -127,10 +127,21 @@ fn format_sample(f: Format) -> Option<&'static str> {
     })
 }
 
+/// Longest sample string; a schema that needs a longer one gets no sample.
+pub const MAX_SAMPLE_CHARS: usize = 4096;
+/// Most array items in a sample; a schema that needs more gets no sample.
+pub const MAX_SAMPLE_ITEMS: usize = 16;
+/// Most schema nodes visited for one sample (recursive `$ref` and `required` chains).
+pub const MAX_SAMPLE_NODES: usize = 10_000;
+
 /// A short string matching a linear regex (first alternative, one repetition, first class
-/// member); `None` when the pattern does not parse.
+/// member); `None` when the pattern does not parse or the sample would be longer than
+/// [`MAX_SAMPLE_CHARS`].
 pub fn pattern_sample(pattern: &str) -> Option<String> {
     fn walk(h: &Hir, out: &mut String) {
+        if out.len() > MAX_SAMPLE_CHARS {
+            return;
+        }
         match h.kind() {
             HirKind::Empty | HirKind::Look(_) => {}
             HirKind::Literal(l) => out.push_str(&String::from_utf8_lossy(&l.0)),
@@ -164,7 +175,7 @@ pub fn pattern_sample(pattern: &str) -> Option<String> {
     let hir = regex_syntax::parse(pattern).ok()?;
     let mut out = String::new();
     walk(&hir, &mut out);
-    Some(out)
+    (out.len() <= MAX_SAMPLE_CHARS).then_some(out)
 }
 
 fn number(s: &Schema, integer: bool) -> Value {
@@ -212,7 +223,10 @@ fn string(spec: &ApiSpec, s: &Schema) -> Option<Value> {
         (None, Some(p)) => pattern_sample(spec.patterns.get(p.0 as usize)?)?,
         (None, None) => "example".to_owned(),
     };
-    let min = usize::try_from(c.min_len.unwrap_or(0)).unwrap_or(0);
+    let min = usize::try_from(c.min_len.unwrap_or(0)).unwrap_or(usize::MAX);
+    if min > MAX_SAMPLE_CHARS {
+        return None;
+    }
     if v.chars().count() < min {
         if c.pattern.is_some() || c.format.is_some() {
             return None;
@@ -231,11 +245,18 @@ fn string(spec: &ApiSpec, s: &Schema) -> Option<Value> {
 }
 
 /// A value valid against a schema, as far as the generator can tell; `None` when it cannot
-/// make one.
+/// make one, or when it would be too large ([`MAX_SAMPLE_CHARS`], [`MAX_SAMPLE_ITEMS`],
+/// [`MAX_SAMPLE_NODES`]).
 pub fn sample(spec: &ApiSpec, id: SchemaId, depth: usize) -> Option<Value> {
-    if depth > 12 {
+    let mut budget = MAX_SAMPLE_NODES;
+    sample_within(spec, id, depth, &mut budget)
+}
+
+fn sample_within(spec: &ApiSpec, id: SchemaId, depth: usize, budget: &mut usize) -> Option<Value> {
+    if depth > 12 || *budget == 0 {
         return None;
     }
+    *budget -= 1;
     let s = match spec.schemas.get(id.0 as usize)? {
         SchemaNode::True => return Some(Value::String("example".into())),
         SchemaNode::False => return None,
@@ -250,26 +271,26 @@ pub fn sample(spec: &ApiSpec, id: SchemaId, depth: usize) -> Option<Value> {
     if !s.all_of.is_empty() {
         let mut merged = Map::new();
         for part in &s.all_of {
-            match sample(spec, *part, depth + 1)? {
+            match sample_within(spec, *part, depth + 1, budget)? {
                 Value::Object(m) => merged.extend(m),
                 other if s.all_of.len() == 1 => return Some(other),
                 _ => return None,
             }
         }
-        if let Some(Value::Object(own)) = own_sample(spec, s, depth) {
+        if let Some(Value::Object(own)) = own_sample(spec, s, depth, budget) {
             merged.extend(own);
         }
         return Some(Value::Object(merged));
     }
     for alt in s.one_of.iter().chain(s.any_of.iter()) {
-        if let Some(v) = sample(spec, *alt, depth + 1) {
+        if let Some(v) = sample_within(spec, *alt, depth + 1, budget) {
             return Some(v);
         }
     }
-    own_sample(spec, s, depth)
+    own_sample(spec, s, depth, budget)
 }
 
-fn own_sample(spec: &ApiSpec, s: &Schema, depth: usize) -> Option<Value> {
+fn own_sample(spec: &ApiSpec, s: &Schema, depth: usize, budget: &mut usize) -> Option<Value> {
     let t = s.types;
     let pick = |k: TypeSet| t.contains(k);
     let any = t.is_any();
@@ -287,21 +308,27 @@ fn own_sample(spec: &ApiSpec, s: &Schema, depth: usize) -> Option<Value> {
                         }
                     },
                 };
-                m.insert(name.clone(), sample(spec, id, depth + 1)?);
+                m.insert(name.clone(), sample_within(spec, id, depth + 1, budget)?);
             }
         }
         return Some(Value::Object(m));
     }
     if pick(TypeSet::ARRAY) || (any && s.array.is_some()) {
         let a = s.array.clone().unwrap_or_default();
+        if a.prefix_items.len() > MAX_SAMPLE_ITEMS {
+            return None;
+        }
         let mut items: Vec<Value> = Vec::new();
         for p in &a.prefix_items {
-            items.push(sample(spec, *p, depth + 1)?);
+            items.push(sample_within(spec, *p, depth + 1, budget)?);
         }
-        let want = usize::try_from(a.min_items.unwrap_or(1).max(1)).unwrap_or(1);
+        let want = usize::try_from(a.min_items.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+        if want > MAX_SAMPLE_ITEMS {
+            return None;
+        }
         if let Some(i) = a.items {
             while items.len() < want {
-                items.push(sample(spec, i, depth + 1)?);
+                items.push(sample_within(spec, i, depth + 1, budget)?);
             }
         }
         return Some(Value::Array(items));
@@ -805,9 +832,43 @@ pub struct Summary {
     pub skipped: Vec<String>,
 }
 
+/// Writes `v` as YAML to `path` through a new temporary file renamed over it, so an existing
+/// file or symbolic link at `path` is replaced, never written through.
 fn write_file(path: &Path, v: &Value) -> Result<(), String> {
+    use std::io::Write;
     let text = serde_saphyr::to_string(v).map_err(|e| e.to_string())?;
-    std::fs::write(path, format!("---\n{text}")).map_err(|e| format!("{}: {e}", path.display()))
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(shown(e)),
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(shown)?;
+    f.write_all(format!("---\n{text}").as_bytes())
+        .map_err(shown)?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(shown)
+}
+
+/// Refuses an output directory that is a symbolic link (files would land wherever it points).
+fn real_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(format!("{}: is a symbolic link", dir.display()))
+        }
+        Ok(m) if !m.is_dir() => Err(format!("{}: not a directory", dir.display())),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
 }
 
 /// Runs `fastwaf conformance`: 0 when files were written, 1 when the policies do not compile or
@@ -825,7 +886,12 @@ pub fn run_conformance(args: &ConformanceArgs) -> ExitCode {
     if !failures.is_empty() {
         for (k, list) in &failures {
             for (t, reason, message) in list {
-                eprintln!("error: {k}: {t} {reason}: {message}");
+                eprintln!(
+                    "error: {}: {} {reason}: {}",
+                    printable(&k.to_string()),
+                    printable(t),
+                    printable(message)
+                );
             }
         }
         return ExitCode::FAILURE;
@@ -867,6 +933,10 @@ pub fn run_conformance(args: &ConformanceArgs) -> ExitCode {
     let tests_dir = args.out.join("tests");
     if let Err(e) = std::fs::create_dir_all(&tests_dir) {
         eprintln!("conformance: {}: {e}", tests_dir.display());
+        return ExitCode::from(2);
+    }
+    if let Err(e) = real_dir(&args.out).and_then(|()| real_dir(&tests_dir)) {
+        eprintln!("conformance: {e}");
         return ExitCode::from(2);
     }
     let mut summary = Summary::default();
@@ -962,7 +1032,7 @@ pub fn run_conformance(args: &ConformanceArgs) -> ExitCode {
         return ExitCode::from(2);
     }
     for s in &summary.skipped {
-        println!("skipped: {s}");
+        println!("skipped: {}", printable(s));
     }
     println!(
         "{} files, {} positive and {} negative tests in {} (route {}); run: go-ftw run --cloud --config {} -d {}",

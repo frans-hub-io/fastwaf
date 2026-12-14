@@ -197,7 +197,12 @@ pub fn run_test(args: &TestArgs) -> ExitCode {
     let failures = result.failures();
     for (k, list) in &failures {
         for (t, reason, message) in list {
-            eprintln!("error: {k}: {t} {reason}: {message}");
+            eprintln!(
+                "error: {}: {} {reason}: {}",
+                crate::tooling::printable(&k.to_string()),
+                crate::tooling::printable(t),
+                crate::tooling::printable(message)
+            );
         }
     }
     let snapshot = match engine_snapshot(&result) {
@@ -258,8 +263,8 @@ pub fn run_test(args: &TestArgs) -> ExitCode {
             println!(
                 "{:>4} {} {} -> {}{status}{would} {} score={}/{} rules=[{}] binding={} policy={} requestId={}",
                 r.index,
-                r.method,
-                r.url,
+                crate::tooling::printable(&r.method),
+                crate::tooling::printable(&r.url),
                 d.action,
                 d.reason,
                 d.score,
