@@ -382,15 +382,38 @@ pub trait CompiledLimiter: Send + Sync {
 /// kind, so backends can hash or send it without knowing how it was derived.
 ///
 /// Binary and injective: a kind tag (`i` client, `r` route, `b` both), for client keys the
-/// address family (`4` or `6`) and the address bytes, then the route bytes. An IPv4-mapped IPv6
-/// address counts as the IPv4 address; an IPv6 client counts by its /64 prefix (the block one
-/// subscriber or site usually has), so a client cannot escape its limit by rotating addresses
-/// inside its prefix.
+/// address family (`4` or `6`) and the address bytes, or `?` for a request without a client
+/// address (all of them share one key), then the route bytes. An IPv6 address that carries an
+/// IPv4 address counts as that IPv4 address: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible
+/// (`::/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/96`), 6to4 (`2002::/16`) and Teredo
+/// (`2001::/32`, the client's public address). Any other IPv6 client counts by its /64 prefix
+/// (the block one subscriber or site usually has), so a client cannot escape its limit by
+/// rotating addresses inside its prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LimitKey(pub Bytes);
 
+/// The IPv4 address an IPv6 address carries, for the translation and tunnelling prefixes that
+/// stand for one IPv4 host.
+fn embedded_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    let o = v6.octets();
+    let low = std::net::Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    match s {
+        [0, 0, 0, 0, 0, 0xffff, _, _] => Some(low),
+        [0, 0, 0, 0, 0, 0, hi, _] if hi != 0 => Some(low),
+        [0x64, 0xff9b, 0, 0, 0, 0, _, _] | [0x64, 0xff9b, 1, 0, 0, 0, _, _] => Some(low),
+        [0x2002, _, _, ..] => Some(std::net::Ipv4Addr::new(o[2], o[3], o[4], o[5])),
+        [0x2001, 0, ..] => Some(std::net::Ipv4Addr::from(!u32::from(low))),
+        _ => None,
+    }
+}
+
 fn client_part(out: &mut Vec<u8>, ip: IpAddr) {
-    match ip.to_canonical() {
+    let ip = match ip {
+        IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    match ip {
         IpAddr::V4(v4) => {
             out.push(b'4');
             out.extend_from_slice(&v4.octets());
@@ -408,6 +431,19 @@ impl LimitKey {
         let mut out = Vec::with_capacity(10);
         out.push(b'i');
         client_part(&mut out, ip);
+        LimitKey(Bytes::from(out))
+    }
+
+    /// `clientIP` key of a request without a client address.
+    pub fn unknown_client() -> Self {
+        LimitKey(Bytes::from_static(b"i?"))
+    }
+
+    /// `clientIPAndRoute` key of a request without a client address.
+    pub fn unknown_client_and_route(route: &str) -> Self {
+        let mut out = Vec::with_capacity(2 + route.len());
+        out.extend_from_slice(b"b?");
+        out.extend_from_slice(route.as_bytes());
         LimitKey(Bytes::from(out))
     }
 
@@ -557,12 +593,43 @@ mod tests {
             LimitKey::client_ip_and_route(ip("203.0.113.10"), r),
             LimitKey::client_ip_and_route(ip("203.0.113.10"), "httproute/a/b/rule/1"),
             LimitKey::route(""),
+            LimitKey::unknown_client(),
+            LimitKey::unknown_client_and_route(r),
+            LimitKey::route("?"),
         ];
         for (i, x) in keys.iter().enumerate() {
             for y in &keys[i + 1..] {
                 assert_ne!(x, y);
             }
         }
+    }
+
+    #[test]
+    fn ipv6_forms_of_one_ipv4_host_share_its_key() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let v4 = LimitKey::client_ip(ip("198.51.100.7"));
+        for form in [
+            "::ffff:198.51.100.7",
+            "::198.51.100.7",
+            "64:ff9b::198.51.100.7",
+            "64:ff9b:1::198.51.100.7",
+            "2002:c633:6407:12::1",
+            "2001:0:4136:e378:8000:63bf:39cc:9bf8",
+        ] {
+            assert_eq!(LimitKey::client_ip(ip(form)), v4, "{form}");
+        }
+        assert_ne!(
+            LimitKey::client_ip(ip("64:ff9b::198.51.100.7")),
+            LimitKey::client_ip(ip("64:ff9b::198.51.100.8"))
+        );
+        assert_eq!(
+            LimitKey::client_ip(ip("::1")),
+            LimitKey::client_ip(ip("::2"))
+        );
+        assert_ne!(
+            LimitKey::client_ip(ip("2001:db8::1")),
+            LimitKey::client_ip(ip("::ffff:32.1.13.184"))
+        );
     }
 
     #[test]

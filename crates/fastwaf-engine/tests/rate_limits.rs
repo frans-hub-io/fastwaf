@@ -302,14 +302,15 @@ fn route_keys_count_per_binding() {
 }
 
 #[test]
-fn client_keys_need_a_client_address() {
+fn requests_without_a_client_address_share_one_client_key() {
     let p = policy_with(|ir| {
         ir.rate_limits
-            .push(limit("per-client", RateLimitKey::ClientIp, 1, 60_000, 1));
+            .push(limit("per-client", RateLimitKey::ClientIp, 2, 60_000, 2));
         ir.rate_limits
-            .push(limit("per-route", RateLimitKey::Route, 3, 60_000, 3));
+            .push(limit("per-route", RateLimitKey::Route, 10, 60_000, 10));
     });
-    for _ in 0..3 {
+    let before = fastwaf_engine::ratelimit::no_client_total();
+    for _ in 0..2 {
         assert_eq!(get(&p, None, None, "/").0.action, Action::Allow);
     }
     let (v, tx) = get(&p, None, None, "/");
@@ -317,8 +318,24 @@ fn client_keys_need_a_client_address() {
     let Some(HardContext::RateLimit(c)) = tx.hard_context() else {
         panic!("no context")
     };
-    assert_eq!(c.name, "per-route");
-    assert_eq!(c.key_value.as_deref(), Some(""));
+    assert_eq!(c.name, "per-client");
+    assert!(fastwaf_engine::ratelimit::no_client_total() >= before + 3);
+    assert_eq!(
+        get(&p, None, Some("198.51.100.4"), "/").0.action,
+        Action::Allow,
+        "a known client has its own key"
+    );
+    let both = policy_with(|ir| {
+        ir.rate_limits.push(limit(
+            "per-client-route",
+            RateLimitKey::ClientIpAndRoute,
+            1,
+            60_000,
+            1,
+        ));
+    });
+    assert_eq!(get(&both, None, None, "/").0.action, Action::Allow);
+    assert_eq!(get(&both, None, None, "/").0.reason, Reason::RateLimited);
 }
 
 #[test]

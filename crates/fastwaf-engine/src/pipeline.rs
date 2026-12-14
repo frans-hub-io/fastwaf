@@ -1050,8 +1050,9 @@ impl Transaction {
     /// keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits,
     /// each group in policy order; the first that refuses the request decides it
     /// (`rate_limited`, 429), and the limits after it do not count the request, so a client over
-    /// its own limit does not use up a route's shared budget. A client-keyed limit does not apply
-    /// to a request without a client address. Returns true when the request is decided.
+    /// its own limit does not use up a route's shared budget. Requests without a client address
+    /// share one unknown-client key in each client-keyed limit. Returns true when the request
+    /// is decided.
     fn step3_rate_limits(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
         if policy.limiters.is_empty() {
             return false;
@@ -1075,7 +1076,14 @@ impl Transaction {
                 (RateLimitKey::ClientIpAndRoute, Some(ip)) => {
                     LimitKey::client_ip_and_route(ip, route)
                 }
-                (_, None) => continue,
+                (RateLimitKey::ClientIp, None) => {
+                    crate::ratelimit::note_no_client();
+                    LimitKey::unknown_client()
+                }
+                (RateLimitKey::ClientIpAndRoute, None) => {
+                    crate::ratelimit::note_no_client();
+                    LimitKey::unknown_client_and_route(route)
+                }
             };
             let outcome = match limiter.check(&key) {
                 LimitCheck::Ready(o) => o,

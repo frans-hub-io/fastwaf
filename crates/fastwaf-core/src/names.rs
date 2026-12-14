@@ -75,6 +75,11 @@ pub mod metrics {
     /// counter: keys dropped from a full local rate-limit key table while still counting
     /// (their next request starts with a full burst).
     pub const RATE_LIMIT_EVICTIONS_TOTAL: &str = "fastwaf_rate_limit_evictions_total";
+    /// counter: requests counted in a shared overflow bucket because the process key budget
+    /// was spent.
+    pub const RATE_LIMIT_OVERFLOW_TOTAL: &str = "fastwaf_rate_limit_overflow_total";
+    /// counter: requests without a client address counted under the unknown-client key.
+    pub const RATE_LIMIT_NO_CLIENT_TOTAL: &str = "fastwaf_rate_limit_no_client_total";
     /// gauge: adapter.
     pub const STREAMS_ACTIVE: &str = "fastwaf_streams_active";
     /// counter: adapter, result.

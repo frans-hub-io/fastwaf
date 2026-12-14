@@ -53,7 +53,8 @@ pub struct CompileLimits {
     pub unique_items_bytes: usize,
     /// Violations recorded with a pointer per request (all are counted).
     pub max_violations: u32,
-    /// Keys one local rate limit tracks before it evicts the least recently seen (65 536).
+    /// Keys one local rate limit tracks before it evicts the least recently seen (65 536, or
+    /// [`crate::ratelimit::set_max_keys_per_limit`]).
     pub rate_limit_max_keys: usize,
 }
 
@@ -68,7 +69,7 @@ impl Default for CompileLimits {
             max_number_bytes: 256,
             unique_items_bytes: 1024 * 1024,
             max_violations: 32,
-            rate_limit_max_keys: crate::ratelimit::DEFAULT_MAX_KEYS,
+            rate_limit_max_keys: crate::ratelimit::max_keys_per_limit(),
         }
     }
 }

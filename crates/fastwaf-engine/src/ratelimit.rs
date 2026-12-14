@@ -16,14 +16,23 @@
 //!
 //! Keys are stored as their 64-bit SipHash under a random per-table key (an accidental collision
 //! between two of 65 536 keys has a probability near 10⁻¹⁰ and would only merge two counters;
-//! the hash key is not known outside the process). A key costs about 40 bytes.
+//! the hash key is not known outside the process). A key takes 33 bytes of a hash table bucket,
+//! and the tables keep between 1.1 and 2.3 buckets per key; with allocator overhead and the
+//! generation being rebuilt, plan about 128 bytes of memory per key ([`BYTES_PER_KEY`]).
 //!
-//! Memory is bounded: a table holds at most `max_keys` keys in 16 shards. Each shard keeps two
-//! generations; a key found in the old generation moves to the new one, and when the new one is
-//! full the old one is dropped and the new one becomes old. Keys not seen for a while go first;
-//! a dropped key that was still counting (its `tat` in the future) is an eviction
-//! ([`evictions_total`]) and starts again with a full burst. [`tracked_keys`] is the number of
-//! keys held by every table of the process.
+//! Memory is bounded per table: a table holds at most `max_keys` keys in 16 shards. Each shard
+//! keeps two generations; a key found in the old generation moves to the new one, and when the
+//! new one is full the old one is dropped (with its memory) and the new one becomes old. Keys
+//! not seen for a while go first; a dropped key that was still counting (its `tat` in the
+//! future) is an eviction ([`evictions_total`]) and starts again with a full burst.
+//!
+//! Memory is also bounded per process: every table draws its keys from one [`KeyBudget`]
+//! ([`set_process_max_keys`], default [`DEFAULT_PROCESS_MAX_KEYS`]). When the budget is spent,
+//! a new key first makes room by dropping the old generation of its shard; when that shard has
+//! no old generation, its current one becomes old (to go at the next new key) and the request
+//! counts in the shard's overflow bucket, which every key that did not fit shares
+//! ([`overflow_total`]). [`tracked_keys`] is the number of keys held by every
+//! table of the process.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
@@ -38,17 +47,102 @@ use fastwaf_core::{
 
 /// Keys one limit tracks by default ([`crate::CompileLimits::rate_limit_max_keys`]).
 pub const DEFAULT_MAX_KEYS: usize = 65_536;
+/// Keys all limits of the process track together by default (about 128 MiB).
+pub const DEFAULT_PROCESS_MAX_KEYS: usize = 1_048_576;
+/// Memory to plan per tracked key, in bytes.
+pub const BYTES_PER_KEY: usize = 128;
 /// Shards per key table.
 const SHARDS: usize = 16;
 /// Smallest table (per shard: two generations of at least 16 keys).
 const MIN_KEYS: usize = SHARDS * 32;
 
-static TRACKED_KEYS: AtomicUsize = AtomicUsize::new(0);
+/// A key budget shared by tables: keys held and the most they may hold.
+#[derive(Debug)]
+pub struct KeyBudget {
+    max: AtomicUsize,
+    used: AtomicUsize,
+}
+
+impl KeyBudget {
+    /// A budget of `max` keys.
+    pub const fn new(max: usize) -> Self {
+        KeyBudget {
+            max: AtomicUsize::new(max),
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    /// Keys held.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// Most keys.
+    pub fn max(&self) -> usize {
+        self.max.load(Ordering::Relaxed)
+    }
+
+    fn spent(&self) -> bool {
+        self.used() >= self.max()
+    }
+
+    fn add(&self, n: usize) {
+        self.used.fetch_add(n, Ordering::Relaxed);
+    }
+
+    fn sub(&self, n: usize) {
+        self.used.fetch_sub(n, Ordering::Relaxed);
+    }
+}
+
+static PROCESS_BUDGET: KeyBudget = KeyBudget::new(DEFAULT_PROCESS_MAX_KEYS);
+static MAX_KEYS_PER_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_KEYS);
 static EVICTIONS: AtomicU64 = AtomicU64::new(0);
+static OVERFLOW: AtomicU64 = AtomicU64::new(0);
+static NO_CLIENT: AtomicU64 = AtomicU64::new(0);
+
+/// Sets the key budget of every table in the process (`rateLimits.maxKeys`); takes effect for
+/// new keys at once.
+pub fn set_process_max_keys(n: usize) {
+    PROCESS_BUDGET.max.store(n.max(MIN_KEYS), Ordering::Relaxed);
+}
+
+/// Sets the keys one limit tracks (`rateLimits.maxKeysPerLimit`), used by limits compiled
+/// afterwards with the default [`crate::CompileLimits`].
+pub fn set_max_keys_per_limit(n: usize) {
+    MAX_KEYS_PER_LIMIT.store(n.max(MIN_KEYS), Ordering::Relaxed);
+}
+
+/// The keys one limit tracks (see [`set_max_keys_per_limit`]).
+pub fn max_keys_per_limit() -> usize {
+    MAX_KEYS_PER_LIMIT.load(Ordering::Relaxed)
+}
+
+/// The process key budget.
+pub fn process_budget() -> &'static KeyBudget {
+    &PROCESS_BUDGET
+}
 
 /// Keys held by every local rate-limit table of the process (`fastwaf_rate_limit_keys`).
 pub fn tracked_keys() -> usize {
-    TRACKED_KEYS.load(Ordering::Relaxed)
+    PROCESS_BUDGET.used()
+}
+
+/// Requests counted in an overflow bucket because the process key budget was spent, since the
+/// process started (`fastwaf_rate_limit_overflow_total`).
+pub fn overflow_total() -> u64 {
+    OVERFLOW.load(Ordering::Relaxed)
+}
+
+/// Requests without a client address that client-keyed limits counted in their shared
+/// unknown-client bucket, since the process started (`fastwaf_rate_limit_no_client_total`).
+pub fn no_client_total() -> u64 {
+    NO_CLIENT.load(Ordering::Relaxed)
+}
+
+/// Counts one request checked under the unknown-client key.
+pub(crate) fn note_no_client() {
+    NO_CLIENT.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Keys dropped from a full table while still counting, since the process started
@@ -130,6 +224,8 @@ type Table = HashMap<u64, Cell, BuildHasherDefault<KeyHash>>;
 struct Shard {
     current: Table,
     previous: Table,
+    /// Shared by the keys that found no room in the process budget.
+    overflow: Option<Cell>,
 }
 
 impl Shard {
@@ -149,6 +245,7 @@ pub struct LocalLimiter {
     hasher: RandomState,
     shards: Box<[Mutex<Shard>]>,
     evictions: AtomicU64,
+    budget: &'static KeyBudget,
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -156,8 +253,13 @@ fn nanos(d: Duration) -> u64 {
 }
 
 impl LocalLimiter {
-    /// A table for `rule` holding at most `max_keys` keys (at least 512).
+    /// A table for `rule` holding at most `max_keys` keys (at least 512) from the process budget.
     pub fn new(rule: &RateLimitIr, max_keys: usize) -> Self {
+        Self::with_budget(rule, max_keys, &PROCESS_BUDGET)
+    }
+
+    /// A table for `rule` holding at most `max_keys` keys (at least 512) from `budget`.
+    pub fn with_budget(rule: &RateLimitIr, max_keys: usize, budget: &'static KeyBudget) -> Self {
         let period = rule.period_ms.max(1).saturating_mul(1_000_000);
         let interval = (period / u64::from(rule.requests.max(1))).max(1);
         let tolerance = interval.saturating_mul(u64::from(rule.burst.max(1) - 1));
@@ -171,6 +273,7 @@ impl LocalLimiter {
             hasher: RandomState::new(),
             shards: (0..SHARDS).map(|_| Mutex::new(Shard::default())).collect(),
             evictions: AtomicU64::new(0),
+            budget,
         }
     }
 
@@ -222,35 +325,54 @@ impl LocalLimiter {
         LimitOutcome::Allowed
     }
 
+    /// Drops the old generation of `shard` with its memory and makes the current one old.
+    fn rotate(&self, shard: &mut Shard, now: u64) {
+        let old = std::mem::replace(&mut shard.previous, std::mem::take(&mut shard.current));
+        let active = old.values().filter(|c| c.tat > now).count();
+        self.budget.sub(old.len());
+        EVICTIONS.fetch_add(active as u64, Ordering::Relaxed);
+        self.evictions.fetch_add(active as u64, Ordering::Relaxed);
+    }
+
     /// The key's cell in the current generation, moved from the old one or created; rotates
-    /// the generations when the current one is full.
+    /// the generations when the current one is full. When the process budget is spent, a new
+    /// key gets the shard's overflow cell unless dropping the old generation makes room.
     fn cell<'s>(&self, shard: &'s mut Shard, key: u64, now: u64) -> &'s mut Cell {
-        if !shard.current.contains_key(&key) {
-            let cell = match shard.previous.remove(&key) {
-                Some(c) => c,
-                None => {
-                    TRACKED_KEYS.fetch_add(1, Ordering::Relaxed);
-                    Cell {
-                        tat: now,
-                        window_start: now,
-                        count: 0,
-                    }
-                }
-            };
-            if shard.current.len() >= self.generation_cap {
-                let active = shard.previous.values().filter(|c| c.tat > now).count();
-                TRACKED_KEYS.fetch_sub(shard.previous.len(), Ordering::Relaxed);
-                EVICTIONS.fetch_add(active as u64, Ordering::Relaxed);
-                self.evictions.fetch_add(active as u64, Ordering::Relaxed);
-                shard.previous.clear();
-                std::mem::swap(&mut shard.current, &mut shard.previous);
-            }
-            return shard.current.entry(key).or_insert(cell);
+        if shard.current.contains_key(&key) {
+            return shard
+                .current
+                .get_mut(&key)
+                .unwrap_or_else(|| unreachable!("checked above"));
         }
-        shard
-            .current
-            .get_mut(&key)
-            .unwrap_or_else(|| unreachable!("checked above"))
+        let cell = match shard.previous.remove(&key) {
+            Some(c) => c,
+            None => {
+                if self.budget.spent() {
+                    if shard.previous.is_empty() {
+                        if !shard.current.is_empty() {
+                            self.rotate(shard, now);
+                        }
+                        OVERFLOW.fetch_add(1, Ordering::Relaxed);
+                        return shard.overflow.get_or_insert(Cell {
+                            tat: now,
+                            window_start: now,
+                            count: 0,
+                        });
+                    }
+                    self.rotate(shard, now);
+                }
+                self.budget.add(1);
+                Cell {
+                    tat: now,
+                    window_start: now,
+                    count: 0,
+                }
+            }
+        };
+        if shard.current.len() >= self.generation_cap {
+            self.rotate(shard, now);
+        }
+        shard.current.entry(key).or_insert(cell)
     }
 }
 
@@ -261,7 +383,7 @@ impl Drop for LocalLimiter {
             .iter_mut()
             .map(|s| s.get_mut().unwrap_or_else(PoisonError::into_inner).len())
             .sum();
-        TRACKED_KEYS.fetch_sub(held, Ordering::Relaxed);
+        self.budget.sub(held);
     }
 }
 
@@ -439,6 +561,50 @@ mod tests {
         }
         assert!(l.len() <= MIN_KEYS);
         assert_eq!(l.evictions(), 0);
+    }
+
+    #[test]
+    fn process_budget_bounds_every_table() {
+        static BUDGET: KeyBudget = KeyBudget::new(4 * MIN_KEYS);
+        let tables: Vec<LocalLimiter> = (0..32)
+            .map(|_| LocalLimiter::with_budget(&rule(1, 3_600_000, 1), DEFAULT_MAX_KEYS, &BUDGET))
+            .collect();
+        let before = overflow_total();
+        for (t, l) in tables.iter().enumerate() {
+            for n in 0..2_000 {
+                l.check_at(&ip(u32::try_from(t).unwrap() * 10_000 + n), 0);
+            }
+        }
+        let held: usize = tables.iter().map(LocalLimiter::len).sum();
+        assert_eq!(held, BUDGET.used());
+        assert!(
+            BUDGET.used() <= BUDGET.max() + SHARDS,
+            "{} keys held",
+            BUDGET.used()
+        );
+        assert!(
+            overflow_total() > before,
+            "late keys share the overflow bucket"
+        );
+        drop(tables);
+        assert_eq!(BUDGET.used(), 0);
+    }
+
+    #[test]
+    fn spent_budget_replaces_old_keys_of_the_same_table() {
+        static BUDGET: KeyBudget = KeyBudget::new(MIN_KEYS);
+        let l = LocalLimiter::with_budget(&rule(1, 3_600_000, 1), DEFAULT_MAX_KEYS, &BUDGET);
+        for n in 0..50_000 {
+            l.check_at(&ip(n), 0);
+            assert!(BUDGET.used() <= MIN_KEYS + SHARDS);
+        }
+        assert!(l.len() <= MIN_KEYS + SHARDS);
+        let hot = ip(1_000_000);
+        l.check_at(&hot, 0);
+        assert!(
+            limited(l.check_at(&hot, 0)).is_some(),
+            "a new key still counts"
+        );
     }
 
     #[test]

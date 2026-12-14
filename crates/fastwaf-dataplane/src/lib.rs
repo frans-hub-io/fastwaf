@@ -114,6 +114,8 @@ impl DataPlane {
         pod: Option<PodIdentity>,
     ) -> anyhow::Result<Self> {
         cfg.validate()?;
+        fastwaf_engine::ratelimit::set_max_keys_per_limit(cfg.rate_limits.max_keys_per_limit);
+        fastwaf_engine::ratelimit::set_process_max_keys(cfg.rate_limits.max_keys);
         let known: Vec<String> = registry
             .plugin_ids()
             .into_iter()
