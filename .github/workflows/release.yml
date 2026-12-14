@@ -78,8 +78,10 @@ jobs:
       - name: toolchain
         run: scripts/ci/setup-rust.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl
       - name: build tools
-        run: scripts/ci/tools.sh zig cargo-zigbuild
+        run: scripts/ci/tools.sh zig cargo-zigbuild cargo-auditable
       - name: build
+        env:
+          FASTWAF_AUDITABLE: "1"
         run: scripts/build-binaries.sh
       - name: tarballs
         env:

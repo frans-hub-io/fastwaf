@@ -155,6 +155,8 @@ First release line, planned as 0.1.0. Nothing is published yet.
 
 ### Security
 
+- Release binaries embed their dependency list (cargo-auditable), so the image SBOMs name the Rust crates compiled into
+  FastWAF, not only the base image packages.
 - The data plane has no Kubernetes API access and no egress; block responses name neither the rule nor the product.
 - Controller to data plane traffic uses mutual TLS with per-method identity checks; Secrets are read by name only
   (license, remote-source credentials), through Roles scoped to those names.

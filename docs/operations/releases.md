@@ -74,7 +74,9 @@ cosign verify-attestation \
 
 Use `--type cyclonedx` for the CycloneDX document. The same files are release assets
 (`sbom-image-<arch>.spdx.json`, `sbom-image-<arch>.cdx.json`), together with `sbom-source.spdx.json` and
-`sbom-source.cdx.json`, which list the Rust crates from `Cargo.lock`; the image SBOM covers the base image layers.
+`sbom-source.cdx.json`, which list every crate in `Cargo.lock`. The release binaries are built with
+[cargo-auditable](https://github.com/rust-secure-code/cargo-auditable), which embeds the exact list of crates compiled
+into the binary, so the image SBOM names those crates and their versions as well as the base image packages.
 
 ## Helm chart
 

@@ -9,6 +9,7 @@ ARG ZIG_VERSION=0.17.1
 ARG ZIG_SHA256_AMD64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
 ARG ZIG_SHA256_ARM64=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
 ARG CARGO_ZIGBUILD_VERSION=0.24.1
+ARG CARGO_AUDITABLE_VERSION=0.7.4
 RUN set -eu; \
     case "$BUILDARCH" in \
       amd64) zarch=x86_64; zsum="$ZIG_SHA256_AMD64" ;; \
@@ -22,12 +23,12 @@ RUN set -eu; \
     rm /tmp/zig.tar.xz
 ENV PATH=/opt/zig:$PATH
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-    && cargo install --locked "cargo-zigbuild@${CARGO_ZIGBUILD_VERSION}"
+    && cargo install --locked "cargo-zigbuild@${CARGO_ZIGBUILD_VERSION}" "cargo-auditable@${CARGO_AUDITABLE_VERSION}"
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    ARCHS="$TARGETARCH" DIST_DIR=/out CARGO_TARGET_DIR=/src/target scripts/build-binaries.sh \
+    FASTWAF_AUDITABLE=1 ARCHS="$TARGETARCH" DIST_DIR=/out CARGO_TARGET_DIR=/src/target scripts/build-binaries.sh \
     && mv "/out/$TARGETARCH/fastwaf" /out/fastwaf
 
 FROM scratch AS prebuilt
