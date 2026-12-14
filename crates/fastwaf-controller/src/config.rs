@@ -69,6 +69,8 @@ pub struct ControllerConfig {
     pub log_format: String,
     /// Reconcile timing.
     pub reconcile: ReconcileSettings,
+    /// Installation keys of encrypted payload capture (Enterprise `events.payloadCapture`).
+    pub payload_capture: crate::payload::PayloadCaptureSettings,
     /// Process identity (downward API); not read from the file.
     #[serde(skip)]
     pub pod: PodIdentity,
@@ -107,6 +109,7 @@ impl Default for ControllerConfig {
             tls: TlsSettings::default(),
             log_format: "json".to_owned(),
             reconcile: ReconcileSettings::default(),
+            payload_capture: crate::payload::PayloadCaptureSettings::default(),
             pod: PodIdentity::default(),
         }
     }
@@ -557,6 +560,9 @@ impl ControllerConfig {
         }
         if !matches!(self.log_format.as_str(), "json" | "text") {
             return Err(err("logFormat", "must be json or text"));
+        }
+        if let Err(m) = self.payload_capture.validate() {
+            return Err(err("payloadCapture", m));
         }
         if !self.glue_namespaces.is_empty() && self.watch_namespaces.is_empty() {
             return Err(err(

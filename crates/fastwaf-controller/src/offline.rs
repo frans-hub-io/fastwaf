@@ -1139,6 +1139,11 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
         ..SourceLimits::default()
     };
     let mut resolver = Resolver::new(plugins.clone(), builtin, limits);
+    resolver.set_payload_keys(
+        cfg.payload_capture
+            .validate()
+            .map_err(|e| format!("payloadCapture: {e}"))?,
+    );
     let client = kube::Client::try_from(kube::Config::new(
         "http://127.0.0.1:1"
             .parse()

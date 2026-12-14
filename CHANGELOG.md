@@ -133,6 +133,17 @@ First release line, planned as 0.1.0. Nothing is published yet.
   expires, and the collector ignores key ids beyond the announced table size.
 - The console refuses a mask key shorter than 32 bytes. Overview WAF-time percentiles cover at most the last 24 hours.
 - An internal-listener certificate gets no identity when both the controller and the console CA verify it.
+- Encrypted payload capture (feature `events.payloadCapture`, off by default): a policy opts in with
+  `payloadCapture` (`enabled`, `maxBytes`, `maxSnippets`, `keyId`, `neverFields`); the controller accepts it only
+  with the feature (otherwise `LicenseRequired`, the field is left out and frozen like other Enterprise settings),
+  checks the installation keys (`payloadCapture.keys` in the chart: P-256 public keys, key ids, namespaces) and a
+  policy's `keyId`; the data plane seals snippets only for policies that opted in and only for keys its own
+  configuration holds (`no_key` otherwise). The console collector stores at most `collector.payloadBytesPerMinute`
+  bytes of envelopes per minute (default 1 MiB).
+- The console asks every data-plane pod what it runs (the `Describe` call): the overview shows each pod's snapshot
+  and drift between pods, and policies whose specifications or rule sets live in ConfigMaps no longer show as
+  uninspected: their effective settings, route coverage and operation catalogue come from a plan with stand-in
+  sources and from the pods, marked with the pod and snapshot they came from.
 
 ### Licensing
 

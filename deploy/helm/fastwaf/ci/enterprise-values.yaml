@@ -8,6 +8,14 @@ image:
 license:
   existingSecret: fastwaf-license
   key: license.json
+payloadCapture:
+  enabled: true
+  keys:
+    - publicKey: BIgIg/mO8G0uvgcE8jxzJYo4EM3tXR5WEA7CQBMl2REyXHHK9qAe5leSBVa16LAq1UB9tK5Gp+NZNx9HeES8J4A=
+      label: security-team
+      namespaces:
+        - shop
+  perPodPerSecond: 3
 controller:
   replicas: 2
   resources:

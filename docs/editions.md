@@ -29,6 +29,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Signed virtual-patch feed: rules pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback, a response service level; IP reputation | | yes (later release) |
 | Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
 | Management console for one cluster, read-only: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
+| Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
 | Console multi-cluster overview, change approval, SIEM export, compliance evidence | | yes (later release) |
 | Long-term support branches, support with a service level | | yes |
 

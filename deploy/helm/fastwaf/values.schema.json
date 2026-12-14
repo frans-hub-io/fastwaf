@@ -656,6 +656,29 @@
         "key": {"type": "string", "minLength": 1}
       }
     },
+    "payloadCapture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "keys": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["publicKey"],
+            "properties": {
+              "publicKey": {"type": "string", "pattern": "^[A-Za-z0-9+/_=-]{86,90}$"},
+              "label": {"type": "string", "maxLength": 63},
+              "namespaces": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}}
+            }
+          }
+        },
+        "activeKey": {"type": "string", "pattern": "^([0-9a-f]{16})?$"},
+        "perPodPerSecond": {"type": "integer", "minimum": 1, "maximum": 50}
+      }
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,

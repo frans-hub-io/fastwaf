@@ -249,6 +249,21 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
 | `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
+### payloadCapture
+
+Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
+blocked or logged request, a short snippet around a finding's match is sealed for the
+installation's public key; only the holder of the private key can read it.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `payloadCapture` | object |  |  |  |  |
+| `payloadCapture.enabled` | boolean |  |  |  | Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled: false` turns it off for every route below. |
+| `payloadCapture.keyId` | string |  |  | pattern `^[0-9a-f]{16}$` | Key id of an installation key allowed for this namespace (default: the active key). |
+| `payloadCapture.maxBytes` | integer (int64) |  |  | min 32; max 256 | Most bytes per snippet, 32–256 (default 128). |
+| `payloadCapture.maxSnippets` | integer (int64) |  |  | min 1; max 4 | Most snippets per event, 1–4 (default 2). |
+| `payloadCapture.neverFields` | []string |  |  | maxItems 32 | Extra field-name patterns never captured (regular expressions, case-insensitive; on top of the built-in list). Lists of all levels are joined. |
+
 ### rateLimits
 
 Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.

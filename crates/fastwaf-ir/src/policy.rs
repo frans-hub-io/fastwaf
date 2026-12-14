@@ -56,6 +56,27 @@ pub struct PolicyIr {
     pub audit: AuditIr,
     /// Enterprise plugin objects: { plugin: String, digest: Digest }
     pub extensions: Vec<ExtensionRef>,
+    /// Encrypted payload capture opted in by the policy (Enterprise `events.payloadCapture`);
+    /// omitted from the canonical JSON when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<PayloadCaptureIr>,
+}
+
+/// Payload capture settings of an effective policy (contract §15.12.5). The data plane seals
+/// only when its own configuration holds the key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayloadCaptureIr {
+    /// Most bytes per snippet (32–256).
+    pub max_bytes: u16,
+    /// Most snippets per event (1–4).
+    pub max_snippets: u8,
+    /// Installation key id to seal for; `None` = the data plane's active key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Extra never-capture field-name patterns (case-insensitive regular expressions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_fields: Vec<String>,
 }
 
 impl PolicyIr {
@@ -81,6 +102,7 @@ impl PolicyIr {
             timeouts: TimeoutsIr::default(),
             audit: AuditIr::default(),
             extensions: Vec::new(),
+            payload_capture: None,
         }
     }
 }

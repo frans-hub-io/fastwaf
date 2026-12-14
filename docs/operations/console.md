@@ -24,6 +24,18 @@ It is never in the request path. When the console is down, protection and the da
   PostgreSQL then still holds counters, rollups and the console audit.
 - **Schema migrations** run as `fastwaf console migrate` in a Helm hook Job with the schema-owner logins. The running
   console never holds those logins.
+- **What each data-plane pod runs.** Every console replica asks every data-plane pod for its applied snapshot over the
+  internal listener (the `Describe` call of the decision-stream plugin, console identity only) every 30 seconds:
+  snapshot epoch, sequence and digest, the binding table (route → effective policy digest and contributing policies
+  with generations) and, once per API model, the operation catalogue (method, path template, operation id). It never
+  receives rule bodies or specification documents. The overview shows the per-pod sync state and lists pods that run
+  different snapshots for more than 90 seconds; data taken from a pod names the pod and the snapshot epoch and sequence.
+- **Policies with ConfigMap, file or remote sources.** The console reads no ConfigMap except `fastwaf-entitlements`, so
+  it plans such policies with stand-ins for the sources it cannot read (an empty OpenAPI document under the same name,
+  rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the effective
+  digest is then taken from the pods (marked `approximate`, with the stood-in sources listed), and the pods are
+  compared by contributing policies and generations instead of by digest. The operation table of such a specification
+  comes from the pods' operation catalogue.
 
 ## The entitlement summary
 
@@ -182,6 +194,13 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
   reconnects and resumes after the last event it received. One user or token may keep three tails open per replica.
 - **Export.** A replica runs two exports at once; more get `429 too_many_exports`.
 - **Overview.** WAF-time percentiles cover at most the last 24 hours of the selected range.
+- **Payload capture.** Encrypted payload snippets (Enterprise feature `events.payloadCapture`, off by default) appear
+  only when the chart sets `payloadCapture.enabled` with at least one public key, the license grants the feature and the
+  route's policy sets `payloadCapture.enabled: true`. The data plane seals each snippet for the public key; the console
+  stores and serves ciphertext only, at most `collector.payloadBytesPerMinute` bytes of envelopes per minute for the
+  cluster (default 1 MiB; above it the event is kept and says `rate_capped`). Snippets are opened in the browser with
+  the private key, which never reaches the console server; the server cannot see whether or when that happens. An event
+  that says `no_key` comes from a policy whose `keyId` the data plane's configuration does not hold.
 - **Mask key.** The Secret in `console.events.maskKey.existingSecret` must hold at least 32 random bytes, for example
   `head -c 48 /dev/urandom | base64`; the console refuses to start with a shorter one.
 
@@ -191,6 +210,8 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 |---|---|
 | API answers `license_required` | no `fastwaf-entitlements` ConfigMap yet (controller not leading), or the license does not grant `console` |
 | effective settings show `merge_code_skew` | console and controller run different merge code: align their versions |
+| overview says the per-pod sync state needs the data-plane identity | the console runs without `tls.collector` (no collector, no `Describe`) |
+| overview shows data-plane pods in drift | pods run different snapshots: a rollout in progress, or a pod that cannot receive snapshots (see `fastwaf_snapshot_*` metrics and the controller's `Programmed` condition) |
 | console pods restart with "the console schema is not migrated" | the migration Job has not run or failed: `kubectl -n fastwaf-console logs job/fastwaf-console-migrate` |
 | live tail answers `429 too_many_streams` | the user or token already has three tails open on that replica, or the replica's limit of 200 tails is reached |
 | console pods fail with `events.maskKeyFile: ... at least 32 random bytes` | the mask key Secret is too short: create a new one with at least 32 random bytes |

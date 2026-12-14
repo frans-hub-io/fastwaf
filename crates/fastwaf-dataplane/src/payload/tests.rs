@@ -184,6 +184,14 @@ fn envelopes_open_with_the_right_aad_only() {
     );
 }
 
+/// A policy that opted in with the defaults.
+const POLICY: PolicyCapture<'static> = PolicyCapture {
+    digest: "sha256:p",
+    key_id: None,
+    max_snippets: 4,
+    never_fields: &[],
+};
+
 fn cfg(points: &[&RecipientKey]) -> PayloadCaptureConfig {
     PayloadCaptureConfig {
         enabled: true,
@@ -244,12 +252,49 @@ fn validation_refuses_bad_keys_and_bounds() {
 }
 
 #[test]
+fn the_policy_picks_the_key_and_adds_never_fields() {
+    let (_, key) = recipient();
+    let cap = PayloadCapturer::new(&cfg(&[&key])).unwrap().unwrap();
+    let id = RequestId::generate();
+    assert!(cap.has_key(None) && cap.has_key(Some(&key.kid)));
+    assert!(!cap.has_key(Some("ffffffffffffffff")));
+    let other = PolicyCapture {
+        key_id: Some("ffffffffffffffff"),
+        ..POLICY
+    };
+    let mut f = vec![finding("/comment", 5, true)];
+    let (p, r) = cap.capture(&mut f, false, &id, 1, None, &other);
+    assert_eq!((p.state, p.reason), ("not_captured", Some("no_key")));
+    assert_eq!(r, vec![CaptureResult::NoKey]);
+    assert!(
+        f.iter()
+            .all(|x| x.match_meta.as_ref().unwrap().snippet.is_none()),
+        "no plaintext stays in the findings"
+    );
+    let fields = vec!["^/comm".to_owned()];
+    let never = PolicyCapture {
+        never_fields: &fields,
+        ..POLICY
+    };
+    let mut f = vec![finding("/comment", 5, true)];
+    let (p, _) = cap.capture(&mut f, false, &id, 1, None, &never);
+    assert_eq!(p.reason, Some("never_field"));
+    let named = PolicyCapture {
+        key_id: Some(&key.kid),
+        ..POLICY
+    };
+    let mut f = vec![finding("/comment", 5, true)];
+    let (p, _) = cap.capture(&mut f, false, &id, 1, None, &named);
+    assert_eq!(p.state, "captured");
+}
+
+#[test]
 fn capture_takes_snippets_out_and_applies_the_rules() {
     let (sk, key) = recipient();
     let cap = PayloadCapturer::new(&cfg(&[&key])).unwrap().unwrap();
     let id = RequestId::generate();
     let mut f = vec![finding("/comment", 5, true), finding("/password", 5, true)];
-    let (p, r) = cap.capture(&mut f, true, &id, 1, None);
+    let (p, r) = cap.capture(&mut f, true, &id, 1, None, &POLICY);
     assert_eq!(
         (p.state, p.reason),
         ("not_captured", Some("allow_decision"))
@@ -261,15 +306,22 @@ fn capture_takes_snippets_out_and_applies_the_rules() {
     );
 
     let mut f = vec![finding("/password", 5, true)];
-    let (p, _) = cap.capture(&mut f, false, &id, 1, None);
+    let (p, _) = cap.capture(&mut f, false, &id, 1, None, &POLICY);
     assert_eq!(p.reason, Some("never_field"));
     let mut f = vec![finding("/comment", 5, false)];
-    let (p, _) = cap.capture(&mut f, false, &id, 1, None);
+    let (p, _) = cap.capture(&mut f, false, &id, 1, None, &POLICY);
     assert_eq!(p.reason, Some("no_location"));
 
     let mut f = vec![finding("/password", 9, true), finding("/comment", 5, true)];
     let at = 1_765_000_000_123;
-    let (p, r) = cap.capture(&mut f, false, &id, at, Some("203.0.113.9".parse().unwrap()));
+    let (p, r) = cap.capture(
+        &mut f,
+        false,
+        &id,
+        at,
+        Some("203.0.113.9".parse().unwrap()),
+        &POLICY,
+    );
     assert_eq!((p.state, p.count), ("captured", 1));
     assert_eq!(r, vec![CaptureResult::Sealed]);
     let e = &p.envelopes[0];
@@ -306,7 +358,7 @@ fn caps_hold_under_a_flood() {
     for i in 0..200u32 {
         let ip: IpAddr = format!("198.51.{}.{}", i % 250, i % 7).parse().unwrap();
         let mut f = vec![finding("/q", 5, true)];
-        let (p, _) = cap.capture(&mut f, false, &id, 1, Some(ip));
+        let (p, _) = cap.capture(&mut f, false, &id, 1, Some(ip), &POLICY);
         match p.state {
             "captured" => sealed += 1,
             _ => {
@@ -326,7 +378,11 @@ fn caps_hold_under_a_flood() {
     let mut got = Vec::new();
     for ip in [one, same, other, one] {
         let mut f = vec![finding("/q", 5, true)];
-        got.push(cap.capture(&mut f, false, &id, 1, Some(ip)).0.state);
+        got.push(
+            cap.capture(&mut f, false, &id, 1, Some(ip), &POLICY)
+                .0
+                .state,
+        );
     }
     assert_eq!(
         got,

@@ -2271,6 +2271,7 @@ pub async fn run_controller_with(
         resolver: {
             let mut r = Resolver::new(plugins.clone(), builtin, limits);
             r.set_wake(Arc::clone(&notify));
+            r.set_payload_keys(cfg.payload_capture.validate().unwrap_or_default());
             r
         },
         cfg: cfg.clone(),

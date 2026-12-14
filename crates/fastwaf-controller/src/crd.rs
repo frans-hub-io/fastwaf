@@ -317,6 +317,39 @@ pub struct PolicySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "free_object")]
     pub response_inspection: Option<serde_json::Value>,
+    /// Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
+    /// blocked or logged request, a short snippet around a finding's match is sealed for the
+    /// installation's public key; only the holder of the private key can read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<PayloadCaptureSpec>,
+}
+
+/// `payloadCapture` (Enterprise `events.payloadCapture`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PayloadCaptureSpec {
+    /// Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+    /// false` turns it off for every route below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Most bytes per snippet, 32–256 (default 128).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 32, max = 256))]
+    pub max_bytes: Option<i64>,
+    /// Most snippets per event, 1–4 (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    pub max_snippets: Option<i64>,
+    /// Key id of an installation key allowed for this namespace (default: the active key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[0-9a-f]{16}$"))]
+    pub key_id: Option<String>,
+    /// Extra field-name patterns never captured (regular expressions, case-insensitive; on top
+    /// of the built-in list). Lists of all levels are joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 32))]
+    #[schemars(inner(length(min = 1, max = 128)))]
+    pub never_fields: Option<Vec<String>>,
 }
 
 fn free_object(_: &mut SchemaGenerator) -> Schema {

@@ -171,6 +171,12 @@ license:
   existingSecret: ""
   key: license.json
 
+payloadCapture:
+  enabled: false
+  keys: []
+  activeKey: ""
+  perPodPerSecond: 5
+
 metrics:
   serviceMonitor:
     enabled: false

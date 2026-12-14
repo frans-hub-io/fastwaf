@@ -64,6 +64,12 @@ echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yam
 grep -q 'name: org-ca' "$out/cert-manager-issuer.yaml" || fail "certManager.issuerRef is not used for the data-plane certificate"
 echo "rendered cert-manager-issuer: $(grep -c '^kind:' "$out/cert-manager-issuer.yaml") objects"
 
+echo "== payload capture (Enterprise)"
+[ "$(grep -c '"payloadCapture": {' "$out/enterprise.yaml")" = 2 ] || fail "payloadCapture is not rendered into both the controller and the data-plane configuration"
+grep -q '"perPodPerSecond": 3' "$out/enterprise.yaml" || fail "payloadCapture.perPodPerSecond is not passed to the data plane"
+grep -q '"namespaces": \[' "$out/enterprise.yaml" || fail "payloadCapture key namespaces are not passed to the controller"
+if grep -q '"payloadCapture"' "$out/default.yaml"; then fail "payloadCapture is rendered without edition enterprise and payloadCapture.enabled"; fi
+
 echo "== console (Enterprise)"
 if grep -q 'fastwaf-console' "$out/default.yaml" "$out/enterprise.yaml"; then fail "the console is rendered without console.enabled"; fi
 console_out="$work/console"

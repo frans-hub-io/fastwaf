@@ -10,6 +10,7 @@
 //! | `openapi.violationActions` | `spec.defaults.openapi.violationActions` |
 //! | a `rateLimits[]` item with an identity key or `distributed: true` | `spec.defaults.rateLimits[<name>]` |
 //! | `responseInspection` | `spec.defaults.responseInspection` |
+//! | `payloadCapture` | `spec.defaults.payloadCapture` |
 //! | a field owned by a policy extension (outside the fields above) | `spec.defaults.<pointer as dotted path>` |
 //!
 //! [`decide`] computes what applies for one policy generation from the entitlement state and
@@ -134,11 +135,12 @@ struct StoredForm {
     entries: Vec<SubsetEntry>,
 }
 
-const CRD_POINTERS: [&str; 4] = [
+const CRD_POINTERS: [&str; 5] = [
     "/openapi/sources",
     "/openapi/violationActions",
     "/rateLimits",
     "/responseInspection",
+    "/payloadCapture",
 ];
 
 fn covered_by_crd(ptr: &str) -> bool {
@@ -223,6 +225,16 @@ impl EnterpriseSubset {
                     index: 0,
                     features,
                     value: ri.clone(),
+                });
+            }
+            if let Some(pc) = &s.payload_capture {
+                out.push(SubsetEntry {
+                    section,
+                    pointer: "/payloadCapture".into(),
+                    item: None,
+                    index: 0,
+                    features: BTreeSet::from([Feature::EventsPayloadCapture]),
+                    value: serde_json::to_value(pc).unwrap_or_default(),
                 });
             }
             for ext in extensions {
@@ -754,6 +766,54 @@ mod tests {
         let d = decide(&s3, &[], &f, None);
         assert!(!d.kept_stored);
         assert_eq!(sources(&d.spec), vec!["a:community", "z:community"]);
+    }
+
+    #[test]
+    fn payload_capture_needs_its_feature_and_freezes_like_the_others() {
+        let pc = |enabled: bool, max_bytes: i64| FastWafPolicySpec {
+            defaults: Some(PolicySettings {
+                mode: Some(crate::crd::ModeSpec::EnforceKnown),
+                payload_capture: Some(crate::crd::PayloadCaptureSpec {
+                    enabled: Some(enabled),
+                    max_bytes: Some(max_bytes),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let on = pc(true, 128);
+        let d = decide(&on, &[], &EntitlementState::community(), None);
+        assert_eq!(d.license_required.len(), 1);
+        assert_eq!(d.license_required[0].path, "spec.defaults.payloadCapture");
+        assert_eq!(d.licensed.as_ref().unwrap().1, "LicenseRequired");
+        let kept = d.spec.defaults.as_ref().unwrap();
+        assert!(
+            kept.payload_capture.is_none(),
+            "stripped without the feature"
+        );
+        assert!(kept.mode.is_some(), "Community fields still apply");
+
+        let e = ent(&[Feature::EventsPayloadCapture], true, LicenseStatus::Valid);
+        let d = decide(&on, &[], &e, None);
+        assert!(d.license_required.is_empty());
+        assert_eq!(d.spec, on);
+        let stored = d.store.unwrap();
+
+        let f = frozen();
+        let d = decide(&on, &[], &f, Some(&stored));
+        assert!(
+            d.license_required.is_empty(),
+            "unchanged keeps applying while frozen"
+        );
+        assert_eq!(d.spec, on);
+        let d = decide(&pc(true, 256), &[], &f, Some(&stored));
+        assert_eq!(d.license_required.len(), 1, "a change needs the feature");
+        assert_eq!(
+            d.spec.defaults.unwrap().payload_capture.unwrap().max_bytes,
+            Some(128),
+            "the stored setting keeps applying"
+        );
     }
 
     #[test]
