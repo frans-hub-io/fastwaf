@@ -1049,7 +1049,9 @@ fn report_text(items: &[ReportItem]) -> String {
         let line = i.line.map(|l| format!(" line {l}")).unwrap_or_default();
         out.push_str(&format!(
             "{kind}: {}{line}: {}: {}\n",
-            i.source, i.item, i.reason
+            crate::tooling::printable(&i.source),
+            crate::tooling::printable(&i.item),
+            crate::tooling::printable(&i.reason)
         ));
     }
     out
@@ -1126,7 +1128,12 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
                 for (k, list) in r.failures() {
                     code = ExitCode::FAILURE;
                     for (ty, reason, message) in list {
-                        eprintln!("error: generated {k}: {ty} {reason}: {message}");
+                        eprintln!(
+                            "error: generated {}: {} {reason}: {}",
+                            crate::tooling::printable(&k.to_string()),
+                            crate::tooling::printable(&ty),
+                            crate::tooling::printable(&message)
+                        );
                     }
                 }
             }

@@ -11,7 +11,9 @@ use fastwaf_core::{Diagnostic, Severity};
 use fastwaf_dataplane::source::write_snapshot_dir;
 use serde_json::{Value, json};
 
-use crate::tooling::{OfflineArgs, engine_snapshot, offline_input, print_notes, run_offline};
+use crate::tooling::{
+    OfflineArgs, engine_snapshot, offline_input, print_notes, printable, run_offline,
+};
 
 /// `fastwaf compile` flags.
 #[derive(Debug, Clone, Args)]
@@ -153,44 +155,54 @@ fn print_text(result: &OfflineResult) {
     let failures = result.failures();
     for (k, s) in &result.statuses {
         println!(
-            "FastWafPolicy {k}: {}",
+            "FastWafPolicy {}: {}",
+            printable(&k.to_string()),
             fastwaf_controller::status::policy_state(s)
         );
         for a in &s.ancestors {
             let r = &a.ancestor_ref;
             println!(
                 "  ancestor {}/{}/{}{}",
-                r.kind.as_deref().unwrap_or("Gateway"),
-                r.namespace.as_deref().unwrap_or(""),
-                r.name,
+                printable(r.kind.as_deref().unwrap_or("Gateway")),
+                printable(r.namespace.as_deref().unwrap_or("")),
+                printable(&r.name),
                 r.section_name
                     .as_ref()
-                    .map(|x| format!("/{x}"))
+                    .map(|x| format!("/{}", printable(x)))
                     .unwrap_or_default()
             );
             for c in &a.conditions {
                 if c.message.is_empty() {
                     println!("    {} {} {}", c.r#type, c.status, c.reason);
                 } else {
-                    println!("    {} {} {}: {}", c.r#type, c.status, c.reason, c.message);
+                    println!(
+                        "    {} {} {}: {}",
+                        c.r#type,
+                        c.status,
+                        c.reason,
+                        printable(&c.message)
+                    );
                 }
             }
         }
         for o in &s.openapi {
             println!(
                 "  openapi {}: {} operations, {} warnings ({})",
-                o.name, o.operations, o.warnings, o.digest
+                printable(&o.name),
+                o.operations,
+                o.warnings,
+                o.digest
             );
         }
         for w in &s.warnings {
-            println!("  warning: {w}");
+            println!("  warning: {}", printable(w));
         }
         for d in diagnostics(result, k) {
-            println!("  {}", diag_line(&d));
+            println!("  {}", printable(&diag_line(&d)));
         }
     }
     for f in &result.plan.fail_open_extensions {
-        println!("warning: {}", f.message());
+        println!("warning: {}", printable(&f.message()));
     }
     println!(
         "bindings: {} route, {} glue; glue objects: {}; snapshot {} ({} objects)",
@@ -303,12 +315,12 @@ pub fn glue_text(result: &OfflineResult, only: Option<&str>) -> Result<String, S
                 .map(u32::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-            m.route.namespace,
-            m.route.name
+            printable(&m.route.namespace),
+            printable(&m.route.name)
         ));
         let snippet = yaml(&vec![m.filter.clone()])?;
         for line in snippet.lines() {
-            manual.push_str(&format!("#   {line}\n"));
+            manual.push_str(&format!("#   {}\n", printable(line)));
         }
     }
     for (k, issues) in &result.plan.issues {
@@ -321,12 +333,13 @@ pub fn glue_text(result: &OfflineResult, only: Option<&str>) -> Result<String, S
                     continue;
                 }
                 manual.push_str(&format!(
-                    "# {k} on {}/{}/{}: {} {}\n",
-                    anc.kind.as_deref().unwrap_or("Gateway"),
-                    anc.namespace.as_deref().unwrap_or(""),
-                    anc.name,
+                    "# {} on {}/{}/{}: {} {}\n",
+                    printable(&k.to_string()),
+                    printable(anc.kind.as_deref().unwrap_or("Gateway")),
+                    printable(anc.namespace.as_deref().unwrap_or("")),
+                    printable(&anc.name),
                     i.reason,
-                    i.message
+                    printable(&i.message)
                 ));
             }
         }
@@ -338,7 +351,7 @@ pub fn glue_text(result: &OfflineResult, only: Option<&str>) -> Result<String, S
         manual.push_str(&format!(
             "# {} {}\n",
             fastwaf_controller::failopen::REASON,
-            f.message()
+            printable(&f.message())
         ));
     }
     if !manual.is_empty() {
@@ -376,7 +389,12 @@ pub fn run_glue(args: &GlueArgs) -> ExitCode {
     print_notes(&result);
     for (k, list) in result.failures() {
         for (t, reason, message) in list {
-            eprintln!("error: {k}: {t} {reason}: {message}");
+            eprintln!(
+                "error: {}: {} {reason}: {}",
+                printable(&k.to_string()),
+                printable(&t),
+                printable(&message)
+            );
         }
     }
     match glue_text(&result, name.as_deref()) {

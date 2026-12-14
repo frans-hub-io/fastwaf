@@ -178,6 +178,11 @@ What differs from a cluster, printed as `note:` lines on stderr:
 - `configMapRef` sources read the ConfigMaps of the input; a missing one fails as in the cluster (`RefNotFound`).
 - Nothing is delivered: `fastwaf.franshub.io/Programmed` stays `False` with reason `Pending`.
 
+Names are checked as the API server would check them, because the input never went through one: `metadata.name`
+and the names in `targetRefs`, `parentRefs` and listener and rule names must be DNS-1123 subdomains, namespaces
+DNS-1123 labels. A file of a kind the command reads that breaks this is an input error (exit code 2). Text output
+writes control characters from the input as escapes (`\n`, `\u{1b}`).
+
 ## fastwaf compile
 
 ```sh
@@ -231,7 +236,9 @@ Generates, for every operation of the OpenAPI specs of the effective policy on t
 requests that each break one rule of the spec: an undefined method, a missing required parameter, a parameter of the
 wrong type (or not in its `enum`), an undefined query parameter, a JSON body without a required property (or malformed
 JSON), an undeclared content type, a missing required body, missing credentials. Values come from the schema: `enum`
-and `const`, formats, bounds, lengths and patterns.
+and `const`, formats, bounds, lengths and patterns. A schema that needs a string longer than 4096 characters or an
+array of more than 16 items, or whose sample would visit more than 10,000 schema nodes, gets no sample and its
+candidates are listed as `skipped:`.
 
 Each candidate is evaluated offline through the policy. A positive test is written when the policy lets the request
 through and expects `--positive-status` from your backend; a negative test is written when the policy blocks it and
@@ -242,7 +249,8 @@ this policy enforces.
 `--out` receives `tests/<rule_id>.yaml`, one go-ftw file per operation (`rule_id` counts up from `--rule-id-base`,
 `test_id` per test), and `ftw.yaml` with a `testoverride` for the target. Run go-ftw in cloud mode (`--cloud`), which
 checks status codes only and needs no access to the WAF log. Set `--positive-status` to what your backend answers for
-the generated requests.
+the generated requests. Existing files are replaced, never written through: a symbolic link at a file's place is
+replaced by the file, and `--out` or `--out/tests` being a symbolic link is an input error.
 
 ## fastwaf glue
 
@@ -316,8 +324,9 @@ fastwaf snapshot inspect ./snapshot/objects/<digest>.json
 
 Prints the manifest's canonical JSON and, per object, its digest, kind and size, and verifies the manifest digest and
 limits, each object's sha256 and size against the manifest, and finally builds the snapshot with the data plane's
-builder. `--objects` adds each object's canonical JSON; `--json` prints one document. A single object file is checked
-against the digest in its name. Exit code 0 when every check passes, 1 otherwise.
+builder. `--objects` adds each object's canonical JSON, only for objects that pass their checks; `--json` prints one
+document. Object files and the manifest must be regular files (a symbolic link fails the check). A single object file
+is checked against the digest in its name. Exit code 0 when every check passes, 1 otherwise.
 
 ## fastwaf rules gate
 

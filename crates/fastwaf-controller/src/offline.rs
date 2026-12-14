@@ -319,6 +319,138 @@ fn complete_meta(v: &mut Value, default_ns: &str, index: usize, namespaced: bool
     });
 }
 
+/// `s` with control characters escaped (for messages about rejected input).
+fn escaped(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            let esc = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+            let mut v: Vec<char> = Vec::new();
+            if esc {
+                v.extend(c.escape_default());
+            } else {
+                v.push(c);
+            }
+            v
+        })
+        .take(300)
+        .collect()
+}
+
+/// DNS-1123 label (namespaces).
+fn dns_label(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+/// DNS-1123 subdomain (object names, Gateway API `SectionName`).
+fn dns_subdomain(s: &str) -> bool {
+    s.len() <= 253 && s.split('.').all(dns_label)
+}
+
+fn api_version_of(v: &Value) -> String {
+    v.get("apiVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// True for the kinds the offline reconcile reads (the others are ignored with a note).
+fn known_kind(group: &str, kind: &str, api_version: &str) -> bool {
+    matches!(
+        (group, kind),
+        (crate::crd::GROUP, crate::crd::KIND)
+            | (
+                GATEWAY_GROUP,
+                "GatewayClass" | "Gateway" | "HTTPRoute" | "GRPCRoute" | "ReferenceGrant"
+            )
+            | ("", "ConfigMap")
+    ) || (group == fastwaf_glue::kgateway::GROUP
+        && matches!(kind, "GatewayExtension" | "TrafficPolicy")
+        && api_version == fastwaf_glue::kgateway::API_VERSION)
+        || USER_POLICY_KINDS
+            .iter()
+            .any(|(_, av, k, _, _)| *av == api_version && *k == kind)
+}
+
+/// Checks names the way the API server would before an object exists: `metadata.name` and
+/// the names in references are DNS-1123 subdomains, namespaces DNS-1123 labels. The offline
+/// path never sees objects the API server validated, and these names end up in generated
+/// objects and in output meant to be applied.
+fn check_names(v: &Value, group: &str, kind: &str) -> Result<(), String> {
+    let bad = |what: &str, s: &str| format!("{what} {:?} is not a valid name", escaped(s));
+    let name = meta_str(v, "name").unwrap_or_default();
+    if !dns_subdomain(name) {
+        return Err(bad("metadata.name", name));
+    }
+    if let Some(ns) = meta_str(v, "namespace")
+        && !dns_label(ns)
+    {
+        return Err(bad("metadata.namespace", ns));
+    }
+    let spec = v.get("spec");
+    let list = |key: &str| -> Vec<&Value> {
+        spec.and_then(|s| s.get(key))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    };
+    let field = |item: &Value, key: &str, label: bool, what: String| -> Result<(), String> {
+        match item.get(key) {
+            None | Some(Value::Null) => Ok(()),
+            Some(Value::String(s)) if (label && dns_label(s)) || (!label && dns_subdomain(s)) => {
+                Ok(())
+            }
+            Some(Value::String(s)) => Err(bad(&what, s)),
+            Some(_) => Err(format!("{what} is not a string")),
+        }
+    };
+    match (group, kind) {
+        (crate::crd::GROUP, crate::crd::KIND) => {
+            for (i, t) in list("targetRefs").into_iter().enumerate() {
+                field(t, "name", false, format!("spec.targetRefs[{i}].name"))?;
+                field(
+                    t,
+                    "sectionName",
+                    false,
+                    format!("spec.targetRefs[{i}].sectionName"),
+                )?;
+            }
+        }
+        (GATEWAY_GROUP, "Gateway") => {
+            for (i, l) in list("listeners").into_iter().enumerate() {
+                field(l, "name", false, format!("spec.listeners[{i}].name"))?;
+            }
+        }
+        (GATEWAY_GROUP, "HTTPRoute" | "GRPCRoute") => {
+            for (i, p) in list("parentRefs").into_iter().enumerate() {
+                field(p, "name", false, format!("spec.parentRefs[{i}].name"))?;
+                field(
+                    p,
+                    "namespace",
+                    true,
+                    format!("spec.parentRefs[{i}].namespace"),
+                )?;
+                field(
+                    p,
+                    "sectionName",
+                    false,
+                    format!("spec.parentRefs[{i}].sectionName"),
+                )?;
+            }
+            for (i, r) in list("rules").into_iter().enumerate() {
+                field(r, "name", false, format!("spec.rules[{i}].name"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn dyn_obj(v: Value) -> Result<DynamicObject, String> {
     serde_json::from_value(v).map_err(|e| e.to_string())
 }
@@ -485,10 +617,25 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
         let kind = kind_of(&v).to_owned();
         let name = meta_str(&v, "name").unwrap_or_default().to_owned();
         if name.is_empty() {
-            return Err(format!("document {} ({kind}) has no metadata.name", i + 1));
+            return Err(format!(
+                "document {} ({}) has no metadata.name",
+                i + 1,
+                escaped(&kind)
+            ));
         }
         let namespaced = kind != "GatewayClass";
         complete_meta(&mut v, &input.default_namespace, i, namespaced);
+        if let Err(e) = check_names(&v, &group, &kind) {
+            if known_kind(&group, &kind, &api_version_of(&v)) {
+                return Err(format!("document {} ({}): {e}", i + 1, escaped(&kind)));
+            }
+            notes.push(format!(
+                "ignored document {} ({}): {e}",
+                i + 1,
+                escaped(&kind)
+            ));
+            continue;
+        }
         let shown_text = format!(
             "{kind} {}{name}",
             meta_str(&v, "namespace")
@@ -535,7 +682,11 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
                 {
                     out.user.push((k, dyn_obj(v)?));
                 } else {
-                    notes.push(format!("ignored {} ({api_version})", shown()));
+                    notes.push(format!(
+                        "ignored {} ({})",
+                        escaped(&shown()),
+                        escaped(&api_version)
+                    ));
                 }
             }
         }

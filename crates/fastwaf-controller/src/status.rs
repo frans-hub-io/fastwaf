@@ -32,8 +32,16 @@ pub const GATEWAY_FAIL_MODE: &str = "fastwaf.franshub.io/GatewayFailMode";
 /// arriving from a shared private peer with forwarding headers FastWAF does not use): always
 /// `False`, reason [`crate::clientip::REASON`]; absent otherwise.
 pub const CLIENT_IP: &str = "fastwaf.franshub.io/ClientIP";
+/// `fastwaf.franshub.io/RoutePolicies` (only on Gateway ancestors of a Gateway or listener
+/// policy that serves routes without their route-level policies because the merged policy
+/// is invalid): always `False`, reason [`TENANT_MERGE_FAILED`]; absent otherwise.
+pub const ROUTE_POLICIES: &str = "fastwaf.franshub.io/RoutePolicies";
+/// Reason of [`ROUTE_POLICIES`].
+pub const TENANT_MERGE_FAILED: &str = "TenantMergeFailed";
+/// Largest number of routes named in a `RoutePolicies` message.
+const MAX_FALLBACK_ROUTES: usize = 5;
 /// Every policy condition type the controller writes.
-pub const CONDITION_TYPES: [&str; 7] = [
+pub const CONDITION_TYPES: [&str; 8] = [
     ACCEPTED,
     RESOLVED_REFS,
     PROGRAMMED,
@@ -41,6 +49,7 @@ pub const CONDITION_TYPES: [&str; 7] = [
     VIRTUAL_PATCH_PACKS,
     GATEWAY_FAIL_MODE,
     CLIENT_IP,
+    ROUTE_POLICIES,
 ];
 /// `fastwaf.franshub.io/FastWafPolicyAffected`.
 pub const AFFECTED: &str = "fastwaf.franshub.io/FastWafPolicyAffected";
@@ -374,6 +383,25 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
                     prog_gen,
                 )
             });
+        let route_policies = input
+            .plan
+            .merge_fallbacks
+            .get(&p.key)
+            .and_then(|m| m.get(anc))
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                let more = m.len().saturating_sub(MAX_FALLBACK_ROUTES);
+                let mut msg = m
+                    .iter()
+                    .take(MAX_FALLBACK_ROUTES)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if more > 0 {
+                    msg.push_str(&format!(" (and {more} more routes)"));
+                }
+                cond(ROUTE_POLICIES, false, TENANT_MERGE_FAILED, msg, prog_gen)
+            });
         let conditions = [
             Some(accepted),
             Some(resolved),
@@ -382,6 +410,7 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
             packs_cond.clone(),
             fail_mode,
             client_ip,
+            route_policies,
         ]
         .into_iter()
         .flatten()

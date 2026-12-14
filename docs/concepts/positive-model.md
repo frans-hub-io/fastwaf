@@ -76,6 +76,11 @@ openapi:
 Actions merge key by key across policy levels, like `violationScores`. The data plane of both editions honours them;
 the controller accepts them only with the license feature, and after expiry keeps the accepted actions frozen.
 
+An action decides a class whatever the mode and the scores say. A Gateway owner who enforces a mode or scores in
+`overrides` (for example `mode: strict` with `violationScores`) should also pin the action of every class in
+`overrides.openapi.violationActions`; otherwise a route policy's `defaults` can set a class to `log` or `ignore` and
+that class stops counting on its routes, with no finding left for `ignore`. See [Policy merging](merging.md).
+
 ## Type-aware scanning
 
 With `signatures.typeAware: true` (default), a string field is **not** scanned by signatures when the schema proves

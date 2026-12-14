@@ -22,7 +22,7 @@
 | `targetRefs` | []object | yes |  | minItems 1; maxItems 16 | Targets: Gateways (or one listener with `sectionName`), HTTPRoutes and GRPCRoutes (or one named rule with `sectionName`), in the policy's namespace. |
 | `targetRefs[].group` | string | yes |  | maxLength 253 | `gateway.networking.k8s.io`. |
 | `targetRefs[].kind` | string | yes |  | minLength 1; maxLength 63 | `Gateway`, `HTTPRoute` or `GRPCRoute`. |
-| `targetRefs[].name` | string | yes |  | minLength 1; maxLength 253 | Target name. |
+| `targetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Target name. |
 | `targetRefs[].sectionName` | string |  |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Listener name (Gateway) or rule name (route). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -210,7 +210,7 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].oci.reference` | string | yes |  | minLength 1; maxLength 1024; pattern `^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[a-f0-9]{64})?$` | Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both. |
 | `openapi.sources[].oci.secretRef` | object |  |  |  | Credentials: a Secret with `username` and `password`, or `token`. |
 | `openapi.sources[].oci.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
-| `openapi.sources[].refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Refresh interval of remote sources (Enterprise; default 5m, at least the controller's `sources.remote.minRefreshSeconds`). |
+| `openapi.sources[].refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Refresh interval of remote sources (Enterprise; default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
 | `openapi.sources[].sha256` | string |  |  | pattern `^[a-f0-9]{64}$` | Expected sha256 of the document (hex). |
 | `openapi.sources[].signature` | object |  |  |  | Signature verification of remote sources (Enterprise). |
 | `openapi.sources[].signature.path` | string |  |  | minLength 1; maxLength 1024 | `git` sources: path of the detached signature in the repository (default `<path>.sig`). |
@@ -245,6 +245,7 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi.sources[]` | `[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of configMapRef, inline, file, url, git, oci is required |
 | `openapi.sources[].file.path` | `!self.startsWith('/') && !self.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
 | `openapi.sources[].git` | `!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
+| `openapi.sources[].refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
 | `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
