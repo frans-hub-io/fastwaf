@@ -197,6 +197,19 @@ metrics:
 
 otel:
   endpoint: ""
+  protocol: grpc
+  traces: true
+  logs: true
+  sampler: ""
+  samplerArg: ""
+  resourceAttributes: ""
+  headers:
+    existingSecret: ""
+    key: headers
+  tls:
+    existingSecret: ""
+    caKey: ca.crt
+    clientCertificate: false
 
 crds:
   install: true

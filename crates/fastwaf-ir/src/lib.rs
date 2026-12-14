@@ -29,8 +29,9 @@ pub mod schema;
 pub mod validate;
 
 pub use api::{
-    ApiModel, ApiSpec, FastwafExt, Method, Operation, Param, ParamIn, RequestBodyIr, SecurityReq,
-    SecuritySchemeIr, ServerBinding, SpecVersion, Style,
+    ApiModel, ApiSpec, FastwafExt, Method, OPERATION_EXTENSIONS, Operation, Param, ParamIn,
+    RequestBodyIr, SecurityReq, SecuritySchemeIr, ServerBinding, SpecVersion, Style,
+    VALUE_EXTENSIONS,
 };
 pub use canonical::{
     CanonicalError, CanonicalJson, canonicalize_bytes, from_canonical_slice, to_canonical_vec,
@@ -45,9 +46,9 @@ pub use policy::{
     DecompressionMode, ExclusionIr, ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType,
     JsonLimitsIr, Level, LimitsIr, MAX_SCOPE_ENTRIES, MAX_SCOPE_PATH_BYTES, MultipartLimitsIr,
     NormalizationIr, OversizeAction, PatchScopeIr, PatchStage, PathMatchIr, PathMatchType,
-    PayloadCaptureIr, PolicyIr, PolicyOrigin, SignatureIr, StaticAction, StaticMatchIr,
-    StaticRuleIr, TimeoutsIr, ViolationAction, ViolationScoresIr, VirtualPatchIr,
-    valid_scope_method,
+    PayloadCaptureIr, PolicyIr, PolicyOrigin, STATIC_TAG_PATTERN, SignatureIr, StaticAction,
+    StaticMatchIr, StaticRuleIr, TimeoutsIr, ViolationAction, ViolationScoresIr, VirtualPatchIr,
+    is_static_tag, valid_scope_method,
 };
 pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{

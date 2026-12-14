@@ -133,6 +133,7 @@ impl DataPlane {
             edition(&registry)
         };
         let mut metrics = Metrics::new(edition);
+        fastwaf_observe::register_metrics(metrics.registry_mut());
         for e in &extras {
             e.register_metrics(metrics.registry_mut());
         }

@@ -22,7 +22,7 @@ into the gateway configuration and into compiled policy snapshots.
   route or a route rule, and let more specific policies refine it.
 - **Safe by default.** The data plane has no Kubernetes API access and no egress. Failure mode is closed.
   Blocks are 4xx responses that name neither the rule nor the product, with one request id everywhere.
-- **Observable.** Prometheus metrics, JSON audit log, the W3C trace id in audit events, a Grafana dashboard and alerts. OTLP export is not part of 0.1.
+- **Observable.** Prometheus metrics, JSON audit log, a Grafana dashboard and alerts, and OTLP traces and logs: a span per inspected request inside the gateway's trace, and audit events as log records with trace ids.
 
 ## Where to start
 

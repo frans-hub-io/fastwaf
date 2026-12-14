@@ -15,13 +15,18 @@
 //! only) whose `enum`/`const`/format/safe-pattern check passed. Values under
 //! `additionalProperties` are always free text, as §4.5 states, even when the
 //! `additionalProperties` schema constrains them.
+//!
+//! A value whose schema carries `x-fastwaf-skip-signatures` and must hold, and everything below
+//! it (values and member names), stays in the set but is marked
+//! ([`FreeTextField::skips_signatures`]): signatures skip it, virtual patches still see it.
+//! `x-fastwaf-sensitive` marks values the same way ([`FreeTextField::is_sensitive`]).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use smallvec::SmallVec;
 
-use super::compile::{CAdditional, Canon, CompiledSchemas, NodeKind, tbits};
+use super::compile::{CAdditional, CNode, Canon, CompiledSchemas, NodeKind, tbits};
 use super::format::{FormatCheck, check_number, check_string};
 use crate::decimal::Decimal;
 use crate::json::{Event, JsonSink, SinkStop};
@@ -94,6 +99,9 @@ pub struct FreeTextSet {
     fields: Vec<(u32, u32, u32)>,
     text: String,
     names: Vec<(u32, u32, u32)>,
+    skipped_fields: Vec<u32>,
+    skipped_names: Vec<u32>,
+    sensitive_fields: Vec<u32>,
 }
 
 /// One free-text field, or one object member name.
@@ -112,6 +120,28 @@ impl<'a> FreeTextField<'a> {
             &self.set.fields
         };
         list.get(self.index).copied().unwrap_or((NONE, 0, 0))
+    }
+
+    /// True when the field is under an `x-fastwaf-skip-signatures` schema: signatures do not
+    /// scan it (virtual patches still do).
+    pub fn skips_signatures(&self) -> bool {
+        let list = if self.member {
+            &self.set.skipped_names
+        } else {
+            &self.set.skipped_fields
+        };
+        list.binary_search(&(self.index as u32)).is_ok()
+    }
+
+    /// True when the field is under an `x-fastwaf-sensitive` schema: findings in it keep no
+    /// payload snippet.
+    pub fn is_sensitive(&self) -> bool {
+        !self.member
+            && self
+                .set
+                .sensitive_fields
+                .binary_search(&(self.index as u32))
+                .is_ok()
     }
 
     /// The path node of the field: fields with the same node have the same pointer.
@@ -217,6 +247,22 @@ impl FreeTextSet {
         (self.nodes.len() - 1) as u32
     }
 
+    fn add_marked_field(&mut self, node: u32, value: &str, skip: bool, sensitive: bool) {
+        let index = self.fields.len() as u32;
+        if skip {
+            self.skipped_fields.push(index);
+        }
+        if sensitive {
+            self.sensitive_fields.push(index);
+        }
+        self.add_field(node, value);
+    }
+
+    fn add_skipped_name(&mut self, node: u32, name: &str) {
+        self.skipped_names.push(self.names.len() as u32);
+        self.add_name(node, name);
+    }
+
     fn add_field(&mut self, node: u32, value: &str) {
         let s = self.text.len() as u32;
         self.text.push_str(value);
@@ -310,6 +356,8 @@ struct Frame {
     inst_end: u32,
     count: u32,
     cap: bool,
+    skip: bool,
+    sensitive: bool,
 }
 
 enum CapNode {
@@ -635,14 +683,18 @@ impl ValidatorState {
         }
     }
 
-    fn record_free_text(&mut self, value: &str) {
+    fn record_free_text(&mut self, value: &str, skip: bool, sensitive: bool) {
         let node = self.intern_path();
-        self.free.add_field(node, value);
+        self.free.add_marked_field(node, value, skip, sensitive);
     }
 
-    fn record_name(&mut self, name: &str) {
+    fn record_name(&mut self, name: &str, skip: bool) {
         let node = self.intern_path();
-        self.free.add_name(node, name);
+        if skip {
+            self.free.add_skipped_name(node, name);
+        } else {
+            self.free.add_name(node, name);
+        }
     }
 
     fn intern_path(&mut self) -> u32 {
@@ -676,10 +728,10 @@ impl ValidatorState {
             return;
         };
         f.count = f.count.saturating_add(1);
-        let (start, end) = (f.inst_start as usize, f.inst_end as usize);
+        let (start, end, skip) = (f.inst_start as usize, f.inst_end as usize, f.skip);
         self.push_mark_key(k);
         if self.cfg.collect_free_text {
-            self.record_name(k);
+            self.record_name(k, skip);
         }
         for i in start..end {
             let (node_id, live, must_hold, forced) = match self.insts.get(i) {
@@ -1035,6 +1087,10 @@ impl ValidatorState {
         if self.complete {
             return;
         }
+        let (parent_skip, parent_sensitive) = self
+            .frames
+            .last()
+            .map_or((false, false), |f| (f.skip, f.sensitive));
         if let Some(f) = self.frames.last_mut()
             && !f.object
         {
@@ -1072,6 +1128,13 @@ impl ValidatorState {
         if self.limit.is_some() {
             return;
         }
+        let marked = |f: fn(&CNode) -> bool| {
+            self.insts[start..]
+                .iter()
+                .any(|x| x.must_hold && s.node(x.node).is_some_and(f))
+        };
+        let skip = parent_skip || marked(|n| n.skip_signatures);
+        let sensitive = parent_sensitive || marked(|n| n.sensitive);
         if let Some(Scalar::Str(v)) = &scalar
             && self.cfg.collect_free_text
         {
@@ -1081,7 +1144,7 @@ impl ValidatorState {
                     .iter()
                     .any(|x| x.must_hold && x.str_constrained);
             if !constrained {
-                self.record_free_text(v);
+                self.record_free_text(v, skip, sensitive);
             }
         }
         match vt {
@@ -1120,6 +1183,8 @@ impl ValidatorState {
                     inst_end: self.insts.len() as u32,
                     count: 0,
                     cap,
+                    skip,
+                    sensitive,
                 });
             }
             _ => {

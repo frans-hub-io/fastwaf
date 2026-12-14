@@ -276,7 +276,7 @@ pub struct PolicySettings {
     /// Positive model from OpenAPI specs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openapi: Option<OpenApiSpec>,
-    /// Static allow/deny rules.
+    /// Static allow, deny and tag rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 256))]
     pub static_rules: Option<Vec<StaticRuleSpec>>,
@@ -924,15 +924,23 @@ pub struct ViolationScoresSpec {
 /// `staticRules[]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "self.action == 'tag' ? has(self.tags) : !has(self.tags)", "message": "action tag requires tags, and tags require action tag"},
+]))]
 pub struct StaticRuleSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     pub name: String,
-    /// `deny` or `allow`.
+    /// `deny`, `allow` or `tag`.
     pub action: StaticActionSpec,
     /// Why the rule exists.
     #[schemars(length(min = 1, max = 1024))]
     pub comment: String,
+    /// `tag` only: values added to `X-Fastwaf-Tags` towards the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8))]
+    #[schemars(inner(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$")))]
+    pub tags: Option<Vec<String>>,
     /// Conditions (all must hold).
     #[serde(default, rename = "match")]
     pub r#match: StaticMatchSpec,
@@ -947,6 +955,8 @@ pub enum StaticActionSpec {
     Deny,
     /// Skip route validation and signatures.
     Allow,
+    /// Inspect as usual and tag the request for the backend.
+    Tag,
 }
 
 /// `staticRules[].match`.

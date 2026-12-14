@@ -389,6 +389,13 @@ pub struct CompiledPolicy {
     pub detectors: Vec<Box<dyn CompiledDetector>>,
     /// Rate limiters, one per `ir.rate_limits` entry and in the same order (step 3).
     pub limiters: Vec<Box<dyn CompiledLimiter>>,
+    /// Per `ir.rate_limits` entry: true when an operation names it in `x-fastwaf-rate-limit`.
+    /// Such a limit counts only the requests of the operations that name it, each operation
+    /// on its own, after route matching; it is not checked at step 3.
+    pub op_scoped: Vec<bool>,
+    /// Per operation of `api` (same index): the `ir.rate_limits` index its
+    /// `x-fastwaf-rate-limit` names.
+    pub op_limits: Vec<Option<usize>>,
     /// Response processors (Enterprise 0.2).
     pub response: Vec<Box<dyn CompiledResponseProcessor>>,
     /// Phase needs.
@@ -609,6 +616,51 @@ fn compile_limiters(
     out
 }
 
+/// Resolves `x-fastwaf-rate-limit` names to `ir.rate_limits` entries. A name the policy does
+/// not define is a warning (`policy.rateLimitUnknown`) and leaves the operation without a limit.
+fn operation_limits(
+    ir: &PolicyIr,
+    api: Option<&CompiledApi>,
+    diags: &mut Vec<Diagnostic>,
+) -> (Vec<bool>, Vec<Option<usize>>) {
+    let mut scoped = vec![false; ir.rate_limits.len()];
+    let Some(api) = api else {
+        return (scoped, Vec::new());
+    };
+    let mut reported: Vec<&str> = Vec::new();
+    let per_op = api
+        .operations
+        .iter()
+        .map(|op| {
+            let name = op.rate_limit.as_deref()?;
+            match ir.rate_limits.iter().position(|r| r.name == name) {
+                Some(i) => {
+                    scoped[i] = true;
+                    Some(i)
+                }
+                None => {
+                    if !reported.contains(&name) {
+                        reported.push(name);
+                        diags.push(
+                            Diagnostic::warning(
+                                codes::POLICY_RATE_LIMIT_UNKNOWN,
+                                format!(
+                                    "x-fastwaf-rate-limit of {} names rate limit {name}, which is not in rateLimits; the operation has no limit of its own",
+                                    op.id
+                                ),
+                            )
+                            .with_source("policy")
+                            .with_pointer("/rateLimits"),
+                        );
+                    }
+                    None
+                }
+            }
+        })
+        .collect();
+    (scoped, per_op)
+}
+
 /// Compiles an effective policy. Errors fail the compile and return every diagnostic;
 /// warnings are kept in [`CompiledPolicy::warnings`].
 pub fn compile_policy(
@@ -697,6 +749,7 @@ pub fn compile_policy(
     let exclusions = ExclusionIndex::compile(&ir.exclusions, &known, &mut diags);
     let body_detectors = compile_extensions(ir, objects, registry, &mut diags);
     let limiters = compile_limiters(ir, registry, limits, &mut diags);
+    let (op_scoped, op_limits) = operation_limits(ir, api.as_deref(), &mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
@@ -711,6 +764,8 @@ pub fn compile_policy(
         exclusions,
         detectors: body_detectors,
         limiters,
+        op_scoped,
+        op_limits,
         response: Vec::new(),
         needs: PhaseNeeds {
             request_body: true,

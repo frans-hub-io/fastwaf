@@ -6,7 +6,7 @@ findings are added up and decided at the end.
 | Step | Phase | What happens | Outcome |
 |---|---|---|---|
 | 0 | headers | Parse the path and query; normalize the path; parse cookies; collect protocol facts | facts; hard errors with strict normalization |
-| 1 | headers | Static rules: deny (CIDR, method, path, header) blocks; allow skips steps 4 to 7 | `static_deny`, or inspection skipped |
+| 1 | headers | Static rules: deny (CIDR, method, path, header) blocks; allow skips steps 4 to 7; tag adds tags for the backend | `static_deny`, or inspection skipped |
 | 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `allow`; a pack rule with a `scope` runs only on matching requests | `virtual_patch` |
 | 3 | headers | Protocol checks, header limits, then [local rate limits](#rate-limits) | hard reasons; `rate_limited` |
 | 4 | headers | Route match against the OpenAPI model; validate path, query, header and cookie parameters and security presence | violations (scored) |
@@ -24,6 +24,22 @@ decides after step 5. Body presence comes from the gateway's end-of-stream flag,
 !!! note "Static allow is limited"
     A static `allow` rule skips route validation and signatures, but never the protocol checks or the limits. It
     never applies to a path that servers can resolve in more than one way (see [Normalization](#normalization)).
+
+A static `tag` rule changes nothing in the inspection: when the request is not blocked, the decision is `tag` (logged
+like `log`) and the tags of every matching `tag` rule, without duplicates, go to the backend in `x-fastwaf-tags` (see
+[Request id](request-id.md#headers-fastwaf-adds-and-removes)). In `monitor` or `shadow` mode a request that would be
+blocked keeps the decision `log` and is tagged as well. Like `allow`, a `tag` rule does not apply to a path that
+servers can resolve in more than one way.
+
+```yaml
+staticRules:
+  - name: office
+    action: tag
+    comment: requests from the office network
+    tags: [office]
+    match:
+      sourceCIDRs: [203.0.113.0/24]
+```
 
 ## Normalization
 
@@ -73,6 +89,9 @@ skip them. A request that fails a protocol check or a header limit is not counte
 - **Order.** Limits keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits, each group
   in policy order. The first limit that refuses the request decides it, and the limits after it do not count it, so
   one client over its own limit does not use up a route's shared budget.
+- **Per operation.** A limit that an OpenAPI operation names in `x-fastwaf-rate-limit` counts only the requests of the
+  operations that name it, each operation on its own, and is checked right after route matching instead of at step 3;
+  see [OpenAPI extensions](../reference/openapi-extensions.md#x-fastwaf-rate-limit).
 - **Outcome.** Reason `rate_limited`: 429 with `Retry-After`, the seconds until the key may send again, rounded up.
   The block body follows `blockResponse` (a custom template gets `{status}` 429). In `monitor` mode or with `shadow`
   the request passes and is logged with `wouldBe: block`; it still counts, so the log shows what enforcement would

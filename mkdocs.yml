@@ -64,6 +64,7 @@ nav:
       - Gateway API ExternalAuth: gateways/external-auth.md
   - Reference:
       - FastWafPolicy: reference/fastwafpolicy.md
+      - OpenAPI extensions: reference/openapi-extensions.md
       - Conditions and reasons: reference/conditions.md
       - Helm values: reference/helm-values.md
       - Metrics: reference/metrics.md
@@ -80,6 +81,7 @@ nav:
       - Migrating from ingress-nginx: operations/migrate-ingress-nginx.md
       - CRS conformance harness: operations/crs-ftw.md
       - Gateway TLS: operations/gateway-tls.md
+      - Gateway hardening: operations/gateway-hardening.md
       - Security notes for operators: operations/security.md
       - Console (Enterprise): operations/console.md
   - Editions: editions.md

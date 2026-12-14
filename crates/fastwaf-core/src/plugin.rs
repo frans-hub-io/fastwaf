@@ -468,6 +468,16 @@ impl LimitKey {
         out.extend_from_slice(route.as_bytes());
         LimitKey(Bytes::from(out))
     }
+
+    /// `key` counted for one operation (`x-fastwaf-rate-limit`): tag `o`, the operation index
+    /// (4 bytes, big-endian), then `key`.
+    pub fn for_operation(operation: u32, key: &LimitKey) -> Self {
+        let mut out = Vec::with_capacity(5 + key.0.len());
+        out.push(b'o');
+        out.extend_from_slice(&operation.to_be_bytes());
+        out.extend_from_slice(&key.0);
+        LimitKey(Bytes::from(out))
+    }
 }
 
 /// Result of [`CompiledLimiter::check`].

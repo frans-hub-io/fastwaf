@@ -90,7 +90,7 @@ management layer, through an offline license file. See [Editions](docs/editions.
 Apache License 2.0, see [LICENSE](LICENSE). The signature rules are translated from the
 [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) v4.31.0, which is Apache-2.0
 (Copyright Trustwave and contributors, and the CRS project); see
-[rules/crs/v4.31.0/NOTICE](rules/crs/v4.31.0/NOTICE).
+[rules/crs/v4.31.0/NOTICE](rules/crs/v4.31.0/NOTICE). Third-party attributions are in [NOTICE](NOTICE); the image carries LICENSE and NOTICE under `/usr/share/doc/fastwaf/`.
 
 ## Security and contact
 

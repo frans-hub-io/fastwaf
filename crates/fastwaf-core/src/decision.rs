@@ -408,7 +408,8 @@ pub struct Verdict {
     pub score: u32,
     /// Inbound threshold in force.
     pub threshold: u32,
-    /// Tag action: values for `x-fastwaf-tags`.
+    /// Values for `x-fastwaf-tags` (static `tag` rules): with [`Action::Tag`], or with a
+    /// [`Action::Log`] whose block monitor or shadow mode suppressed.
     pub tags: Vec<String>,
     /// Some iff action == Block.
     pub block: Option<BlockResponse>,

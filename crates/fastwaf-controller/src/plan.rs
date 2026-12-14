@@ -504,7 +504,12 @@ impl Planner<'_, '_> {
                 let checks = self.resolver.compile_checks(vec![(eff.digest, ir)]).await;
                 match checks.get(&eff.digest) {
                     Some(Err(d)) => d.clone(),
-                    _ => {
+                    other => {
+                        if let (Some(b), Some(Ok(ws))) = (&blame, other) {
+                            for w in ws {
+                                self.warn(b, w.to_string());
+                            }
+                        }
                         self.plan.effective.insert(key.to_vec(), eff.clone());
                         return Some(eff);
                     }

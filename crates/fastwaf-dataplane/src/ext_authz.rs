@@ -108,7 +108,7 @@ pub fn check_response(
     if generated {
         headers.push(option(REQUEST_ID_HEADER, rid.as_str().as_bytes()));
     }
-    if v.action == Action::Tag && !v.tags.is_empty() {
+    if v.action != Action::Block && !v.tags.is_empty() {
         headers.push(option(TAGS_HEADER, v.tags.join(",").as_bytes()));
     }
     CheckResponse {
@@ -270,3 +270,6 @@ impl Authorization for ExtAuthzService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod overhead;

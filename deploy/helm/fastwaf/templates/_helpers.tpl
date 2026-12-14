@@ -589,3 +589,54 @@ fastwaf-console-collector-tls
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "fastwaf.otelEnv" -}}
+{{- $o := .Values.otel -}}
+{{- if $o.endpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ $o.endpoint | quote }}
+- name: OTEL_EXPORTER_OTLP_PROTOCOL
+  value: {{ $o.protocol | quote }}
+{{- if not $o.traces }}
+- name: OTEL_TRACES_EXPORTER
+  value: none
+{{- end }}
+{{- if not $o.logs }}
+- name: OTEL_LOGS_EXPORTER
+  value: none
+{{- end }}
+{{- with $o.sampler }}
+- name: OTEL_TRACES_SAMPLER
+  value: {{ . | quote }}
+{{- end }}
+{{- with $o.samplerArg }}
+- name: OTEL_TRACES_SAMPLER_ARG
+  value: {{ . | quote }}
+{{- end }}
+{{- with $o.resourceAttributes }}
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: {{ . | quote }}
+{{- end }}
+{{- with $o.headers.existingSecret }}
+- name: OTEL_EXPORTER_OTLP_HEADERS
+  valueFrom:
+    secretKeyRef:
+      name: {{ . | quote }}
+      key: {{ $o.headers.key | quote }}
+{{- end }}
+{{- if $o.tls.existingSecret }}
+- name: OTEL_EXPORTER_OTLP_CERTIFICATE
+  value: {{ printf "/etc/fastwaf/otel-tls/%s" $o.tls.caKey | quote }}
+{{- if $o.tls.clientCertificate }}
+- name: OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE
+  value: /etc/fastwaf/otel-tls/tls.crt
+- name: OTEL_EXPORTER_OTLP_CLIENT_KEY
+  value: /etc/fastwaf/otel-tls/tls.key
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "fastwaf.otelTls" -}}
+{{- and .Values.otel.endpoint .Values.otel.tls.existingSecret -}}
+{{- end -}}
