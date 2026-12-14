@@ -351,7 +351,7 @@ rate_limit_check() {
     echo "$n"' sh "$host" "$(url_for /get)" 2>/dev/null)
   record rate-limit-spoof "a spoofed X-Forwarded-For does not give a fresh rate-limit key" "10 of 10 are 429" "${spoof:-0} of 10 are 429" "$( [ "${spoof:-0}" = 10 ] && echo PASS || echo FAIL)"
   k exec -n shop loadgen -- fortio load -n 1 -c 1 -qps -1 -quiet -json - -H "Host: $host" "$(url_for /get)" > "$ev/rate-limit-other.json" 2>/dev/null
-  other=$(grep -o '"RetCodes": *{[^}]*}' "$ev/rate-limit-other.json" | tr -d ' \n')
+  other=$(tr -d ' \n' < "$ev/rate-limit-other.json" | grep -o '"RetCodes":{[^}]*}')
   record rate-limit-other "another client address (the load generator pod) is not limited" "RetCodes 200:1" "${other:-none}" "$(printf '%s' "$other" | grep -q '"200":1' && echo PASS || echo FAIL)"
   k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"rateLimits":null}}}' > /dev/null
   wait_policy web || true
