@@ -100,7 +100,9 @@ Handshake results:
 | `bad_client_cert` | another certificate error |
 | `san_mismatch` | the certificate does not carry one of `clientSans` |
 | `peer_alert` | the gateway rejected the data-plane certificate (wrong CA or name on the gateway side) |
-| `timeout` | no handshake within `handshakeTimeoutSeconds` |
+| `timeout` | no TLS record within 1 second of the connection, or no completed handshake within `handshakeTimeoutSeconds` |
+| `limited` | refused at once: 1024 handshakes were in progress on the listener, or 128 from the same source address (IPv6: /64) |
+| `evicted` | closed before sending anything, to make room for a new connection on a full listener |
 | `protocol` | another TLS error |
 | `io` | the connection broke during the handshake |
 

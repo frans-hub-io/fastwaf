@@ -325,3 +325,93 @@ async fn acceptor_counts_results() {
     }
     stop.cancel();
 }
+
+async fn connect_from(source: [u8; 4], addr: SocketAddr) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::from((source, 0))).unwrap();
+    socket.connect(addr).await.unwrap()
+}
+
+async fn mtls_handshake_works(addr: SocketAddr) -> bool {
+    let connector = TlsConnector::from(client_config(Some("client")));
+    let name = ServerName::try_from("fastwaf-dataplane.fastwaf-system.svc").unwrap();
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), connector.connect(name, tcp)).await,
+        Ok(Ok(_))
+    )
+}
+
+async fn wait_for(m: &Metrics, line: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !m.encode().contains(line) {
+        assert!(
+            std::time::Instant::now() < until,
+            "{line} in {}",
+            m.encode()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn silent_connections_do_not_lock_out_gateways() {
+    let m = metrics();
+    let mut cfg = config(Some("ca.crt"));
+    cfg.handshake_timeout_seconds = 30;
+    let tls = GatewayTls::load(&cfg, Arc::clone(&m)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let mut rx = spawn_acceptor(listener, tls, TlsListener::Grpc, stop.clone());
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+    let mut silent = Vec::new();
+    for _ in 0..MAX_HANDSHAKES_PER_SOURCE + 8 {
+        silent.push(connect_from([127, 0, 0, 2], addr).await);
+    }
+    wait_for(
+        &m,
+        r#"fastwaf_gateway_tls_handshakes_total{listener="grpc",result="limited"} 8"#,
+    )
+    .await;
+    assert!(mtls_handshake_works(addr).await, "one source is capped");
+
+    let per_source = MAX_HANDSHAKES_PER_SOURCE - 8;
+    let sources = MAX_HANDSHAKES.div_ceil(per_source) + 1;
+    for i in 0..sources {
+        let last = u8::try_from(3 + i).unwrap();
+        for _ in 0..per_source {
+            silent.push(connect_from([127, 0, 0, last], addr).await);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    assert!(
+        mtls_handshake_works(addr).await,
+        "a full listener makes room"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(
+        m.encode()
+            .contains(r#"fastwaf_gateway_tls_handshakes_total{listener="grpc",result="evicted"}"#)
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn first_record_must_arrive_quickly() {
+    let mut cfg = config(Some("ca.crt"));
+    cfg.handshake_timeout_seconds = 30;
+    let tls = GatewayTls::load(&cfg, metrics()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _silent = TcpStream::connect(addr).await.unwrap();
+    let (s, _) = listener.accept().await.unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        tls.handshake(s, TlsListener::Grpc).await.err(),
+        Some(HandshakeResult::Timeout)
+    );
+    assert!(started.elapsed() < FIRST_BYTE_TIMEOUT + Duration::from_secs(1));
+}
