@@ -334,6 +334,8 @@ async fn run_stream(
                     StreamEnd::ClientAborted
                 };
             }
+            // Envoy resets the stream once it has the decision instead of half-closing it.
+            Err(_) if st.decided => break StreamEnd::Completed,
             Err(_) => break StreamEnd::GatewayError,
         };
         let observe = msg.observability_mode;

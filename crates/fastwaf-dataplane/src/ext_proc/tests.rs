@@ -497,3 +497,76 @@ fn head_parsing_helpers() {
     );
     assert_eq!(parse_source_address("nonsense"), None);
 }
+
+/// Sends `first`, waits for the first reply, then breaks the connection under the open stream
+/// (what the gateway's reset looks like to the server).
+async fn reset_after_first_response(addr: SocketAddr, first: ProcessingRequest) {
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let relay_addr = relay.local_addr().expect("addr");
+    let cut = tokio_util::sync::CancellationToken::new();
+    let cut_relay = cut.clone();
+    tokio::spawn(async move {
+        let (mut down, _) = relay.accept().await.expect("accept");
+        let mut up = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut down, &mut up) => {}
+            () = cut_relay.cancelled() => {}
+        }
+    });
+    let mut client = ExternalProcessorClient::connect(format!("http://{relay_addr}"))
+        .await
+        .expect("connect");
+    let (tx, rx) = mpsc::channel(4);
+    tx.send(first).await.expect("queue");
+    let mut stream = client
+        .process(tonic::Request::new(ReceiverStream::new(rx)))
+        .await
+        .expect("process")
+        .into_inner();
+    stream.message().await.expect("reply").expect("one reply");
+    cut.cancel();
+    let _ = stream.message().await;
+    drop(tx);
+}
+
+async fn wait_for_metric(shared: &Shared, line: &str) {
+    for _ in 0..200 {
+        if shared.metrics.encode().contains(line) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{line} in {}", shared.metrics.encode());
+}
+
+#[tokio::test]
+async fn reset_after_the_decision_counts_as_completed() {
+    let (shared, _) = snapshot_shared();
+    let addr = serve(Arc::clone(&shared)).await;
+    reset_after_first_response(
+        addr,
+        headers_msg(&get("/api/orders/1?q=hello"), true, Some(ROUTE)),
+    )
+    .await;
+    wait_for_metric(
+        &shared,
+        "fastwaf_streams_total{adapter=\"ext_proc\",result=\"completed\"} 1",
+    )
+    .await;
+    assert!(!shared.metrics.encode().contains("result=\"gateway_error\""));
+
+    let (shared, _) = snapshot_shared();
+    let addr = serve(Arc::clone(&shared)).await;
+    let mut h = get("/api/orders");
+    h[0] = (":method", "POST");
+    h.push(("content-type", "application/json"));
+    reset_after_first_response(addr, headers_msg(&h, false, Some(ROUTE))).await;
+    wait_for_metric(
+        &shared,
+        "fastwaf_streams_total{adapter=\"ext_proc\",result=\"gateway_error\"} 1",
+    )
+    .await;
+    assert!(!shared.metrics.encode().contains("result=\"completed\""));
+}
