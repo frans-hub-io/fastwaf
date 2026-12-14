@@ -52,6 +52,8 @@ pub mod metrics {
     /// counter: rule. An `engine: backtrack` rule hit its backtrack limit on a request; the rule
     /// counted as not matching and the request was not failed.
     pub const RULE_BACKTRACK_LIMIT_TOTAL: &str = "fastwaf_rule_backtrack_limit_total";
+    /// Encrypted payload capture outcomes (`result`).
+    pub const PAYLOAD_CAPTURE_TOTAL: &str = "fastwaf_payload_capture_total";
     /// counter: policy.
     pub const EXCLUSION_HITS_TOTAL: &str = "fastwaf_exclusion_hits_total";
     /// counter: policy, class.

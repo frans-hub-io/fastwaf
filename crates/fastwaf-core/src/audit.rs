@@ -40,10 +40,17 @@ pub struct AuditEvent {
     pub request: AuditRequest,
     /// Decision.
     pub decision: AuditDecision,
-    /// Context of the hard reason that decided the request (contract §15.12); only when one
-    /// applies (rate limits so far).
+    /// The pipeline step that made the decision (`rt`, `bd`, `po`, `st`, `vp`, `lm`, `pm`,
+    /// `sg`, `sc`, `dc`; contract §15.12.2); omitted without a transaction.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hard: Option<HardContext>,
+    pub decided_by: Option<&'static str>,
+    /// Compact per-step trace, `<step>:<outcome>[<findings>|:<skip>][@<micros>]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<std::borrow::Cow<'static, str>>,
+    /// Context of the hard reason that decided the request (contract §15.12.3); only when one
+    /// applies.
+    #[serde(rename = "hardContext", skip_serializing_if = "Option::is_none")]
+    pub hard_context: Option<HardContext>,
     /// Findings, including excluded ones.
     pub findings: Vec<Finding>,
     /// WAF time in microseconds.
@@ -54,6 +61,64 @@ pub struct AuditEvent {
     /// Notable conditions that did not change the decision (omitted when empty).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<AuditNote>,
+    /// Rule sets of the applied snapshot (`[{name, version}]`), for the rule catalog lookup.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule_sets: Vec<RuleSetRef>,
+    /// Encrypted payload capture state and envelopes (Enterprise, contract §15.12.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload: Option<PayloadCapture>,
+    /// Optional detail fields were dropped (8 KiB cap or evaluation budget).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub detail_truncated: bool,
+}
+
+/// A rule set in force: name and version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RuleSetRef {
+    /// Rule set name.
+    pub name: String,
+    /// Rule set version.
+    pub version: String,
+}
+
+/// The payload capture part of an event (contract §15.12.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PayloadCapture {
+    /// `captured` or `not_captured`.
+    pub state: &'static str,
+    /// Why nothing was captured: `never_field`, `no_location`, `rate_capped`, `not_licensed`,
+    /// `allow_decision`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// Number of envelopes.
+    pub count: u32,
+    /// Sealed snippets; only on exporters that carry them (`DecisionStream`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub envelopes: Vec<PayloadEnvelope>,
+}
+
+impl PayloadCapture {
+    /// State with envelopes.
+    pub const CAPTURED: &'static str = "captured";
+    /// State without envelopes.
+    pub const NOT_CAPTURED: &'static str = "not_captured";
+}
+
+/// One sealed snippet: HPKE base mode, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PayloadEnvelope {
+    /// Envelope format version (1).
+    pub v: u8,
+    /// Suite name.
+    pub suite: &'static str,
+    /// Recipient key id (16 hex digits).
+    pub kid: String,
+    /// Encapsulated key, base64url without padding (65-byte P-256 point).
+    pub enc: String,
+    /// Ciphertext with the tag, base64url without padding.
+    pub ct: String,
+    /// Index into the event's findings.
+    pub finding: u32,
 }
 
 /// A notable condition of a request that did not change its decision.
@@ -172,6 +237,80 @@ pub struct AuditRequest {
     pub body_bytes: u64,
     /// Query parameter names (no values).
     pub query_names: Vec<String>,
+    /// Allowlisted, normalised header values (contract §15.12.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<SafeHeaders>,
+    /// Header names, lowercased (≤ 64 × 64 B).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub header_names: Vec<String>,
+    /// Cookie names (≤ 32 × 64 B).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cookie_names: Vec<String>,
+    /// Body field names: JSON pointers or form field names (≤ 64 × 128 B).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub body_names: Vec<String>,
+    /// Sizes of the request's parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<RequestSizes>,
+}
+
+/// Header values from a fixed allowlist, normalised by the data plane (contract §15.12.3).
+/// Nothing else: never `authorization`, `cookie`, API keys or custom headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeHeaders {
+    /// `user-agent`, ≤ 256 bytes, control bytes replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// `referer` as `scheme://host[:port]/path` (no userinfo, query or fragment).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub referer: Option<String>,
+    /// `content-type` with its parameters, without the `boundary` value (≤ 128 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// `origin` as `scheme://host[:port]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// `accept` (≤ 128 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+    /// `content-length`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_length: Option<u64>,
+    /// Number of `x-forwarded-for` entries (values never kept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xff_hops: Option<u32>,
+    /// Values withheld because an injection rule matched in them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
+}
+
+/// A withheld header value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Withheld {
+    /// `user-agent` or `referer`.
+    pub header: &'static str,
+    /// `matched` (an injection-family finding matched in it) or `too_long`.
+    pub reason: &'static str,
+}
+
+/// Sizes of the request's parts, in bytes (counts for `headerCount`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSizes {
+    /// Raw path, without the query.
+    pub path_bytes: u64,
+    /// Raw query, without `?`.
+    pub query_bytes: u64,
+    /// Header names and values.
+    pub header_bytes: u64,
+    /// Header fields.
+    pub header_count: u64,
+    /// Body bytes seen.
+    pub body_bytes: u64,
+    /// `content-length` the client declared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_body_bytes: Option<u64>,
 }
 
 /// Where the client address of a request came from (contract §7.9). Serialized as `peer`,
@@ -227,15 +366,134 @@ impl Serialize for ClientIpSource {
     }
 }
 
-/// Context of a hard reason (`hard` of the audit event, contract §15.12), tagged by `kind`.
+/// Context of a hard reason (`hardContext` of the audit event, contract §15.12.3), tagged by
+/// `kind`. Rule-set and policy data and sizes; never request values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HardContext {
     /// A local rate limit answered 429 (or would have, outside enforcement).
     RateLimit(RateLimitContext),
+    /// A body size limit.
+    BodyLimit(SizeLimitContext),
+    /// A header limit.
+    HeaderLimit(SizeLimitContext),
+    /// A parser limit (`limits.json.maxDepth`, `limits.args.max`, ...).
+    ParserLimit(SizeLimitContext),
+    /// A static deny rule.
+    Static(StaticContext),
+    /// A virtual patch in the `block` stage.
+    VirtualPatch(VirtualPatchContext),
+    /// A protocol check.
+    Protocol(ProtocolContext),
+    /// A parser error.
+    Parse(ParseContext),
+    /// The failure mode applied.
+    Failure(FailureContext),
 }
 
-/// `hard` of kind `rateLimit`: which limit, its settings and what was counted. Never a
+/// `hardContext` of kinds `bodyLimit`, `headerLimit` and `parserLimit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SizeLimitContext {
+    /// The policy setting (`bodyLimits.maxBodyBytes`, `limits.headers.maxCount`, ...).
+    pub setting: String,
+    /// Its value.
+    pub limit: u64,
+    /// What the request had; with `atLeast`, a lower bound.
+    pub actual: u64,
+    /// `content-length` or `streamed` (body limits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured_by: Option<&'static str>,
+    /// `block` or `allowUninspected` (body limits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<&'static str>,
+    /// Header name (header limits; the name only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Parsing or reading stopped at the limit, so `actual` is a lower bound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
+}
+
+/// `hardContext` of kind `static`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StaticContext {
+    /// Static rule name.
+    pub name: String,
+    /// `deny`.
+    pub effect: &'static str,
+    /// What matched; for `header` the header name only.
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub matched: Option<StaticMatch>,
+    /// The rule's comment (≤ 1024 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// Expiry (RFC 3339).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+}
+
+/// The condition of a static rule that matched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StaticMatch {
+    /// `cidr`, `method`, `path` or `header`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The rule's own CIDR, method or path; the header name for `header`.
+    pub value: String,
+}
+
+/// `hardContext` of kind `virtualPatch`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualPatchContext {
+    /// Pack, or the patch id when the data plane does not know the pack.
+    pub pack: String,
+    /// Pack version, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_version: Option<String>,
+    /// Rule id.
+    pub rule: String,
+    /// `block`.
+    pub stage: &'static str,
+    /// Inline in the policy rather than from a pack, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline: Option<bool>,
+}
+
+/// `hardContext` of kind `protocol`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProtocolContext {
+    /// Stable check id (`duplicateContentLength`, `invalidHost`, ...).
+    pub check: String,
+    /// Fixed text per check.
+    pub detail: &'static str,
+}
+
+/// `hardContext` of kind `parse`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ParseContext {
+    /// `json`, `form`, `multipart`, `xml`, `query`, `body`, ...
+    pub parser: String,
+    /// Stable error code.
+    pub error: String,
+}
+
+/// `hardContext` of kind `failure`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailureContext {
+    /// `failOpen` or `failClosed`.
+    pub failure_mode: &'static str,
+    /// The request's CPU budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_micros: Option<u64>,
+    /// CPU time charged when it stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spent_micros: Option<u64>,
+}
+
+/// `hardContext` of kind `rateLimit`: which limit, its settings and what was counted. Never a
 /// credential; the client address is not repeated (the console derives and masks it from
 /// `request.clientIp`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -364,6 +622,11 @@ mod tests {
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec![],
+                headers: None,
+                header_names: vec![],
+                cookie_names: vec![],
+                body_names: vec![],
+                sizes: None,
             },
             decision: AuditDecision {
                 action: Action::Block,
@@ -375,11 +638,16 @@ mod tests {
                 threshold: 5,
                 mode: Some(Mode::EnforceKnown),
             },
-            hard: None,
+            decided_by: None,
+            trace: vec![],
+            hard_context: None,
             findings: vec![],
             duration_micros: 412,
             ftw_marker: None,
             notes: vec![],
+            rule_sets: vec![],
+            payload: None,
+            detail_truncated: false,
         };
         assert_eq!(ev.request.path.len(), 256);
         let v = serde_json::to_value(&ev).unwrap();
@@ -400,7 +668,9 @@ mod tests {
         let line = serde_json::to_string(&ev).unwrap();
         assert!(line.contains(r#""notes":[{"code":"rule.backtrackLimit","ruleId":"941310"}]"#));
         assert!(!line.contains(r#""rule":"941310""#));
-        assert!(v.get("hard").is_none());
+        assert!(v.get("hardContext").is_none());
+        assert!(v.get("trace").is_none() && v.get("decidedBy").is_none());
+        assert!(v["request"].get("headers").is_none() && v.get("detailTruncated").is_none());
     }
 
     #[test]
@@ -424,10 +694,41 @@ mod tests {
                 "keyValue": "httproute/shop/orders/rule/0", "observed": 201,
                 "retryAfterSeconds": 1, "scope": "pod"})
         );
-        let HardContext::RateLimit(mut c) = h;
+        let HardContext::RateLimit(mut c) = h else {
+            unreachable!()
+        };
         c.key = RateLimitKey::ClientIp;
         c.key_value = None;
         let v = serde_json::to_value(HardContext::RateLimit(c)).unwrap();
         assert!(v.get("keyValue").is_none());
+        let s = HardContext::Static(StaticContext {
+            name: "block-bad-range".into(),
+            effect: "deny",
+            matched: Some(StaticMatch {
+                kind: "cidr",
+                value: "192.0.2.0/24".into(),
+            }),
+            comment: Some("abuse".into()),
+            expires: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::json!({"kind": "static", "name": "block-bad-range", "effect": "deny",
+                "match": {"type": "cidr", "value": "192.0.2.0/24"}, "comment": "abuse"})
+        );
+        let b = HardContext::BodyLimit(SizeLimitContext {
+            setting: "bodyLimits.maxBodyBytes".into(),
+            limit: 1024,
+            actual: 4096,
+            measured_by: Some("content-length"),
+            action: Some("block"),
+            header: None,
+            at_least: false,
+        });
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            serde_json::json!({"kind": "bodyLimit", "setting": "bodyLimits.maxBodyBytes",
+                "limit": 1024, "actual": 4096, "measuredBy": "content-length", "action": "block"})
+        );
     }
 }

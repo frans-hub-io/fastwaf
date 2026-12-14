@@ -279,3 +279,337 @@ pub fn detect_xss(input: &[u8]) -> bool {
     .into_iter()
     .any(|flags| is_xss(input, flags) != Ok(false))
 }
+
+/// Where the HTML5 tokenizer started when the XSS detector fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum XssContext {
+    /// Ordinary HTML text.
+    Data,
+    /// Inside an unquoted attribute value.
+    Unquoted,
+    /// Inside a `'` quoted attribute value.
+    SingleQuote,
+    /// Inside a `"` quoted attribute value.
+    DoubleQuote,
+    /// Inside a `` ` `` quoted attribute value.
+    BackQuote,
+}
+
+impl XssContext {
+    /// `data`, `unquoted`, `single_quote`, `double_quote` or `back_quote`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            XssContext::Data => "data",
+            XssContext::Unquoted => "unquoted",
+            XssContext::SingleQuote => "single_quote",
+            XssContext::DoubleQuote => "double_quote",
+            XssContext::BackQuote => "back_quote",
+        }
+    }
+
+    fn flags(self) -> Html5Flags {
+        match self {
+            XssContext::Data => Html5Flags::DataState,
+            XssContext::Unquoted => Html5Flags::ValueNoQuote,
+            XssContext::SingleQuote => Html5Flags::ValueSingleQuote,
+            XssContext::DoubleQuote => Html5Flags::ValueDoubleQuote,
+            XssContext::BackQuote => Html5Flags::ValueBackQuote,
+        }
+    }
+}
+
+/// Which kind of token made the XSS detector fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum XssTrigger {
+    /// A dangerous tag name.
+    Tag,
+    /// An event-handler or otherwise dangerous attribute with a value.
+    Attribute,
+    /// An attribute value naming a dangerous attribute (`attributeName=onclick`).
+    AttributeValue,
+    /// A URL attribute with a `javascript:`-like scheme.
+    Url,
+    /// A style attribute with a value.
+    Style,
+    /// An IE conditional, XML or backtick comment.
+    Comment,
+    /// `<!DOCTYPE`.
+    Doctype,
+}
+
+impl XssTrigger {
+    /// `tag`, `attribute`, `attribute_value`, `url`, `style`, `comment` or `doctype`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            XssTrigger::Tag => "tag",
+            XssTrigger::Attribute => "attribute",
+            XssTrigger::AttributeValue => "attribute_value",
+            XssTrigger::Url => "url",
+            XssTrigger::Style => "style",
+            XssTrigger::Comment => "comment",
+            XssTrigger::Doctype => "doctype",
+        }
+    }
+}
+
+/// Why [`detect_xss`] fired: the starting context, the trigger, the entry of the detector's
+/// own blacklist that matched (lowercase, at most 32 bytes; never input bytes) and the byte
+/// range of the triggering token(s) in the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XssReason {
+    /// Starting context of the tokenizer pass that fired.
+    pub context: XssContext,
+    /// Kind of the triggering token.
+    pub trigger: XssTrigger,
+    /// Blacklist entry: `script`, `onerror`, `javascript:`, `style`, `[if`, `!doctype`, ...
+    pub entry: String,
+    /// Byte offset of the triggering token (for attributes, of the attribute name).
+    pub offset: usize,
+    /// Bytes from `offset` to the end of the triggering token.
+    pub length: usize,
+}
+
+fn lower_entry(prefix: &str, word: &[u8]) -> String {
+    let mut s = String::with_capacity(prefix.len() + word.len());
+    s.push_str(prefix);
+    s.extend(word.iter().map(|b| char::from(b.to_ascii_lowercase())));
+    s.truncate(32);
+    s
+}
+
+fn black_tag_entry(s: &[u8]) -> Option<String> {
+    if s.len() < 3 {
+        return None;
+    }
+    if let Some(tag) = BLACKTAG
+        .iter()
+        .find(|tag| cstrcasecmp_with_null(tag, s, s.len()))
+    {
+        return Some(lower_entry("", tag));
+    }
+    if s[..3].eq_ignore_ascii_case(b"SVG") {
+        return Some("svg".into());
+    }
+    s[..3]
+        .eq_ignore_ascii_case(b"XSL")
+        .then(|| "xsl".to_owned())
+}
+
+/// [`is_black_attr`] with the entry that matched.
+fn black_attr_entry(s: &[u8]) -> (AttrType, String) {
+    let len = s.len();
+    if len < 2 {
+        return (AttrType::None, String::new());
+    }
+    if len >= 5 {
+        if s[..2].eq_ignore_ascii_case(b"ON") {
+            let rest = &s[2..];
+            for &(name, atype) in BLACKATTREVENT {
+                let max_len = rest.len().min(name.len());
+                if cstrcasecmp_with_null(name, rest, max_len) {
+                    return (atype, lower_entry("on", name));
+                }
+            }
+        }
+        if cstrcasecmp_with_null(b"XMLNS", s, 5) {
+            return (AttrType::Black, "xmlns".into());
+        }
+        if cstrcasecmp_with_null(b"XLINK", s, 5) {
+            return (AttrType::Black, "xlink".into());
+        }
+    }
+    for &(name, atype) in BLACKATTR {
+        if cstrcasecmp_with_null(name, s, len) {
+            return (atype, lower_entry("", name));
+        }
+    }
+    (AttrType::None, String::new())
+}
+
+fn black_url_entry(s: &[u8]) -> Option<&'static str> {
+    let skip = s.iter().position(|&c| c > 32 && c < 127).unwrap_or(s.len());
+    let s = &s[skip..];
+    [
+        (&b"DATA"[..], "data:"),
+        (b"VIEW-SOURCE", "view-source:"),
+        (b"JAVA", "javascript:"),
+        (b"VBSCRIPT", "vbscript:"),
+    ]
+    .into_iter()
+    .find(|(p, _)| htmlencode_startswith(p, s))
+    .map(|(_, e)| e)
+}
+
+fn comment_entry(token: &[u8]) -> Option<&'static str> {
+    if token.contains(&b'`') {
+        return Some("`");
+    }
+    if token.len() > 3 {
+        if token[0] == b'[' && token[1..3].eq_ignore_ascii_case(b"IF") {
+            return Some("[if");
+        }
+        if token[..3].eq_ignore_ascii_case(b"XML") {
+            return Some("xml");
+        }
+    }
+    if token.len() > 5 {
+        if cstrcasecmp_with_null(b"IMPORT", token, 6) {
+            return Some("import");
+        }
+        if cstrcasecmp_with_null(b"ENTITY", token, 6) {
+            return Some("entity");
+        }
+    }
+    None
+}
+
+/// [`is_xss`] from one context, with the reason. Mirrors its token walk exactly; a tokenizer
+/// error gives `Err`.
+fn xss_reason_in(input: &[u8], context: XssContext) -> Result<Option<XssReason>, Html5Error> {
+    let mut h5 = Html5State::new(input, context.flags());
+    let mut attr = AttrType::None;
+    let mut attr_entry = String::new();
+    let mut attr_start = 0usize;
+    let reason = |trigger, entry: String, offset: usize, end: usize| XssReason {
+        context,
+        trigger,
+        entry,
+        offset,
+        length: end.saturating_sub(offset),
+    };
+    while h5.next_token()? {
+        let kind = h5.token_type();
+        let token = h5.token();
+        let start = h5.token_start();
+        let end = start + token.len();
+        if kind != Html5TokenType::AttrValue {
+            attr = AttrType::None;
+        }
+        match kind {
+            Html5TokenType::Doctype => {
+                return Ok(Some(reason(
+                    XssTrigger::Doctype,
+                    "!doctype".into(),
+                    start,
+                    end,
+                )));
+            }
+            Html5TokenType::TagNameOpen => {
+                if let Some(e) = black_tag_entry(token) {
+                    return Ok(Some(reason(XssTrigger::Tag, e, start, end)));
+                }
+            }
+            Html5TokenType::AttrName => {
+                (attr, attr_entry) = black_attr_entry(token);
+                attr_start = start;
+            }
+            Html5TokenType::AttrValue => {
+                let from = attr_start.min(start);
+                match attr {
+                    AttrType::None => {}
+                    AttrType::Black => {
+                        return Ok(Some(reason(
+                            XssTrigger::Attribute,
+                            std::mem::take(&mut attr_entry),
+                            from,
+                            end,
+                        )));
+                    }
+                    AttrType::Style => {
+                        return Ok(Some(reason(
+                            XssTrigger::Style,
+                            std::mem::take(&mut attr_entry),
+                            from,
+                            end,
+                        )));
+                    }
+                    AttrType::Url => {
+                        if let Some(e) = black_url_entry(token) {
+                            return Ok(Some(reason(XssTrigger::Url, e.into(), from, end)));
+                        }
+                    }
+                    AttrType::Indirect => {
+                        let (t, e) = black_attr_entry(token);
+                        if t != AttrType::None {
+                            return Ok(Some(reason(XssTrigger::AttributeValue, e, from, end)));
+                        }
+                    }
+                }
+                attr = AttrType::None;
+            }
+            Html5TokenType::TagComment => {
+                if let Some(e) = comment_entry(token) {
+                    return Ok(Some(reason(XssTrigger::Comment, e.into(), start, end)));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// [`detect_xss`] with the reason it fired: `Some` exactly when [`detect_xss`] returns true.
+/// The reason holds the detector's own blacklist entry and positions, never input bytes. A
+/// tokenizer error (unreachable in practice) counts as a detection with trigger `tag`, entry
+/// `error` and the whole input as the range.
+pub fn detect_xss_reason(input: &[u8]) -> Option<XssReason> {
+    if !crate::precheck::xss_may_match(input) {
+        return None;
+    }
+    for context in [
+        XssContext::Data,
+        XssContext::Unquoted,
+        XssContext::SingleQuote,
+        XssContext::DoubleQuote,
+        XssContext::BackQuote,
+    ] {
+        match xss_reason_in(input, context) {
+            Ok(Some(r)) => return Some(r),
+            Ok(None) => {}
+            Err(_) => {
+                return Some(XssReason {
+                    context,
+                    trigger: XssTrigger::Tag,
+                    entry: "error".into(),
+                    offset: 0,
+                    length: input.len(),
+                });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn reasons_name_the_blacklist_entry_and_range() {
+        let r = detect_xss_reason(b"<script>alert(1)</script>").unwrap();
+        assert_eq!(
+            (r.context, r.trigger, r.entry.as_str()),
+            (XssContext::Data, XssTrigger::Tag, "script")
+        );
+        assert_eq!((r.offset, r.length), (1, 6));
+        let input = b"x<img src=x onerror=alert(1)>";
+        let r = detect_xss_reason(input).unwrap();
+        assert_eq!(
+            (r.trigger, r.entry.as_str()),
+            (XssTrigger::Attribute, "onerror")
+        );
+        assert_eq!(&input[r.offset..r.offset + r.length], b"onerror=alert(1)");
+        let r = detect_xss_reason(b"<a href=\"javascript:alert(1)\">x</a>").unwrap();
+        assert_eq!(
+            (r.trigger, r.entry.as_str()),
+            (XssTrigger::Url, "javascript:")
+        );
+        let r = detect_xss_reason(b"<!DOCTYPE html>").unwrap();
+        assert_eq!(r.trigger, XssTrigger::Doctype);
+        let r = detect_xss_reason(b"\" onmouseover=alert(1) x=\"").unwrap();
+        assert_eq!(r.context, XssContext::Unquoted);
+        assert_eq!(r.entry, "onmouseover");
+        assert!(detect_xss_reason(b"see https://example.com for details").is_none());
+        assert!(detect_xss_reason(b"a = b").is_none());
+    }
+}

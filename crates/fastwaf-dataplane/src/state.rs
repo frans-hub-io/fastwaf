@@ -63,6 +63,8 @@ pub struct Shared {
     pub client_ip: ClientIpResolver,
     /// Client address observations for the controller.
     pub client_ip_stats: Arc<ClientIpStats>,
+    /// Encrypted payload capture, when configured.
+    pub payload: Option<Arc<crate::payload::PayloadCapturer>>,
 }
 
 impl Shared {

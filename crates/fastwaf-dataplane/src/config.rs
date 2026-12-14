@@ -39,6 +39,8 @@ pub struct DataPlaneConfig {
     /// Settings of registered plugins by plugin id (each plugin validates its own object). A
     /// key that no registered plugin claims fails start-up.
     pub plugins: BTreeMap<String, serde_json::Value>,
+    /// Encrypted payload capture (Enterprise preview, contract §15.12.5); off by default.
+    pub payload_capture: crate::payload::PayloadCaptureConfig,
 }
 
 impl Default for DataPlaneConfig {
@@ -57,6 +59,7 @@ impl Default for DataPlaneConfig {
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
             plugins: BTreeMap::new(),
+            payload_capture: crate::payload::PayloadCaptureConfig::default(),
         }
     }
 }
@@ -542,11 +545,17 @@ impl Default for EvaluationConfig {
 pub struct AuditConfig {
     /// JSON lines on stdout.
     pub stdout: bool,
+    /// Payload envelopes on the stdout line too (by default only `payload.state` and the
+    /// count; `DecisionStream` always carries them).
+    pub payload_envelopes: bool,
 }
 
 impl Default for AuditConfig {
     fn default() -> Self {
-        AuditConfig { stdout: true }
+        AuditConfig {
+            stdout: true,
+            payload_envelopes: false,
+        }
     }
 }
 
@@ -629,6 +638,9 @@ impl DataPlaneConfig {
     /// Checks values the types cannot express.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.validate_gateway_tls()?;
+        self.payload_capture
+            .validate()
+            .map_err(|m| err("payloadCapture", &m))?;
         self.client_ip.default.validate("clientIp")?;
         for (kind, rule) in &self.client_ip.gateways {
             if *kind == GatewayKind::Unknown {

@@ -463,3 +463,151 @@ fn latency_by_input_class() {
         }
     }
 }
+
+fn run_with(p: &Arc<CompiledPolicy>, input: &Input, meta: bool) -> (Verdict, Transaction) {
+    let mut headers = HeaderList::new();
+    browser_headers(&mut headers);
+    if let Some(ct) = input.content_type {
+        headers.push("content-type", ct);
+        headers.push("content-length", input.body.len().to_string());
+    }
+    let head = RequestHead {
+        method: input.method,
+        path_and_query: input.path,
+        authority: b"shop.example.com",
+        scheme: b"https",
+        headers: &headers,
+        client_ip: Some("198.51.100.7".parse().unwrap()),
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: input.content_type.is_none(),
+    };
+    let mut tx = Transaction::new(
+        p.clone(),
+        TxMeta {
+            request_id: RequestId::parse(b"bench").unwrap(),
+            adapter: AdapterKind::ExtProc,
+            gateway: GatewayKind::EnvoyGateway,
+            started: Instant::now(),
+        },
+    );
+    tx.set_match_metadata(meta);
+    let mut step = tx.on_request_headers(&head);
+    if matches!(step, Step::NeedBody) {
+        step = tx.on_request_body(BodyChunk {
+            data: &input.body,
+            end_of_stream: true,
+            last_delivery: true,
+        });
+    }
+    let Step::Done(v) = step else {
+        panic!("no verdict for {}", input.name);
+    };
+    (v, tx)
+}
+
+/// Cost of event detail v2 (contract §15.12) on recorded requests: match metadata on the
+/// findings (on vs off, interleaved), and the post-verdict extraction (trace, hard context,
+/// body names, rule sets) per event, against the request's own p50. Run in release:
+///
+/// `cargo test --release -p fastwaf-engine --test latency event_detail -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn event_detail_overhead() {
+    let mut json = json_body(4 * 1024);
+    let at = json.len() / 2;
+    let attack = br#"{"comment": "great <script>alert(1)</script> 1' OR '1'='1 -- x"}, "#;
+    let insert = json[at..]
+        .iter()
+        .position(|b| *b == b'{')
+        .map_or(at, |i| at + i);
+    json.splice(insert..insert, attack.iter().copied());
+    let inputs = [
+        Input {
+            name: "get-sqli-xss",
+            method: b"GET",
+            path: b"/search?q=1%27%20OR%20%271%27%3D%271--&x=%3Cscript%3Ealert(1)%3C/script%3E",
+            content_type: None,
+            body: Vec::new(),
+            iterations: 4000,
+        },
+        Input {
+            name: "json-4k-attack",
+            method: b"POST",
+            path: b"/api/orders",
+            content_type: Some("application/json"),
+            body: json,
+            iterations: 1500,
+        },
+        Input {
+            name: "get-headers",
+            method: b"GET",
+            path: b"/catalog/items?page=2",
+            content_type: None,
+            body: Vec::new(),
+            iterations: 4000,
+        },
+    ];
+    println!(
+        "{:<10} {:<16} {:>9} {:>9} {:>8} {:>10} {:>8}  findings",
+        "rules", "input", "off p50", "on p50", "delta %", "extract us", "extr %"
+    );
+    for (label, rules, pl) in [("base-pl1", Rules::Base, 1), ("crs-pl1", Rules::Crs, 1)] {
+        let p = policy(rules, pl);
+        for input in &inputs {
+            for _ in 0..50 {
+                run_with(&p, input, true);
+                run_with(&p, input, false);
+            }
+            let mut off = Vec::with_capacity(input.iterations);
+            let mut on = Vec::with_capacity(input.iterations);
+            let mut extract = Vec::with_capacity(input.iterations);
+            let mut findings = 0;
+            for i in 0..input.iterations {
+                let order = if i % 2 == 0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                };
+                for meta in order {
+                    let t = Instant::now();
+                    let (_, tx) = std::hint::black_box(run_with(&p, input, meta));
+                    let d = t.elapsed();
+                    if meta {
+                        on.push(d);
+                        findings = tx.findings().len();
+                        let t = Instant::now();
+                        std::hint::black_box((
+                            tx.decision_trace(),
+                            tx.hard_context(),
+                            tx.rule_sets(),
+                        ));
+                        std::hint::black_box(tx.body_names(64, 128));
+                        extract.push(t.elapsed());
+                    } else {
+                        off.push(d);
+                    }
+                }
+            }
+            off.sort();
+            on.sort();
+            extract.sort();
+            let (a, b, x) = (
+                percentile(&off, 0.5).as_secs_f64() * 1e6,
+                percentile(&on, 0.5).as_secs_f64() * 1e6,
+                percentile(&extract, 0.5).as_secs_f64() * 1e6,
+            );
+            println!(
+                "{:<10} {:<16} {:>9.1} {:>9.1} {:>8.2} {:>10.2} {:>8.2}  {}",
+                label,
+                input.name,
+                a,
+                b,
+                (b - a) / a * 100.0,
+                x,
+                x / b * 100.0,
+                findings
+            );
+        }
+    }
+}

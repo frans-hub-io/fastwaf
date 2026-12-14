@@ -238,6 +238,7 @@ pub(crate) fn shared(
         .filter_map(|k| mapping::ext_proc_adapter(*k))
         .collect();
     let client_ip = crate::client_ip::ClientIpResolver::from_config(&cfg.client_ip);
+    let payload_cfg = cfg.payload_capture.clone();
     let shared = Arc::new(Shared {
         streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
         limiter: crate::limiter::EvalLimiter::from_config(&cfg.evaluation),
@@ -249,6 +250,10 @@ pub(crate) fn shared(
         readiness: Readiness::default(),
         client_ip,
         client_ip_stats: Arc::default(),
+        payload: crate::payload::PayloadCapturer::new(&payload_cfg)
+            .ok()
+            .flatten()
+            .map(Arc::new),
     });
     shared
         .metrics

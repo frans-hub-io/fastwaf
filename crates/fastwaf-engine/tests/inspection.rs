@@ -1336,6 +1336,9 @@ impl CompiledDetector for CompiledXml {
                 field: None,
                 transforms: vec![],
                 excluded_by: None,
+                severity: None,
+                above_blocking_paranoia: false,
+                match_meta: None,
             });
         }
         Ok(())

@@ -30,13 +30,18 @@ pub mod shared;
 
 pub use audit::{
     AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote, AuditOrigin, AuditPolicy,
-    AuditRequest, ClientIpSource, HardContext, RateLimitContext, SnapshotRef,
+    AuditRequest, ClientIpSource, FailureContext, HardContext, ParseContext, PayloadCapture,
+    PayloadEnvelope, ProtocolContext, RateLimitContext, RequestSizes, RuleSetRef, SafeHeaders,
+    SizeLimitContext, SnapshotRef, StaticContext, StaticMatch, VirtualPatchContext, Withheld,
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
 pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};
 pub use diag::{Diagnostic, Severity};
 pub use error::{CompileError, ConfigError, ImportError, InspectError, SnapshotError};
-pub use finding::{FieldRef, Finding, FindingKind, Findings, Location, ViolationClass};
+pub use finding::{
+    FieldRef, Finding, FindingKind, Findings, Location, MatchMeta, MatchOperator, SchemaMeta,
+    Snippet, ViolationClass, XssMeta,
+};
 pub use ids::{
     Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,
 };

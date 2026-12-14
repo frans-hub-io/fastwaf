@@ -103,6 +103,8 @@ pub struct Metrics {
     pub rule_hits: Family<RuleLabels, Counter>,
     /// `fastwaf_rule_backtrack_limit_total`.
     pub rule_backtrack_limit: Family<RuleIdLabels, Counter>,
+    /// `fastwaf_payload_capture_total`.
+    pub payload_capture_total: Family<ResultLabels, Counter>,
     /// `fastwaf_exclusion_hits_total`.
     pub exclusion_hits: Family<PolicyLabels, Counter>,
     /// `fastwaf_openapi_violations_total`.
@@ -172,6 +174,14 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// Counts one payload capture outcome (`sealed`, `rate_capped`, `never_field`,
+    /// `no_location`).
+    pub fn payload_capture(&self, result: &'static str) {
+        self.payload_capture_total
+            .get_or_create(&ResultLabels { result })
+            .inc();
+    }
+
     /// Registers every family. `edition` is `community` or `enterprise`.
     pub fn new(edition: &str) -> Self {
         let mut registry = Registry::default();
@@ -181,6 +191,7 @@ impl Metrics {
         let anomaly_score = Family::new_with_constructor(score_buckets as HistFn);
         let rule_hits = Family::default();
         let rule_backtrack_limit = Family::default();
+        let payload_capture_total = Family::default();
         let exclusion_hits = Family::default();
         let openapi_violations = Family::default();
         let body_bytes = Family::default();
@@ -251,6 +262,11 @@ impl Metrics {
             base(m::RULE_BACKTRACK_LIMIT_TOTAL),
             "Backtracking rules that hit their backtrack limit (counted as no match)",
             rule_backtrack_limit.clone(),
+        );
+        registry.register(
+            base(m::PAYLOAD_CAPTURE_TOTAL),
+            "Encrypted payload capture outcomes per snippet",
+            payload_capture_total.clone(),
         );
         registry.register(
             base(m::EXCLUSION_HITS_TOTAL),
@@ -415,6 +431,7 @@ impl Metrics {
             anomaly_score,
             rule_hits,
             rule_backtrack_limit,
+            payload_capture_total,
             exclusion_hits,
             openapi_violations,
             body_bytes,

@@ -927,7 +927,7 @@ async fn rate_limit_answers_429_with_retry_after_audit_context_and_metrics() {
         .map(|h| String::from_utf8_lossy(&h.value).into_owned());
     assert_eq!(retry.as_deref(), Some("30"));
     let ev = capture.wait(1).await.remove(0);
-    let Some(HardContext::RateLimit(c)) = &ev.hard else {
+    let Some(HardContext::RateLimit(c)) = &ev.hard_context else {
         panic!("no hard context: {ev:?}");
     };
     assert_eq!(c.name, "per-client");
@@ -935,7 +935,7 @@ async fn rate_limit_answers_429_with_retry_after_audit_context_and_metrics() {
     assert_eq!(c.observed, 3);
     let line = crate::audit::audit_line(&ev, std::time::SystemTime::now()).expect("line");
     assert!(
-        line.contains(r#""hard":{"burst":2,"key":"clientIP","kind":"rateLimit","limit":2,"name":"per-client","observed":3,"retryAfterSeconds":30,"scope":"pod","windowSeconds":60.0}"#),
+        line.contains(r#""hardContext":{"burst":2,"key":"clientIP","kind":"rateLimit","limit":2,"name":"per-client","observed":3,"retryAfterSeconds":30,"scope":"pod","windowSeconds":60.0}"#),
         "{line}"
     );
 
@@ -947,7 +947,7 @@ async fn rate_limit_answers_429_with_retry_after_audit_context_and_metrics() {
         "the route used its 3 requests"
     );
     let events = capture.wait(2).await;
-    let Some(HardContext::RateLimit(c)) = &events[1].hard else {
+    let Some(HardContext::RateLimit(c)) = &events[1].hard_context else {
         panic!("no hard context");
     };
     assert_eq!(c.name, "per-route");

@@ -75,7 +75,7 @@ First release line, planned as 0.1.0. Nothing is published yet.
 
 - Local rate limits are enforced (`rateLimits`, keys `clientIP`, `route`, `clientIPAndRoute`): 429 with `Retry-After`
   (`rate_limited`), counted per data-plane pod in a bounded key table, logged as `wouldBe: block` in monitor and shadow mode.
-- The audit event gains `hard` (kind `rateLimit`); new metrics `fastwaf_rate_limit_keys` and
+- The audit event gains `hardContext` (kind `rateLimit`); new metrics `fastwaf_rate_limit_keys` and
   `fastwaf_rate_limit_evictions_total`, and a `binding` label on `fastwaf_rate_limited_total`.
 - The controller warns (`policy.rateLimitIgnored`) when `identity` or `distributed` cannot apply; both are later Enterprise releases.
 
@@ -96,6 +96,14 @@ First release line, planned as 0.1.0. Nothing is published yet.
   Linux binaries built with mimalloc, fat LTO and one codegen unit.
 - Signed releases: keyless cosign signatures for images, the Helm chart and the rule pack, SPDX and CycloneDX SBOMs,
   build provenance and a signed checksum file; see [Releases and verification](docs/operations/releases.md).
+- Event detail in the audit event (contract §15.12): `decidedBy` and a compact per-step `trace`; per-finding
+  `severity`, `aboveBlockingParanoia` and `match` metadata (target, operator, the rule's own phrase, libinjection
+  fingerprint, XSS context and blacklist entry, match position, which transforms changed the value) on at most eight
+  findings; `hardContext` for static rules, body, header and parser limits, protocol checks, parser errors, virtual
+  patches and the failure mode besides rate limits; the safe request context `request.headers` (a normalised allowlist,
+  withheld when an injection rule matched in it), `headerNames`, `cookieNames`, `bodyNames`, `sizes`; `ruleSets`; an
+  8 KiB cap with `detailTruncated`. Computed only for recorded events. `fastwaf-libinjection` gains
+  `detect_xss_reason` and `detect_sqli_span`.
 
 ### Console (Enterprise)
 
