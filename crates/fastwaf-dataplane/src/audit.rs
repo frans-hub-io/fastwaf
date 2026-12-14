@@ -145,21 +145,23 @@ impl AuditSink {
     }
 
     /// Emits one event with its time `at` (the time payload envelopes are bound to):
-    /// serialises its `fields` once when stdout or an exporter needs them. An event with
+    /// serialises its `fields` once when stdout, OTLP log export or an exporter needs them. The
+    /// OTLP log record gets the same `fields` as the stdout line. An event with
     /// payload envelopes gets a second serialisation for stdout without them, unless
     /// `audit.payloadEnvelopes` is set.
     pub fn emit_at(&self, event: &AuditEvent, at: SystemTime) {
-        let line = if self.stdout.is_some() || self.line_wanted {
+        let otlp = fastwaf_observe::logs_active();
+        let line = if self.stdout.is_some() || self.line_wanted || otlp {
             audit_fields(event).map(|fields| AuditLine { fields, at })
         } else {
             None
         };
-        if let Some(tx) = &self.stdout {
+        if self.stdout.is_some() || otlp {
             let has_envelopes = event
                 .payload
                 .as_ref()
                 .is_some_and(|p| !p.envelopes.is_empty());
-            let stdout_fields = if has_envelopes && !self.payload_envelopes {
+            let out_fields = if has_envelopes && !self.payload_envelopes {
                 let mut e = event.clone();
                 if let Some(p) = e.payload.as_mut() {
                     p.envelopes.clear();
@@ -168,14 +170,21 @@ impl AuditSink {
             } else {
                 line.as_ref().map(|l| l.fields.clone())
             };
-            match stdout_fields {
-                Some(f) => match tx.try_send(wrap_fields(&f, at)) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                        self.dropped("stdout")
-                    }
-                },
-                None => self.dropped("stdout"),
+            if let Some(f) = &out_fields
+                && otlp
+            {
+                fastwaf_observe::emit_audit_log(AUDIT_TARGET, f, at);
+            }
+            if let Some(tx) = &self.stdout {
+                match out_fields {
+                    Some(f) => match tx.try_send(wrap_fields(&f, at)) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                            self.dropped("stdout")
+                        }
+                    },
+                    None => self.dropped("stdout"),
+                }
             }
         }
         for e in &self.exporters {
