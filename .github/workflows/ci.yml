@@ -122,6 +122,21 @@ jobs:
       - name: no git or Enterprise dependency in the Community binary
         run: scripts/ci/check-community-deps.sh fastwaf
 
+  vet:
+    name: cargo vet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: tools
+        run: scripts/ci/tools.sh cargo-vet
+      - name: cargo vet
+        run: cargo vet --locked
+
   chart:
     name: chart check and generated docs
     runs-on: ubuntu-24.04

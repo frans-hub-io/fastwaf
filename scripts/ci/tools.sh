@@ -8,6 +8,7 @@ cache_dir="${TOOLS_CACHE:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tools-cache}"
 spec() {
   case "$1" in
     cargo-deny) echo "tar|https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz|9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf|cargo-deny-0.22.2-x86_64-unknown-linux-musl/cargo-deny|cargo-deny" ;;
+    cargo-vet) echo "tar|https://github.com/mozilla/cargo-vet/releases/download/v0.10.4/cargo-vet-x86_64-unknown-linux-gnu.tar.xz|e367f8ac156208711511274abab0c309e19ed0f11ef2bbe8a7b0294f824cb032|cargo-vet-x86_64-unknown-linux-gnu/cargo-vet|cargo-vet" ;;
     cargo-auditable) echo "tar|https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.4/cargo-auditable-x86_64-unknown-linux-musl.tar.xz|4a4f0c124543c065f03d89aee26550305143c6e4af3e46270dbabefeb79895d2|cargo-auditable-x86_64-unknown-linux-musl/cargo-auditable|cargo-auditable" ;;
     cargo-audit) echo "tar|https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz|4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811|cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit|cargo-audit" ;;
     cargo-zigbuild) echo "tar|https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz|f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2|cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild|cargo-zigbuild" ;;
