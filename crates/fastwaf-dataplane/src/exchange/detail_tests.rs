@@ -390,7 +390,7 @@ async fn sampled_allows_carry_a_trace_decided_at_the_decision_step() {
 }
 
 #[tokio::test]
-async fn payload_capture_seals_for_the_configured_key_and_keeps_stdout_clean() {
+async fn payload_capture_seals_only_for_policies_that_opt_in_and_keeps_stdout_clean() {
     let cfg = DataPlaneConfig {
         payload_capture: crate::payload::PayloadCaptureConfig {
         enabled: true,
@@ -403,8 +403,56 @@ async fn payload_capture_seals_for_the_configured_key_and_keeps_stdout_clean() {
         ..DataPlaneConfig::default()
     };
     let (_, ev) = one(
-        cfg,
+        cfg.clone(),
         |_| {},
+        b"GET",
+        b"/api/orders?q=1%27%20OR%20%271%27%3D%271",
+        &[],
+        None,
+    )
+    .await;
+    assert!(
+        ev.payload.is_none(),
+        "a policy that did not opt in captures nothing"
+    );
+    assert!(
+        ev.findings
+            .iter()
+            .filter_map(|f| f.match_meta.as_ref())
+            .all(|m| m.snippet.is_none())
+    );
+    let (_, ev) = one(
+        cfg.clone(),
+        |ir| {
+            ir.payload_capture = Some(fastwaf_ir::PayloadCaptureIr {
+                max_bytes: 128,
+                max_snippets: 2,
+                key_id: Some("0123456789abcdef".into()),
+                never_fields: Vec::new(),
+            });
+        },
+        b"GET",
+        b"/api/orders?q=1%27%20OR%20%271%27%3D%271",
+        &[],
+        None,
+    )
+    .await;
+    let p = ev.payload.as_ref().expect("payload");
+    assert_eq!(
+        (p.state, p.reason),
+        ("not_captured", Some("no_key")),
+        "the policy names a key this data plane does not hold"
+    );
+    let (_, ev) = one(
+        cfg,
+        |ir| {
+            ir.payload_capture = Some(fastwaf_ir::PayloadCaptureIr {
+                max_bytes: 128,
+                max_snippets: 2,
+                key_id: None,
+                never_fields: Vec::new(),
+            });
+        },
         b"GET",
         b"/api/orders?q=1%27%20OR%20%271%27%3D%271",
         &[],

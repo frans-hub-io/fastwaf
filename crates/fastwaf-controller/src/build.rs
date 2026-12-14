@@ -415,6 +415,8 @@ pub struct Resolver {
     import_bytes: usize,
     /// Byte limits of the remote document cache: per namespace and overall.
     remote_quota: (u64, u64),
+    /// Installation keys of payload capture (policies' `keyId` is checked against them).
+    payload_keys: crate::payload::PayloadKeys,
 }
 
 /// Key of an API model in the §5.5 recovery index: sha256 over the canonical JSON of the
@@ -610,7 +612,13 @@ impl Resolver {
             passes: 0,
             import_bytes: 0,
             remote_quota,
+            payload_keys: crate::payload::PayloadKeys::default(),
         }
+    }
+
+    /// Sets the installation keys of payload capture.
+    pub fn set_payload_keys(&mut self, keys: crate::payload::PayloadKeys) {
+        self.payload_keys = keys;
     }
 
     /// Wakes `notify` when a background fetch completes outside a pass, so the controller
@@ -1767,6 +1775,10 @@ impl Resolver {
             })
             .collect();
         let merged = merge_chain(&layers);
+        match self.payload_keys.check(&merged, &p.key.namespace) {
+            Ok(w) => warnings.extend(w),
+            Err(diagnostics) => return Resolution::Invalid { diagnostics },
+        }
         let strict = merged.mode == Some(ModeSpec::Strict);
         let (api, rule_set) = match self
             .api_and_rules(

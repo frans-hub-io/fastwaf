@@ -12,9 +12,9 @@ use fastwaf_core::{
 use fastwaf_glue::GlueSettings;
 use fastwaf_ir::{
     BodyMode, CaseVariantKeys, DecompressionMode, ExclusionIr, FailureMode, Family, HeaderMatchIr,
-    HeaderMatchType, MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType, PolicyIr,
-    PolicyOrigin, RegexEngine, RuleIr, RuleSeverity, StaticAction, StaticMatchIr, StaticRuleIr,
-    VirtualPatchIr,
+    HeaderMatchType, MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType,
+    PayloadCaptureIr, PolicyIr, PolicyOrigin, RegexEngine, RuleIr, RuleSeverity, StaticAction,
+    StaticMatchIr, StaticRuleIr, VirtualPatchIr,
 };
 
 use crate::crd::{
@@ -620,6 +620,45 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         ir.audit.allow_sample_permille =
             cx.int(a.allow_sample_permille, "/audit/allowSamplePermille", 0u16);
     }
+    if let Some(pc) = s
+        .payload_capture
+        .as_ref()
+        .filter(|p| p.enabled == Some(true))
+    {
+        let max_bytes = cx.int(pc.max_bytes, "/payloadCapture/maxBytes", 128u16);
+        if !(32..=256).contains(&max_bytes) {
+            cx.errors
+                .push(bad("/payloadCapture/maxBytes", "maxBytes must be 32..256"));
+        }
+        let max_snippets = cx.int(pc.max_snippets, "/payloadCapture/maxSnippets", 2u8);
+        if !(1..=4).contains(&max_snippets) {
+            cx.errors.push(bad(
+                "/payloadCapture/maxSnippets",
+                "maxSnippets must be 1..4",
+            ));
+        }
+        let never_fields = pc.never_fields.clone().unwrap_or_default();
+        if never_fields.len() > 32 || never_fields.iter().any(|f| f.is_empty() || f.len() > 128) {
+            cx.errors.push(bad(
+                "/payloadCapture/neverFields",
+                "at most 32 patterns of 1 to 128 bytes",
+            ));
+        }
+        for (i, f) in never_fields.iter().enumerate() {
+            if let Err(e) = regex::RegexBuilder::new(f).size_limit(1 << 16).build() {
+                cx.errors.push(bad(
+                    &format!("/payloadCapture/neverFields/{i}"),
+                    format!("not a regular expression: {e}"),
+                ));
+            }
+        }
+        ir.payload_capture = Some(PayloadCaptureIr {
+            max_bytes,
+            max_snippets,
+            key_id: pc.key_id.clone(),
+            never_fields,
+        });
+    }
     cx.errors
         .extend(ir.validate().into_iter().filter(Diagnostic::is_error));
     if cx.errors.is_empty() {
@@ -725,6 +764,38 @@ mod tests {
         let s = PolicySettings::default();
         let l = lower(&input(&s)).unwrap();
         assert_eq!(l.ir, PolicyIr::with_defaults(Digest::sha256(b"rules")));
+    }
+
+    #[test]
+    fn payload_capture_lowers_only_when_enabled() {
+        let pc = |enabled: bool, never: Vec<String>| PolicySettings {
+            payload_capture: Some(crate::crd::PayloadCaptureSpec {
+                enabled: Some(enabled),
+                max_snippets: Some(3),
+                key_id: Some("0123456789abcdef".into()),
+                never_fields: Some(never),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let off = lower(&input(&pc(false, vec![]))).unwrap();
+        assert!(off.ir.payload_capture.is_none());
+        let on = lower(&input(&pc(true, vec!["^email$".into()]))).unwrap();
+        assert_eq!(
+            on.ir.payload_capture,
+            Some(fastwaf_ir::PayloadCaptureIr {
+                max_bytes: 128,
+                max_snippets: 3,
+                key_id: Some("0123456789abcdef".into()),
+                never_fields: vec!["^email$".into()],
+            })
+        );
+        let bad = lower(&input(&pc(true, vec!["(".into()]))).unwrap_err();
+        assert!(
+            bad.iter()
+                .any(|d| d.message.contains("not a regular expression")),
+            "{bad:?}"
+        );
     }
 
     #[test]

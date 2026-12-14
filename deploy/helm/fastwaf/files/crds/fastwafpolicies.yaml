@@ -792,6 +792,50 @@ spec:
                             type: integer
                         type: object
                     type: object
+                  payloadCapture:
+                    description: |-
+                      Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
+                      blocked or logged request, a short snippet around a finding's match is sealed for the
+                      installation's public key; only the holder of the private key can read it.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: |-
+                          Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+                          false` turns it off for every route below.
+                        nullable: true
+                        type: boolean
+                      keyId:
+                        description: "Key id of an installation key allowed for this namespace (default: the active key)."
+                        nullable: true
+                        pattern: ^[0-9a-f]{16}$
+                        type: string
+                      maxBytes:
+                        description: Most bytes per snippet, 32–256 (default 128).
+                        format: int64
+                        maximum: 256.0
+                        minimum: 32.0
+                        nullable: true
+                        type: integer
+                      maxSnippets:
+                        description: Most snippets per event, 1–4 (default 2).
+                        format: int64
+                        maximum: 4.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      neverFields:
+                        description: |-
+                          Extra field-name patterns never captured (regular expressions, case-insensitive; on top
+                          of the built-in list). Lists of all levels are joined.
+                        items:
+                          maxLength: 128
+                          minLength: 1
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
+                    type: object
                   rateLimits:
                     description: >-
                       Local rate limits, checked before route matching and signatures (429 with
@@ -2050,6 +2094,50 @@ spec:
                             nullable: true
                             type: integer
                         type: object
+                    type: object
+                  payloadCapture:
+                    description: |-
+                      Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
+                      blocked or logged request, a short snippet around a finding's match is sealed for the
+                      installation's public key; only the holder of the private key can read it.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: |-
+                          Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+                          false` turns it off for every route below.
+                        nullable: true
+                        type: boolean
+                      keyId:
+                        description: "Key id of an installation key allowed for this namespace (default: the active key)."
+                        nullable: true
+                        pattern: ^[0-9a-f]{16}$
+                        type: string
+                      maxBytes:
+                        description: Most bytes per snippet, 32–256 (default 128).
+                        format: int64
+                        maximum: 256.0
+                        minimum: 32.0
+                        nullable: true
+                        type: integer
+                      maxSnippets:
+                        description: Most snippets per event, 1–4 (default 2).
+                        format: int64
+                        maximum: 4.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      neverFields:
+                        description: |-
+                          Extra field-name patterns never captured (regular expressions, case-insensitive; on top
+                          of the built-in list). Lists of all levels are joined.
+                        items:
+                          maxLength: 128
+                          minLength: 1
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
                     type: object
                   rateLimits:
                     description: >-

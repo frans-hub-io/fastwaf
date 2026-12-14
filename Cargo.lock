@@ -863,7 +863,9 @@ name = "fastwaf-controller"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "fastwaf-core",
@@ -880,6 +882,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "prometheus-client",
+ "regex",
  "schemars",
  "serde",
  "serde-saphyr",

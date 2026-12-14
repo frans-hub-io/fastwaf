@@ -357,8 +357,11 @@ impl Exchange {
                     _ => None,
                 };
                 let mut tx = Transaction::from_selection(selection, meta);
-                if let Some(p) = &shared.payload {
-                    tx.set_capture(p.max_bytes());
+                if let Some(cap) = &shared.payload
+                    && let Some(pc) = policy.as_ref().and_then(|p| p.ir.payload_capture.as_ref())
+                    && cap.has_key(pc.key_id.as_deref())
+                {
+                    tx.set_capture(usize::from(pc.max_bytes).min(cap.max_bytes()));
                 }
                 tx.set_wall_ceiling(Duration::from_millis(
                     shared.cfg.evaluation.wall_ceiling_millis,
@@ -1228,18 +1231,29 @@ impl Record {
         let at_unix_ms = at
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        let (payload, capture_results) = match &shared.payload {
-            Some(p) => {
-                let (pc, r) = p.capture(
-                    &mut findings,
-                    action == Action::Allow,
-                    &self.request_id,
-                    at_unix_ms,
-                    self.facts.client_ip,
-                );
-                (Some(pc), r)
+        let opted = self
+            .policy
+            .as_ref()
+            .filter(|p| p.ir.payload_capture.is_some());
+        let (payload, capture_results) = match (&shared.payload, opted) {
+            (Some(cap), Some(p)) => {
+                let digest = p.digest.to_string();
+                match crate::payload::PolicyCapture::of(p, &digest) {
+                    Some(opts) => {
+                        let (pc, r) = cap.capture(
+                            &mut findings,
+                            action == Action::Allow,
+                            &self.request_id,
+                            at_unix_ms,
+                            self.facts.client_ip,
+                            &opts,
+                        );
+                        (Some(pc), r)
+                    }
+                    None => (None, Vec::new()),
+                }
             }
-            None => {
+            _ => {
                 for m in findings.iter_mut().filter_map(|f| f.match_meta.as_mut()) {
                     m.snippet = None;
                 }

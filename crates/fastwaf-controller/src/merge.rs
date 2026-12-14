@@ -13,12 +13,12 @@
 //! | Field kind | Rule |
 //! |---|---|
 //! | scalars (including `virtualPatchDefaults`) | replace |
-//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`) | deep merge field by field |
+//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
 //! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
-//! | `signatures.disabledRules` | union |
+//! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
 //! | `signatures.families`, `openapi.violationActions` | key-wise replace |
 
 //!
@@ -47,8 +47,8 @@ use fastwaf_ir::Level;
 
 use crate::crd::{
     AuditSpec, BlockResponseSpec, BodyLimitsSpec, DecompressionSpec, ExclusionSpec, JsonLimitsSpec,
-    LimitsSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PolicySettings,
-    SignaturesSpec, TimeoutsSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
+    LimitsSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec,
+    PolicySettings, SignaturesSpec, TimeoutsSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
@@ -181,6 +181,24 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             None => dst.response_inspection = Some(s.clone()),
         }
     }
+    deep(
+        &mut dst.payload_capture,
+        &src.payload_capture,
+        |d: &mut PayloadCaptureSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(&mut d.max_bytes, &s.max_bytes);
+            set(&mut d.max_snippets, &s.max_snippets);
+            set(&mut d.key_id, &s.key_id);
+            if let Some(extra) = &s.never_fields {
+                let list = d.never_fields.get_or_insert_with(Vec::new);
+                for f in extra {
+                    if !list.contains(f) {
+                        list.push(f.clone());
+                    }
+                }
+            }
+        },
+    );
 }
 
 fn block_response(d: &mut BlockResponseSpec, s: &BlockResponseSpec) {
@@ -627,6 +645,42 @@ mod tests {
         assert!(!f["java"]);
         assert_eq!(m.rule_set_refs.unwrap().len(), 2);
         assert_eq!(m.detection_paranoia, Some(2));
+    }
+
+    #[test]
+    fn payload_capture_merges_field_by_field_and_joins_never_fields() {
+        let pc = |enabled: Option<bool>, never: &[&str]| crate::crd::PayloadCaptureSpec {
+            enabled,
+            never_fields: (!never.is_empty())
+                .then(|| never.iter().map(|s| (*s).to_owned()).collect()),
+            ..Default::default()
+        };
+        let g = PolicySettings {
+            payload_capture: Some(pc(None, &["ssn"])),
+            ..s()
+        };
+        let r = PolicySettings {
+            payload_capture: Some(crate::crd::PayloadCaptureSpec {
+                max_bytes: Some(64),
+                ..pc(Some(true), &["email", "ssn"])
+            }),
+            ..s()
+        };
+        let m = chain(&[(Level::Gateway, g), (Level::Route, r.clone())]);
+        let got = m.payload_capture.unwrap();
+        assert_eq!(got.enabled, Some(true));
+        assert_eq!(got.max_bytes, Some(64));
+        assert_eq!(got.never_fields.unwrap(), vec!["ssn", "email"]);
+        let off = PolicySettings {
+            payload_capture: Some(pc(Some(false), &[])),
+            ..s()
+        };
+        let m = chain(&[(Level::Route, r), (Level::Gateway, off)]);
+        assert_eq!(
+            m.payload_capture.unwrap().enabled,
+            Some(false),
+            "a Gateway override turns capture off below it"
+        );
     }
 
     #[test]

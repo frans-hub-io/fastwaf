@@ -362,6 +362,12 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
             push(format!("{p}.distributed"), Feature::RatelimitDistributed);
         }
     }
+    if s.payload_capture.is_some() {
+        push(
+            format!("{base}.payloadCapture"),
+            Feature::EventsPayloadCapture,
+        );
+    }
     if let Some(ri) = &s.response_inspection {
         let dlp = ri.get("dlp").is_some();
         let validation = ri.get("validation").is_some() || !dlp;
@@ -455,6 +461,7 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
             }
         }
         s.response_inspection = None;
+        s.payload_capture = None;
     }
     out
 }

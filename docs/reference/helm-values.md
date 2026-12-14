@@ -87,6 +87,10 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
+| `payloadCapture.enabled` | `false` | Enterprise: encrypted payload capture for policies that opt in (`payloadCapture.enabled` in the policy, feature `events.payloadCapture`); needs at least one key |
+| `payloadCapture.keys` | `[]` | up to 8 recipient public keys: `publicKey` (uncompressed P-256 point, base64), `label`, `namespaces` (policies of these namespaces may use the key; empty = all) |
+| `payloadCapture.activeKey` | `""` | key id used when a policy names no `keyId` (default: the first key) |
+| `payloadCapture.perPodPerSecond` | `5` | snippets each data-plane pod seals per second at most (1–50) |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
 | `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` / `sheddingFor` | `false` / `{}` / `10m` / `5m` | `sheddingFor`: how long a data-plane pod must shed requests before `FastWafShedding` fires |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
@@ -122,6 +126,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key` (at least 32 random bytes; the console refuses a shorter one), so all replicas mask client addresses alike |
 | `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
+| `console.ingest.payloadBytesPerMinute` | `1Mi` | sealed payload envelope bytes the collector stores per minute for the cluster (at most 16Mi; above it the event is kept and says `rate_capped`) |
 | `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
@@ -217,6 +222,13 @@ helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values \
 The controller reads the Secret through the API (a Role allows `get` on that one name only); it is
 not mounted into any pod and the data plane never sees it. Without the Secret the Enterprise image
 behaves exactly as Community.
+
+Encrypted payload capture (Enterprise feature `events.payloadCapture`) is off unless three things
+hold: `payloadCapture.enabled` with at least one public key in the values, a license that grants
+the feature, and a policy that sets `payloadCapture.enabled: true`. The chart renders the keys into
+the controller configuration (which checks them and a policy's `keyId`) and into the data-plane
+configuration (which seals snippets for them); private keys never go into the cluster. Get a public
+key from a P-256 key pair: `openssl pkey -in key.pem -pubout -outform DER | tail -c 65 | base64 -w0`.
 
 ## Console (Enterprise)
 

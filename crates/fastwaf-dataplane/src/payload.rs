@@ -10,14 +10,18 @@
 //! offset, snippet bytes. A fresh ephemeral key per snippet; the plaintext is zeroed after
 //! sealing and never enters the event.
 //!
-//! Off by default. Caps: a per-pod token bucket, one capture per client /24 (IPv4) or /48
+//! Off by default, and on only for the requests of policies that opt in
+//! (`payloadCapture.enabled` in the policy, which the controller accepts only with the
+//! Enterprise feature): the engine keeps snippets only for such a policy, and the data plane
+//! seals only when its own configuration holds the key the policy names (else the event says
+//! `no_key`). Caps: a per-pod token bucket, one capture per client /24 (IPv4) or /48
 //! (IPv6) per interval (bounded table of 4096 prefixes), and never for `authorization`,
 //! `cookie`, `proxy-authorization`, `x-api-key`, cookie values (the engine) or fields whose
 //! name matches the never-capture list.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::aead::{AES_128_GCM, AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -373,6 +377,8 @@ pub enum CaptureResult {
     NeverField,
     /// No finding had a match position.
     NoLocation,
+    /// The policy names a key this data plane does not hold.
+    NoKey,
 }
 
 impl CaptureResult {
@@ -383,6 +389,7 @@ impl CaptureResult {
             CaptureResult::RateCapped => "rate_capped",
             CaptureResult::NeverField => "never_field",
             CaptureResult::NoLocation => "no_location",
+            CaptureResult::NoKey => "no_key",
         }
     }
 }
@@ -398,6 +405,37 @@ pub struct PayloadCapturer {
     prefix_interval: Duration,
     bucket: Mutex<(f64, Instant)>,
     prefixes: Mutex<HashMap<(IpAddr, u8), Instant>>,
+    /// Compiled `neverFields` of policies, by policy digest (bounded).
+    policy_never: Mutex<HashMap<String, Option<Arc<regex::Regex>>>>,
+}
+
+/// Most policies whose compiled `neverFields` are kept.
+const POLICY_NEVER_CACHE: usize = 256;
+
+/// What an effective policy opted into (`PolicyIr.payloadCapture`).
+#[derive(Clone, Copy, Debug)]
+pub struct PolicyCapture<'a> {
+    /// The policy digest (cache key of its `neverFields`).
+    pub digest: &'a str,
+    /// The key to seal for; `None` = the active key.
+    pub key_id: Option<&'a str>,
+    /// Most snippets per event.
+    pub max_snippets: usize,
+    /// Extra never-capture field-name patterns.
+    pub never_fields: &'a [String],
+}
+
+impl<'a> PolicyCapture<'a> {
+    /// The opt-in of a compiled policy; `None` when the policy does not capture.
+    pub fn of(p: &'a fastwaf_engine::CompiledPolicy, digest: &'a str) -> Option<Self> {
+        let pc = p.ir.payload_capture.as_ref()?;
+        Some(PolicyCapture {
+            digest,
+            key_id: pc.key_id.as_deref(),
+            max_snippets: usize::from(pc.max_snippets),
+            never_fields: &pc.never_fields,
+        })
+    }
 }
 
 impl std::fmt::Debug for PayloadCapturer {
@@ -453,6 +491,7 @@ impl PayloadCapturer {
             prefix_interval: Duration::from_secs(cfg.per_prefix_interval_seconds),
             bucket: Mutex::new((burst, Instant::now())),
             prefixes: Mutex::new(HashMap::new()),
+            policy_never: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -500,9 +539,44 @@ impl PayloadCapturer {
         true
     }
 
+    /// Whether this data plane holds the key a policy names (the active key when it names none).
+    pub fn has_key(&self, key_id: Option<&str>) -> bool {
+        match key_id {
+            Some(k) => self.keys.iter().any(|x| x.kid == k),
+            None => !self.keys.is_empty(),
+        }
+    }
+
+    fn policy_never(&self, p: &PolicyCapture<'_>) -> Option<Arc<regex::Regex>> {
+        if p.never_fields.is_empty() {
+            return None;
+        }
+        let mut cache = self.policy_never.lock().ok()?;
+        if let Some(r) = cache.get(p.digest) {
+            return r.clone();
+        }
+        if cache.len() >= POLICY_NEVER_CACHE {
+            cache.clear();
+        }
+        let pattern = p
+            .never_fields
+            .iter()
+            .map(|f| format!("(?i:{f})"))
+            .collect::<Vec<_>>()
+            .join("|");
+        let r = regex::RegexBuilder::new(&pattern)
+            .size_limit(1 << 20)
+            .build()
+            .ok()
+            .map(Arc::new);
+        cache.insert(p.digest.to_owned(), r.clone());
+        r
+    }
+
     /// Takes the snippets out of `findings` (always, so plaintext never leaves the request)
-    /// and, for a non-allow event, seals the highest-scoring counted ones under the caps.
-    /// Returns the payload part of the event and the per-snippet results for the metric.
+    /// and, for a non-allow event of a policy that opted in, seals the highest-scoring counted
+    /// ones under the caps for the key the policy names. Returns the payload part of the event
+    /// and the per-snippet results for the metric.
     pub fn capture(
         &self,
         findings: &mut [Finding],
@@ -510,6 +584,7 @@ impl PayloadCapturer {
         request_id: &RequestId,
         at_unix_ms: i64,
         client: Option<IpAddr>,
+        policy: &PolicyCapture<'_>,
     ) -> (PayloadCapture, Vec<CaptureResult>) {
         let mut snippets: Vec<(usize, Box<Snippet>)> = Vec::new();
         for (i, f) in findings.iter_mut().enumerate() {
@@ -527,14 +602,25 @@ impl PayloadCapturer {
             return (none("allow_decision"), Vec::new());
         }
         let mut results = Vec::new();
+        let key = match policy.key_id {
+            Some(k) => self.keys.iter().find(|x| x.kid == k),
+            None => self.keys.first(),
+        };
+        let Some(key) = key else {
+            results.push(CaptureResult::NoKey);
+            return (none("no_key"), results);
+        };
         let mut candidates: Vec<(usize, Box<Snippet>)> = Vec::new();
         let mut never = false;
+        let extra = self.policy_never(policy);
         for (i, s) in snippets {
             let f = &findings[i];
             if !f.counted || f.excluded_by.is_some() {
                 continue;
             }
-            if f.field.as_deref().is_some_and(|n| self.never.is_match(n)) {
+            if f.field.as_deref().is_some_and(|n| {
+                self.never.is_match(n) || extra.as_ref().is_some_and(|r| r.is_match(n))
+            }) {
                 never = true;
                 continue;
             }
@@ -550,15 +636,12 @@ impl PayloadCapturer {
             return (none(r.as_str()), results);
         }
         candidates.sort_by_key(|(i, _)| (std::cmp::Reverse(findings[*i].score), *i));
-        candidates.truncate(self.max_snippets);
+        candidates.truncate(self.max_snippets.min(policy.max_snippets.max(1)));
         let now = Instant::now();
         if !self.prefix_allows(client, now) || !self.take_token(now) {
             results.push(CaptureResult::RateCapped);
             return (none("rate_capped"), results);
         }
-        let Some(key) = self.keys.first() else {
-            return (none("not_licensed"), results);
-        };
         let mut envelopes = Vec::new();
         for (i, s) in candidates {
             let f = &findings[i];

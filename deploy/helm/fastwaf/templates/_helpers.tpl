@@ -189,6 +189,13 @@ true
 {{- $_ := set $forced "cvePacks" (dict "configMap" .Values.cvePacks.configMapName "default" (ternary "on" "off" $packsOn)) -}}
 {{- if eq .Values.edition "enterprise" -}}
 {{- $_ := set $forced "license" (dict "secretName" (include "fastwaf.licenseSecretName" .) "key" .Values.license.key) -}}
+{{- if .Values.payloadCapture.enabled -}}
+{{- $keys := list -}}
+{{- range .Values.payloadCapture.keys -}}
+{{- $keys = append $keys (dict "publicKey" .publicKey "label" (.label | default "") "namespaces" (.namespaces | default list)) -}}
+{{- end -}}
+{{- $_ := set $forced "payloadCapture" (dict "keys" $keys "activeKey" .Values.payloadCapture.activeKey) -}}
+{{- end -}}
 {{- end -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}
 {{- toPrettyJson $cfg -}}
@@ -208,6 +215,16 @@ true
 {{- $in := .Values.console.ingest -}}
 {{- $stream := dict "enabled" true "perPodEventsPerSecond" (int $in.perPodEventsPerSecond) "ringBytes" (include "fastwaf.bytes" $in.ringBytes | int64) -}}
 {{- $_ := set $forced "plugins" (dict "decision-stream" $stream) -}}
+{{- end -}}
+{{- if and (eq .Values.edition "enterprise") .Values.payloadCapture.enabled -}}
+{{- if not .Values.payloadCapture.keys -}}
+{{- fail "payloadCapture.enabled needs at least one key in payloadCapture.keys" -}}
+{{- end -}}
+{{- $keys := list -}}
+{{- range .Values.payloadCapture.keys -}}
+{{- $keys = append $keys (dict "publicKey" .publicKey "label" (.label | default "")) -}}
+{{- end -}}
+{{- $_ := set $forced "payloadCapture" (dict "enabled" true "keys" $keys "activeKey" .Values.payloadCapture.activeKey "perPodPerSecond" (int .Values.payloadCapture.perPodPerSecond)) -}}
 {{- end -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}
 {{- toPrettyJson $cfg -}}
@@ -471,7 +488,7 @@ fastwaf-console-collector-tls
 {{- $defaults := dict
   "logFormat" "json"
   "controller" (dict "mergeVersionCheck" true)
-  "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond))
+  "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond) "payloadBytesPerMinute" (include "fastwaf.bytes" ($c.ingest.payloadBytesPerMinute | default "1Mi") | int64))
   "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvals" $c.approvals "writeNamespaces" $c.writeNamespaces)
   "hub" (dict "clusters" $c.hub.clusters)
   "siem" (dict "destinations" $c.siem.destinations)
