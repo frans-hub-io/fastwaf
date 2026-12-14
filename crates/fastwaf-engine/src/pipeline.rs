@@ -503,6 +503,8 @@ pub struct Transaction {
     /// Fields under `x-fastwaf-sensitive` (parameter names, body pointers): their findings
     /// keep no payload snippet.
     sensitive: Vec<(Location, String)>,
+    /// Tags of the matching static `tag` rules, for `x-fastwaf-tags`.
+    tags: Vec<String>,
     body_free: FreeTextSet,
     flat_body: FlatBody,
     xml_body: bool,
@@ -569,6 +571,7 @@ impl Transaction {
             body: None,
             head_free: Vec::new(),
             sensitive: Vec::new(),
+            tags: Vec::new(),
             body_free: FreeTextSet::default(),
             flat_body: FlatBody::None,
             xml_body: false,
@@ -1059,7 +1062,19 @@ impl Transaction {
         self.cur_step = detail::TraceStep::Score;
         self.withhold_sensitive();
         self.step8_exclusions();
-        let v = self.decide();
+        let mut v = self.decide();
+        if !self.tags.is_empty() && v.action != Action::Block {
+            if v.would_be.is_none() {
+                v = Verdict::tag(
+                    v.reason,
+                    std::mem::take(&mut self.tags),
+                    v.score,
+                    v.threshold,
+                );
+            } else {
+                v.tags = std::mem::take(&mut self.tags);
+            }
+        }
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
         self.body = None;
@@ -1115,20 +1130,24 @@ impl Transaction {
         }
     }
 
-    /// Step 1: static deny/allow rules. Returns true when a deny rule decided the request.
+    /// Step 1: static deny/allow/tag rules. Returns true when a deny rule decided the request.
     fn step1_static_rules(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
         if policy.statics.is_empty() {
             return false;
         }
         let path = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
         let alternate = self.path.as_ref().and_then(alternate_path);
-        let outcome = policy.statics.evaluate(&StaticRequest {
+        let req = StaticRequest {
             client_ip: head.client_ip,
             method: head.method,
             path,
             alternate_path: alternate.as_deref(),
             headers: head.headers,
-        });
+        };
+        let outcome = policy.statics.evaluate(&req);
+        if !matches!(outcome, StaticOutcome::Deny(_)) {
+            self.tags = policy.statics.tags(&req);
+        }
         match outcome {
             StaticOutcome::None => false,
             StaticOutcome::Deny(name) => {

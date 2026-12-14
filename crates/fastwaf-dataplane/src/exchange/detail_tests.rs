@@ -239,6 +239,7 @@ async fn hard_reasons_carry_their_context() {
                 name: "block-range".into(),
                 action: StaticAction::Deny,
                 comment: "abuse report".into(),
+                tags: Vec::new(),
                 r#match: StaticMatchIr {
                     source_cidrs: vec!["203.0.113.0/27".parse().unwrap()],
                     ..StaticMatchIr::default()

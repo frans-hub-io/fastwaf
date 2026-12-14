@@ -43,6 +43,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   and `DOCTYPE`, duplicate cookies, path parameters with static rules, JSON keys that differ only in case
   (`limits.json.caseVariantKeys`) and `bodyLimits.allowedContentTypes`.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
+- Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
+  `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
+  the audit event lists them in `decision.tags`.
 - The request budget counts the CPU time of the request's own evaluation, with a wall-clock ceiling; at most one
   evaluation runs per CPU and the rest queue. A full queue or an expired deadline gives the reason `overloaded`.
 - Not inspected in 0.1: gRPC message bodies, WebSocket frames after the handshake, response bodies, layer 3 and 4 DDoS,

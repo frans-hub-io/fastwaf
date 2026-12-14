@@ -552,6 +552,9 @@ pub struct AuditDecision {
     pub threshold: u32,
     /// Policy mode.
     pub mode: Option<Mode>,
+    /// Values sent upstream in `x-fastwaf-tags` (static `tag` rules); omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl AuditRequest {
@@ -637,6 +640,7 @@ mod tests {
                 score: 10,
                 threshold: 5,
                 mode: Some(Mode::EnforceKnown),
+                tags: vec![],
             },
             decided_by: None,
             trace: vec![],

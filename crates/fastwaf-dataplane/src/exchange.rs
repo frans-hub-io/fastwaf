@@ -1408,6 +1408,11 @@ impl Record {
                     .as_ref()
                     .map(|t| t.mode)
                     .or_else(|| self.policy.as_ref().map(|p| p.ir.mode)),
+                tags: self
+                    .verdict
+                    .as_ref()
+                    .map(|v| v.tags.clone())
+                    .unwrap_or_default(),
             },
             decided_by: tx
                 .as_ref()

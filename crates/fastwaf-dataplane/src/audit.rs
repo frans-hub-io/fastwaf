@@ -265,6 +265,7 @@ mod tests {
                 score: 5,
                 threshold: 5,
                 mode: None,
+                tags: vec![],
             },
             decided_by: None,
             trace: Vec::new(),

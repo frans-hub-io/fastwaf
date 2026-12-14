@@ -7,7 +7,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::config::{DataPlaneConfig, NoSnapshotAction};
-use crate::testutil::{header, http, shared, snapshot_with};
+use crate::testutil::{header, http, shared, snapshot_tuned, snapshot_with, tag_everything};
 
 async fn serve(shared: Arc<Shared>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -227,4 +227,35 @@ proptest! {
             prop_assert!(is_dns_label(c.namespace) && is_dns_subdomain(c.name));
         }
     }
+}
+
+#[tokio::test]
+async fn tag_rules_answer_with_the_tags_header() {
+    let (snap, _) = snapshot_tuned(
+        UnmappedAction::Baseline,
+        FailureMode::FailClosed,
+        tag_everything,
+    );
+    let (shared, _) = shared(DataPlaneConfig::default(), Some(snap));
+    let addr = serve(shared).await;
+    let (status, h, _) = http(
+        addr,
+        &traefik_call("/api/orders/1", "X-Fastwaf-Tags: spoofed\r\n", b""),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(header(&h, "x-fastwaf-tags"), Some("office,trusted"));
+    let (status, h, _) = http(
+        addr,
+        &traefik_call("/api/orders/1?q=1%27%20or%201%3D1--", "", b""),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(
+        header(&h, "x-fastwaf-tags"),
+        None,
+        "a block carries no tags"
+    );
 }

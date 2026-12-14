@@ -499,6 +499,7 @@ fn rate_limit_applies_after_a_static_allow_and_in_monitor_mode() {
             name: "office".into(),
             action: StaticAction::Allow,
             comment: "office network".into(),
+            tags: Vec::new(),
             r#match: StaticMatchIr {
                 source_cidrs: vec!["203.0.113.0/24".parse().unwrap()],
                 ..StaticMatchIr::default()

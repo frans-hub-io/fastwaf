@@ -54,8 +54,11 @@ rejected. A body requires a content type.
 ## Headers FastWAF adds and removes
 
 - Inbound request headers starting with `x-fastwaf-` are always removed, so a client cannot inject them.
-- `x-fastwaf-tags` carries tag values to the backend where the gateway supports it. On Traefik, tags are not
-  forwarded in 0.1.
+- `x-fastwaf-tags` carries the tags of matching static `tag` rules to the backend, comma-separated (for example
+  `office,trusted`), on every request that is not blocked. Envoy Gateway, kgateway and Istio set it through ext_proc or
+  ext_authz; on Traefik the generated middleware copies it from the answer (`authResponseHeaders`) and removes
+  client-sent `X-Fastwaf-*` headers. With Gateway API `ExternalAuth` see
+  [Forward-auth contract](../gateways/external-auth.md#forward-auth-contract).
 - ext_proc responses carry `details: fastwaf_<reason>` (visible in gateway access logs) and dynamic metadata
   under `fastwaf.franshub.io` (`requestId`, `action`, `reason`, `score`).
 - FastWAF never modifies `:path`, `:authority` or `host`.

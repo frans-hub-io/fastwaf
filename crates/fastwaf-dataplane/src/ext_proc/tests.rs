@@ -15,7 +15,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::*;
 use crate::config::DataPlaneConfig;
 use crate::mapping::EXT_PROC_ATTRIBUTES_KEY;
-use crate::testutil::{shared, snapshot_with};
+use crate::testutil::{shared, snapshot_tuned, snapshot_with, tag_everything};
 
 async fn serve(shared: Arc<Shared>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -569,4 +569,101 @@ async fn reset_after_the_decision_counts_as_completed() {
     )
     .await;
     assert!(!shared.metrics.encode().contains("result=\"completed\""));
+}
+
+fn set_headers(m: &HeaderMutation) -> Vec<(String, String)> {
+    m.set_headers
+        .iter()
+        .filter_map(|o| o.header.as_ref())
+        .map(|h| {
+            (
+                h.key.clone(),
+                String::from_utf8_lossy(&h.raw_value).into_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tag_rules_send_tags_upstream_and_replace_client_tags() {
+    let (snap, _) = snapshot_tuned(
+        UnmappedAction::Baseline,
+        FailureMode::FailClosed,
+        tag_everything,
+    );
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let addr = serve(shared).await;
+    let mut h = get("/api/orders/1");
+    h.push(("X-Fastwaf-Tags", "spoofed"));
+    let (resps, err) = run(addr, vec![headers_msg(&h, true, Some(ROUTE))], None).await;
+    assert!(err.is_none(), "{err:?}");
+    let Some(Resp::RequestHeaders(hr)) = &resps[0].response else {
+        panic!("headers response expected");
+    };
+    let m = hr
+        .response
+        .as_ref()
+        .and_then(|c| c.header_mutation.as_ref())
+        .expect("mutation");
+    assert!(m.remove_headers.contains(&"x-fastwaf-tags".to_owned()));
+    let tags: Vec<String> = set_headers(m)
+        .into_iter()
+        .filter(|(k, _)| k == TAGS_HEADER)
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(tags, ["office,trusted"]);
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.decision.action, Action::Tag);
+    assert_eq!(ev.decision.tags, ["office", "trusted"]);
+    let json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(json["decision"]["action"], "tag");
+    assert_eq!(
+        json["decision"]["tags"],
+        serde_json::json!(["office", "trusted"])
+    );
+
+    let mut post = vec![
+        (":method", "POST"),
+        (":path", "/api/orders"),
+        (":authority", "www.example.com"),
+        (":scheme", "http"),
+        ("content-type", "application/json"),
+        ("x-fastwaf-tags", "spoofed"),
+    ];
+    post.push(("content-length", "7"));
+    let (resps, err) = run(
+        addr,
+        vec![
+            headers_msg(&post, false, Some(ROUTE)),
+            body_msg(br#"{"a":1}"#, true),
+        ],
+        None,
+    )
+    .await;
+    assert!(err.is_none(), "{err:?}");
+    let Some(Resp::RequestHeaders(hr)) = &resps[0].response else {
+        panic!("headers response expected");
+    };
+    let m = hr
+        .response
+        .as_ref()
+        .and_then(|c| c.header_mutation.as_ref())
+        .expect("mutation");
+    assert!(m.remove_headers.contains(&"x-fastwaf-tags".to_owned()));
+    assert!(
+        set_headers(m).iter().all(|(k, _)| k != TAGS_HEADER),
+        "not decided yet"
+    );
+    let Some(Resp::RequestBody(br)) = &resps[1].response else {
+        panic!("body response expected: {:?}", resps[1]);
+    };
+    let m = br
+        .response
+        .as_ref()
+        .and_then(|c| c.header_mutation.as_ref())
+        .expect("mutation");
+    assert_eq!(
+        set_headers(m),
+        [(TAGS_HEADER.to_owned(), "office,trusted".to_owned())]
+    );
 }
