@@ -122,6 +122,11 @@ pub mod codes {
     /// comes from a user `BackendTLSPolicy` and the client certificate from
     /// `EnvoyProxy.spec.backendTLS.clientCertificateRef`.
     pub const TLS_SERVICE_BACKEND: &str = "glue.tlsServiceBackend";
+    /// Gateway TLS with a client certificate through an Envoy Gateway `Backend`: Envoy Gateway
+    /// 1.10 never sends the client certificate Secret to the proxy for `extProc` clusters
+    /// (envoyproxy/gateway#9726), so the TLS context waits for it and every request on the
+    /// affected routes fails closed.
+    pub const TLS_EG_CLIENT_CERT_UNDELIVERED: &str = "glue.tlsEgClientCertUndelivered";
     /// Gateway TLS on a gateway that verifies the address host only: a configured server name
     /// other than `<service>.<namespace>.svc` is not used.
     pub const TLS_SERVER_NAME_IGNORED: &str = "glue.tlsServerNameIgnored";

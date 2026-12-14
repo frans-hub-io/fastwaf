@@ -10,6 +10,7 @@ spec:
       name: other
   defaults:
     mode: enforce-known
+    virtualPatchDefaults: false
     signatures:
       enabled: false
     staticRules:

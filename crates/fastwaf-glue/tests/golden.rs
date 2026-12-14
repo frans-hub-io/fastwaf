@@ -305,6 +305,7 @@ fn envoy_gateway_tls() {
     );
     assert!(has_warning(&out, codes::TLS_ACTIVE_HEALTH_DROPPED));
     assert!(!has_warning(&out, codes::TLS_SERVICE_BACKEND));
+    assert!(has_warning(&out, codes::TLS_EG_CLIENT_CERT_UNDELIVERED));
     let entry = &out.objects[0].data["spec"]["extProc"][0];
     assert_eq!(
         entry["backendRefs"][0],
@@ -322,6 +323,13 @@ fn envoy_gateway_tls() {
         ])
     );
     check_golden("envoy-gateway/tls-backend.yaml", &objects);
+
+    let server_only = tls_data_plane(true, false, IstioTlsMode::Mutual);
+    let out = generate(
+        &g,
+        &with_data_plane(route_level_input(settings_2mi()), server_only),
+    );
+    assert!(!has_warning(&out, codes::TLS_EG_CLIENT_CERT_UNDELIVERED));
 
     let dp = tls_data_plane(false, true, IstioTlsMode::Mutual);
     let out = generate(

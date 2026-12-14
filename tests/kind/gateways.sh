@@ -267,7 +267,19 @@ print("\n---\n".join(d for d in docs if re.search(r"(?m)^kind: CustomResourceDef
 }
 
 gw_unmapped_eg() {
-  k apply -f "$m/eg/manual-glue.yaml" > /dev/null
+  if [ "$gateway_tls" = 1 ]; then
+    "$PYTHON" - "$m/eg/manual-glue.yaml" <<'PY' | k apply -f - > /dev/null
+import sys
+t = open(sys.argv[1]).read()
+t = t.replace("        - name: fastwaf-dataplane\n          namespace: fastwaf-system\n          port: 9002\n",
+              "        - group: gateway.envoyproxy.io\n          kind: Backend\n          name: fastwaf-dataplane\n          namespace: fastwaf-system\n")
+t = t.replace("    - group: \"\"\n      kind: Service\n      name: fastwaf-dataplane\n",
+              "    - group: \"\"\n      kind: Service\n      name: fastwaf-dataplane\n    - group: gateway.envoyproxy.io\n      kind: Backend\n      name: fastwaf-dataplane\n")
+sys.stdout.write(t)
+PY
+  else
+    k apply -f "$m/eg/manual-glue.yaml" > /dev/null
+  fi
   unmapped_common
 }
 
@@ -464,7 +476,13 @@ gw_checks_traefik() {
 
 gw_unmapped_traefik() {
   local st
-  k apply -f "$m/traefik/manual-glue.yaml" > /dev/null
+  if [ "$gateway_tls" = 1 ]; then
+    sed -e 's|address: http://|address: https://|' \
+      -e 's|^    trustForwardHeader: false|    trustForwardHeader: false\n    tls:\n      caSecret: fastwaf-gateway-client\n      certSecret: fastwaf-gateway-client|' \
+      "$m/traefik/manual-glue.yaml" | k apply -f - > /dev/null
+  else
+    k apply -f "$m/traefik/manual-glue.yaml" > /dev/null
+  fi
   local i
   for i in $(seq 1 45); do
     st=$(code unmapped-traefik -H "Host: stray.example.com" -H 'Accept: application/json' "$(url_for /get)")

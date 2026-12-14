@@ -152,6 +152,12 @@ spec:
     alpnProtocols: [h2]
 ```
 
+Known limit: Envoy Gateway up to 1.10 does not deliver the client certificate Secret to `extProc` clusters
+([envoyproxy/gateway#9726](https://github.com/envoyproxy/gateway/issues/9726)). Envoy keeps waiting for the Secret and
+every request on the affected routes fails closed with 500. Until it is fixed in Envoy Gateway, use `clientAuth: none`
+with Envoy Gateway (server-authenticated TLS, the chart then leaves `clientCertificateRef` out of the `Backend`) and
+keep NetworkPolicy tight. The controller warns when the `Backend` carries a client certificate.
+
 `caCertificateRefs` names the data-plane server Secret; Envoy Gateway reads only its `ca.crt`. The client Secret is in
 the same namespace as the `Backend`, as Envoy Gateway requires.
 
@@ -220,8 +226,14 @@ spec:
 ```
 
 Istio resolves `credentialName` in the namespace of the gateway proxy, so the client Secret must exist in the
-namespace of every Istio gateway pod. List those namespaces in `tls.gateway.clientSecretNamespaces`. Without a client
-certificate the mode is `SIMPLE`.
+namespace of every Istio gateway pod. List those namespaces in `tls.gateway.clientSecretNamespaces`. Istio also
+checks that the gateway pod's ServiceAccount may read the Secret, and answers "not authorized to read secrets" in the
+istiod log otherwise (Envoy then reports `Secret is not supplied by SDS` and requests fail closed). List the
+ServiceAccounts in `tls.gateway.istio.gatewayServiceAccounts` (`name` and `namespace`; the ServiceAccount of a Gateway
+API `Gateway` named `edge` is `edge-istio`) and the chart writes a Role and RoleBinding in each namespace. Istio
+asks whether the ServiceAccount may list Secrets in the namespace, so the Role covers `get`, `list` and `watch` on all
+Secrets there: keep the gateway pods in a namespace of their own. Istio caches a refusal for one minute; restart the
+gateway pods if they were started before the grant. Without a client certificate the mode is `SIMPLE`.
 
 **`istioMutual`.** The data plane is a member of the mesh and Istio provides the mutual TLS with its own workload
 certificates. The controller writes `mode: ISTIO_MUTUAL`. FastWAF's own TLS must be off on the gRPC port (set
