@@ -114,6 +114,7 @@ jobs:
     needs: [verify, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    environment: release
     permissions:
       contents: read
       packages: write
