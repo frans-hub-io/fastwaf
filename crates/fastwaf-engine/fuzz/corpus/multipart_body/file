@@ -1,0 +1,10 @@
+--xyz
+Content-Disposition: form-data; name="f"; filename="a.txt"
+Content-Type: text/plain
+
+data
+--xyz
+Content-Disposition: form-data; name="n"
+
+1
+--xyz--
