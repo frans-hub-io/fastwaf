@@ -39,6 +39,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+opentelemetry-proto = { workspace = true, features = ["gen-tonic", "trace", "logs"] }
+prost.workspace = true
+tonic.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process"] }
 
 [lints]

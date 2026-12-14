@@ -849,12 +849,15 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "mimalloc",
+ "opentelemetry-proto",
+ "prost",
  "regex-syntax",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tokio",
  "tokio-util",
+ "tonic",
  "tracing",
 ]
 
