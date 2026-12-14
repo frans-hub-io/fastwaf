@@ -51,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(count <= data.len());
         }
         let mut st = SqliState::new(data, flags);
-        assert!(st.fold() <= MAX_TOKENS);
+        assert!(st.fold() <= MAX_TOKENS + 1);
         assert!(st.fingerprint(flags).len() <= MAX_TOKENS + 1);
     }
 

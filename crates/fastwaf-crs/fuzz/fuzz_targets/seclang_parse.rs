@@ -3,7 +3,9 @@
 
 #![no_main]
 
-use fastwaf_crs::seclang::{parse_actions, parse_file, parse_operator, parse_variables, split_args};
+use fastwaf_crs::seclang::{
+    parse_actions, parse_file, parse_operator, parse_variables, split_args,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

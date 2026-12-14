@@ -7,7 +7,12 @@ use fastwaf_engine::multipart::{MultipartError, MultipartLimits, MultipartParser
 use fastwaf_engine::normalize::MediaType;
 use libfuzzer_sys::fuzz_target;
 
-const BOUNDARIES: [&str; 4] = ["b", "----WebKitFormBoundaryAbc123", "xyz", "a b'()+_,-./:=?"];
+const BOUNDARIES: [&str; 4] = [
+    "b",
+    "----WebKitFormBoundaryAbc123",
+    "xyz",
+    "a b'()+_,-./:=?",
+];
 
 fn run(boundary: &str, data: &[u8], chunk: usize) -> (Option<MultipartError>, Vec<Part>) {
     let limits = MultipartLimits {
@@ -38,11 +43,14 @@ fuzz_target!(|data: &[u8]| {
     if sel & 0x80 != 0 {
         if let Ok(m) = MediaType::parse(rest) {
             if let Some(b) = m.boundary.as_deref() {
-                let _ = MultipartParser::new(Some(b), MultipartLimits {
-                    max_parts: 8,
-                    max_part_header_bytes: 1024,
-                    max_filename_bytes: 64,
-                });
+                let _ = MultipartParser::new(
+                    Some(b),
+                    MultipartLimits {
+                        max_parts: 8,
+                        max_part_header_bytes: 1024,
+                        max_filename_bytes: 64,
+                    },
+                );
             }
         }
         return;

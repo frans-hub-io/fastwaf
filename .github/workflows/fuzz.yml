@@ -1,0 +1,135 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: "37 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes of fuzzing per target (up to 330)
+        type: string
+        default: "330"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  NIGHTLY: nightly-2026-11-18
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: fastwaf-engine
+            target: path_normalize
+            dict: ""
+          - crate: fastwaf-engine
+            target: form_body
+            dict: ""
+          - crate: fastwaf-engine
+            target: multipart_body
+            dict: "multipart.dict"
+          - crate: fastwaf-engine
+            target: json_stream
+            dict: ""
+          - crate: fastwaf-engine
+            target: xml_body
+            dict: "xml.dict"
+          - crate: fastwaf-engine
+            target: decompress
+            dict: ""
+          - crate: fastwaf-openapi
+            target: openapi_json
+            dict: ""
+          - crate: fastwaf-openapi
+            target: openapi_yaml
+            dict: ""
+          - crate: fastwaf-crs
+            target: seclang_parse
+            dict: "seclang.dict"
+          - crate: fastwaf-crs
+            target: crs_transpile
+            dict: "seclang.dict"
+          - crate: fastwaf-rules
+            target: rules_eval
+            dict: ""
+          - crate: fastwaf-libinjection
+            target: detect
+            dict: ""
+          - crate: fastwaf-snapshot
+            target: sync_messages
+            dict: ""
+          - crate: fastwaf-dataplane
+            target: ext_proc_mapping
+            dict: ""
+          - crate: fastwaf-dataplane
+            target: forward_auth_headers
+            dict: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal --no-self-update
+          cargo "+$NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-fuzzrun-${{ matrix.crate }}-${{ hashFiles(format('crates/{0}/fuzz/Cargo.toml', matrix.crate)) }}
+          restore-keys: |
+            cargo-${{ runner.os }}-fuzzrun-${{ matrix.crate }}-
+      - name: fuzz
+        env:
+          MINUTES: ${{ inputs.minutes || '330' }}
+          FUZZ_DIR: crates/${{ matrix.crate }}/fuzz
+          TARGET: ${{ matrix.target }}
+          DICT: ${{ matrix.dict }}
+        run: |
+          case "$MINUTES" in
+            ''|*[!0-9]*) echo "minutes must be a number" >&2; exit 1 ;;
+          esac
+          if [ "$MINUTES" -gt 330 ]; then
+            echo "minutes must be at most 330" >&2
+            exit 1
+          fi
+          corpus="$RUNNER_TEMP/corpus/$TARGET"
+          mkdir -p "$corpus"
+          seeds=()
+          if [ -d "$FUZZ_DIR/corpus/$TARGET" ]; then
+            seeds=("$FUZZ_DIR/corpus/$TARGET")
+          fi
+          opts=(-jobs=1 -rss_limit_mb=2048 -timeout=60 "-max_total_time=$((MINUTES * 60))")
+          if [ -n "$DICT" ]; then
+            opts+=("-dict=$FUZZ_DIR/$DICT")
+          fi
+          cargo "+$NIGHTLY" fuzz run --fuzz-dir "$FUZZ_DIR" "$TARGET" "$corpus" "${seeds[@]}" -- "${opts[@]}"
+      - if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: crates/${{ matrix.crate }}/fuzz/artifacts/${{ matrix.target }}
+          retention-days: 30
+          if-no-files-found: warn
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}

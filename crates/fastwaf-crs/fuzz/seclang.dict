@@ -46,5 +46,5 @@
 "nolog"
 "pass"
 "deny"
-"\\\n"
-"\\'"
+"\x5c\x0a"
+"\x5c'"

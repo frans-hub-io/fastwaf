@@ -167,6 +167,7 @@ jobs:
       fail-fast: false
       matrix:
         crate:
+          - fastwaf-crs
           - fastwaf-dataplane
           - fastwaf-engine
           - fastwaf-libinjection
