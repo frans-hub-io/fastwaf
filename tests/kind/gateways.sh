@@ -476,7 +476,13 @@ gw_checks_traefik() {
 
 gw_unmapped_traefik() {
   local st
-  k apply -f "$m/traefik/manual-glue.yaml" > /dev/null
+  if [ "$gateway_tls" = 1 ]; then
+    sed -e 's|address: http://|address: https://|' \
+      -e 's|^    trustForwardHeader: false|    trustForwardHeader: false\n    tls:\n      caSecret: fastwaf-gateway-client\n      certSecret: fastwaf-gateway-client|' \
+      "$m/traefik/manual-glue.yaml" | k apply -f - > /dev/null
+  else
+    k apply -f "$m/traefik/manual-glue.yaml" > /dev/null
+  fi
   local i
   for i in $(seq 1 45); do
     st=$(code unmapped-traefik -H "Host: stray.example.com" -H 'Accept: application/json' "$(url_for /get)")
