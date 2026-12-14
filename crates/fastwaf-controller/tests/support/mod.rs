@@ -72,6 +72,27 @@ impl Drop for Cluster {
     }
 }
 
+/// Stack of the thread that parses CRD files: third-party CRDs nest their OpenAPI schemas
+/// deeply, and the recursive YAML parser in a debug build needs more than the 2 MiB of a test
+/// thread for them.
+const CRD_PARSE_STACK: usize = 64 * 1024 * 1024;
+
+/// Parses a multi-document CRD file on a thread with [`CRD_PARSE_STACK`].
+fn parse_crd_documents(f: &Path, text: String) -> Vec<Value> {
+    let shown = f.display().to_string();
+    std::thread::Builder::new()
+        .name("crd-parse".into())
+        .stack_size(CRD_PARSE_STACK)
+        .spawn(move || {
+            let docs: Vec<Value> =
+                serde_saphyr::from_str_multiple(&text).unwrap_or_else(|e| panic!("{shown}: {e}"));
+            docs
+        })
+        .expect("spawn the CRD parser thread")
+        .join()
+        .expect("CRD parser thread")
+}
+
 impl Cluster {
     pub async fn start(envtest: &Path) -> Cluster {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -223,8 +244,7 @@ impl Cluster {
         for f in files {
             let text =
                 std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-            let docs: Vec<Value> = serde_saphyr::from_str_multiple(&text)
-                .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            let docs = parse_crd_documents(f, text);
             for d in docs {
                 if d.get("kind").and_then(Value::as_str) != Some("CustomResourceDefinition") {
                     continue;
