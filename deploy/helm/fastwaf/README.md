@@ -420,7 +420,7 @@ starts keeps no label and is not removed automatically; find it with
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
 | `dataplane.replicas` | `2` | used only with `dataplane.autoscaling.enabled: false`; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas (from `minReplicas` when autoscaling is on) |
 | `dataplane.resources` | 500m/256Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies |
-| `dataplane.config` | `{}` | data-plane configuration (contract 10.2): `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `logFormat` |
+| `dataplane.config` | `{}` | data-plane configuration (contract 10.2): `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `rateLimits.{maxKeysPerLimit,maxKeys}`, `logFormat` |
 | `dataplane.autoscaling.enabled` | `true` | the autoscaler owns the replica count; `false` uses `dataplane.replicas` |
 | `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/sizing.md#autoscaling) |
 | `dataplane.autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
@@ -501,7 +501,7 @@ starts keeps no label and is not removed automatically; find it with
 | `console.tls.dataPlaneCaBundle` | `""` | PEM of the CA that issues the data-plane serving certificate; empty = read from the data-plane TLS Secret on upgrade |
 | `console.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `365` / `60` | |
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
-| `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key`, so all replicas mask client addresses alike |
+| `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key` (at least 32 random bytes; the console refuses a shorter one), so all replicas mask client addresses alike |
 | `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
 | `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |

@@ -170,6 +170,21 @@ Switching engines does not copy events: the new engine starts empty. The trial d
 `console.database.mode: trial` adds one PostgreSQL StatefulSet with a single login (`console.database.trial.existingSecret`,
 keys `username` and `password`). The UI labels it "trial database". Use it for evaluation only.
 
+## Access scope and limits
+
+- **Namespace scope.** A role granted in some namespaces only shows the policies, routes and spec counts of those
+  namespaces. In the coverage view, a route's chain names policies of other namespaces as `(other namespace)`, and a
+  Gateway of another namespace appears only with the caller's routes, without its hostnames, policies or glue. Rule hit
+  counts of CVE packs and virtual patches are kept for the whole cluster, so only callers with `packs:read` in every
+  namespace see them.
+- **Live tail.** The console checks the caller's sign-in, token and permissions again about every minute and ends the
+  tail when any of them is gone or the client-address visibility changed; a tail also ends after 15 minutes. The browser
+  reconnects and resumes after the last event it received. One user or token may keep three tails open per replica.
+- **Export.** A replica runs two exports at once; more get `429 too_many_exports`.
+- **Overview.** WAF-time percentiles cover at most the last 24 hours of the selected range.
+- **Mask key.** The Secret in `console.events.maskKey.existingSecret` must hold at least 32 random bytes, for example
+  `head -c 48 /dev/urandom | base64`; the console refuses to start with a shorter one.
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -177,4 +192,6 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 | API answers `license_required` | no `fastwaf-entitlements` ConfigMap yet (controller not leading), or the license does not grant `console` |
 | effective settings show `merge_code_skew` | console and controller run different merge code: align their versions |
 | console pods restart with "the console schema is not migrated" | the migration Job has not run or failed: `kubectl -n fastwaf-console logs job/fastwaf-console-migrate` |
+| live tail answers `429 too_many_streams` | the user or token already has three tails open on that replica, or the replica's limit of 200 tails is reached |
+| console pods fail with `events.maskKeyFile: ... at least 32 random bytes` | the mask key Secret is too short: create a new one with at least 32 random bytes |
 | `helm install` fails before any pod starts | `fastwaf console migrate` could not reach the database, or a referenced Secret is missing in the console namespace |
