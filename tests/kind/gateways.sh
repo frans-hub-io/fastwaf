@@ -267,7 +267,19 @@ print("\n---\n".join(d for d in docs if re.search(r"(?m)^kind: CustomResourceDef
 }
 
 gw_unmapped_eg() {
-  k apply -f "$m/eg/manual-glue.yaml" > /dev/null
+  if [ "$gateway_tls" = 1 ]; then
+    "$PYTHON" - "$m/eg/manual-glue.yaml" <<'PY' | k apply -f - > /dev/null
+import sys
+t = open(sys.argv[1]).read()
+t = t.replace("        - name: fastwaf-dataplane\n          namespace: fastwaf-system\n          port: 9002\n",
+              "        - group: gateway.envoyproxy.io\n          kind: Backend\n          name: fastwaf-dataplane\n          namespace: fastwaf-system\n")
+t = t.replace("    - group: \"\"\n      kind: Service\n      name: fastwaf-dataplane\n",
+              "    - group: \"\"\n      kind: Service\n      name: fastwaf-dataplane\n    - group: gateway.envoyproxy.io\n      kind: Backend\n      name: fastwaf-dataplane\n")
+sys.stdout.write(t)
+PY
+  else
+    k apply -f "$m/eg/manual-glue.yaml" > /dev/null
+  fi
   unmapped_common
 }
 
