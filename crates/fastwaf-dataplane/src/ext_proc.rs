@@ -293,7 +293,7 @@ fn skip_rest() -> ProcessingMode {
 }
 
 fn tags_value(v: &Verdict) -> Option<Vec<u8>> {
-    (v.action == Action::Tag && !v.tags.is_empty()).then(|| v.tags.join(",").into_bytes())
+    (v.action != Action::Block && !v.tags.is_empty()).then(|| v.tags.join(",").into_bytes())
 }
 
 enum Outcome {

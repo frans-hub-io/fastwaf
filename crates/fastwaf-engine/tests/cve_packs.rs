@@ -442,6 +442,7 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
                 name: "cms-api".into(),
                 action: StaticAction::Allow,
                 comment: "trusted CMS route".into(),
+                tags: Vec::new(),
                 r#match: StaticMatchIr {
                     paths: vec![
                         PathMatchIr {
@@ -460,6 +461,7 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
                 name: "office".into(),
                 action: StaticAction::Allow,
                 comment: "office range".into(),
+                tags: Vec::new(),
                 r#match: StaticMatchIr {
                     source_cidrs: vec!["198.51.100.0/24".parse().unwrap()],
                     ..StaticMatchIr::default()
@@ -742,6 +744,7 @@ fn the_same_rules_as_signatures_would_be_muted() {
                     name: "whole-site".into(),
                     action: StaticAction::Allow,
                     comment: "trusted site".into(),
+                    tags: Vec::new(),
                     r#match: StaticMatchIr {
                         paths: vec![PathMatchIr {
                             r#type: PathMatchType::PathPrefix,

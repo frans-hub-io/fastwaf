@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/frans-hub-io/fastwaf/blob/main/docs/reference/openapi-extensions.schema.json",
+  "title": "FastWAF OpenAPI extensions",
+  "description": "The x-fastwaf-* extensions FastWAF reads from an OpenAPI document (Swagger 2.0, OpenAPI 3.0 and 3.1). Validate a Path Item or Operation object against #/$defs/operation, a Parameter or Schema object against #/$defs/value and the document root against #/$defs/document. FastWAF reports an unknown extension as spec.unknownExtension and a misplaced extension or invalid value as spec.extensionInvalid, and ignores it.",
+  "$defs": {
+    "x-fastwaf-mode": {
+      "description": "Policy mode for the requests routed to this operation; replaces the policy mode after route matching.",
+      "enum": ["monitor", "enforce-known", "strict"]
+    },
+    "x-fastwaf-max-body": {
+      "description": "Largest request body of this operation, from 1 byte to 16Mi; replaces bodyLimits.maxBodyBytes. A byte count or a quantity with the suffix k, M, G, Ki, Mi or Gi.",
+      "oneOf": [
+        {"type": "integer", "minimum": 1, "maximum": 16777216},
+        {"type": "string", "pattern": "^[0-9]+(k|M|G|Ki|Mi|Gi)?$"}
+      ]
+    },
+    "x-fastwaf-rate-limit": {
+      "description": "Name of an entry of the policy's rateLimits. That limit then counts only the requests of the operations that name it, each operation on its own.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "x-fastwaf-skip-signatures": {
+      "description": "true: signatures do not inspect this operation, or this parameter or schema value and everything below it. Schema validation, protocol checks, limits and virtual patches still apply.",
+      "type": "boolean"
+    },
+    "x-fastwaf-sensitive": {
+      "description": "true: findings in this operation, or in this parameter or schema value and everything below it, keep no payload snippet.",
+      "type": "boolean"
+    },
+    "operation": {
+      "description": "Path Item and Operation objects. Extensions on a Path Item apply to each of its operations; an operation's own extension wins.",
+      "type": "object",
+      "properties": {
+        "x-fastwaf-mode": {"$ref": "#/$defs/x-fastwaf-mode"},
+        "x-fastwaf-max-body": {"$ref": "#/$defs/x-fastwaf-max-body"},
+        "x-fastwaf-rate-limit": {"$ref": "#/$defs/x-fastwaf-rate-limit"},
+        "x-fastwaf-skip-signatures": {"$ref": "#/$defs/x-fastwaf-skip-signatures"},
+        "x-fastwaf-sensitive": {"$ref": "#/$defs/x-fastwaf-sensitive"}
+      },
+      "propertyNames": {
+        "anyOf": [
+          {"not": {"pattern": "^x-fastwaf-"}},
+          {"enum": ["x-fastwaf-mode", "x-fastwaf-max-body", "x-fastwaf-rate-limit", "x-fastwaf-skip-signatures", "x-fastwaf-sensitive"]}
+        ]
+      },
+      "examples": [
+        {
+          "operationId": "login",
+          "x-fastwaf-rate-limit": "login",
+          "x-fastwaf-max-body": "4Ki",
+          "x-fastwaf-mode": "strict",
+          "responses": {"204": {"description": "signed in"}}
+        },
+        {
+          "operationId": "uploadReport",
+          "x-fastwaf-max-body": 8388608,
+          "x-fastwaf-skip-signatures": true,
+          "x-fastwaf-sensitive": true,
+          "responses": {"201": {"description": "stored"}}
+        }
+      ]
+    },
+    "value": {
+      "description": "Parameter and Schema objects (properties, items, parameter schemas). On a path parameter x-fastwaf-skip-signatures has no effect, because signatures inspect the request path as a whole.",
+      "type": "object",
+      "properties": {
+        "x-fastwaf-skip-signatures": {"$ref": "#/$defs/x-fastwaf-skip-signatures"},
+        "x-fastwaf-sensitive": {"$ref": "#/$defs/x-fastwaf-sensitive"}
+      },
+      "propertyNames": {
+        "anyOf": [
+          {"not": {"pattern": "^x-fastwaf-"}},
+          {"enum": ["x-fastwaf-skip-signatures", "x-fastwaf-sensitive"]}
+        ]
+      },
+      "examples": [
+        {"name": "q", "in": "query", "schema": {"type": "string"}, "x-fastwaf-skip-signatures": true},
+        {"type": "string", "description": "Card number", "x-fastwaf-sensitive": true},
+        {"type": "string", "description": "Markdown article body", "x-fastwaf-skip-signatures": true}
+      ]
+    },
+    "document": {
+      "description": "The document root: no x-fastwaf-* extension applies here.",
+      "type": "object",
+      "propertyNames": {"not": {"pattern": "^x-fastwaf-"}},
+      "examples": [
+        {"openapi": "3.1.0", "info": {"title": "Orders", "version": "1"}, "servers": [{"url": "https://api.example.com/v1"}], "paths": {}}
+      ]
+    }
+  }
+}

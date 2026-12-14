@@ -624,6 +624,7 @@ fn static_rule(name: &str, action: StaticAction, prefix: &str) -> StaticRuleIr {
         name: name.into(),
         action,
         comment: "test".into(),
+        tags: Vec::new(),
         r#match: StaticMatchIr {
             paths: vec![PathMatchIr {
                 r#type: PathMatchType::PathPrefix,

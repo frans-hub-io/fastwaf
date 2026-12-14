@@ -363,10 +363,13 @@ pub struct NormalizationIr {
 pub struct StaticRuleIr {
     /// Name (unique in the policy).
     pub name: String,
-    /// Deny or allow.
+    /// Deny, allow or tag.
     pub action: StaticAction,
     /// Required comment.
     pub comment: String,
+    /// `tag` only: values for `x-fastwaf-tags` (1 to 8, each [`STATIC_TAG_PATTERN`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Match (all present conditions must hold).
     pub r#match: StaticMatchIr,
 }
@@ -379,6 +382,22 @@ pub enum StaticAction {
     Deny,
     /// Skip route validation and signatures, never protocol checks or limits (ADR-21).
     Allow,
+    /// Inspect as usual; a request that is not blocked is forwarded with the rule's tags in
+    /// `x-fastwaf-tags` (decision `tag`, FW-R12).
+    Tag,
+}
+
+/// The form of a static rule tag: a header-safe token of at most 63 bytes.
+pub const STATIC_TAG_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$";
+
+/// True when `tag` has the form of [`STATIC_TAG_PATTERN`].
+pub fn is_static_tag(tag: &str) -> bool {
+    let b = tag.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'/' | b'-'))
 }
 
 /// Static rule match.

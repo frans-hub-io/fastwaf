@@ -43,6 +43,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   and `DOCTYPE`, duplicate cookies, path parameters with static rules, JSON keys that differ only in case
   (`limits.json.caseVariantKeys`) and `bodyLimits.allowedContentTypes`.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
+- Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
+  `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
+  the audit event lists them in `decision.tags`.
 - The request budget counts the CPU time of the request's own evaluation, with a wall-clock ceiling; at most one
   evaluation runs per CPU and the rest queue. A full queue or an expired deadline gives the reason `overloaded`.
 - Not inspected in 0.1: gRPC message bodies, WebSocket frames after the handshake, response bodies, layer 3 and 4 DDoS,
@@ -58,6 +61,11 @@ First release line, planned as 0.1.0. Nothing is published yet.
   checks, status fields in `status.openapi[]`, the `policy.sourceStale` warning and source metrics; the fetchers ship in
   the Enterprise image.
 - Enterprise: per-class actions for OpenAPI violations, `openapi.violationActions` (`block`, `log`, `ignore`), enforced by the data plane.
+- Every `x-fastwaf-*` OpenAPI extension takes effect, with a published JSON Schema
+  ([OpenAPI extensions](docs/reference/openapi-extensions.md)): `x-fastwaf-skip-signatures` also on properties and on
+  query, header and cookie parameters; `x-fastwaf-rate-limit` names a `rateLimits` entry that then counts per operation;
+  `x-fastwaf-sensitive` keeps payload snippets out. `status.warnings` now shows route conflicts (`route.conflict`),
+  unknown operation limits (`policy.rateLimitUnknown`) and the number of skip-signatures places (`spec.skipSignatures`).
 - `fastwaf migrate ingress-nginx` translates ModSecurity annotations and ConfigMap keys of ingress-nginx into
   `FastWafPolicy` objects and reports what it did not translate.
 

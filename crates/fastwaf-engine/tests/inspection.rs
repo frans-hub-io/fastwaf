@@ -541,6 +541,7 @@ fn static_rule(name: &str, action: StaticAction, m: StaticMatchIr) -> StaticRule
         name: name.into(),
         action,
         comment: "test".into(),
+        tags: Vec::new(),
         r#match: m,
     }
 }
@@ -603,6 +604,133 @@ fn static_deny_rules() {
         o.verdict.action,
         Action::Allow,
         "regex matches the whole value"
+    );
+}
+
+fn tag_rule(name: &str, tags: &[&str], m: StaticMatchIr) -> StaticRuleIr {
+    let mut r = static_rule(name, StaticAction::Tag, m);
+    r.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    r
+}
+
+#[test]
+fn static_tag_rules_tag_requests_that_are_not_blocked() {
+    let office = || StaticMatchIr {
+        source_cidrs: vec!["203.0.113.0/24".parse().unwrap()],
+        ..StaticMatchIr::default()
+    };
+    let rules = || {
+        vec![
+            tag_rule("office", &["office", "trusted"], office()),
+            tag_rule(
+                "api",
+                &["api", "office"],
+                StaticMatchIr {
+                    paths: vec![PathMatchIr {
+                        r#type: PathMatchType::PathPrefix,
+                        value: "/api".into(),
+                    }],
+                    ..StaticMatchIr::default()
+                },
+            ),
+        ]
+    };
+    let p = policy(|ir| ir.static_rules = rules());
+    let o = drive(&p, req("GET", "/other").ip("203.0.113.5"));
+    assert_eq!(
+        (o.verdict.action, o.verdict.reason),
+        (Action::Tag, Reason::Allowed)
+    );
+    assert_eq!(o.verdict.tags, ["office", "trusted"]);
+    let o = drive(&p, req("GET", "/api/items").ip("203.0.113.5"));
+    assert_eq!(o.verdict.tags, ["office", "trusted", "api"], "deduplicated");
+    let o = drive(&p, req("GET", "/other").ip("198.51.100.1"));
+    assert_eq!((o.verdict.action, o.verdict.tags.len()), (Action::Allow, 0));
+
+    let o = drive(
+        &p,
+        req("GET", "/other")
+            .ip("203.0.113.5")
+            .header("referer", SQLI),
+    );
+    assert_block(&o, Reason::SignatureScore, 403);
+    assert!(o.verdict.tags.is_empty(), "a blocked request is not tagged");
+
+    let monitor = policy(|ir| {
+        ir.static_rules = rules();
+        ir.mode = Mode::Monitor;
+    });
+    let o = drive(
+        &monitor,
+        req("GET", "/other")
+            .ip("203.0.113.5")
+            .header("referer", SQLI),
+    );
+    assert_eq!(
+        (o.verdict.action, o.verdict.would_be),
+        (Action::Log, Some(Action::Block))
+    );
+    assert_eq!(o.verdict.tags, ["office", "trusted"]);
+
+    let with_allow = policy(|ir| {
+        ir.static_rules = rules();
+        ir.static_rules
+            .push(static_rule("office-allow", StaticAction::Allow, office()));
+        ir.static_rules.push(static_rule(
+            "no-admin",
+            StaticAction::Deny,
+            StaticMatchIr {
+                paths: vec![PathMatchIr {
+                    r#type: PathMatchType::PathPrefix,
+                    value: "/admin".into(),
+                }],
+                ..StaticMatchIr::default()
+            },
+        ));
+    });
+    let o = drive(
+        &with_allow,
+        req("GET", "/other")
+            .ip("203.0.113.5")
+            .header("referer", SQLI),
+    );
+    assert_eq!(o.verdict.action, Action::Tag, "allow skips signatures");
+    assert_eq!(o.verdict.tags, ["office", "trusted"]);
+    let o = drive(&with_allow, req("GET", "/admin").ip("203.0.113.5"));
+    assert_block(&o, Reason::StaticDeny, 403);
+    assert!(o.verdict.tags.is_empty());
+}
+
+#[test]
+fn tag_rules_are_validated() {
+    let mut ir = PolicyIr::with_defaults(Digest::sha256(b"rules"));
+    ir.static_rules = vec![
+        tag_rule("empty", &[], StaticMatchIr::default()),
+        tag_rule("comma", &["a,b"], StaticMatchIr::default()),
+        {
+            let mut r = static_rule("deny", StaticAction::Deny, StaticMatchIr::default());
+            r.tags = vec!["x".into()];
+            r
+        },
+        tag_rule(
+            "ok",
+            &["team:orders", "v1.2/beta"],
+            StaticMatchIr::default(),
+        ),
+    ];
+    let pointers: Vec<String> = ir
+        .validate()
+        .into_iter()
+        .filter(|d| d.is_error())
+        .filter_map(|d| d.pointer)
+        .collect();
+    assert_eq!(
+        pointers,
+        [
+            "/staticRules/0/tags",
+            "/staticRules/1/tags",
+            "/staticRules/2/tags"
+        ]
     );
 }
 

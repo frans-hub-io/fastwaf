@@ -185,6 +185,7 @@ fn static_allow_does_not_skip_rate_limits() {
             name: "partner".into(),
             action: StaticAction::Allow,
             comment: "partner network".into(),
+            tags: Vec::new(),
             r#match: StaticMatchIr {
                 source_cidrs: vec!["198.51.100.0/24".parse().unwrap()],
                 ..StaticMatchIr::default()

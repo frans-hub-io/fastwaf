@@ -333,12 +333,12 @@ Validation rules (CEL, evaluated by the API server):
 
 ### staticRules
 
-Static allow/deny rules.
+Static allow, deny and tag rules.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `staticRules` | []object |  |  | maxItems 256 |  |
-| `staticRules[].action` | string | yes |  | one of: `deny`, `allow` | `deny` or `allow`. |
+| `staticRules[].action` | string | yes |  | one of: `deny`, `allow`, `tag` | `deny`, `allow` or `tag`. |
 | `staticRules[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the rule exists. |
 | `staticRules[].match` | object |  | `{}` |  | Conditions (all must hold). |
 | `staticRules[].match.headers` | []object |  |  | maxItems 16 | Header matches. |
@@ -351,11 +351,13 @@ Static allow/deny rules.
 | `staticRules[].match.paths[].value` | string | yes |  | minLength 1; maxLength 1024 | Value (linear regex ≤ 1 KiB for `RegularExpression`). |
 | `staticRules[].match.sourceCIDRs` | []string |  |  | maxItems 256 | Source CIDRs. |
 | `staticRules[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
+| `staticRules[].tags` | []string |  |  | minItems 1; maxItems 8 | `tag` only: values added to `X-Fastwaf-Tags` towards the backend. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `staticRules[]` | `self.action == 'tag' ? has(self.tags) : !has(self.tags)` | action tag requires tags, and tags require action tag |
 | `staticRules[].match.headers[].type` | `self in ['Exact', 'RegularExpression']` | type must be Exact or RegularExpression |
 | `staticRules[].match.paths[].type` | `self in ['Exact', 'PathPrefix', 'RegularExpression']` | type must be Exact, PathPrefix or RegularExpression |
 | `staticRules[].match.sourceCIDRs` | `self.all(c, isCIDR(c))` | sourceCIDRs must be CIDRs |

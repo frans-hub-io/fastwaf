@@ -5,12 +5,13 @@
 //! semantics). Regular expressions are linear (`regex`) and must match the whole value. Any matching `deny` rule blocks
 //! with `static_deny`, whatever the rule order; otherwise any matching `allow` rule marks the
 //! request `skip_inspection` (route validation and signatures are skipped, protocol checks and
-//! limits never are). A rule with source CIDRs never matches a request whose client IP is
-//! unknown. IPv4-mapped IPv6 client addresses are matched as IPv4.
+//! limits never are). Every matching `tag` rule adds its tags ([`StaticMatcher::tags`]); the
+//! request is inspected as usual. A rule with source CIDRs never matches a request whose client
+//! IP is unknown. IPv4-mapped IPv6 client addresses are matched as IPv4.
 //!
 //! Paths are matched on the canonical form. When the path resolves differently on some servers
 //! ([`crate::normalize::PathIssues::AMBIGUOUS`]), a `deny` rule also matches on the alternate
-//! form ([`crate::normalize::path::alternate_path`]), and no `allow` rule applies.
+//! form ([`crate::normalize::path::alternate_path`]), and no `allow` or `tag` rule applies.
 
 use std::net::IpAddr;
 
@@ -44,6 +45,7 @@ struct HeaderCond {
 struct StaticRule {
     name: String,
     action: StaticAction,
+    tags: Vec<String>,
     cidrs: Vec<IpNet>,
     methods: Vec<Vec<u8>>,
     paths: Vec<PathCond>,
@@ -173,6 +175,7 @@ impl StaticMatcher {
             out.push(StaticRule {
                 name: r.name.clone(),
                 action: r.action,
+                tags: r.tags.clone(),
                 cidrs: r.r#match.source_cidrs.iter().map(IpNet::trunc).collect(),
                 methods: r
                     .r#match
@@ -213,9 +216,29 @@ impl StaticMatcher {
                         allow.get_or_insert(&r.name);
                     }
                 }
+                StaticAction::Tag => {}
             }
         }
         allow.map_or(StaticOutcome::None, StaticOutcome::Allow)
+    }
+
+    /// The tags of every matching `tag` rule, in rule order, without duplicates; none when the
+    /// path resolves differently on some servers.
+    pub fn tags(&self, req: &StaticRequest<'_>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if req.alternate_path.is_some() {
+            return out;
+        }
+        for r in &self.rules {
+            if r.action == StaticAction::Tag && r.matches(req, req.path) {
+                for t in &r.tags {
+                    if !out.contains(t) {
+                        out.push(t.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 }
 

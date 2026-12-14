@@ -77,9 +77,13 @@ The filter is yours, so TLS to port 8081 is yours too. See
 | Item | Behaviour |
 |---|---|
 | Endpoint | `ANY /v1/check/{namespace}/{name}` and `ANY /v1/check/{namespace}/{name}/{*original}` on port 8081 |
-| Allow or log | `200`, empty body |
+| Allow or log | `200`, empty body; with a static `tag` rule also `X-Fastwaf-Tags` (see below) |
 | Block | the policy status and the problem body, returned to the client by the gateway |
 | Internal failure | `failClosed`: 503 problem; `failOpen`: 200 |
 | No snapshot yet | `noSnapshotAction` `gateway` (default) or `failClosed`: 503 problem; `allow`: 200 |
 | Unknown path | 404 (a misconfiguration; unmapped requests do not fall back to the baseline here) |
 | Body | as received, up to `http.maxBodyBytes` (16 MiB) |
+
+The gateway copies `X-Fastwaf-Tags` from the answer to the backend request only when the filter lists it in
+`http.allowedResponseHeaders`. FastWAF cannot remove a client-sent `X-Fastwaf-Tags` on this path, so let the backend
+trust the header only when the gateway removes it from client requests.

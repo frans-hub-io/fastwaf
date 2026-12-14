@@ -232,6 +232,21 @@ pub struct SecuritySchemeIr {
     pub key: String,
 }
 
+/// Every `x-fastwaf-*` extension FastWAF reads; each may appear on Path Item and Operation
+/// objects (FW-R55). The published JSON Schema `docs/reference/openapi-extensions.schema.json`
+/// lists the same names.
+pub const OPERATION_EXTENSIONS: [&str; 5] = [
+    "x-fastwaf-mode",
+    "x-fastwaf-max-body",
+    "x-fastwaf-rate-limit",
+    "x-fastwaf-skip-signatures",
+    "x-fastwaf-sensitive",
+];
+
+/// The extensions of [`OPERATION_EXTENSIONS`] that may also appear on Parameter and Schema
+/// objects ([`crate::Schema::skip_signatures`], [`crate::Schema::sensitive`]).
+pub const VALUE_EXTENSIONS: [&str; 2] = ["x-fastwaf-skip-signatures", "x-fastwaf-sensitive"];
+
 /// x-fastwaf-mode, max-body, skip-signatures, rate-limit, sensitive
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
