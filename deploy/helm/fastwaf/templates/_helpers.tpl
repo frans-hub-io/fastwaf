@@ -488,7 +488,7 @@ fastwaf-console-collector-tls
 {{- $defaults := dict
   "logFormat" "json"
   "controller" (dict "mergeVersionCheck" true)
-  "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond))
+  "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond) "payloadBytesPerMinute" (include "fastwaf.bytes" ($c.ingest.payloadBytesPerMinute | default "1Mi") | int64))
   "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvals" $c.approvals "writeNamespaces" $c.writeNamespaces)
   "hub" (dict "clusters" $c.hub.clusters)
   "siem" (dict "destinations" $c.siem.destinations)

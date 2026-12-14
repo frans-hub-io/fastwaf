@@ -82,6 +82,7 @@ grep -A1 -- '- console$' "$c" | grep -q -- '- migrate$' || fail "the migration J
 grep -q 'resourceNames: \[fastwaf-entitlements\]' "$c" || fail "the console Role does not name the entitlements ConfigMap"
 grep -q '^  name: fastwaf-dataplane-console$' "$c" || fail "no data-plane NetworkPolicy for the console on 9444"
 grep -q '"decision-stream": {' "$c" || fail "the console does not turn on the data-plane decision stream"
+grep -q '"payloadBytesPerMinute": 1048576' "$c" || fail "console.ingest.payloadBytesPerMinute is not passed to the collector in bytes"
 grep -q '"ringBytes": 16777216' "$c" || fail "console.ingest.ringBytes is not passed to the decision stream in bytes"
 grep -q '"san": "fastwaf-console-collector.fastwaf-console.svc"' "$c" || fail "the data plane does not accept the console collector SAN"
 grep -q 'mountPath: /etc/fastwaf/console-ca' "$c" || fail "the data plane does not mount the console CA"

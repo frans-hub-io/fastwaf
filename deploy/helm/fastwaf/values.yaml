@@ -312,6 +312,7 @@ console:
     globalEventsPerSecond: 500
     perPodEventsPerSecond: 100
     ringBytes: 16Mi
+    payloadBytesPerMinute: 1Mi
   route:
     enabled: false
     parentRefs: []

@@ -514,6 +514,7 @@ starts keeps no label and is not removed automatically; find it with
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key` (at least 32 random bytes; the console refuses a shorter one), so all replicas mask client addresses alike |
 | `console.ingest.globalEventsPerSecond` | `500` | per cluster, shared across data-plane pods |
+| `console.ingest.payloadBytesPerMinute` | `1Mi` | sealed payload envelope bytes the collector stores per minute for the cluster (at most 16Mi; above it the event is kept and says `rate_capped`) |
 | `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |

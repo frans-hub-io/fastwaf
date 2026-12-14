@@ -892,7 +892,8 @@
           "properties": {
             "globalEventsPerSecond": {"type": "integer", "minimum": 1},
             "perPodEventsPerSecond": {"type": "integer", "minimum": 1},
-            "ringBytes": {"anyOf": [{"type": "integer", "minimum": 1048576, "maximum": 1073741824}, {"type": "string", "pattern": "^[0-9]+(Ki|Mi|Gi)?$"}]}
+            "ringBytes": {"anyOf": [{"type": "integer", "minimum": 1048576, "maximum": 1073741824}, {"type": "string", "pattern": "^[0-9]+(Ki|Mi|Gi)?$"}]},
+            "payloadBytesPerMinute": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 16777216}, {"type": "string", "pattern": "^[0-9]+(Ki|Mi)?$"}]}
           }
         },
         "route": {
