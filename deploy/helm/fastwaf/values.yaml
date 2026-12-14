@@ -148,6 +148,7 @@ tls:
       backend: false
     istio:
       mode: mutual
+      gatewayServiceAccounts: []
 
 networkPolicy:
   enabled: true

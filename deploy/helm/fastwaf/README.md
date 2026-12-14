@@ -456,6 +456,7 @@ starts keeps no label and is not removed automatically; find it with
 | `tls.gateway.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | |
 | `tls.gateway.envoyGateway.backend` | `false` | render the Envoy Gateway `Backend` the controller points `EnvoyExtensionPolicy` at: `true`, `false`, or `auto` (when the `gateway.envoyproxy.io/v1alpha1/Backend` CRD is served, which does not prove the API is enabled) |
 | `tls.gateway.istio.mode` | `mutual` | `mutual` (gateway client certificate) or `istioMutual` (mesh mTLS; set `listeners: [http]` or terminate in the mesh) |
+| `tls.gateway.istio.gatewayServiceAccounts` | `[]` | ServiceAccounts (`name`, `namespace`) of the Istio gateway pods that may read the client Secret; renders a Role (`get`, `list`, `watch` on Secrets) and RoleBinding in each namespace. Istio refuses to serve `credentialName` to a gateway ServiceAccount that cannot read the Secret (for a Gateway API `Gateway` named `edge` the ServiceAccount is `edge-istio`) |
 | `networkPolicy.enabled` | `true` | |
 | `networkPolicy.gatewaySelectors` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 9002/8081 |
 | `networkPolicy.metricsFrom` | `[]` | peers allowed on 9090 |

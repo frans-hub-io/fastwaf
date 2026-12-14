@@ -260,6 +260,8 @@ reject "gateway TLS invalid client namespace" -f "$chart/ci/default-values.yaml"
 reject "gateway TLS unknown Istio mode" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true --set tls.gateway.istio.mode=permissive
 reject "gateway TLS Envoy Gateway Backend without the gRPC listener" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true \
   --set 'tls.gateway.listeners={http}' --set tls.gateway.envoyGateway.backend=true
+reject "gateway TLS Istio gateway ServiceAccount without a namespace" -f "$chart/ci/default-values.yaml" --set tls.gateway.enabled=true \
+  --set 'tls.gateway.istio.gatewayServiceAccounts[0].name=edge-istio'
 reject "gateway TLS unknown key" -f "$chart/ci/default-values.yaml" --set tls.gateway.verifyClient=true
 reject "client IP trusted hops above 16" --set dataplane.config.clientIp.trustedHops=17
 reject "client IP unknown header mode" --set dataplane.config.clientIp.header=trueClientIp

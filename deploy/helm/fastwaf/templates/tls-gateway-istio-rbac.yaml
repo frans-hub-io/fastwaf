@@ -1,0 +1,40 @@
+{{- if and .Values.tls.gateway.enabled .Values.tls.gateway.istio.gatewayServiceAccounts }}
+{{- $g := .Values.tls.gateway -}}
+{{- $byNamespace := dict -}}
+{{- range $sa := $g.istio.gatewayServiceAccounts -}}
+{{- $names := get $byNamespace $sa.namespace | default list -}}
+{{- $_ := set $byNamespace $sa.namespace (append $names $sa.name) -}}
+{{- end }}
+{{- range $ns, $names := $byNamespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fastwaf-gateway-client-read
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fastwaf-gateway-client-read
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fastwaf-gateway-client-read
+subjects:
+  {{- range $name := $names }}
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+  {{- end }}
+{{- end }}
+{{- end }}

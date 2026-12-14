@@ -539,7 +539,8 @@ if [ "$gateway_tls" = 1 ]; then
   gt_args=(--set tls.gateway.enabled=true --set tls.gateway.mode=helm --set "tls.gateway.clientAuth=$tls_client_auth")
   case "$gw" in
     eg) gt_args+=(--set tls.gateway.envoyGateway.backend=true) ;;
-    istio|traefik) gt_args+=(--set 'tls.gateway.clientSecretNamespaces={shop}') ;;
+    istio) gt_args+=(--set 'tls.gateway.clientSecretNamespaces={shop}' --set 'tls.gateway.istio.gatewayServiceAccounts[0].name=edge-istio' --set 'tls.gateway.istio.gatewayServiceAccounts[0].namespace=shop' --set 'tls.gateway.istio.gatewayServiceAccounts[1].name=aux-istio' --set 'tls.gateway.istio.gatewayServiceAccounts[1].namespace=shop') ;;
+    traefik) gt_args+=(--set 'tls.gateway.clientSecretNamespaces={shop}') ;;
   esac
 fi
 h install fastwaf "$repo/deploy/helm/fastwaf" -n fastwaf-system --create-namespace \
