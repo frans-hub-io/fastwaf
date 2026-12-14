@@ -1,0 +1,30 @@
+FastWAF
+Copyright 2026 FransHub
+
+This product includes software developed at FransHub (https://franshub.io).
+FastWAF is licensed under the Apache License, Version 2.0; see the LICENSE file.
+
+This product bundles the following third-party material.
+
+OWASP Core Rule Set (CRS) 4.31.0
+  https://github.com/coreruleset/coreruleset (tag v4.31.0)
+  Copyright (c) 2006-2020 Trustwave and contributors.
+  Copyright (c) 2021-2026 CRS project.
+  Licensed under the Apache License, Version 2.0.
+  The signature rules under rules/crs/ are translated from the CRS into the FastWAF
+  rule format. The full attribution is in rules/crs/v4.31.0/NOTICE.
+
+libinjection 4.0.3
+  https://github.com/libinjection/libinjection (tag v4.0.3)
+  Copyright (c) 2012-2016, Nick Galbreath.
+  Copyright (c) 2017-2024, libinjection Contributors.
+  Licensed under the BSD 3-Clause License. The crate crates/fastwaf-libinjection is a Rust
+  port of libinjection; its test corpora (tests/data) are copied from the upstream
+  repository. The license text is in crates/fastwaf-libinjection/LICENSE-libinjection and
+  the details are in crates/fastwaf-libinjection/NOTICE.
+
+Rust crates
+  The FastWAF binary statically links third-party Rust crates under permissive licenses
+  (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib and similar). The
+  list is enforced by deny.toml. The exact crates and versions are recorded in the
+  cargo-auditable data embedded in the binary and in the SBOM attached to each release.
