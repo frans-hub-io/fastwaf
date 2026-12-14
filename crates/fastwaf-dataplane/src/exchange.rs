@@ -288,7 +288,7 @@ pub struct Exchange {
     body_bytes: u64,
     message_timeout: Duration,
     gateway_decides: bool,
-    otel: Option<fastwaf_observe::RequestSpan>,
+    otel: Option<Box<fastwaf_observe::RequestSpan>>,
 }
 
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
@@ -958,10 +958,7 @@ fn finish_tx(shared: &Arc<Shared>, rec: Record, tx: Box<dyn Inspect>, end: Strea
         || rec.test_mode
         || shared.cfg.test_mode.enabled
         || sampled(&rec.request_id, rec.allow_sample_permille);
-    let span_records = rec
-        .otel
-        .as_ref()
-        .is_some_and(fastwaf_observe::RequestSpan::is_recording);
+    let span_records = rec.otel.as_ref().is_some_and(|s| s.is_recording());
     let r = catch_unwind(AssertUnwindSafe(move || {
         let mut facts = TxFacts {
             trace: None,
@@ -1021,7 +1018,7 @@ struct Record {
     waf_time: Duration,
     body_bytes: u64,
     gateway_decides: bool,
-    otel: Option<fastwaf_observe::RequestSpan>,
+    otel: Option<Box<fastwaf_observe::RequestSpan>>,
 }
 
 fn end_label(end: StreamEnd) -> &'static str {
@@ -1291,7 +1288,7 @@ impl Record {
             return;
         }
         let _log_context =
-            fastwaf_observe::enter_log_context(otel.as_ref(), self.facts.span_parent.as_ref());
+            fastwaf_observe::enter_log_context(otel.as_deref(), self.facts.span_parent.as_ref());
         let mut tx = tx;
         let mut findings = tx
             .as_mut()

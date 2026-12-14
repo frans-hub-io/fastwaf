@@ -247,10 +247,11 @@ pub struct RequestSpan {
 
 impl RequestSpan {
     /// Starts the request span under `parent` when trace export is on.
+    /// Boxed, so a request carries one pointer whether export is on or off.
     #[inline]
-    pub fn start(parent: Option<&SpanParent>) -> Option<Self> {
+    pub fn start(parent: Option<&SpanParent>) -> Option<Box<Self>> {
         let tracer = crate::tracer()?;
-        Some(Self::start_with(tracer, parent))
+        Some(Box::new(Self::start_with(tracer, parent)))
     }
 
     /// Starts the request span on `tracer`.
