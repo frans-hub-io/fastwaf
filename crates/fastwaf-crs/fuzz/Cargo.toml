@@ -1,0 +1,30 @@
+[package]
+name = "fastwaf-crs-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+fastwaf-crs = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "seclang_parse"
+path = "fuzz_targets/seclang_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crs_transpile"
+path = "fuzz_targets/crs_transpile.rs"
+test = false
+doc = false
+bench = false

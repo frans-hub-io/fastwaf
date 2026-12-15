@@ -28,3 +28,31 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "form_body"
+path = "fuzz_targets/form_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multipart_body"
+path = "fuzz_targets/multipart_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decompress"
+path = "fuzz_targets/decompress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_body"
+path = "fuzz_targets/xml_body.rs"
+test = false
+doc = false
+bench = false
