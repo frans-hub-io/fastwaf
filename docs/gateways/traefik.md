@@ -13,6 +13,14 @@ Tested with Traefik 3.7 and its Gateway API provider. Traefik has no `ext_proc`;
       data-plane pod that has no snapshot yet. `failOpen` only applies to budget, overload and internal failures
       in a pod that has its snapshot.
     - No shadow mode: `shadow: true` runs inline in monitor mode.
+    - **HTTP/3**: with a body-inspecting policy the middleware forwards the body (`forwardBody: true`), and Traefik
+      3.7.20 then answers **500** to every HTTP/3 request without a body (`Request.ContentLength=-1 with nil Body` in
+      the Traefik log); HTTP/3 requests with a body, and HTTP/1.1 and HTTP/2, are not affected. Nothing passes
+      uninspected, but do not enable `http3` on an entry point that serves FastWAF-protected routes until Traefik
+      fixes this.
+    - Traefik rewrites `;` in the query string to `&` before routing (unless the entry point sets
+      `http.encodeQuerySemicolons: true`). FastWAF inspects the query as rewritten, which is what the backend
+      receives, so a value containing `;` is seen as two parameters.
 
 ## Prerequisites
 
@@ -130,6 +138,6 @@ The controller can write an `https` address and `forwardAuth.tls`; see
 |---|---|
 | Nothing is inspected | the filter is missing from the route; `ExtensionRefMissing` in the status |
 | 401 on large uploads | body above `maxBodySize`; raise `bodyLimits.maxBodyBytes` (and the matching `maxBodySize` follows) |
-| 500 from Traefik | data plane unreachable or not Ready |
+| 500 from Traefik | data plane unreachable or not Ready; for HTTP/3 GET and HEAD requests see the HTTP/3 limit above |
 | Forward-auth calls answer 404 | the path names a middleware the data plane does not know (policy deleted or not yet pushed) |
 | `X-Forwarded-*` problems (400) | an entry point that strips or rewrites `X-Forwarded-*`; the data plane counts these as `fastwaf_streams_total{result="bad_request"}` |

@@ -4,6 +4,10 @@
 
 FastWAF inspects what the gateway hands to it, so the client-facing protocol does not matter. HTTP/1.1, HTTP/2 and
 HTTP/3 requests are all decided the same way.
+Gateway limits: on Traefik 3.7 HTTP/3 does not work with body-inspecting policies (see
+[Traefik](../gateways/traefik.md)); Envoy Gateway serves HTTP/3 through a `ClientTrafficPolicy` with `http3`, which you
+write yourself: FastWAF then writes no `ClientTrafficPolicy` of its own for that Gateway, so copy its
+`connection.bufferLimit` and `headers` settings into yours (the policy status warns with `glue.userPolicyPresent`).
 
 - Whether a request has a body comes from the gateway's end-of-stream flag, not from `Content-Length` or
   `Transfer-Encoding`. HTTP/2 and HTTP/3 bodies without a length are inspected.
