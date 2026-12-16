@@ -77,6 +77,8 @@ Use `--type cyclonedx` for the CycloneDX document. The same files are release as
 `sbom-source.cdx.json`, which list every crate in `Cargo.lock`. The release binaries are built with
 [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable), which embeds the exact list of crates compiled
 into the binary, so the image SBOM names those crates and their versions as well as the base image packages.
+The release workflow fails before attesting when an image SBOM names no crate at all or names an Enterprise crate
+(`scripts/ci/sbom-no-enterprise.py`): the Community image contains only Apache-2.0 FastWAF code and its dependencies.
 
 ## Helm chart
 

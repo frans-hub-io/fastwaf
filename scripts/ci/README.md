@@ -4,7 +4,7 @@
 |---|---|---|
 | `ci.yml` | pull request, push to `main`, called by `release.yml` | fmt, clippy, tests with Envoy 1.40.2 and Traefik 3.7.20 binaries, `cargo deny`, `cargo audit`, `cargo vet`, Community dependency-tree check, chart check, generated docs check, fuzz targets build, workflow lint |
 | `kind.yml` | manual, nightly once the repository is public | the kind gateway matrix (`tests/kind/run.sh`), one job per gateway |
-| `release.yml` | tag `v*` | verifies the tag, runs `ci.yml`, builds binaries, images, chart, rule pack, signs and attests, publishes the GitHub release |
+| `release.yml` | tag `v*` | verifies the tag, runs `ci.yml`, builds binaries, images, chart, rule pack, checks that the image SBOM names no Enterprise crate (`sbom-no-enterprise.py`), signs and attests, publishes the GitHub release |
 | `scheduled.yml` | daily, weekly, manual | dependency audit with an issue, CRS release watcher, keep-alive |
 
 ## Repository configuration

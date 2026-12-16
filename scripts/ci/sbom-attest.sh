@@ -27,6 +27,7 @@ fi
 while read -r arch platform_digest; do
   base="$out/sbom-image-$arch"
   syft scan "registry:$repo@$platform_digest" -o "spdx-json=$base.spdx.json" -o "cyclonedx-json=$base.cdx.json"
+  python3 -I "$here/sbom-no-enterprise.py" "$base.spdx.json"
   "$retry" cosign attest --yes --type spdxjson --predicate "$base.spdx.json" "$repo@$platform_digest"
   "$retry" cosign attest --yes --type cyclonedx --predicate "$base.cdx.json" "$repo@$platform_digest"
   echo "attested SBOMs for $repo@$platform_digest ($arch)"
