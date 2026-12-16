@@ -215,6 +215,56 @@ fn conformance_writes_go_ftw_files() {
 }
 
 #[test]
+fn conformance_expectations_do_not_depend_on_rate_limits_between_candidates() {
+    // One request per minute per client: evaluated in sequence through one snapshot, every
+    // candidate after the first would be answered 429 and the positives would be dropped.
+    let dir = common::scratch("tooling-conformance-rate-limit");
+    let f = fixtures();
+    let policy = std::fs::read_to_string(f.join("policy.yaml"))
+        .unwrap()
+        .replace(
+            "    mode: strict\n",
+            "    mode: strict\n    rateLimits:\n      - {name: per-client, key: clientIP, requests: 1, period: 1m, burst: 1}\n",
+        );
+    assert!(policy.contains("rateLimits"));
+    std::fs::write(dir.join("policy.yaml"), policy).unwrap();
+    let out = fastwaf(
+        &[
+            "conformance",
+            "--policy",
+            "policy.yaml",
+            "--spec",
+            f.join("orders.yaml").to_str().unwrap(),
+            "--out",
+            "ftw",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        !text(&out.stdout).contains("rate_limited"),
+        "{}",
+        text(&out.stdout)
+    );
+    let mut positive = 0;
+    let mut negative = 0;
+    for e in std::fs::read_dir(dir.join("ftw/tests")).unwrap() {
+        let doc: Value =
+            serde_saphyr::from_str(&std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .expect("yaml");
+        for t in doc["tests"].as_array().unwrap() {
+            match t["stages"][0]["output"]["status"].as_u64().unwrap() {
+                200 => positive += 1,
+                429 => panic!("a test expects 429: {}", t["desc"]),
+                _ => negative += 1,
+            }
+        }
+    }
+    assert_eq!(positive, 3, "every operation keeps its positive test");
+    assert!(negative >= 6, "{negative}");
+}
+
+#[test]
 fn glue_prints_objects_and_manual_steps() {
     let dir = common::scratch("tooling-glue");
     let f = fixtures();
