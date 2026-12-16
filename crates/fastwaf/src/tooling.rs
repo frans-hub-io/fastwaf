@@ -191,10 +191,18 @@ pub fn run_offline(input: OfflineInput) -> Result<OfflineResult, String> {
 
 /// Builds the snapshot of an offline result with the data plane's builder.
 pub fn engine_snapshot(result: &OfflineResult) -> Result<EngineSnapshot, String> {
+    engine_snapshot_with(result, &PluginRegistry::new())
+}
+
+/// [`engine_snapshot`] with the given plugins (e.g. a different `local` limiter backend).
+pub fn engine_snapshot_with(
+    result: &OfflineResult,
+    registry: &PluginRegistry,
+) -> Result<EngineSnapshot, String> {
     build_engine_snapshot(
         &result.manifest,
         &result.objects,
-        &PluginRegistry::new(),
+        registry,
         &CompileLimits::default(),
     )
     .map_err(|e| format!("snapshot does not build: {e}"))

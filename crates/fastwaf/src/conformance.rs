@@ -11,12 +11,24 @@
 //! the block status the policy answers. Candidates the policy does not decide that way are
 //! listed in the summary instead (a negative the mode does not block, a positive the generator
 //! could not make valid).
+//!
+//! Each candidate is decided as the only request the policy has seen: the evaluation snapshot
+//! compiles `rateLimits` with [`OneRequestLimits`], which admits every request, because a rate
+//! limit admits at least one request per period and the expectations must not depend on how many
+//! candidates were evaluated before (with the built-in limiter a policy with `rateLimits` started
+//! answering `rate_limited` after a burst of candidates, dropped positives and wrote 429 negatives).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use std::sync::Arc;
+
 use clap::Args;
+use fastwaf_core::{
+    CompileError, CompiledLimiter, Feature, LimitCheck, LimitKey, LimitOutcome, LimiterBackend,
+    PluginRegistry, RateLimitIr,
+};
 use fastwaf_ir::{
     Additional, ApiModel, ApiSpec, Format, JsonLiteral, Method, Operation, ParamIn, Schema,
     SchemaId, SchemaNode, Style, TypeSet,
@@ -25,8 +37,8 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 use serde_json::{Map, Value, json};
 
 use crate::tooling::{
-    HttpRequest, OfflineArgs, default_route, engine_snapshot, evaluate, offline_input, parse_route,
-    policy_arc, print_notes, printable, resolve_route, route_text, run_offline,
+    HttpRequest, OfflineArgs, default_route, engine_snapshot_with, evaluate, offline_input,
+    parse_route, policy_arc, print_notes, printable, resolve_route, route_text, run_offline,
 };
 
 /// `fastwaf conformance` flags.
@@ -791,6 +803,32 @@ pub fn candidates(spec: &ApiSpec, op: &Operation, host: &str) -> (Vec<Candidate>
 }
 
 /// One go-ftw stage.
+/// The `local` limiter backend of the conformance evaluation: every request is the first of its
+/// key, so it is admitted.
+pub struct OneRequestLimits;
+
+impl LimiterBackend for OneRequestLimits {
+    fn id(&self) -> &'static str {
+        "local"
+    }
+
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+
+    fn compile(&self, _rule: &RateLimitIr) -> Result<Box<dyn CompiledLimiter>, CompileError> {
+        Ok(Box::new(Admit))
+    }
+}
+
+struct Admit;
+
+impl CompiledLimiter for Admit {
+    fn check<'a>(&'a self, _key: &'a LimitKey) -> LimitCheck<'a> {
+        LimitCheck::Ready(LimitOutcome::Allowed)
+    }
+}
+
 fn stage(args: &ConformanceArgs, c: &Candidate, status: u16) -> Value {
     let mut headers = Map::new();
     headers.insert("Host".into(), Value::String(c.request.authority.clone()));
@@ -896,7 +934,9 @@ pub fn run_conformance(args: &ConformanceArgs) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    let snapshot = match engine_snapshot(&result) {
+    let mut registry = PluginRegistry::new();
+    registry.limiter_backends.push(Arc::new(OneRequestLimits));
+    let snapshot = match engine_snapshot_with(&result, &registry) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("conformance: {e}");
