@@ -1006,12 +1006,6 @@ spec:
                         maxItems: 8
                         nullable: true
                         type: array
-                      scoreTextPlainBodies:
-                        description: |-
-                          Score signature findings in `text/plain` request bodies (default false: logged, not
-                          scored, unless the operation declares the body type).
-                        nullable: true
-                        type: boolean
                       typeAware:
                         description: Type-aware scanning (default true).
                         nullable: true
@@ -2335,12 +2329,6 @@ spec:
                         maxItems: 8
                         nullable: true
                         type: array
-                      scoreTextPlainBodies:
-                        description: |-
-                          Score signature findings in `text/plain` request bodies (default false: logged, not
-                          scored, unless the operation declares the body type).
-                        nullable: true
-                        type: boolean
                       typeAware:
                         description: Type-aware scanning (default true).
                         nullable: true

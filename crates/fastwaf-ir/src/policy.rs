@@ -587,11 +587,6 @@ pub struct SignatureIr {
     /// from canonical JSON when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inspect_vendor_cookies: bool,
-    /// `signatures.scoreTextPlainBodies` (default false). When false, signature findings in a
-    /// `text/plain` request body that no matched operation declares are logged but do not add
-    /// to the score. Omitted from canonical JSON when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub score_text_plain_bodies: bool,
 }
 
 fn enabled_default() -> bool {
@@ -616,7 +611,6 @@ impl SignatureIr {
             type_aware: true,
             enabled: true,
             inspect_vendor_cookies: false,
-            score_text_plain_bodies: false,
         }
     }
 }

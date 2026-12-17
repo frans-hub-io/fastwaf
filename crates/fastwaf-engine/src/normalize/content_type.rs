@@ -222,7 +222,8 @@ impl MediaType {
 /// (`body.allowedContentTypes`): the types the body parsers handle, as in the CRS default
 /// `allowed_request_content_type` plus every `+json` and `+xml` subtype, gRPC and `text/plain`
 /// (browser beacons such as `navigator.sendBeacon` and CORS-simple requests send text bodies; a
-/// `text/plain` body is still inspected as free text, it only adds no content-type score).
+/// `text/plain` body is still inspected, as JSON when it is one clean JSON document and as free
+/// text otherwise, it only adds no content-type score).
 pub const DEFAULT_ALLOWED_CONTENT_TYPES: [&str; 12] = [
     "application/x-www-form-urlencoded",
     "multipart/form-data",

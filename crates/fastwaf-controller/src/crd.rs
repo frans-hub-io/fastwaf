@@ -671,10 +671,6 @@ pub struct SignaturesSpec {
     /// unless the operation declares the cookie).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect_vendor_cookies: Option<bool>,
-    /// Score signature findings in `text/plain` request bodies (default false: logged, not
-    /// scored, unless the operation declares the body type).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub score_text_plain_bodies: Option<bool>,
     /// Family switches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-kubernetes-validations" = [{

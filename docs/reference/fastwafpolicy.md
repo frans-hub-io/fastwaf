@@ -323,7 +323,6 @@ Signature (rule set) settings.
 | `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
 | `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
 | `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
-| `signatures.scoreTextPlainBodies` | boolean |  |  |  | Score signature findings in `text/plain` request bodies (default false: logged, not scored, unless the operation declares the body type). |
 | `signatures.typeAware` | boolean |  |  |  | Type-aware scanning (default true). |
 
 Validation rules (CEL, evaluated by the API server):

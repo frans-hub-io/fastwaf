@@ -284,7 +284,6 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         si.early_blocking = sig.early_blocking.unwrap_or(false);
         si.type_aware = sig.type_aware.unwrap_or(true);
         si.inspect_vendor_cookies = sig.inspect_vendor_cookies.unwrap_or(false);
-        si.score_text_plain_bodies = sig.score_text_plain_bodies.unwrap_or(false);
         let mut families = BTreeMap::new();
         for (k, v) in sig.families.iter().flatten() {
             match parse_family(k) {

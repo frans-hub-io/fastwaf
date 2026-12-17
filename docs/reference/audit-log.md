@@ -46,7 +46,7 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 | `decision.status`, `reason`, `score`, `threshold`, `mode` | the verdict |
 | `decidedBy`, `trace` | the pipeline step that decided and a compact per-step trace: see [Decision trace](#decision-trace) |
 | `hardContext` | only when a hard rule decided the request: see [Hard-rule context](#hard-rule-context) |
-| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (what suppressed the finding: `exclusions/<index>` for a policy exclusion, `signatures.scoreTextPlainBodies` for a finding in a `text/plain` body that is logged, not scored), `severity`, `aboveBlockingParanoia` (only when true), `match` (see [Match metadata](#match-metadata)) |
+| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment), `severity`, `aboveBlockingParanoia` (only when true), `match` (see [Match metadata](#match-metadata)) |
 | `request.headers`, `headerNames`, `cookieNames`, `bodyNames`, `sizes` | the safe request context: see [Safe request context](#safe-request-context) |
 | `ruleSets` | name and version of the rule sets the request ran on |
 | `detailTruncated` | only when true: optional detail was dropped to keep the event under 8 KiB |
