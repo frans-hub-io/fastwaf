@@ -223,6 +223,14 @@ gets no exported span, and requests without a `traceparent` are all sampled. At 
 the gateway or set `otel.sampler: parentbased_traceidratio` with, for example, `otel.samplerArg: "0.01"`. Attributes of
 an unsampled request are never built.
 
+**A client's `traceparent`.** FastWAF takes the `traceparent` header as the gateway passes it on. When clients can
+set it (the gateway neither starts a new trace nor removes the client's header), a client decides whether the span
+of its request is exported: with `parentbased_always_on` a `traceparent` with the sampled flag clear means no span,
+with `parentbased_traceidratio` a set flag means always a span. The client's trace id also goes into the audit event
+(`traceId`) and the OTLP log record. Audit events are written for every decision either way, so blocks are never
+missing from the audit log; only traces depend on it. If traces matter for security review, configure the gateway to
+start its own trace for requests from outside, or to remove `traceparent` and `tracestate` at the edge.
+
 ### Logs
 
 With log export on, every log event that passes `RUST_LOG` is also sent as an OTLP log record, and every audit event
