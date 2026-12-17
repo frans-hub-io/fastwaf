@@ -141,11 +141,23 @@ impl AuditNote {
     /// The data plane gave no verdict (no snapshot, `noSnapshotAction: gateway`): the gateway
     /// applied its own fail mode for the route, so the outcome is in the gateway's logs.
     pub const GATEWAY_FAIL_MODE: &'static str = "failureMode.gateway";
+    /// The request headers announce a body (`content-length` above 0 or chunked transfer
+    /// coding), the policy inspects bodies, and the gateway sent none: the decision rests on the
+    /// request line and headers.
+    pub const BODY_NOT_DELIVERED: &'static str = "body.notDelivered";
 
     /// The note for a decision left to the gateway's fail mode.
     pub fn gateway_fail_mode() -> Self {
         AuditNote {
             code: Self::GATEWAY_FAIL_MODE,
+            rule_id: None,
+        }
+    }
+
+    /// The note for a body the gateway did not send.
+    pub fn body_not_delivered() -> Self {
+        AuditNote {
+            code: Self::BODY_NOT_DELIVERED,
             rule_id: None,
         }
     }

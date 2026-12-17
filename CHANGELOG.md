@@ -223,6 +223,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   `x-fastwaf-skip-signatures`, a larger `x-fastwaf-max-body`) apply only to paths that are already in normalized form;
   a path FastWAF resolved itself (dot segments, repeated slashes, `;`, `\`, `%2F`) gets the stricter treatment.
 - Every value of a declared query parameter sent more than once is scanned by signatures, as for cookies.
+- A request whose headers announce a body that the gateway did not send, while the policy inspects bodies, is no longer a
+  plain allow: decision `log`, audit note `body.notDelivered` and `fastwaf_body_not_delivered_total`; ext_proc with
+  request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD

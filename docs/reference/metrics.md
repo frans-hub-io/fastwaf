@@ -22,6 +22,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_exclusion_hits_total` | counter | policy |
 | `fastwaf_openapi_violations_total` | counter | policy, class |
 | `fastwaf_body_bytes_inspected_total` | counter | adapter |
+| `fastwaf_body_not_delivered_total` | counter | adapter; requests whose headers announce a body (`content-length` above 0 or chunked) that the gateway did not send while the policy inspects bodies (audit note `body.notDelivered`); usually a gateway configured without body forwarding |
 | `fastwaf_parse_errors_total` | counter | parser (`json`, `form`, `multipart`, `path`, `query`, `cookie`, `route_metadata`), reason |
 | `fastwaf_limit_exceeded_total` | counter | limit |
 | `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode (`failClosed`, `failOpen`, or `gateway` when the gateway applied its own fail mode: no snapshot with `noSnapshotAction: gateway`), reason |

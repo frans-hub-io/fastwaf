@@ -1397,3 +1397,33 @@ fn a_last_delivery_without_end_of_stream_is_inspected_before_the_oversize_action
         }
     }
 }
+
+#[test]
+fn a_body_the_headers_announce_but_the_gateway_does_not_send_is_flagged() {
+    let p = crs_policy(false, |_| {});
+    let announced = |r: R| R { body: None, ..r };
+    for r in [
+        announced(post("/comments", "application/json", r#"{"q":"hello"}"#)),
+        announced(get("/comments").h("transfer-encoding", "chunked")),
+    ] {
+        let (v, tx) = run(&p, r);
+        assert_eq!(v.action, Action::Log);
+        assert_eq!(tx.detail(), Some(fastwaf_engine::BODY_NOT_DELIVERED));
+        assert!(tx.body_uninspected());
+    }
+    let (v, tx) = run(&p, announced(post("/comments", "application/json", "")));
+    assert_eq!(v.action, Action::Allow);
+    assert_eq!(tx.detail(), None);
+    let (v, tx) = run(&p, get("/comments"));
+    assert_eq!(v.action, Action::Allow);
+    assert_eq!(tx.detail(), None);
+    let (v, _) = run(
+        &p,
+        announced(post(
+            &format!("/comments?{}", form(SQLI)),
+            "application/json",
+            "{}",
+        )),
+    );
+    assert_eq!(v.action, Action::Block, "the head is still inspected");
+}

@@ -295,6 +295,11 @@ fn json_unescaped(text: &[u8]) -> Option<Vec<u8>> {
     changed.then_some(out)
 }
 
+/// Detail of a request whose headers announce a body (`content-length` above 0 or
+/// `transfer-encoding: chunked`) that the gateway did not send although the policy inspects
+/// bodies: the request is decided on its head, and a request that is not blocked gets the
+/// decision `log`. The same code as `fastwaf_core::AuditNote::BODY_NOT_DELIVERED`.
+pub const BODY_NOT_DELIVERED: &str = "body.notDelivered";
 /// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
 const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
 /// Violation keyword of a parameter that is not an array and is sent more than once.
@@ -1901,6 +1906,10 @@ impl Transaction {
         self.cur_step = detail::TraceStep::Limits;
 
         if head.end_of_stream {
+            if !framing.no_body() && !self.skip_inspection && policy.needs.request_body {
+                self.uninspected_body = true;
+                self.detail.get_or_insert(BODY_NOT_DELIVERED);
+            }
             if let Some((_, op)) = op_ref
                 && op.body.as_ref().is_some_and(|b| b.required)
             {

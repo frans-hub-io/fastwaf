@@ -310,6 +310,8 @@ struct StreamState {
     ex: Option<Exchange>,
     decided: bool,
     streamed: bool,
+    /// The gateway's processing mode sends no request body (`request_body_mode: NONE`).
+    no_body: bool,
 }
 
 async fn run_stream(
@@ -411,6 +413,7 @@ async fn handle(
             };
             if let Some(p) = &protocol_config {
                 st.streamed = p.request_body_mode == BodySendMode::Streamed as i32;
+                st.no_body = p.request_body_mode == BodySendMode::None as i32;
             }
             on_headers(shared, st, &h, ctx, at, protocol_config.is_some()).await
         }
@@ -533,7 +536,7 @@ async fn on_headers(
             .is_some_and(|p| p.ir.body.mode == BodyMode::Streamed);
     }
     let skip_body = websocket || !ex.needs_body();
-    head.end_of_stream = h.end_of_stream || skip_body;
+    head.end_of_stream = h.end_of_stream || skip_body || st.no_body;
     let deadline = ex.message_deadline(at);
     let step = ex.headers(&head, deadline).await;
     let step = ex.settle(step, deadline).await;
