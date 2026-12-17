@@ -1123,3 +1123,84 @@ fn json_keys_equal_under_case_folding() {
     assert_eq!(v.action, Action::Block);
     assert_eq!(tx.detail(), Some("json.caseVariantKey"));
 }
+
+/// JSON string contents with whitespace and solidus escapes, blocked when sent as clean
+/// `application/json` (review RP-01).
+const ESCAPED: [&str; 8] = [
+    r"1'\tOR\t'1'='1",
+    r"'\tOR\t1=1--\t",
+    r"1;\tDROP\tTABLE\tusers",
+    r"'\tUNION\tALL\tSELECT\tNULL,NULL,version()--\t",
+    r"php:\/\/filter\/convert.base64-encode\/resource=index.php",
+    r"http:\/\/169.254.169.254\/latest\/meta-data\/",
+    r"1'\tAND\t1=CONVERT(int,(SELECT\t@@version))--",
+    r"x'\tAND\t(SELECT\tCOUNT(*)\tFROM\tusers)>0\tAND\t'1'='1",
+];
+
+#[test]
+fn json_escapes_do_not_hide_payloads_in_bodies_scanned_as_text() {
+    let p = crs_policy(false, |_| {});
+    for pl in ESCAPED {
+        let clean = format!("{{\"q\":\"{pl}\"}}");
+        let (v, _) = run(&p, post("/comments", "application/json", &clean));
+        assert_eq!(v.action, Action::Block, "application/json: {pl}");
+        let dup = format!("{{\"q\":\"x\",\"q\":\"{pl}\"}}");
+        let (v, tx) = run(&p, post("/comments", "text/plain", &dup));
+        assert_eq!(v.action, Action::Block, "text/plain, duplicate key: {pl}");
+        assert!(
+            !matches!(v.reason, Reason::ParseError | Reason::LimitExceeded),
+            "{pl}"
+        );
+        assert_eq!(tx.detail(), None, "{pl}");
+    }
+    let pl = r"'\tOR\t1=1--\t";
+    let clean = format!("{{\"q\":\"{pl}\"}}");
+    let bom = format!("\u{feff}{clean}");
+    let deep = format!("{}{clean}{}", "[".repeat(40), "]".repeat(40));
+    let trailing_comma = format!("{{\"q\":\"{pl}\",}}");
+    let case = format!("{{\"Q\":\"x\",\"q\":\"{pl}\"}}");
+    for (ct, body) in [
+        ("text/plain", &bom),
+        ("text/plain", &deep),
+        ("text/plain", &trailing_comma),
+        ("text/plain", &case),
+        ("text/plain; charset=iso-8859-1", &clean),
+        ("application/octet-stream", &clean),
+        ("text/html", &clean),
+        ("application/javascript", &clean),
+        ("application/csp-report", &clean),
+        ("application/x-ndjson", &clean),
+    ] {
+        let (v, _) = run(&p, post("/comments", ct, body));
+        assert_eq!(v.action, Action::Block, "{ct}: {body}");
+    }
+    let mut r = post("/comments", "text/plain", &clean);
+    r.headers.retain(|(n, _)| n != "content-type");
+    let (v, _) = run(&p, r);
+    assert_eq!(v.action, Action::Block, "no content type");
+    let mut r = post("/comments", "text/plain", "\\u0027\\u0020OR\\u00201=1--");
+    r.headers.retain(|(n, _)| n != "content-type");
+    let (v, _) = run(&p, r);
+    assert_eq!(v.action, Action::Block, "\\u escapes, no content type");
+}
+
+#[test]
+fn json_escapes_in_ordinary_text_bodies_stay_allowed() {
+    let p = crs_policy(false, |_| {});
+    for (ct, body) in [
+        (
+            "text/plain",
+            r#"{"msg":"line one\nline two","path":"a\/b","msg":"dup"}"#,
+        ),
+        ("text/plain", r#"C:\Users\public\notes.txt"#),
+        (
+            "text/plain; charset=iso-8859-1",
+            r#"{"name":"O\"Brien \/ Smith"}"#,
+        ),
+        ("application/octet-stream", r#"{"t":"tab\there"}"#),
+    ] {
+        let (v, tx) = run(&p, post("/comments", ct, body));
+        assert_ne!(v.action, Action::Block, "{ct}: {body}: {:?}", tx.findings());
+        assert!(!signature_hit(&tx), "{ct}: {body}");
+    }
+}

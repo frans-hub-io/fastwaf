@@ -51,6 +51,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   in their OpenAPI document are inspected as before. On the waf-comparison-project legitimate corpus the default profile
   still blocks more than the 1 % target; the numbers, method and known false positives are in
   [False positives on browser traffic](docs/benchmarks/false-positives.md).
+- A request body inspected as free text (a `text/plain` body that is not one clean JSON document, a body without
+  `Content-Type`, any type without a structured parser) that holds JSON string escapes is also inspected with the
+  escapes decoded.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
 - Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
   `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
