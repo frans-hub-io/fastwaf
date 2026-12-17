@@ -55,6 +55,27 @@ Each rule has a paranoia level from 1 to 4. Higher levels catch more but produce
 A single rule hit does not automatically block: it adds to an anomaly score, and the request is blocked when the
 score reaches the threshold. See [Scoring](scoring.md).
 
+## Defaults for browser traffic
+
+Three defaults keep ordinary browser traffic from scoring as an attack. Measured on the waf-comparison-project
+legitimate corpus (1 040 242 requests from 185 sites), they remove most false positives of the CRS at paranoia
+level 1 without changing what the CRS regression suite and the malicious corpus detect in query strings, form bodies,
+JSON bodies and headers.
+
+| Default | Setting | Why |
+|---|---|---|
+| Values of well-known third-party vendor cookies are not scanned | `signatures.inspectVendorCookies: false` | Bot-manager, analytics and consent cookies (Akamai `_abck`, `ak_bmsc`, `bm_sz`, `bm_sv`, `bm_mi`; Mixpanel `mp_*_mixpanel`; IAB `usprivacy`; Xandr `anj`; Parse.ly `_parsely_*`) are written and read by the vendor, not by your application. Their formats look like attacks: `_abck` carries `~-1~` separators that rule 932270 reads as shell tilde expansion, Mixpanel stores URL-encoded JSON that rule 942550 reads as JSON-based SQL injection. The names are still scanned, and a cookie that an OpenAPI operation declares is scanned as usual |
+| Findings in `text/plain` bodies are logged, not scored | `signatures.scoreTextPlainBodies: false` | Browsers send analytics beacons (`navigator.sendBeacon`) and other CORS-simple requests as `text/plain`, often with JSON or minified script inside. The body is still inspected: findings appear in the audit event with `excludedBy: signatures.scoreTextPlainBodies`. An operation that declares the body's media type is scored as usual |
+| `text/plain` is an allowed body type | built-in `bodyLimits.allowedContentTypes` | so that such bodies do not score `body.contentTypeNotAllowed` either |
+
+The per-header limit (`limits.maxHeaderBytes`) defaults to 16 KiB, because tracking and bot-manager cookies make
+`Cookie` headers above 8 KiB common. These cookie exclusions add to those the CRS itself ships in
+`REQUEST-999-COMMON-EXCEPTIONS-AFTER` (Google Analytics `_ga`, Google Ads `__gads`, Prebid `pbjs-*`, Matomo `_pk_ref`
+and others), which the translated rules keep.
+
+If your application does read one of the listed cookies, or accepts `text/plain` request bodies, set the switch for
+that policy or declare the cookie or body type in its OpenAPI document.
+
 ## Transforms and targets
 
 Each rule says which parts of the request it looks at (targets such as `query.values`, `body.freeText`,

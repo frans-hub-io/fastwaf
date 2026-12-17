@@ -93,6 +93,7 @@ use crate::schema::{
     emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
+use crate::vendor_cookies::is_vendor_cookie;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 mod detail;
@@ -228,6 +229,8 @@ fn text_prefix(buf: &[u8]) -> &[u8] {
 
 /// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
 const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
+/// `excludedBy` of a signature finding in a `text/plain` body that is logged, not scored.
+pub const TEXT_PLAIN_UNSCORED: &str = "signatures.scoreTextPlainBodies";
 /// Code of the finding for a `Content-Type` that does not parse.
 const CT_INVALID: &str = "body.contentTypeInvalid";
 /// Code of the finding for JSON keys equal under case folding.
@@ -449,6 +452,23 @@ fn typed_head_pairs<'a>(
     }
 }
 
+/// Signatures do not see the values of the built-in vendor cookies
+/// ([`crate::vendor_cookies`]) unless the matched operation declares the cookie
+/// (`signatures.inspectVendorCookies: false`, the default). Names stay inspected.
+fn blank_vendor_cookies(pairs: &mut HeadPairs<'_>, op: Option<&CompiledOperation>) {
+    for c in &mut pairs.cookies {
+        if is_vendor_cookie(c.name)
+            && !op.is_some_and(|o| {
+                o.params
+                    .iter()
+                    .any(|p| p.location == ParamIn::Cookie && p.name.as_bytes() == c.name)
+            })
+        {
+            c.value = b"";
+        }
+    }
+}
+
 /// The virtual-patch selection for this request's scope facts (step 2): the method and the
 /// method-override header values, the normalized path and its alternate form.
 fn scope_selection(
@@ -515,6 +535,9 @@ pub struct Transaction {
     body_raw: Option<Vec<u8>>,
     body_copy: Option<Vec<u8>>,
     body_media: Option<MediaType>,
+    /// The body is `text/plain`, no matched operation declares the body's types and
+    /// `signatures.scoreTextPlainBodies` is off: its signature findings are logged, not scored.
+    text_plain_unscored: bool,
     view: Option<ViewFacts>,
     static_rule: Option<String>,
     skip_inspection: bool,
@@ -582,6 +605,7 @@ impl Transaction {
             body_raw: None,
             body_copy: None,
             body_media: None,
+            text_plain_unscored: false,
             view: None,
             static_rule: None,
             skip_inspection: false,
@@ -1348,6 +1372,10 @@ impl Transaction {
                 ),
                 None => all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref()),
             };
+            let mut pairs = pairs;
+            if !policy.ir.signatures.inspect_vendor_cookies {
+                blank_vendor_cookies(&mut pairs, op);
+            }
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
             eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget)
@@ -1501,6 +1529,7 @@ impl Transaction {
             return;
         }
         let (sf, sr) = sig_result;
+        let first = self.findings.len();
         self.findings.extend(sf.into_vec());
         if let Err(e) = sr {
             self.eval_error(&e);
@@ -1508,6 +1537,13 @@ impl Transaction {
         }
         if !skip_sigs {
             self.body_detectors(&policy);
+        }
+        if self.text_plain_unscored {
+            for f in self.findings.iter_mut().skip(first) {
+                if f.location == Location::Body && f.excluded_by.is_none() {
+                    f.excluded_by = Some(TEXT_PLAIN_UNSCORED.to_owned());
+                }
+            }
         }
     }
 
@@ -1878,6 +1914,11 @@ impl Transaction {
         let declares_types = op_ref
             .and_then(|(_, op)| op.body.as_ref())
             .is_some_and(|b| !b.content.is_empty());
+        self.text_plain_unscored = !declares_types
+            && !policy.ir.signatures.score_text_plain_bodies
+            && media
+                .as_ref()
+                .is_some_and(|m| m.main == "text" && m.sub == "plain");
         if !declares_types
             && let Some(range) = media.as_ref().and_then(MediaType::as_range)
             && !policy

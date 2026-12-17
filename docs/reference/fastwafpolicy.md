@@ -72,7 +72,7 @@ Body limits.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `bodyLimits` | object |  |  |  |  |
-| `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole. |
+| `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole. |
 | `bodyLimits.bodyMode` | string |  |  | one of: `bufferedPartial`, `streamed` | Body mode. |
 | `bodyLimits.decompression` | object |  |  |  | Decompression. |
 | `bodyLimits.decompression.maxBytes` | int or string |  |  |  | Largest decompressed size (default 8Mi). |
@@ -135,7 +135,7 @@ Header, argument, JSON and multipart limits.
 | `limits.json.maxKeysPerObject` | integer (int64) |  |  | min 1; max 1000000 | Keys per object (default 1000). |
 | `limits.json.maxStringBytes` | int or string |  |  |  | One string in bytes (default 1Mi). |
 | `limits.maxArgs` | integer (int64) |  |  | min 1; max 100000 | Query and form arguments (default 1000, at most 100000). |
-| `limits.maxHeaderBytes` | int or string |  |  |  | One header in bytes (default 8Ki). |
+| `limits.maxHeaderBytes` | int or string |  |  |  | One header in bytes (default 16Ki). |
 | `limits.maxHeaders` | integer (int64) |  |  | min 1; max 10000 | Header count (default 100). |
 | `limits.maxTotalHeaderBytes` | int or string |  |  |  | All headers in bytes (default 64Ki). |
 | `limits.multipart` | object |  |  |  | Multipart limits. |
@@ -316,12 +316,14 @@ Signature (rule set) settings.
 | `signatures.enabled` | boolean |  |  |  | Signatures on (default true). |
 | `signatures.families` | map[string]boolean |  |  |  | Family switches. |
 | `signatures.inboundThreshold` | integer (int64) |  |  | min 1; max 1000 | Inbound anomaly threshold 1–1000 (default 5). |
+| `signatures.inspectVendorCookies` | boolean |  |  |  | Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures unless the operation declares the cookie). |
 | `signatures.ruleSet` | string |  |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Embedded rule set (default `crs-v4`). |
 | `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | User rule sets. |
 | `signatures.ruleSetRefs[].configMapRef` | object | yes |  |  | ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`). |
 | `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
 | `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
 | `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `signatures.scoreTextPlainBodies` | boolean |  |  |  | Score signature findings in `text/plain` request bodies (default false: logged, not scored, unless the operation declares the body type). |
 | `signatures.typeAware` | boolean |  |  |  | Type-aware scanning (default true). |
 
 Validation rules (CEL, evaluated by the API server):

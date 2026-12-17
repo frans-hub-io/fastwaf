@@ -49,6 +49,11 @@ An excluded finding is still written to the audit log (with `excludedBy`) but do
 | `signatures.blockingParanoia` | keep high-paranoia rules in the log only |
 | `inboundThreshold` | last resort; affects everything |
 
+Two built-in defaults already work like exclusions for common browser traffic: the values of well-known vendor
+cookies are not scanned, and findings in `text/plain` bodies are logged without a score
+([Defaults for browser traffic](../concepts/signatures.md#defaults-for-browser-traffic)). Turn them off with
+`signatures.inspectVendorCookies: true` and `signatures.scoreTextPlainBodies: true`.
+
 ## Merging
 
 Exclusions concatenate across levels; a Gateway-level exclusion applies to all routes below it. Use `overrides` on

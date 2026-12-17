@@ -14,7 +14,9 @@ findings are known (or earlier with early blocking).
 | OpenAPI violation | `openapi.violationScores.<class>` (default 5) |
 
 One signature finding is counted per rule per request (the first matching field). Findings of rules above
-`blockingParanoia` are logged but add nothing.
+`blockingParanoia` are logged but add nothing, and so are findings in a `text/plain` request body unless
+`signatures.scoreTextPlainBodies` is set or an OpenAPI operation declares the body type (see
+[Defaults for browser traffic](signatures.md#defaults-for-browser-traffic)).
 
 ## Threshold
 

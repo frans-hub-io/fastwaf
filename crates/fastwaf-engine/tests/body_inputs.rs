@@ -84,6 +84,7 @@ fn spec() -> ApiSpec {
     items.params = vec![
         param("sid", ParamIn::Cookie, 0),
         param("q", ParamIn::Query, 3),
+        param("usprivacy", ParamIn::Cookie, 3),
     ];
     let mut users = op("createUser", Method::Post, "/users");
     users.body = Some(RequestBodyIr {
@@ -394,7 +395,7 @@ fn body_without_a_structured_parser_is_scanned_as_text() {
     let body = format!("{{\"id\":\"{SQLI}\",\"c\":\"{XSS}\"}}");
     for ct in [
         "application/octet-stream",
-        "text/plain",
+        "text/csv",
         "application/x-json-stream",
         "application/vnd.example",
     ] {
@@ -402,6 +403,10 @@ fn body_without_a_structured_parser_is_scanned_as_text() {
         assert_eq!(v.action, Action::Block, "{ct}");
         assert!(signature_hit(&tx), "{ct}");
     }
+    let p = crs_policy(false, |ir| ir.signatures.score_text_plain_bodies = true);
+    let (v, tx) = run(&p, post("/comments", "text/plain", &body));
+    assert_eq!(v.action, Action::Block);
+    assert!(signature_hit(&tx));
     let mut trailing = body.clone().into_bytes();
     trailing.extend_from_slice(b"\0\0\x01");
     let (v, tx) = run(&p, post("/comments", "application/octet-stream", trailing));
@@ -434,11 +439,13 @@ fn binary_body_is_not_scanned_past_its_leading_text() {
 #[test]
 fn body_content_type_outside_the_allowed_list_is_scored() {
     let p = crs_policy(false, |_| {});
-    let (v, tx) = run(&p, post("/notes", "text/plain", "hello"));
+    let (v, tx) = run(&p, post("/notes", "text/csv", "hello"));
     assert_eq!(v.action, Action::Log);
     assert_eq!(v.reason, Reason::ContentTypeMismatch);
     assert_eq!(has(&tx, "body.contentTypeNotAllowed"), Some(3));
     for ct in [
+        "text/plain",
+        "text/plain; charset=utf-8",
         "application/json",
         "application/problem+json",
         "application/soap+xml",
@@ -448,18 +455,28 @@ fn body_content_type_outside_the_allowed_list_is_scored() {
         let (_, tx) = run(&p, post("/notes", ct, "x"));
         assert_eq!(has(&tx, "body.contentTypeNotAllowed"), None, "{ct}");
     }
-    let (_, tx) = run(&p, get("/notes").h("content-type", "text/plain"));
+    let (_, tx) = run(&p, get("/notes").h("content-type", "text/csv"));
     assert_eq!(has(&tx, "body.contentTypeNotAllowed"), None);
 
     let p = crs_policy(false, |ir| {
         ir.body.allowed_content_types = vec!["text/*".into()];
     });
-    let (v, tx) = run(&p, post("/notes", "text/plain", "hello"));
+    let (v, tx) = run(&p, post("/notes", "text/csv", "hello"));
     assert_eq!(v.action, Action::Allow);
     assert!(tx.findings().is_empty());
 
+    let p = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = vec!["application/json".into()];
+    });
+    let (_, tx) = run(&p, post("/notes", "text/plain", "hello"));
+    assert_eq!(
+        has(&tx, "body.contentTypeNotAllowed"),
+        Some(3),
+        "a policy list replaces the built-in one, text/plain included"
+    );
+
     let p = crs_policy(false, strict);
-    let (v, tx) = run(&p, post("/notes", "text/plain", "hello"));
+    let (v, tx) = run(&p, post("/notes", "text/csv", "hello"));
     assert_eq!(v.action, Action::Block);
     assert_eq!(v.reason, Reason::ContentTypeMismatch);
     assert_eq!(tx.detail(), Some("body.contentTypeNotAllowed"));
@@ -616,6 +633,93 @@ fn repeated_typed_cookie_is_validated_and_scanned() {
         tx.findings()
             .iter()
             .any(|f| f.keyword.as_deref() == Some("duplicateParameter"))
+    );
+}
+
+#[test]
+fn text_plain_body_findings_are_logged_not_scored() {
+    let body = format!("{{\"id\":\"{SQLI}\",\"c\":\"{XSS}\"}}");
+    let p = crs_policy(false, |_| {});
+    for ct in ["text/plain", "text/plain;charset=UTF-8", "Text/Plain"] {
+        let (v, tx) = run(&p, post("/comments", ct, &body));
+        assert_ne!(v.action, Action::Block, "{ct}");
+        assert!(signature_hit(&tx), "inspected and logged: {ct}");
+        assert!(
+            tx.findings()
+                .iter()
+                .filter(|f| f.location == fastwaf_core::Location::Body)
+                .all(|f| f.excluded_by.as_deref() == Some("signatures.scoreTextPlainBodies")),
+            "{ct}"
+        );
+        assert_eq!(has(&tx, "body.contentTypeNotAllowed"), None, "{ct}");
+    }
+    let (v, _) = run(
+        &p,
+        post(
+            "/comments?id=1%27%20UNION%20SELECT%20password%20FROM%20users--",
+            "text/plain",
+            "hi",
+        ),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "head fields of a text/plain request still score"
+    );
+
+    let p = crs_policy(false, |ir| ir.signatures.score_text_plain_bodies = true);
+    let (v, tx) = run(&p, post("/comments", "text/plain", &body));
+    assert_eq!(v.action, Action::Block);
+    assert!(tx.findings().iter().all(|f| f.excluded_by.is_none()));
+
+    let p = crs_policy(true, |ir| {
+        ir.body.allowed_content_types = vec!["application/json".into()];
+    });
+    let (v, _) = run(&p, post("/api/users", "text/plain", &body));
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "an operation that declares the body's types is scored as before"
+    );
+}
+
+#[test]
+fn vendor_cookie_values_are_not_scanned_by_default() {
+    let abck = "0A1B2C3D4E5F~-1~YAAQabcdefghij==~-1~-1~-1";
+    let p = crs_policy(false, |_| {});
+    let (v, tx) = run(&p, get("/").h("cookie", format!("_abck={abck}")));
+    assert_eq!(v.action, Action::Allow);
+    assert_eq!(has(&tx, "932270"), None);
+    let (v, _) = run(
+        &p,
+        get("/").h("cookie", format!("mp_0f3a_mixpanel={SQLI}; bm_sz={XSS}")),
+    );
+    assert_eq!(v.action, Action::Allow, "vendor cookie values are skipped");
+    for other in ["session", "_abck2", "ABCK"] {
+        let (v, tx) = run(&p, get("/").h("cookie", format!("{other}={abck}")));
+        assert_eq!(v.action, Action::Block, "{other}");
+        assert!(has(&tx, "932270").is_some(), "{other}");
+    }
+    let (v, _) = run(
+        &p,
+        get("/?q=x").h("cookie", format!("_abck={abck}; sid=1{SQLI}")),
+    );
+    assert_eq!(v.action, Action::Block, "other cookies are still scanned");
+
+    let p = crs_policy(false, |ir| ir.signatures.inspect_vendor_cookies = true);
+    let (v, tx) = run(&p, get("/").h("cookie", format!("_abck={abck}")));
+    assert_eq!(v.action, Action::Block);
+    assert!(has(&tx, "932270").is_some());
+
+    let p = crs_policy(true, |_| {});
+    let (v, _) = run(
+        &p,
+        get("/api/items").h("cookie", format!("usprivacy={SQLI}")),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "a vendor cookie the operation declares as free text is scanned"
     );
 }
 

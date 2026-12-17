@@ -39,6 +39,7 @@ pub mod policy;
 pub mod ratelimit;
 pub mod schema;
 pub mod statics;
+pub mod vendor_cookies;
 pub mod xml;
 
 pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};

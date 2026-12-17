@@ -420,7 +420,7 @@ fn sqli_in_body_blocks_after_the_body() {
     );
     assert_block(&o, Reason::SignatureScore, 403);
     assert_eq!(o.finding("fw-100").field.as_deref(), Some("/comment"));
-    let o = drive(&p, req("POST", "/other").body("text/plain", SQLI));
+    let o = drive(&p, req("POST", "/other").body("text/csv", SQLI));
     assert_block(&o, Reason::SignatureScore, 403);
     let o = drive(
         &p,
@@ -510,7 +510,7 @@ fn h2_body_without_length_is_inspected() {
     assert_eq!(o.finding("fw-100").field.as_deref(), Some("/comment"));
     let o = drive(
         &p,
-        req("POST", "/other").h2_body("text/plain", &[SQLI.as_bytes()]),
+        req("POST", "/other").h2_body("text/csv", &[SQLI.as_bytes()]),
     );
     assert_block(&o, Reason::SignatureScore, 403);
     let o = drive(
@@ -522,7 +522,7 @@ fn h2_body_without_length_is_inspected() {
     let mut r = req("POST", "/other").header("content-length", "0");
     r.end_of_stream = Some(false);
     r.chunks = vec![SQLI.as_bytes().to_vec()];
-    let r = r.header("content-type", "text/plain");
+    let r = r.header("content-type", "text/csv");
     let o = drive(&p, r);
     assert!(
         o.need_body,

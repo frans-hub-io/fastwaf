@@ -94,7 +94,7 @@ spec:
                         description: |-
                           Media ranges a request body's `Content-Type` must match when no OpenAPI operation
                           declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
                         items:
                           maxLength: 255
                           minLength: 3
@@ -297,7 +297,7 @@ spec:
                         nullable: true
                         type: integer
                       maxHeaderBytes:
-                        description: One header in bytes (default 8Ki).
+                        description: One header in bytes (default 16Ki).
                         nullable: true
                         x-kubernetes-int-or-string: true
                       maxHeaders:
@@ -957,6 +957,13 @@ spec:
                         minimum: 1.0
                         nullable: true
                         type: integer
+                      inspectVendorCookies:
+                        description: |-
+                          Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or
+                          Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures
+                          unless the operation declares the cookie).
+                        nullable: true
+                        type: boolean
                       ruleSet:
                         description: Embedded rule set (default `crs-v4`).
                         nullable: true
@@ -999,6 +1006,12 @@ spec:
                         maxItems: 8
                         nullable: true
                         type: array
+                      scoreTextPlainBodies:
+                        description: |-
+                          Score signature findings in `text/plain` request bodies (default false: logged, not
+                          scored, unless the operation declares the body type).
+                        nullable: true
+                        type: boolean
                       typeAware:
                         description: Type-aware scanning (default true).
                         nullable: true
@@ -1410,7 +1423,7 @@ spec:
                         description: |-
                           Media ranges a request body's `Content-Type` must match when no OpenAPI operation
                           declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
                         items:
                           maxLength: 255
                           minLength: 3
@@ -1613,7 +1626,7 @@ spec:
                         nullable: true
                         type: integer
                       maxHeaderBytes:
-                        description: One header in bytes (default 8Ki).
+                        description: One header in bytes (default 16Ki).
                         nullable: true
                         x-kubernetes-int-or-string: true
                       maxHeaders:
@@ -2273,6 +2286,13 @@ spec:
                         minimum: 1.0
                         nullable: true
                         type: integer
+                      inspectVendorCookies:
+                        description: |-
+                          Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or
+                          Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures
+                          unless the operation declares the cookie).
+                        nullable: true
+                        type: boolean
                       ruleSet:
                         description: Embedded rule set (default `crs-v4`).
                         nullable: true
@@ -2315,6 +2335,12 @@ spec:
                         maxItems: 8
                         nullable: true
                         type: array
+                      scoreTextPlainBodies:
+                        description: |-
+                          Score signature findings in `text/plain` request bodies (default false: logged, not
+                          scored, unless the operation declares the body type).
+                        nullable: true
+                        type: boolean
                       typeAware:
                         description: Type-aware scanning (default true).
                         nullable: true

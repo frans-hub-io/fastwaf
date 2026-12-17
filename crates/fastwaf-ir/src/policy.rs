@@ -189,7 +189,7 @@ impl Default for LimitsIr {
     fn default() -> Self {
         LimitsIr {
             max_headers: 100,
-            max_header_bytes: 8 * 1024,
+            max_header_bytes: 16 * 1024,
             max_total_header_bytes: 64 * 1024,
             max_args: 1000,
             json: JsonLimitsIr::default(),
@@ -278,7 +278,7 @@ pub struct BodyIr {
     /// Media ranges (`type/subtype`, `type/*`, `type/*+suffix`) a request body's `Content-Type`
     /// must match when no OpenAPI operation declares the body's types. Empty (the default,
     /// omitted from canonical JSON) means the built-in list: form, multipart, JSON (and
-    /// `+json`), XML (and `+xml`), SOAP and gRPC.
+    /// `+json`), XML (and `+xml`), SOAP, gRPC and `text/plain`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_content_types: Vec<String>,
 }
@@ -581,6 +581,17 @@ pub struct SignatureIr {
     /// policies that leave signatures on are unchanged.
     #[serde(default = "enabled_default", skip_serializing_if = "is_enabled")]
     pub enabled: bool,
+    /// `signatures.inspectVendorCookies` (default false). When false, signature rules do not
+    /// see the values of the built-in list of third-party vendor cookies (bot managers,
+    /// analytics, consent strings) unless the matched operation declares the cookie. Omitted
+    /// from canonical JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inspect_vendor_cookies: bool,
+    /// `signatures.scoreTextPlainBodies` (default false). When false, signature findings in a
+    /// `text/plain` request body that no matched operation declares are logged but do not add
+    /// to the score. Omitted from canonical JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub score_text_plain_bodies: bool,
 }
 
 fn enabled_default() -> bool {
@@ -604,6 +615,8 @@ impl SignatureIr {
             disabled_rules: BTreeSet::new(),
             type_aware: true,
             enabled: true,
+            inspect_vendor_cookies: false,
+            score_text_plain_bodies: false,
         }
     }
 }

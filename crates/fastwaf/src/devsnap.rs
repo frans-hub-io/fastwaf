@@ -110,6 +110,12 @@ pub struct DevPolicy {
     /// Sampled allows per mille.
     #[serde(default)]
     pub allow_sample_permille: Option<u16>,
+    /// `signatures.inspectVendorCookies` (default false).
+    #[serde(default)]
+    pub inspect_vendor_cookies: Option<bool>,
+    /// `signatures.scoreTextPlainBodies` (default false).
+    #[serde(default)]
+    pub score_text_plain_bodies: Option<bool>,
     /// Native rule file; default: the embedded rule set of `ruleSet`.
     #[serde(default)]
     pub rules: Option<PathBuf>,
@@ -375,6 +381,12 @@ pub fn build_snapshot(
     ir.limits.json.case_variant_keys = p.case_variant_keys;
     if let Some(s) = p.allow_sample_permille {
         ir.audit.allow_sample_permille = s;
+    }
+    if let Some(v) = p.inspect_vendor_cookies {
+        ir.signatures.inspect_vendor_cookies = v;
+    }
+    if let Some(v) = p.score_text_plain_bodies {
+        ir.signatures.score_text_plain_bodies = v;
     }
     let policy = builder.add_policy(&ir)?;
     let baseline_ir = PolicyIr::with_defaults(rule_set);

@@ -53,7 +53,7 @@ use crate::crd::{
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "1";
+pub const MERGE_CODE_VERSION: &str = "2";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]
@@ -258,6 +258,8 @@ fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec) {
     set(&mut d.inbound_threshold, &s.inbound_threshold);
     set(&mut d.early_blocking, &s.early_blocking);
     set(&mut d.type_aware, &s.type_aware);
+    set(&mut d.inspect_vendor_cookies, &s.inspect_vendor_cookies);
+    set(&mut d.score_text_plain_bodies, &s.score_text_plain_bodies);
     if let Some(f) = &s.families {
         let m: &mut BTreeMap<String, bool> = d.families.get_or_insert_with(BTreeMap::new);
         for (k, v) in f {

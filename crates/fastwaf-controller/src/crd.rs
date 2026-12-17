@@ -441,7 +441,7 @@ pub struct BodyLimitsSpec {
     pub decompression: Option<DecompressionSpec>,
     /// Media ranges a request body's `Content-Type` must match when no OpenAPI operation
     /// declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-    /// Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC) as a whole.
+    /// Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 32))]
     #[schemars(inner(length(min = 3, max = 255)))]
@@ -511,7 +511,7 @@ pub struct LimitsSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 10000))]
     pub max_headers: Option<i64>,
-    /// One header in bytes (default 8Ki).
+    /// One header in bytes (default 16Ki).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_header_bytes: Option<Quantity>,
     /// All headers in bytes (default 64Ki).
@@ -666,6 +666,15 @@ pub struct SignaturesSpec {
     /// Type-aware scanning (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_aware: Option<bool>,
+    /// Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or
+    /// Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures
+    /// unless the operation declares the cookie).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect_vendor_cookies: Option<bool>,
+    /// Score signature findings in `text/plain` request bodies (default false: logged, not
+    /// scored, unless the operation declares the body type).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_text_plain_bodies: Option<bool>,
     /// Family switches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-kubernetes-validations" = [{

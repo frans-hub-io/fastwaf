@@ -56,7 +56,7 @@ signatures or keys.
   "freeze": false,
   "clusterBinding": "matches",
   "controllerVersion": "0.1.0",
-  "mergeCodeVersion": "1",
+  "mergeCodeVersion": "2",
   "updatedAt": "2026-12-13T10:00:00Z"
 }
 ```

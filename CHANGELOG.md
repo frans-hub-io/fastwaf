@@ -42,6 +42,12 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Stricter and more predictable body handling: multipart file parts, bodies without a structured parser, XML encodings
   and `DOCTYPE`, duplicate cookies, path parameters with static rules, JSON keys that differ only in case
   (`limits.json.caseVariantKeys`) and `bodyLimits.allowedContentTypes`.
+- Defaults for browser traffic: signatures skip the values of well-known third-party vendor cookies (Akamai Bot Manager
+  `_abck` and its siblings, Mixpanel `mp_*_mixpanel`, IAB `usprivacy`, Xandr `anj`, Parse.ly `_parsely_*`;
+  `signatures.inspectVendorCookies` turns scanning back on), findings in `text/plain` request bodies are logged but not
+  scored (`signatures.scoreTextPlainBodies`), `text/plain` is in the built-in `bodyLimits.allowedContentTypes`, and
+  `limits.maxHeaderBytes` defaults to 16 KiB instead of 8 KiB. Operations that declare the cookie or the body type in
+  their OpenAPI document are inspected and scored as before.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
 - Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
   `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
