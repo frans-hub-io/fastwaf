@@ -54,6 +54,15 @@ mode (blocked with strict normalization). For static rules, a path with a `;` in
 encoded slash is ambiguous: `allow` rules do not apply to it, and `deny` rules match both the normalized path
 and the path as such servers resolve it.
 
+Relaxations that follow from the path apply only when the path as sent is already in its normalized form, so that
+a gateway or backend that normalizes differently cannot route the request to a handler other than the one the
+relaxation was written for. When FastWAF had to remove dot segments (literal or percent-encoded, such as
+`/a/%2e%2e/b`) or merge repeated slashes, or the path is ambiguous as above, static `allow` and `tag` rules do not
+apply, and the matched operation keeps its validation but not its relaxations: `x-fastwaf-mode: monitor`,
+`x-fastwaf-skip-signatures` and an `x-fastwaf-max-body` above the policy's `maxBodyBytes` are ignored for that
+request. Gateways that normalize the path before routing (Envoy Gateway does by default) send the normalized form,
+so this only changes requests the gateway passes on unnormalized.
+
 Query strings split on `&` only; names and values are decoded once; duplicates are kept; the number of arguments
 is limited by `limits.maxArgs`.
 

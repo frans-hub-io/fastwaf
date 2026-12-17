@@ -11,7 +11,9 @@
 //!
 //! Paths are matched on the canonical form. When the path resolves differently on some servers
 //! ([`crate::normalize::PathIssues::AMBIGUOUS`]), a `deny` rule also matches on the alternate
-//! form ([`crate::normalize::path::alternate_path`]), and no `allow` or `tag` rule applies.
+//! form ([`crate::normalize::path::alternate_path`]). No `allow` or `tag` rule applies to such a
+//! path, nor to one whose canonical form FastWAF reached by removing dot segments or merging
+//! slashes ([`crate::normalize::PathIssues::UNRESOLVED`]).
 
 use std::net::IpAddr;
 
@@ -62,8 +64,12 @@ pub struct StaticRequest<'a> {
     /// Normalized (canonical) path.
     pub path: &'a str,
     /// The alternate resolution of an ambiguous path
-    /// ([`crate::normalize::path::alternate_path`]); `Some` disables `allow` rules.
+    /// ([`crate::normalize::path::alternate_path`]); `deny` rules also match it.
     pub alternate_path: Option<&'a str>,
+    /// The path as sent is its canonical form on every server (no
+    /// [`crate::normalize::PathIssues::UNRESOLVED`] issue); `false` disables `allow` and `tag`
+    /// rules.
+    pub resolved: bool,
     /// Request headers.
     pub headers: &'a HeaderList,
 }
@@ -212,7 +218,7 @@ impl StaticMatcher {
                     }
                 }
                 StaticAction::Allow => {
-                    if req.alternate_path.is_none() && r.matches(req, req.path) {
+                    if req.resolved && r.matches(req, req.path) {
                         allow.get_or_insert(&r.name);
                     }
                 }
@@ -226,7 +232,7 @@ impl StaticMatcher {
     /// path resolves differently on some servers.
     pub fn tags(&self, req: &StaticRequest<'_>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        if req.alternate_path.is_some() {
+        if !req.resolved {
             return out;
         }
         for r in &self.rules {

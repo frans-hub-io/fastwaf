@@ -670,3 +670,68 @@ fn every_value_of_a_repeated_declared_query_parameter_is_scanned() {
         tx.findings()
     );
 }
+
+fn assets_allow(ir: &mut PolicyIr) {
+    ir.static_rules.push(StaticRuleIr {
+        name: "assets".into(),
+        action: StaticAction::Allow,
+        comment: "static assets".into(),
+        tags: Vec::new(),
+        r#match: StaticMatchIr {
+            paths: vec![fastwaf_ir::PathMatchIr {
+                r#type: fastwaf_ir::PathMatchType::PathPrefix,
+                value: "/assets".into(),
+            }],
+            ..StaticMatchIr::default()
+        },
+    });
+}
+
+#[test]
+fn relaxations_do_not_apply_to_paths_fastwaf_resolved_itself() {
+    let p = policy_with(assets_allow);
+    let (v, tx) = drive(&p, req("GET", &format!("/assets/x?term={SQLI_Q}")));
+    assert!(tx.inspection_skipped());
+    assert_eq!(v.action, Action::Allow);
+    for t in [
+        format!("/v1/search/%2e%2e/%2e%2e/assets/x?term={SQLI_Q}"),
+        format!("/v1/search/.%2e/.%2e/assets/x?term={SQLI_Q}"),
+        format!("/v1/search/x/../../../assets/x?term={SQLI_Q}"),
+        format!("//assets/x?term={SQLI_Q}"),
+        format!("/x/../assets/x?term={SQLI_Q}"),
+    ] {
+        let (v, tx) = drive(&p, req("GET", &t));
+        assert!(!tx.inspection_skipped(), "{t}");
+        assert_eq!(v.action, Action::Block, "{t}");
+    }
+    let p = policy();
+    for t in [
+        format!("/v1/items/%2e%2e/legacy?term={SQLI_Q}"),
+        format!("/v1//legacy?term={SQLI_Q}"),
+        format!("/v1/x/../legacy?term={SQLI_Q}"),
+    ] {
+        let (v, tx) = drive(&p, req("GET", &t));
+        assert_eq!(tx.operation_id(), Some("legacy"), "{t}");
+        assert_eq!(
+            (v.action, v.would_be),
+            (Action::Block, None),
+            "x-fastwaf-mode: monitor does not apply: {t}"
+        );
+    }
+    let (v, tx) = drive(&p, req("GET", &format!("/v1/x/../search?q={SQLI_Q}")));
+    assert_eq!(tx.operation_id(), Some("search"));
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "x-fastwaf-skip-signatures does not apply"
+    );
+    let (v, _) = drive(&p, req("GET", &format!("/v1/search?q={SQLI_Q}")));
+    assert_eq!(v.action, Action::Allow);
+    let big = format!(r#"{{"data":"{}"}}"#, "a".repeat(2048));
+    let (v, _) = drive(&p, req("POST", "/v1/x/../uploads").json(&big));
+    assert_eq!(
+        (v.action, v.status),
+        (Action::Block, 413),
+        "a lower x-fastwaf-max-body still applies"
+    );
+}

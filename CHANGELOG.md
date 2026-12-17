@@ -219,6 +219,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   trailers, a gateway buffer smaller than the limit) is inspected before `oversizeAction` applies: it is complete
   when `content-length` matches, a block found in the received part blocks, and `allowUninspected` covers only the
   part that was not received.
+- Static `allow` and `tag` rules and per-operation relaxations (`x-fastwaf-mode: monitor`,
+  `x-fastwaf-skip-signatures`, a larger `x-fastwaf-max-body`) apply only to paths that are already in normalized form;
+  a path FastWAF resolved itself (dot segments, repeated slashes, `;`, `\`, `%2F`) gets the stricter treatment.
 - Every value of a declared query parameter sent more than once is scanned by signatures, as for cookies.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 

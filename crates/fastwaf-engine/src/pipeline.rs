@@ -618,6 +618,11 @@ pub struct Transaction {
     view: Option<ViewFacts>,
     static_rule: Option<String>,
     skip_inspection: bool,
+    /// The path as sent resolves to the routing form the same way on every server
+    /// ([`PathIssues::UNRESOLVED`] not set): the matched operation's relaxations
+    /// (`x-fastwaf-mode: monitor`, `x-fastwaf-skip-signatures`, an `x-fastwaf-max-body` above
+    /// the policy's, `x-fastwaf-skip-signatures` on a parameter or schema) apply only then.
+    op_relaxed: bool,
     oversize_allowed: bool,
     uninspected_body: bool,
     budget: ScanBudget,
@@ -686,6 +691,7 @@ impl Transaction {
             view: None,
             static_rule: None,
             skip_inspection: false,
+            op_relaxed: true,
             oversize_allowed: false,
             uninspected_body: false,
             budget: ScanBudget::unlimited(),
@@ -1243,6 +1249,10 @@ impl Transaction {
             method: head.method,
             path,
             alternate_path: alternate.as_deref(),
+            resolved: self
+                .path
+                .as_ref()
+                .is_none_or(|p| !p.issues.intersects(PathIssues::UNRESOLVED)),
             headers: head.headers,
         };
         let outcome = policy.statics.evaluate(&req);
@@ -1430,7 +1440,7 @@ impl Transaction {
         head: &RequestHead<'_>,
         op: Option<&CompiledOperation>,
     ) -> bool {
-        if self.skip_inspection || op.is_some_and(|o| o.skip_signatures) {
+        if self.skip_inspection || op.is_some_and(|o| o.skip_signatures && self.op_relaxed) {
             return false;
         }
         let (Some(set), Some(sel)) = (policy.signatures.rule_set(), policy.signatures.selection())
@@ -1480,7 +1490,7 @@ impl Transaction {
                 .as_ref()
                 .and_then(|p| p.api.as_ref())
                 .and_then(|a| a.operations.get(self.operation?))
-                .is_some_and(|op| op.skip_signatures);
+                .is_some_and(|op| op.skip_signatures && self.op_relaxed);
         if policy.patches.parts().is_none() && (skip_sigs || policy.signatures.is_empty()) {
             if !skip_sigs {
                 self.body_detectors(&policy);
@@ -1493,7 +1503,7 @@ impl Transaction {
             .iter()
             .map(|f| {
                 let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
-                (s, e, v, f.skips_signatures())
+                (s, e, v, f.skips_signatures() && self.op_relaxed)
             })
             .collect();
         let names: Vec<(usize, usize, &str, bool)> = if self.xml_body {
@@ -1503,7 +1513,7 @@ impl Transaction {
                 .names()
                 .map(|f| {
                     let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
-                    (s, e, v, f.skips_signatures())
+                    (s, e, v, f.skips_signatures() && self.op_relaxed)
                 })
                 .collect()
         };
@@ -1788,6 +1798,7 @@ impl Transaction {
             return self.done();
         }
         self.cookies = parse_cookies(head.headers);
+        self.op_relaxed = !np.issues.intersects(PathIssues::UNRESOLVED);
         self.path = Some(np);
         self.client_ip_text = head.client_ip.map(|ip| ip.to_string());
 
@@ -1833,7 +1844,8 @@ impl Transaction {
                 } => {
                     if let Some(op) = api.operations.get(operation) {
                         self.operation = Some(operation);
-                        if let Some(m) = op.mode {
+                        if let Some(m) = op.mode.filter(|m| self.op_relaxed || *m != Mode::Monitor)
+                        {
                             self.mode = m;
                             if self.enforcement != Enforcement::Shadow {
                                 self.enforcement = if m == Mode::Monitor {
@@ -1903,6 +1915,7 @@ impl Transaction {
         }
         let limit = op_ref
             .and_then(|(_, op)| op.max_body)
+            .filter(|m| self.op_relaxed || *m <= ir.body.max_body_bytes)
             .unwrap_or(ir.body.max_body_bytes);
         self.body_limit = limit;
         if let Some(cl) = framing.content_length
@@ -2075,7 +2088,7 @@ impl Transaction {
         } else {
             limit
         };
-        let skip = op_ref.is_some_and(|(_, op)| op.skip_signatures);
+        let skip = self.op_relaxed && op_ref.is_some_and(|(_, op)| op.skip_signatures);
         let collect = !skip || !policy.patches.is_empty();
         let declared_binary = schema.is_some_and(|(spec, node)| {
             policy
@@ -2243,7 +2256,9 @@ impl Transaction {
                     for v in &values {
                         let value = cookie_text_value(schemas, p, v);
                         self.check_param_value(schemas, op, p, location, Some(value));
-                        if !op.skip_signatures && !schemas.skips_signatures(p.node) {
+                        if !(op.skip_signatures && self.op_relaxed)
+                            && !(schemas.skips_signatures(p.node) && self.op_relaxed)
+                        {
                             self.head_free.push(HeadField {
                                 location,
                                 name: p.name.clone(),
@@ -2261,8 +2276,8 @@ impl Transaction {
                 ParamIn::Cookie => cookie_value(schemas, p, &self.cookies),
             };
             if matches!(value, Some(Err(DUPLICATE_PARAMETER)))
-                && !op.skip_signatures
-                && !schemas.skips_signatures(p.node)
+                && !(op.skip_signatures && self.op_relaxed)
+                && !(schemas.skips_signatures(p.node) && self.op_relaxed)
             {
                 for a in self.query.iter().filter(|a| a.name == p.name.as_bytes()) {
                     self.head_free.push(HeadField {
@@ -2286,7 +2301,7 @@ impl Transaction {
                 continue;
             }
             let name = String::from_utf8_lossy(&a.name).into_owned();
-            if !op.skip_signatures {
+            if !(op.skip_signatures && self.op_relaxed) {
                 self.head_free.push(HeadField {
                     location: Location::Query,
                     name: name.clone(),
@@ -2361,7 +2376,7 @@ impl Transaction {
                 Some(p.name.clone()),
             ),
             Some(Ok(v)) => {
-                let skip = op.skip_signatures;
+                let skip = op.skip_signatures && self.op_relaxed;
                 let mut state = ValidatorState::new(Some(p.node), self.validator_cfg(!skip));
                 let stopped = emit_pval(&v, &mut state.sink(schemas)).is_err();
                 if stopped || state.limit().is_some() {
@@ -2391,7 +2406,11 @@ impl Transaction {
                         );
                     }
                 }
-                for f in state.free_text().iter().filter(|f| !f.skips_signatures()) {
+                for f in state
+                    .free_text()
+                    .iter()
+                    .filter(|f| !(f.skips_signatures() && self.op_relaxed))
+                {
                     self.head_free.push(HeadField {
                         location,
                         name: format!("{}{}", p.name, f.pointer()),
@@ -2858,7 +2877,7 @@ impl Transaction {
             .as_ref()
             .and_then(|p| p.api.as_ref())
             .and_then(|a| a.operations.get(self.operation?))
-            .is_some_and(|op| op.skip_signatures)
+            .is_some_and(|op| op.skip_signatures && self.op_relaxed)
     }
 
     fn form_body(

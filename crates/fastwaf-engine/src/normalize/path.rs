@@ -48,6 +48,12 @@ impl PathIssues {
     /// Issues that make the path resolve differently on some servers (`;` path parameters,
     /// backslash, encoded slash): a static `allow` rule never applies to such a path.
     pub const AMBIGUOUS: PathIssues = PathIssues(0b110_0110_0000);
+    /// Issues after which the routing form differs from the path as sent in a way some servers
+    /// do not follow: the [`PathIssues::AMBIGUOUS`] ones, removed dot segments (literal or
+    /// percent-encoded) and merged slashes. A gateway that does not normalize the path the same
+    /// way may route it to another handler, so static `allow` and `tag` rules and the matched
+    /// operation's relaxations never apply to such a path.
+    pub const UNRESOLVED: PathIssues = PathIssues(0b111_1110_0000);
     /// Issues that only count in strict normalization.
     pub const STRICT_ONLY: PathIssues = PathIssues(0b110_0000);
 
