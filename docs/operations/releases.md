@@ -124,7 +124,7 @@ its version is independent of the FastWAF version. Each one has
 - the OCI artifact `ghcr.io/frans-hub-io/fastwaf-rules:<version>` with the same archive, signed with cosign and carrying
   build provenance.
 
-The signing identity is the workflow `rules-release.yml` at the tag. Verify the archive as above with another identity:
+The signing job waits for the `release` environment, like the image job. The signing identity is the workflow `rules-release.yml` at the tag. Verify the archive as above with another identity:
 
 ```sh
 RULES_VERSION=1.2.0
