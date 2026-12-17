@@ -131,6 +131,156 @@ impl ClassView {
     }
 }
 
+/// The label key the API server sets on every Namespace to its name.
+pub const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
+
+/// A label selector (`matchLabels`, `matchExpressions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LabelSelectorView {
+    /// `matchLabels`.
+    pub match_labels: BTreeMap<String, String>,
+    /// `matchExpressions`: key, operator, values.
+    pub match_expressions: Vec<(String, String, Vec<String>)>,
+}
+
+impl LabelSelectorView {
+    fn parse(v: &Value) -> Self {
+        let match_labels = v
+            .get("matchLabels")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let match_expressions = v
+            .get("matchExpressions")
+            .and_then(Value::as_array)
+            .map(|es| {
+                es.iter()
+                    .map(|e| {
+                        let s = |k: &str| {
+                            e.get(k)
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned()
+                        };
+                        let values = e
+                            .get("values")
+                            .and_then(Value::as_array)
+                            .map(|vs| {
+                                vs.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (s("key"), s("operator"), values)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        LabelSelectorView {
+            match_labels,
+            match_expressions,
+        }
+    }
+
+    /// True when `labels` satisfy the selector (an empty selector matches everything; an
+    /// unknown operator matches nothing).
+    pub fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.match_labels
+            .iter()
+            .all(|(k, v)| labels.get(k) == Some(v))
+            && self.match_expressions.iter().all(|(k, op, values)| {
+                let value = labels.get(k);
+                match op.as_str() {
+                    "In" => value.is_some_and(|v| values.contains(v)),
+                    "NotIn" => value.is_none_or(|v| !values.contains(v)),
+                    "Exists" => value.is_some(),
+                    "DoesNotExist" => value.is_none(),
+                    _ => false,
+                }
+            })
+    }
+}
+
+/// `allowedRoutes.namespaces.from` of a listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouteNamespaces {
+    /// `Same` (the default): routes in the Gateway's namespace.
+    Same,
+    /// `All`.
+    All,
+    /// `Selector`: routes in namespaces whose labels match (`None`: no selector given, matches
+    /// nothing).
+    Selector(Option<LabelSelectorView>),
+    /// A value this controller does not know: matches nothing.
+    Other(String),
+}
+
+/// `allowedRoutes` of a listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedRoutesView {
+    /// `namespaces.from` (and `namespaces.selector`).
+    pub namespaces: RouteNamespaces,
+    /// `kinds`: group and kind (empty: the kinds of the listener protocol).
+    pub kinds: Vec<(String, String)>,
+}
+
+impl Default for AllowedRoutesView {
+    fn default() -> Self {
+        AllowedRoutesView {
+            namespaces: RouteNamespaces::Same,
+            kinds: Vec::new(),
+        }
+    }
+}
+
+impl AllowedRoutesView {
+    /// Routes of every namespace, kinds by protocol.
+    pub fn all() -> Self {
+        AllowedRoutesView {
+            namespaces: RouteNamespaces::All,
+            kinds: Vec::new(),
+        }
+    }
+
+    fn parse(v: Option<&Value>) -> Self {
+        let Some(v) = v else {
+            return AllowedRoutesView::default();
+        };
+        let ns = v.get("namespaces");
+        let namespaces = match ns.and_then(|n| n.get("from")).and_then(Value::as_str) {
+            None | Some("Same") => RouteNamespaces::Same,
+            Some("All") => RouteNamespaces::All,
+            Some("Selector") => RouteNamespaces::Selector(
+                ns.and_then(|n| n.get("selector"))
+                    .filter(|s| s.is_object())
+                    .map(LabelSelectorView::parse),
+            ),
+            Some(other) => RouteNamespaces::Other(other.to_owned()),
+        };
+        let kinds = v
+            .get("kinds")
+            .and_then(Value::as_array)
+            .map(|ks| {
+                ks.iter()
+                    .filter_map(|k| {
+                        let group = match k.get("group").and_then(Value::as_str) {
+                            None => GATEWAY_GROUP,
+                            Some(g) => g,
+                        };
+                        Some((group.to_owned(), k.get("kind")?.as_str()?.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        AllowedRoutesView { namespaces, kinds }
+    }
+}
+
 /// A Gateway listener.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListenerView {
@@ -140,6 +290,41 @@ pub struct ListenerView {
     pub port: u16,
     /// Protocol.
     pub protocol: String,
+    /// `hostname` (lowercase); `None` matches every host.
+    pub hostname: Option<String>,
+    /// `allowedRoutes`.
+    pub allowed_routes: AllowedRoutesView,
+}
+
+impl ListenerView {
+    /// A listener without hostname that admits routes of every namespace.
+    pub fn open(name: &str, port: u16, protocol: &str) -> Self {
+        ListenerView {
+            name: name.to_owned(),
+            port,
+            protocol: protocol.to_owned(),
+            hostname: None,
+            allowed_routes: AllowedRoutesView::all(),
+        }
+    }
+
+    fn parse(l: &Value) -> Option<Self> {
+        Some(ListenerView {
+            name: l.get("name")?.as_str()?.to_owned(),
+            port: u16::try_from(l.get("port")?.as_u64()?).ok()?,
+            protocol: l
+                .get("protocol")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            hostname: l
+                .get("hostname")
+                .and_then(Value::as_str)
+                .filter(|h| !h.is_empty())
+                .map(str::to_ascii_lowercase),
+            allowed_routes: AllowedRoutesView::parse(l.get("allowedRoutes")),
+        })
+    }
 }
 
 /// A Gateway.
@@ -167,21 +352,7 @@ impl GatewayView {
             .data
             .pointer("/spec/listeners")
             .and_then(Value::as_array)
-            .map(|ls| {
-                ls.iter()
-                    .filter_map(|l| {
-                        Some(ListenerView {
-                            name: l.get("name")?.as_str()?.to_owned(),
-                            port: u16::try_from(l.get("port")?.as_u64()?).ok()?,
-                            protocol: l
-                                .get("protocol")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        })
-                    })
-                    .collect()
-            })
+            .map(|ls| ls.iter().filter_map(ListenerView::parse).collect())
             .unwrap_or_default();
         Some(GatewayView {
             namespace: o.metadata.namespace.clone()?,
@@ -286,6 +457,8 @@ pub struct RouteView {
     pub uid: String,
     /// Parent references.
     pub parent_refs: Vec<ParentRefView>,
+    /// `spec.hostnames` (lowercase; empty matches every listener hostname).
+    pub hostnames: Vec<String>,
     /// `spec.rules[].name`.
     pub rule_names: Vec<Option<String>>,
     /// `ExtensionRef` filters per rule.
@@ -310,6 +483,17 @@ impl RouteView {
             .map(|a| {
                 a.iter()
                     .filter_map(|p| ParentRefView::parse(p, &ns))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hostnames = o
+            .data
+            .pointer("/spec/hostnames")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
                     .collect()
             })
             .unwrap_or_default();
@@ -397,6 +581,7 @@ impl RouteView {
             },
             uid: o.metadata.uid.clone().unwrap_or_default(),
             parent_refs,
+            hostnames,
             rule_names,
             extension_refs,
             parents_status,
@@ -426,6 +611,8 @@ pub struct World {
     pub routes: BTreeMap<RouteKey, RouteView>,
     /// ReferenceGrants.
     pub grants: ReferenceGrantIndex,
+    /// Namespace labels by namespace name (for `allowedRoutes` selectors).
+    pub namespace_labels: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl World {
@@ -435,6 +622,18 @@ impl World {
         self.classes
             .get(&g.class)
             .map(|c| c.controller_name.as_str())
+    }
+
+    /// The labels of a namespace, with the `kubernetes.io/metadata.name` label the API server
+    /// sets on every Namespace.
+    pub fn labels_of(&self, namespace: &str) -> BTreeMap<String, String> {
+        let mut labels = self
+            .namespace_labels
+            .get(namespace)
+            .cloned()
+            .unwrap_or_default();
+        labels.insert(NAMESPACE_NAME_LABEL.to_owned(), namespace.to_owned());
+        labels
     }
 }
 

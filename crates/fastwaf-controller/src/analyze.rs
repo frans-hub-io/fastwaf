@@ -6,7 +6,10 @@ use fastwaf_core::{PolicyKey, RouteKind};
 use fastwaf_ir::Level;
 
 use crate::crd::PolicyTargetRef;
-use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World};
+use crate::model::{
+    GATEWAY_GROUP, GatewayView, ListenerView, NsName, ParentRefView, RouteKey, RouteNamespaces,
+    RouteView, World, kind_str,
+};
 
 /// Where a policy attaches.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -147,7 +150,80 @@ fn resolve_target(world: &World, ns: &str, t: &PolicyTargetRef) -> Result<Attach
     }
 }
 
-/// Accepted Gateway parents of every route.
+/// True when a listener hostname and a route hostname intersect (Gateway API hostname
+/// matching): equal names, or a wildcard `*.suffix` that covers the other name with at least one
+/// more label, or two wildcards of which one covers the other.
+pub fn hostnames_intersect(listener: &str, route: &str) -> bool {
+    fn wildcard(h: &str) -> Option<&str> {
+        h.strip_prefix('*').filter(|s| s.starts_with('.'))
+    }
+    fn covers(suffix: &str, name: &str) -> bool {
+        name.len() > suffix.len() && name.ends_with(suffix)
+    }
+    let (l, r) = (listener.to_ascii_lowercase(), route.to_ascii_lowercase());
+    match (wildcard(&l), wildcard(&r)) {
+        (None, None) => l == r,
+        (Some(ls), None) => covers(ls, &r),
+        (None, Some(rs)) => covers(rs, &l),
+        (Some(ls), Some(rs)) => ls.ends_with(rs) || rs.ends_with(ls),
+    }
+}
+
+/// True when the listener's `allowedRoutes` admit the route: its namespace (`Same`, `All`,
+/// `Selector` on the namespace labels) and its kind (the listed kinds, or by protocol: HTTP and
+/// HTTPS take HTTPRoute and GRPCRoute, TCP, UDP and TLS take neither, implementation-specific
+/// protocols are not restricted).
+pub fn listener_admits(
+    world: &World,
+    gw: &GatewayView,
+    l: &ListenerView,
+    route: &RouteView,
+) -> bool {
+    let ns = &route.key.namespace;
+    let ns_ok = match &l.allowed_routes.namespaces {
+        RouteNamespaces::Same => *ns == gw.namespace,
+        RouteNamespaces::All => true,
+        RouteNamespaces::Selector(Some(sel)) => sel.matches(&world.labels_of(ns)),
+        RouteNamespaces::Selector(None) | RouteNamespaces::Other(_) => false,
+    };
+    let kind = kind_str(route.key.kind);
+    let kind_ok = if l.allowed_routes.kinds.is_empty() {
+        !matches!(l.protocol.as_str(), "TCP" | "UDP" | "TLS")
+    } else {
+        l.allowed_routes
+            .kinds
+            .iter()
+            .any(|(g, k)| g == GATEWAY_GROUP && k == kind)
+    };
+    ns_ok && kind_ok
+}
+
+/// True when the route attaches to the listener through the parent reference: `sectionName` and
+/// `port` (when set) select it, its `allowedRoutes` admit the route and its hostname (if any)
+/// intersects one of the route's hostnames (if any).
+pub fn attaches_to(
+    world: &World,
+    gw: &GatewayView,
+    l: &ListenerView,
+    parent: &ParentRefView,
+    route: &RouteView,
+) -> bool {
+    parent.section_name.as_ref().is_none_or(|s| *s == l.name)
+        && parent.port.is_none_or(|p| p == l.port)
+        && listener_admits(world, gw, l, route)
+        && match &l.hostname {
+            None => true,
+            Some(h) => {
+                route.hostnames.is_empty()
+                    || route.hostnames.iter().any(|r| hostnames_intersect(h, r))
+            }
+        }
+}
+
+/// Accepted Gateway parents of every route, with the listeners each route attaches to by the
+/// Gateway API rules ([`attaches_to`]). A parent its Gateway accepted but no listener of which
+/// the controller finds admitting the route stays attached to the Gateway without listeners
+/// (Gateway-level policies apply, listener-level ones do not).
 pub fn attachments(world: &World) -> BTreeMap<RouteKey, Vec<Attachment>> {
     let mut out = BTreeMap::new();
     for (key, route) in &world.routes {
@@ -175,11 +251,7 @@ pub fn attachments(world: &World) -> BTreeMap<RouteKey, Vec<Attachment>> {
             let listeners: Vec<String> = gw
                 .listeners
                 .iter()
-                .filter(|l| match (&p.section_name, p.port) {
-                    (Some(s), _) => &l.name == s,
-                    (None, Some(port)) => l.port == port,
-                    (None, None) => true,
-                })
+                .filter(|l| attaches_to(world, gw, l, p, route))
                 .map(|l| l.name.clone())
                 .collect();
             by_gw.entry(gw_key).or_default().extend(listeners);
@@ -360,16 +432,8 @@ pub(crate) mod tests {
                 uid: "gw-uid".into(),
                 class: "gc".into(),
                 listeners: vec![
-                    ListenerView {
-                        name: "http".into(),
-                        port: 80,
-                        protocol: "HTTP".into(),
-                    },
-                    ListenerView {
-                        name: "https".into(),
-                        port: 443,
-                        protocol: "HTTPS".into(),
-                    },
+                    ListenerView::open("http", 80, "HTTP"),
+                    ListenerView::open("https", 443, "HTTPS"),
                 ],
             },
         );
@@ -409,6 +473,7 @@ pub(crate) mod tests {
                 key,
                 uid: format!("r-{name}"),
                 parent_refs: vec![parent.clone()],
+                hostnames: Vec::new(),
                 rule_names: rules.iter().map(|r| r.map(str::to_owned)).collect(),
                 extension_refs: rules.iter().map(|_| Vec::new()).collect(),
                 parents_status: vec![RouteParentStatusView {
@@ -530,5 +595,397 @@ pub(crate) mod tests {
             a.attachments.is_empty(),
             "unaccepted and foreign-controller parents do not attach"
         );
+    }
+
+    pub(crate) fn gateway_from_json(
+        w: &mut World,
+        ns: &str,
+        name: &str,
+        listeners: serde_json::Value,
+    ) {
+        let o: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+            "metadata": {"name": name, "namespace": ns, "uid": format!("gw-{name}")},
+            "spec": {"gatewayClassName": "gc", "listeners": listeners}
+        }))
+        .unwrap();
+        let g = GatewayView::from_object(&o).unwrap();
+        w.gateways.insert(g.key(), g);
+    }
+
+    pub(crate) fn route_from_json(
+        w: &mut World,
+        kind: RouteKind,
+        ns: &str,
+        name: &str,
+        parents: serde_json::Value,
+        hostnames: &[&str],
+        controller: &str,
+    ) -> RouteKey {
+        let status: Vec<serde_json::Value> = parents
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                serde_json::json!({"parentRef": p, "controllerName": controller,
+                                   "conditions": [{"type": "Accepted", "status": "True"}]})
+            })
+            .collect();
+        let o: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": crate::model::kind_str(kind),
+            "metadata": {"name": name, "namespace": ns, "uid": format!("r-{name}")},
+            "spec": {"parentRefs": parents, "hostnames": hostnames, "rules": [{"name": "main"}]},
+            "status": {"parents": status}
+        }))
+        .unwrap();
+        let r = RouteView::from_object(kind, &o).unwrap();
+        let key = r.key.clone();
+        w.routes.insert(key.clone(), r);
+        key
+    }
+
+    /// The rc.6 lab: Gateway `shop/edge` with `http` (no hostname) and two hostname-scoped
+    /// listeners on port 80, all `from: Same`; routes without `sectionName`.
+    pub(crate) fn lab_world() -> World {
+        let mut w = world_with(EG);
+        w.gateways.clear();
+        gateway_from_json(
+            &mut w,
+            "shop",
+            "edge",
+            serde_json::json!([
+                {"name": "http", "port": 80, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "Same"}}},
+                {"name": "amb-a", "port": 80, "protocol": "HTTP", "hostname": "a.amb.example.com", "allowedRoutes": {"namespaces": {"from": "Same"}}},
+                {"name": "amb-b", "port": 80, "protocol": "HTTP", "hostname": "*.amb.example.com", "allowedRoutes": {"namespaces": {"from": "Same"}}}
+            ]),
+        );
+        for (name, host) in [
+            ("web", "www.example.com"),
+            ("bench", "bench.example.com"),
+            ("other", "other.example.com"),
+            ("plain", "plain.example.com"),
+            ("rc6-amb", "a.amb.example.com"),
+        ] {
+            route_from_json(
+                &mut w,
+                RouteKind::HttpRoute,
+                "shop",
+                name,
+                serde_json::json!([{"name": "edge"}]),
+                &[host],
+                EG,
+            );
+        }
+        w
+    }
+
+    fn listeners_of(
+        a: &BTreeMap<RouteKey, Vec<Attachment>>,
+        kind: RouteKind,
+        ns: &str,
+        name: &str,
+    ) -> Vec<String> {
+        let key = RouteKey {
+            kind,
+            namespace: ns.into(),
+            name: name.into(),
+        };
+        a.get(&key)
+            .map(|atts| atts.iter().flat_map(|x| x.listeners.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Regression rc.6-1: routes attach only to listeners whose hostname intersects theirs.
+    #[test]
+    fn lab_routes_attach_only_to_listeners_with_intersecting_hostnames() {
+        let a = attachments(&lab_world());
+        for name in ["web", "bench", "other", "plain"] {
+            assert_eq!(
+                listeners_of(&a, RouteKind::HttpRoute, "shop", name),
+                ["http"],
+                "{name}"
+            );
+        }
+        assert_eq!(
+            listeners_of(&a, RouteKind::HttpRoute, "shop", "rc6-amb"),
+            ["amb-a", "amb-b", "http"]
+        );
+    }
+
+    #[test]
+    fn hostname_intersection_matrix() {
+        let cases = [
+            ("a.example.com", "a.example.com", true),
+            ("a.example.com", "A.Example.com", true),
+            ("a.example.com", "b.example.com", false),
+            ("*.example.com", "a.example.com", true),
+            ("*.example.com", "a.b.example.com", true),
+            ("*.example.com", "example.com", false),
+            ("*.example.com", "aexample.com", false),
+            ("*.example.com", "a.example.org", false),
+            ("a.example.com", "*.example.com", true),
+            ("a.b.example.com", "*.example.com", true),
+            ("example.com", "*.example.com", false),
+            ("*.example.com", "*.example.com", true),
+            ("*.example.com", "*.b.example.com", true),
+            ("*.b.example.com", "*.example.com", true),
+            ("*.a.example.com", "*.b.example.com", false),
+            ("*.example.com", "*.example.org", false),
+        ];
+        for (l, r, want) in cases {
+            assert_eq!(hostnames_intersect(l, r), want, "listener {l} route {r}");
+        }
+    }
+
+    fn one_listener_world(listener: serde_json::Value) -> World {
+        let mut w = world_with(EG);
+        w.gateways.clear();
+        gateway_from_json(
+            &mut w,
+            "infra",
+            "public",
+            serde_json::json!([{"name": "x", "port": 80, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "All"}}}, listener]),
+        );
+        w
+    }
+
+    /// Listener `l` (next to an open listener `x`, so the route stays attached) with routes in
+    /// `shop` and `infra`: which of them attach to `l`.
+    fn attaches_l(w: &mut World, kind: RouteKind, hostnames: &[&str]) -> (bool, bool) {
+        let mut out = Vec::new();
+        for ns in ["shop", "infra"] {
+            route_from_json(
+                w,
+                kind,
+                ns,
+                "r",
+                serde_json::json!([{"name": "public", "namespace": "infra"}]),
+                hostnames,
+                EG,
+            );
+            let a = attachments(w);
+            out.push(listeners_of(&a, kind, ns, "r").contains(&"l".to_owned()));
+        }
+        (out[0], out[1])
+    }
+
+    #[test]
+    fn allowed_routes_namespaces() {
+        let l = |allowed: serde_json::Value| serde_json::json!({"name": "l", "port": 8080, "protocol": "HTTP", "allowedRoutes": allowed});
+        let h = RouteKind::HttpRoute;
+        let mut w =
+            one_listener_world(serde_json::json!({"name": "l", "port": 8080, "protocol": "HTTP"}));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, true), "default Same");
+        let mut w = one_listener_world(l(serde_json::json!({"namespaces": {"from": "Same"}})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, true), "Same");
+        let mut w = one_listener_world(l(serde_json::json!({"namespaces": {"from": "All"}})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (true, true), "All");
+        let sel = |selector: serde_json::Value| {
+            l(serde_json::json!({"namespaces": {"from": "Selector", "selector": selector}}))
+        };
+        let mut w = one_listener_world(sel(serde_json::json!({"matchLabels": {"team": "shop"}})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, false), "labels unknown");
+        w.namespace_labels.insert(
+            "shop".into(),
+            [("team".to_owned(), "shop".to_owned())].into(),
+        );
+        assert_eq!(attaches_l(&mut w, h, &[]), (true, false), "matchLabels");
+        let mut w = one_listener_world(sel(
+            serde_json::json!({"matchLabels": {"kubernetes.io/metadata.name": "infra"}}),
+        ));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, true), "name label");
+        let mut w = one_listener_world(sel(serde_json::json!({"matchExpressions": [
+            {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["shop", "x"]}]})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (true, false), "In");
+        let mut w = one_listener_world(sel(serde_json::json!({"matchExpressions": [
+            {"key": "kubernetes.io/metadata.name", "operator": "NotIn", "values": ["shop"]}]})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, true), "NotIn");
+        let mut w = one_listener_world(sel(serde_json::json!({"matchExpressions": [
+            {"key": "team", "operator": "Exists"}]})));
+        w.namespace_labels.insert(
+            "infra".into(),
+            [("team".to_owned(), "platform".to_owned())].into(),
+        );
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, true), "Exists");
+        let mut w = one_listener_world(sel(serde_json::json!({"matchExpressions": [
+            {"key": "team", "operator": "DoesNotExist"}]})));
+        w.namespace_labels.insert(
+            "infra".into(),
+            [("team".to_owned(), "platform".to_owned())].into(),
+        );
+        assert_eq!(attaches_l(&mut w, h, &[]), (true, false), "DoesNotExist");
+        let mut w = one_listener_world(sel(serde_json::json!({"matchExpressions": [
+            {"key": "team", "operator": "Gt", "values": ["1"]}]})));
+        assert_eq!(
+            attaches_l(&mut w, h, &[]),
+            (false, false),
+            "unknown operator"
+        );
+        let mut w = one_listener_world(sel(serde_json::json!({})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (true, true), "empty selector");
+        let mut w = one_listener_world(l(serde_json::json!({"namespaces": {"from": "Selector"}})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, false), "no selector");
+        let mut w = one_listener_world(l(serde_json::json!({"namespaces": {"from": "Nowhere"}})));
+        assert_eq!(attaches_l(&mut w, h, &[]), (false, false), "unknown from");
+    }
+
+    #[test]
+    fn allowed_routes_kinds_and_protocols() {
+        let all = serde_json::json!({"from": "All"});
+        let (h, g) = (RouteKind::HttpRoute, RouteKind::GrpcRoute);
+        for (protocol, kinds, http, grpc) in [
+            ("HTTP", serde_json::Value::Null, true, true),
+            ("HTTPS", serde_json::Value::Null, true, true),
+            ("TCP", serde_json::Value::Null, false, false),
+            ("TLS", serde_json::Value::Null, false, false),
+            ("UDP", serde_json::Value::Null, false, false),
+            ("example.com/custom", serde_json::Value::Null, true, true),
+            (
+                "HTTP",
+                serde_json::json!([{"kind": "HTTPRoute"}]),
+                true,
+                false,
+            ),
+            (
+                "HTTPS",
+                serde_json::json!([{"group": "gateway.networking.k8s.io", "kind": "GRPCRoute"}]),
+                false,
+                true,
+            ),
+            (
+                "HTTP",
+                serde_json::json!([{"group": "example.com", "kind": "HTTPRoute"}]),
+                false,
+                false,
+            ),
+        ] {
+            let mut allowed = serde_json::json!({"namespaces": all});
+            if !kinds.is_null() {
+                allowed["kinds"] = kinds.clone();
+            }
+            let listener = serde_json::json!({"name": "l", "port": 8443, "protocol": protocol, "allowedRoutes": allowed});
+            let mut w = one_listener_world(listener.clone());
+            assert_eq!(
+                attaches_l(&mut w, h, &[]).0,
+                http,
+                "HTTPRoute on {protocol} {kinds}"
+            );
+            let mut w = one_listener_world(listener);
+            assert_eq!(
+                attaches_l(&mut w, g, &[]).0,
+                grpc,
+                "GRPCRoute on {protocol} {kinds}"
+            );
+        }
+    }
+
+    #[test]
+    fn listener_and_route_hostnames() {
+        let listener = |host: Option<&str>| {
+            let mut l = serde_json::json!({"name": "l", "port": 8080, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "All"}}});
+            if let Some(h) = host {
+                l["hostname"] = serde_json::json!(h);
+            }
+            l
+        };
+        for (lh, rh, want) in [
+            (None, vec![], true),
+            (None, vec!["a.example.com"], true),
+            (Some("a.example.com"), vec![], true),
+            (Some("a.example.com"), vec!["b.example.com"], false),
+            (
+                Some("a.example.com"),
+                vec!["b.example.com", "a.example.com"],
+                true,
+            ),
+            (Some("*.example.com"), vec!["b.example.com"], true),
+            (Some("*.example.com"), vec!["example.com"], false),
+            (Some("a.example.com"), vec!["*.example.com"], true),
+        ] {
+            for kind in [RouteKind::HttpRoute, RouteKind::GrpcRoute] {
+                let mut w = one_listener_world(listener(lh));
+                assert_eq!(
+                    attaches_l(&mut w, kind, &rh).0,
+                    want,
+                    "{kind:?} listener {lh:?} route {rh:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section_name_and_port_select_listeners() {
+        let mut w = world_with(EG);
+        w.gateways.clear();
+        gateway_from_json(
+            &mut w,
+            "infra",
+            "public",
+            serde_json::json!([
+                {"name": "a", "port": 80, "protocol": "HTTP", "allowedRoutes": {"namespaces": {"from": "All"}}},
+                {"name": "b", "port": 80, "protocol": "HTTP", "hostname": "b.example.com", "allowedRoutes": {"namespaces": {"from": "All"}}},
+                {"name": "c", "port": 443, "protocol": "HTTPS", "allowedRoutes": {"namespaces": {"from": "All"}}}
+            ]),
+        );
+        let h = RouteKind::HttpRoute;
+        for (parent, hosts, want) in [
+            (
+                serde_json::json!({"name": "public", "namespace": "infra"}),
+                vec!["x.example.com"],
+                vec!["a", "c"],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "port": 80}),
+                vec![],
+                vec!["a", "b"],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "port": 80}),
+                vec!["x.example.com"],
+                vec!["a"],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "sectionName": "b"}),
+                vec![],
+                vec!["b"],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "sectionName": "b"}),
+                vec!["x.example.com"],
+                vec![],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "sectionName": "c", "port": 80}),
+                vec![],
+                vec![],
+            ),
+            (
+                serde_json::json!({"name": "public", "namespace": "infra", "sectionName": "c", "port": 443}),
+                vec![],
+                vec!["c"],
+            ),
+        ] {
+            route_from_json(
+                &mut w,
+                h,
+                "shop",
+                "r",
+                serde_json::json!([parent.clone()]),
+                &hosts,
+                EG,
+            );
+            let a = attachments(&w);
+            assert_eq!(listeners_of(&a, h, "shop", "r"), want, "{parent} {hosts:?}");
+            assert_eq!(
+                a.get(&RouteKey {
+                    kind: h,
+                    namespace: "shop".into(),
+                    name: "r".into()
+                })
+                .map(Vec::len),
+                Some(1),
+                "an accepted parent stays attached to its Gateway: {parent} {hosts:?}"
+            );
+        }
     }
 }

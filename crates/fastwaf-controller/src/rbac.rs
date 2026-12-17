@@ -5,7 +5,7 @@
 //!
 //! | Object | Scope | What |
 //! |---|---|---|
-//! | ClusterRole `fastwaf-controller` | cluster | GatewayClasses, ReferenceGrants (read), the `kube-system` Namespace (cluster UID), events; with an empty `watchNamespaces` also glue kinds (write), FastWafPolicies, Gateways, routes and ConfigMaps |
+//! | ClusterRole `fastwaf-controller` | cluster | GatewayClasses, ReferenceGrants (read), the `kube-system` Namespace (cluster UID), Namespaces (read, for the labels `allowedRoutes` selectors match; with `watchNamespaces` only those by name), events; with an empty `watchNamespaces` also glue kinds (write), FastWafPolicies, Gateways, routes and ConfigMaps |
 //! | Role `fastwaf-controller-watch` | each of `watchNamespaces` | FastWafPolicies (and status), Gateways (and status), routes, ConfigMaps (spec sources) |
 //! | Role `fastwaf-controller-glue` | each glue namespace ([`GlueScope::namespaces`]) | policy and Gateway glue kinds (write); `EnvoyFilter` not in the Istio root namespace unless `glueNamespaces` lists it |
 //! | Role `fastwaf-controller` | controller namespace | Lease, data-plane Pods, ConfigMaps (read, create; update and delete only `fastwaf-controller-state`, `fastwaf-license-state` and `fastwaf-entitlements`), ReferenceGrants (create; update, patch and delete only `fastwaf-glue`, `fastwaf-glue-2`, ...), with `watchNamespaces` also the data-plane glue kinds |
@@ -290,6 +290,16 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
         cluster.extend(cluster_glue_rules());
     }
     cluster.push(json!({"apiGroups": [""], "resources": ["namespaces"], "resourceNames": ["kube-system"], "verbs": ["get"]}));
+    if scope.cluster_wide() {
+        cluster.push(rule(&[""], &["namespaces"], &READ));
+    } else {
+        cluster.push(named_rule(
+            &[""],
+            &["namespaces"],
+            &o.watch_namespaces,
+            &READ,
+        ));
+    }
     cluster.push(rule(&["events.k8s.io"], &["events"], &["create", "patch"]));
     if scope.cluster_wide() {
         cluster.extend(namespaced_watch_rules(o.traefik_patch));

@@ -231,6 +231,7 @@ struct Watches {
     grpc_routes: Option<Stores<DynamicObject>>,
     grants: Option<Stores<DynamicObject>>,
     config_maps: Stores<PartialObjectMeta<ConfigMap>>,
+    namespaces: Stores<PartialObjectMeta<Namespace>>,
     pods: Store<Pod>,
     license: Option<Store<Secret>>,
 }
@@ -248,6 +249,7 @@ impl Watches {
             g.ready().await;
         }
         self.config_maps.ready().await;
+        self.namespaces.ready().await;
         let _ = self.pods.wait_until_ready().await;
         if let Some(l) = &self.license {
             let _ = l.wait_until_ready().await;
@@ -289,6 +291,12 @@ impl Watches {
         if let Some(g) = &self.grants {
             let objs = g.state();
             w.grants = ReferenceGrantIndex::from_objects(objs.iter().map(|o| o.as_ref()));
+        }
+        for n in self.namespaces.state() {
+            if let Some(name) = &n.metadata.name {
+                w.namespace_labels
+                    .insert(name.clone(), n.metadata.labels.clone().unwrap_or_default());
+            }
         }
         w
     }
@@ -2178,6 +2186,25 @@ pub async fn run_controller_with(
             })
             .collect(),
     };
+    let namespace_labels = Stores {
+        stores: namespaces
+            .iter()
+            .map(|ns| {
+                let api: Api<PartialObjectMeta<Namespace>> = Api::all(client.clone());
+                let config = match ns {
+                    Some(ns) => watcher::Config::default().fields(&format!("metadata.name={ns}")),
+                    None => watcher::Config::default(),
+                };
+                spawn_watch(
+                    api,
+                    config,
+                    Arc::clone(&notify),
+                    shutdown.clone(),
+                    "namespaces",
+                )
+            })
+            .collect(),
+    };
     let pods_api: Api<Pod> = Api::namespaced(client.clone(), &cfg.pod.namespace);
     let pods = spawn_watch(
         pods_api,
@@ -2203,6 +2230,7 @@ pub async fn run_controller_with(
         });
     let watches = Watches {
         license,
+        namespaces: namespace_labels,
         policies,
         classes: spawn_dyn_watch(
             &client,

@@ -45,6 +45,12 @@ rules:
     resources: [namespaces]
     resourceNames: [kube-system]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [namespaces]
+    {{- if $watchNamespaces }}
+    resourceNames: {{ toJson $watchNamespaces }}
+    {{- end }}
+    verbs: [get, list, watch]
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]
