@@ -159,7 +159,7 @@ fastwaf <command> --policy FILE|DIR [--policy ...] [--spec [NAME=]FILE ...]
 
 | Flag | Meaning |
 |---|---|
-| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` and `ConfigMap` objects the policies use, Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` objects, and kgateway `ListenerPolicy`, `GatewayExtension` and `TrafficPolicy` objects (your own extensions are checked for fail-open, see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions)); other kinds are ignored with a note |
+| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, `ConfigMap` and `Namespace` (labels for listener `allowedRoutes` selectors) objects the policies use, Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` objects, and kgateway `ListenerPolicy`, `GatewayExtension` and `TrafficPolicy` objects (your own extensions are checked for fail-open, see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions)); other kinds are ignored with a note |
 | `--spec` | an OpenAPI document standing in for an `openapi.sources[]` entry: `NAME=FILE` names the source; a bare `FILE` matches a source whose ConfigMap key, `file` path or name (the file stem) equals the file name. A policy that names no source gets every `--spec` file as a `file` source of `defaults` |
 | `--config` | controller configuration (data-plane Service, `traefik.routeAttachment`, `unmapped.action`, gateway switches, `cvePacks.default`); default: the built-in defaults. The environment is not read |
 | `--gateway-kind` | the kind of gateway that stand-in GatewayClasses get (default `envoy-gateway`) |
@@ -171,10 +171,12 @@ fastwaf <command> --policy FILE|DIR [--policy ...] [--spec [NAME=]FILE ...]
 What differs from a cluster, printed as `note:` lines on stderr:
 
 - A Gateway, HTTPRoute or GRPCRoute that a policy targets but the input lacks is stood in by a minimal object: a
-  Gateway of class `fastwaf-offline` with an `http` listener on port 80, a route with one rule (named after the
+  Gateway of class `fastwaf-offline` with an `http` listener on port 80 that admits routes of every namespace, a route with one rule (named after the
   target's `sectionName` when it has one) attached to a Gateway `fastwaf-offline` in the route's namespace. A missing
   GatewayClass gets the controller name of `--gateway-kind`.
-- Routes count as accepted by every Gateway they name.
+- Routes count as accepted by every Gateway they name; listeners are still chosen by `sectionName`, `port`,
+  `hostname` and `allowedRoutes`. Without `Namespace` documents a namespace has only the
+  `kubernetes.io/metadata.name` label.
 - `configMapRef` sources read the ConfigMaps of the input; a missing one fails as in the cluster (`RefNotFound`).
 - Nothing is delivered: `fastwaf.franshub.io/Programmed` stays `False` with reason `Pending`.
 
