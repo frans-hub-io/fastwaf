@@ -50,7 +50,10 @@ spec:
 
 The path `/v1/check/<namespace>/<name>` is the binding: it names the middleware and therefore the policy. For
 routes whose effective policy does not inspect the body, `forwardBody` is omitted, so the costly body copy happens
-only where needed. The data plane reads the original request line from Traefik's `X-Forwarded-Method`,
+only where needed. The body is forwarded when signatures are on, when the policy has an OpenAPI document, or when a
+virtual patch or CVE rule pack rule reads the body (`body.*` or `multipart.*` targets). Without `forwardBody` the data
+plane sees no body, so `bodyLimits` (`maxBodyBytes`, `allowedContentTypes`) and the JSON, XML and multipart limits
+are not applied on those routes; the policy status carries the warning `glue.bodyNotForwarded` then. The data plane reads the original request line from Traefik's `X-Forwarded-Method`,
 `X-Forwarded-Uri`, `X-Forwarded-Host` and `X-Forwarded-Proto` headers (`trustForwardHeader: false`: Traefik writes them itself).
 
 ## Attaching the middleware to routes

@@ -2603,6 +2603,58 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn traefik_forwards_the_body_for_multipart_rules() {
+        let mut w = world_with(TRAEFIK);
+        add_route(&mut w, "infra", "upload", &[None], true, TRAEFIK);
+        let vp: crate::crd::VirtualPatchSpec = serde_json::from_value(serde_json::json!({
+            "id": "no-jsp-upload", "comment": "block jsp uploads",
+            "rule": {"targets": ["multipart.filenames"], "match": {"endsWith": ".jsp"}}
+        }))
+        .unwrap();
+        let no_signatures = |patches| PolicySettings {
+            signatures: Some(crate::crd::SignaturesSpec {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            virtual_patches: patches,
+            ..Default::default()
+        };
+        let middleware = |plan: &Plan| {
+            plan.glue_objects
+                .iter()
+                .find(|o| o.types.as_ref().unwrap().kind == "Middleware")
+                .unwrap()
+                .data["spec"]["forwardAuth"]
+                .clone()
+        };
+        w.policies = vec![policy(
+            "infra",
+            "p",
+            1,
+            vec![target("HTTPRoute", "upload", None)],
+            no_signatures(Some(vec![vp])),
+        )];
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(middleware(&plan)["forwardBody"], true);
+        let p = PolicyKey::new("infra", "p");
+        assert!(
+            plan.warnings
+                .get(&p)
+                .is_none_or(|ws| !ws.iter().any(|m| m.contains("glue.bodyNotForwarded")))
+        );
+        w.policies[0].spec.defaults = Some(no_signatures(None));
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert!(middleware(&plan).get("forwardBody").is_none());
+        assert!(
+            plan.warnings[&p]
+                .iter()
+                .any(|m| m.contains("glue.bodyNotForwarded")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
     #[tokio::test]
     async fn user_gateway_extensions_that_fail_open_are_reported() {
         let mut w = crate::analyze::tests::world_with(KG);
