@@ -1,0 +1,36 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fp
+  namespace: fp-bench
+spec:
+  parentRefs:
+    - name: edge
+  hostnames: ["fp.example.com"]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - name: echo
+          port: 8080
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: fp
+  namespace: fp-bench
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fp
+  defaults:
+    mode: enforce-known
+    failureMode: failClosed
+    audit:
+      allowSamplePermille: 0
+    signatures:
+      enabled: true
+      ruleSet: crs-v4
+      detectionParanoia: 1
+      blockingParanoia: 1

@@ -91,6 +91,10 @@ blocked by findings elsewhere, so the target needs more than further cookie defa
 
 ## Method
 
+The scripts that send the corpus and count the outcomes, with the steps to download it and reproduce these numbers
+locally or through a gateway in a cluster, are in
+[`bench/false-positives`](https://github.com/frans-hub-io/fastwaf/tree/main/bench/false-positives) of the repository.
+
 - **Gateway.** Envoy 1.40.2 in front of the FastWAF 0.1 data plane over ext_proc, configured the way Envoy Gateway
   configures it for a FastWAF policy (request headers and buffered request body sent to FastWAF, path normalization,
   escaped-slash redirect, listener and cluster buffers of 2 MiB as for a 1 MiB body limit). The backend is a local

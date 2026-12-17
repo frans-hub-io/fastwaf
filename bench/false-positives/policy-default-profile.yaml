@@ -1,0 +1,9 @@
+policy:
+  name: fp/default
+  mode: enforce-known
+  ruleSet: crs-v4.31.0
+  failureMode: failClosed
+bindings:
+  routes:
+    - {kind: HTTPRoute, namespace: fp, name: fp}
+unmapped: {action: baseline}
