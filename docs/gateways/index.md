@@ -28,6 +28,10 @@ call the data plane.
   otherwise the controller's `maxTenantBodyBytes` (default 4 MiB). A route-level policy that sets a larger
   `maxBodyBytes` reports `Programmed=False` with reason `BufferLimitTooSmall` naming the ceiling; the data plane
   still applies its own limit, and the gateway may reject bodies above the buffer before FastWAF sees them.
+  A route-level policy is enough for the controller to write these Gateway-wide objects (on Envoy Gateway also the
+  request id and gateway-local error settings, on kgateway the listener request id setting), even on a Gateway without
+  a Gateway or listener policy. To keep those decisions with the Gateway owner, attach a Gateway-level policy (its
+  `overrides.bodyLimits.maxBodyBytes` sets the ceiling) or limit which namespaces may attach routes (`allowedRoutes`).
 - Response processing **off** unless an effective policy needs it (a response callout costs a lot of throughput).
 - Processing-mode override, so that WebSocket upgrades work, see [Protocols](../concepts/protocols.md).
 - A `ReferenceGrant` named `fastwaf-glue` (and `-2`, `-3`, ... after 16 entries, up to `fastwaf-glue-64`) in the
