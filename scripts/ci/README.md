@@ -15,7 +15,7 @@ Secrets (names only; values are never printed and are passed to `docker/login-ac
 |---|---|---|
 | `DOCKERHUB_USERNAME` | `release.yml` | Docker Hub account that owns `franshub/fastwaf` |
 | `DOCKERHUB_TOKEN` | `release.yml` | Docker Hub access token with read and write scope on that repository |
-| `WATCHER_TOKEN` (optional) | `scheduled.yml` | fine-grained token with contents and pull requests write; without it the CRS pull request is opened with `GITHUB_TOKEN` and its checks do not start on their own |
+| `WATCHER_TOKEN` (optional) | `scheduled.yml` | fine-grained token for this repository only, with contents and pull requests write and without the workflows permission; without it the CRS pull request is opened with `GITHUB_TOKEN` and its checks do not start on their own. The pull request job checks the artifact of the check job (tag form, regular files only, nothing staged outside `rules/crs/<tag>/`) before it commits |
 
 Settings: Actions must be allowed to create pull requests (Settings, Actions, General) for the CRS watcher; the
 `supply-chain` label is created on first use; branch protection on `main` should require the `ci` jobs. Give the
