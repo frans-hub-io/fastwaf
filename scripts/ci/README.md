@@ -18,7 +18,10 @@ Secrets (names only; values are never printed and are passed to `docker/login-ac
 | `WATCHER_TOKEN` (optional) | `scheduled.yml` | fine-grained token with contents and pull requests write; without it the CRS pull request is opened with `GITHUB_TOKEN` and its checks do not start on their own |
 
 Settings: Actions must be allowed to create pull requests (Settings, Actions, General) for the CRS watcher; the
-`supply-chain` label is created on first use; branch protection on `main` should require the `ci` jobs.
+`supply-chain` label is created on first use; branch protection on `main` should require the `ci` jobs. Give the
+`release` environment required reviewers: the `image` job waits for it, and the jobs that publish and sign the chart
+and the rule pack run only after `image`, so nothing is published before the approval. Protect the `v*` and
+`rules-v*` tags with a tag ruleset (only maintainers create them, nobody updates or deletes them).
 
 The GitHub release is created by the workflow with `GITHUB_TOKEN`; the GHCR repositories `fastwaf` and
 `charts/fastwaf` must allow the repository's Actions to write packages (the first push creates them).
