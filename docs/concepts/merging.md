@@ -64,6 +64,12 @@ conflict. Without a route-level policy, the Gateway and listener policies in the
 policies in other namespaces get a warning instead, so a route never changes the status of another namespace's
 policy. Make the `overrides` agree, or attach the route to fewer parents (with `sectionName`, or as two routes).
 
+Known limitation in 0.1: when listeners on the same port have overlapping hostnames (for example `a.example.com` and
+`*.example.com`), the controller attaches a route to every listener whose hostname intersects the route's, while the
+gateway sends each request only through the most specific listener. A route can then be refused for `overrides` of a
+listener that never carries its traffic. The result fails closed (the route is denied, nothing is let through). Give
+such listeners agreeing `overrides`, or pin the route with `sectionName`.
+
 The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
 that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.
 
