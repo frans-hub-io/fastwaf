@@ -135,6 +135,11 @@ true
 {{- if ne $g.clientAuth "none" -}}
 {{- $_ := set $d "clientCaFile" "/etc/fastwaf/gateway-tls/ca.crt" -}}
 {{- $_ := set $d "clientAuth" $g.clientAuth -}}
+{{- if $g.clientSans -}}
+{{- $_ := set $d "clientSans" $g.clientSans -}}
+{{- else if ne (include "fastwaf.gatewayTlsMode" .) "existingSecret" -}}
+{{- $_ := set $d "clientSans" (list "fastwaf-gateway-client") -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $d -}}
 {{- end -}}

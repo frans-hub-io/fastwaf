@@ -96,6 +96,10 @@ def check_on(docs, a):
     else:
         check(gw.get("clientCaFile") == "/etc/fastwaf/gateway-tls/ca.crt", f"clientCaFile {gw.get('clientCaFile')}")
         check(gw.get("clientAuth") == a.client_auth, f"clientAuth {gw.get('clientAuth')}")
+        if a.mode == "existingSecret":
+            check("clientSans" not in gw, f"clientSans set for an existing Secret: {gw.get('clientSans')}")
+        else:
+            check(gw.get("clientSans") == [CLIENT_SECRET], f"clientSans {gw.get('clientSans')}")
     check("snapshot" in dp["tls"], "internal snapshot TLS lost")
 
     server_secret = a.existing or SERVER_SECRET
