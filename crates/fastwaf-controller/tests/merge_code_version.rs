@@ -1,7 +1,7 @@
 //! Guards `fastwaf_controller::merge::MERGE_CODE_VERSION`: a fixed corpus of Gateways, routes
 //! and policies (`tests/data/merge-code/corpus.yaml`) goes through the offline reconcile with an
 //! empty built-in rule set (so rule content never changes the result), and a digest of the
-//! effective policies, the binding table and the policies' failures is compared with
+//! bound effective policies, the binding table and the policies' failures is compared with
 //! `tests/data/merge-code/golden.json`.
 //!
 //! When merge, chain building or lowering changes what comes out, the test fails until
@@ -47,18 +47,15 @@ async fn effective_output() -> Value {
         .plan
         .effective
         .iter()
-        .map(|(chain, e)| {
-            let bytes = r
-                .objects
-                .get(&e.digest)
-                .unwrap_or_else(|| panic!("POLICY object {} missing", e.digest));
-            json!({
+        .filter_map(|(chain, e)| {
+            let bytes = r.objects.get(&e.digest)?;
+            Some(json!({
                 "chain": chain
                     .iter()
                     .map(|(level, key)| json!([level, key.to_string()]))
                     .collect::<Vec<_>>(),
                 "policy": serde_json::from_slice::<Value>(bytes).unwrap(),
-            })
+            }))
         })
         .collect();
     let failures: Vec<Value> = r

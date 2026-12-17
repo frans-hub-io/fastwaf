@@ -46,7 +46,7 @@ contains the current policy. The message says how many pods are at which sequenc
 | `GlueConflict` | a generated object clashes with one that is not owned by FastWAF | rename or remove the foreign object |
 | `BufferLimitTooSmall` | your own listener or connection buffer policy is smaller than the body limit, or a route-level policy sets a `maxBodyBytes` above the Gateway's ceiling (the Gateway policy's `overrides.bodyLimits.maxBodyBytes`, else the controller's `maxTenantBodyBytes`) | raise your buffer to `maxBodyBytes` + 1 MiB; for the ceiling, lower the route's limit or ask the Gateway owner to raise it |
 | `ExtensionRefMissing` | Traefik, manual attachment: a route lacks the middleware filter | add the `ExtensionRef` filter or use `patch` mode |
-| `AmbiguousRoute` | the route is attached to several Gateways whose merged policies differ | make the policies consistent |
+| `AmbiguousRoute` | the route is attached to several parents (Gateways or listeners) whose Gateway or listener policies set conflicting `overrides`; FastWAF denies the route's requests (static rule `fastwaf-conflicting-overrides`). Reported on the route-level policies, or on the owner policies when the route has none | make the `overrides` agree, or attach the route to fewer parents; see [Routes with several parents](../concepts/merging.md#routes-with-several-parents) |
 | `DataPlaneMissingPlugin` | the policy needs a plugin that the data-plane image does not have | use the matching image edition |
 | `Enabled` | the CVE rule packs in the message apply | nothing |
 | `ReviewDue` | a CVE rule pack rule is past its `reviewBy` date; it keeps applying | update the pack (chart upgrade or a new ConfigMap) |
