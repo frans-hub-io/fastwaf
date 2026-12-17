@@ -54,8 +54,9 @@ When the `overrides` of two owners contradict each other (for example one sets `
 `mode: monitor`), no single policy keeps both. The controller then refuses the route: it is bound to a policy that
 denies every request (static rule `fastwaf-conflicting-overrides`, strict, `failClosed`), and the route-level policies
 report `Programmed=False` with reason `AmbiguousRoute`, naming the route and the owner policies whose `overrides`
-conflict. Without a route-level policy, the owner policies report it. Make the `overrides` agree, or attach the route
-to fewer parents (with `sectionName`, or as two routes).
+conflict. Without a route-level policy, the Gateway and listener policies in the route's namespace report it. Owner
+policies in other namespaces get a warning instead, so a route never changes the status of another namespace's
+policy. Make the `overrides` agree, or attach the route to fewer parents (with `sectionName`, or as two routes).
 
 The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
 that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.

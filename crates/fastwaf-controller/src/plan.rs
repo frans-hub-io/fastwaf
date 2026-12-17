@@ -659,8 +659,11 @@ impl Planner<'_, '_> {
     /// apply (contract §6.4). A merge failure drops route-level layers only. When the owners'
     /// `overrides` contradict each other (or their merge fails), no policy keeps all of them:
     /// the traffic gets the refusal policy ([`refusal_settings`]). `subject` names the traffic
-    /// in status messages; `None` reports nothing.
-    async fn bind(&mut self, chains: &Chains, subject: Option<&str>) -> Option<Effective> {
+    /// in status messages and the namespace that owns it (the route's, or the glue policy's);
+    /// `None` reports nothing. A refusal is `AmbiguousRoute` on the route-level policies, or
+    /// without them on the Gateway and listener policies of that namespace; the other owners
+    /// get a warning, so a route never changes the status of another namespace's policy.
+    async fn bind(&mut self, chains: &Chains, subject: Option<(&str, &str)>) -> Option<Effective> {
         let first = chains.first()?;
         if chains.len() == 1 {
             return Box::pin(self.effective_exact(first, true)).await;
@@ -702,9 +705,13 @@ impl Planner<'_, '_> {
         } else {
             self.refusal().await?
         };
-        if let Some(subject) = subject {
+        if let Some((subject, home)) = subject {
             let report_on: Vec<PolicyKey> = if tenants.is_empty() {
-                owners.iter().map(|(_, k)| k.clone()).collect()
+                owners
+                    .iter()
+                    .map(|(_, k)| k.clone())
+                    .filter(|k| k.namespace == home)
+                    .collect()
             } else {
                 tenants.iter().map(|(_, k)| k.clone()).collect()
             };
@@ -740,8 +747,8 @@ impl Planner<'_, '_> {
                         self.issue(p, anc, "AmbiguousRoute", message.clone());
                     }
                 }
-                if !tenants.is_empty() {
-                    for (_, p) in &owners {
+                for (_, p) in &owners {
+                    if !report_on.contains(p) {
                         self.warn(p, message.clone());
                     }
                 }
@@ -1090,7 +1097,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             }
         }
         let subject = r.display();
-        let Some(route_eff) = pl.bind(&chains, Some(&subject)).await else {
+        let Some(route_eff) = pl.bind(&chains, Some((&subject, &r.namespace))).await else {
             continue;
         };
         if chains.len() > 1 {
@@ -1125,7 +1132,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 }
             }
             let subject = format!("{}/rule/{i}", r.display());
-            if let Some(eff) = pl.bind(&rule_chains, Some(&subject)).await {
+            if let Some(eff) = pl.bind(&rule_chains, Some((&subject, &r.namespace))).await {
                 if rule_chains.len() > 1 {
                     let gateways: BTreeSet<NsName> =
                         parents.iter().map(|(g, _)| g.clone()).collect();
@@ -1292,7 +1299,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 p.namespace,
                 p.name
             );
-            let bound = pl.bind(&served, Some(&subject)).await;
+            let bound = pl.bind(&served, Some((&subject, &p.namespace))).await;
             let mut settings_list = pl
                 .settings
                 .get(&(p.clone(), kind))
@@ -2596,6 +2603,40 @@ mod tests {
         assert!(lax.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
         let base = PolicyKey::new("infra", "base");
         assert!(plan.issues.get(&base).is_none_or(|m| m.is_empty()));
+        assert!(
+            plan.warnings[&base]
+                .iter()
+                .any(|m| m.contains("conflicting overrides"))
+        );
+    }
+
+    /// The same conflict on a route without a route-level policy: the route is refused, and
+    /// only the owner policy in the route's namespace reports `AmbiguousRoute`; the platform
+    /// policy keeps its status and gets a warning.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflicting_owner_overrides_do_not_change_other_namespaces_status() {
+        let mut w = tenant_gateway_world(EG);
+        w.policies.truncate(1);
+        w.policies.push(overrides_only(
+            "app",
+            "own-gw",
+            3,
+            vec![target("Gateway", "gw", None)],
+            PolicySettings {
+                mode: Some(ModeSpec::Monitor),
+                ..Default::default()
+            },
+        ));
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        assert!(refused(&ir(&objects, &plan.bindings.routes[0].policy)));
+        let own = &plan.issues[&PolicyKey::new("app", "own-gw")];
+        assert!(own.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
+        let base = PolicyKey::new("infra", "base");
+        assert!(
+            plan.issues.get(&base).is_none_or(|m| m.is_empty()),
+            "{:?}",
+            plan.issues
+        );
         assert!(
             plan.warnings[&base]
                 .iter()

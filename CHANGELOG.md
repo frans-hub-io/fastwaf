@@ -215,8 +215,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   `enforcedPacks`). The per-policy glue of kgateway, Traefik and `ExternalAuth` gets the same treatment for every
   route it covers. When the owners' `overrides` contradict each other the route is denied (static rule
   `fastwaf-conflicting-overrides`) and `Programmed=False, AmbiguousRoute` is reported on the route-level policies
-  only; a route served through several parents without conflict no longer makes the owner's policy
-  `Programmed=False`. Merge-code version 3.
+  (without them, on the owner policies in the route's namespace; owners in other namespaces get a warning); a route
+  served through several parents without conflict no longer makes the owner's policy `Programmed=False`. Merge-code
+  version 3.
 - Traefik: the Middleware forwards the request body when a virtual patch or CVE rule pack rule reads
   `multipart.filenames` or `multipart.partHeaders` (before, only `body.*` targets counted); a Middleware that does not
   forward the body adds the warning `glue.bodyNotForwarded`, because body limits and body parsing do not apply then.
