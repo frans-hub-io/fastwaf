@@ -622,6 +622,11 @@ async fn envtest_suite() {
         delete(&c, FWP, "FastWafPolicy", "shop", "orders-late").await;
     });
 
+    step!(
+        "listener hostnames and allowedRoutes decide which listener policies reach a route",
+        Box::pin(listener_scoped_attachment(&e, &sink)).await
+    );
+
     step!("a ConfigMap OpenAPI change triggers a new snapshot", {
         let spec_v1 = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
         apply(&c, json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "orders-openapi", "namespace": "shop"}, "data": {"openapi.json": spec_v1}})).await;
@@ -2353,6 +2358,154 @@ async fn envtest_suite() {
     x.stop().await;
     Box::pin(remote_sources(&e, &ee_sink, &clock)).await;
     ee_sink.stop(&c).await;
+}
+
+/// Regression rc.6-1: hostname-scoped listeners with contradicting overrides on one Gateway deny
+/// only the route both listeners serve; a `Selector` listener follows the namespace labels.
+async fn listener_scoped_attachment(e: &Env, sink: &Sink) {
+    let c = e.cluster.client.clone();
+    let all = json!({"namespaces": {"from": "All"}});
+    apply(
+        &c,
+        json!({"apiVersion": GW, "kind": "Gateway", "metadata": {"name": "public-amb", "namespace": "infra"},
+               "spec": {"gatewayClassName": "eg", "listeners": [
+                   {"name": "http", "port": 80, "protocol": "HTTP", "allowedRoutes": all},
+                   {"name": "amb-a", "port": 80, "protocol": "HTTP", "hostname": "a.amb.example.com", "allowedRoutes": all},
+                   {"name": "amb-b", "port": 80, "protocol": "HTTP", "hostname": "*.amb.example.com", "allowedRoutes": all},
+                   {"name": "tenants", "port": 8080, "protocol": "HTTP", "hostname": "sel.example.com",
+                    "allowedRoutes": {"namespaces": {"from": "Selector", "selector": {"matchLabels": {"fastwaf.test/tenant": "yes"}}}}}]}}),
+    )
+    .await;
+    for (name, host) in [
+        ("web-amb", "www.example.com"),
+        ("amb", "a.amb.example.com"),
+        ("sel", "sel.example.com"),
+    ] {
+        apply(
+            &c,
+            json!({"apiVersion": GW, "kind": "HTTPRoute", "metadata": {"name": name, "namespace": "shop"},
+                   "spec": {"parentRefs": [{"name": "public-amb", "namespace": "infra"}], "hostnames": [host],
+                            "rules": [{"name": "main", "backendRefs": [{"name": "orders", "port": 8080}]}]}}),
+        )
+        .await;
+        accept_route(
+            &c,
+            "HTTPRoute",
+            "shop",
+            name,
+            &[("infra", "public-amb", EG)],
+        )
+        .await;
+        fwp(
+            e,
+            "shop",
+            name,
+            route_target(name),
+            json!({"mode": "monitor"}),
+        )
+        .await;
+    }
+    for (name, listener, mode) in [
+        ("amb-a", "amb-a", "strict"),
+        ("amb-b", "amb-b", "monitor"),
+        ("tenants", "tenants", "strict"),
+    ] {
+        apply(
+            &c,
+            json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": name, "namespace": "infra"},
+                   "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "public-amb", "sectionName": listener}],
+                            "overrides": {"mode": mode}}}),
+        )
+        .await;
+    }
+    let refused = |ir: &fastwaf_ir::PolicyIr| {
+        ir.static_rules
+            .iter()
+            .any(|r| r.name == "fastwaf-conflicting-overrides")
+    };
+    wait_condition(
+        &c,
+        "shop",
+        "amb",
+        "public-amb",
+        PROGRAMMED,
+        "False",
+        "AmbiguousRoute",
+    )
+    .await;
+    for name in ["web-amb", "sel"] {
+        wait_condition(
+            &c,
+            "shop",
+            name,
+            "public-amb",
+            PROGRAMMED,
+            "True",
+            "Programmed",
+        )
+        .await;
+    }
+    eventually(
+        "only the route on both hostname listeners is refused",
+        || async {
+            let (_, web, _, _) = sink_route_policy(sink, "web-amb")?;
+            let (_, amb, _, _) = sink_route_policy(sink, "amb")?;
+            let (_, sel, _, _) = sink_route_policy(sink, "sel")?;
+            (!refused(&web)
+                && web.mode == fastwaf_core::Mode::Monitor
+                && refused(&amb)
+                && !refused(&sel)
+                && sel.mode == fastwaf_core::Mode::Monitor)
+                .then_some(())
+        },
+    )
+    .await;
+    let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(c.clone());
+    let label = |value: Value| {
+        let namespaces = namespaces.clone();
+        async move {
+            namespaces
+                .patch(
+                    "shop",
+                    &kube::api::PatchParams::default(),
+                    &kube::api::Patch::Merge(
+                        json!({"metadata": {"labels": {"fastwaf.test/tenant": value}}}),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    label(json!("yes")).await;
+    eventually(
+        "a labelled namespace attaches to the Selector listener",
+        || async {
+            let (_, sel, _, _) = sink_route_policy(sink, "sel")?;
+            (sel.mode == fastwaf_core::Mode::Strict && !refused(&sel)).then_some(())
+        },
+    )
+    .await;
+    label(Value::Null).await;
+    eventually("removing the label detaches it again", || async {
+        let (_, sel, _, _) = sink_route_policy(sink, "sel")?;
+        (sel.mode == fastwaf_core::Mode::Monitor).then_some(())
+    })
+    .await;
+    for name in ["web-amb", "amb", "sel"] {
+        delete(&c, FWP, "FastWafPolicy", "shop", name).await;
+        delete(&c, GW, "HTTPRoute", "shop", name).await;
+    }
+    for name in ["amb-a", "amb-b", "tenants"] {
+        delete(&c, FWP, "FastWafPolicy", "infra", name).await;
+    }
+    delete(&c, GW, "Gateway", "infra", "public-amb").await;
+    eventually("route bindings gone from the sink", || async {
+        ["web-amb", "amb", "sel"]
+            .iter()
+            .all(|n| sink_route_policy(sink, n).is_none())
+            .then_some(())
+    })
+    .await;
 }
 
 /// Remote sources that keep their last good document (a stand-in for the Enterprise
