@@ -38,8 +38,14 @@ others get `Accepted=False` with reason `Conflicted` for that ancestor.
 
 ## Routes with several parents
 
-A route can be attached to several Gateways, or to several listeners of one Gateway (a `parentRef` without
-`sectionName` attaches to every listener that allows it). The data plane is not told through which parent a request
+A route can be attached to several Gateways, or to several listeners of one Gateway. The controller attaches a route
+to a listener by the Gateway API rules: `sectionName` and `port` of the `parentRef` (when set) select the listener, its
+`allowedRoutes` admit the route's namespace (`Same`, the default; `All`; `Selector` on the namespace labels) and kind
+(`kinds`, or by protocol: HTTP and HTTPS take `HTTPRoute` and `GRPCRoute`), and the listener's `hostname` intersects
+one of the route's `hostnames` (a listener or route without hostnames matches any; `*.example.com` matches
+`a.example.com` and `a.b.example.com`, not `example.com`). Listener policies therefore reach only the routes their
+listener serves. A route that its Gateway accepted but that no listener admits by these rules keeps only the
+Gateway-level policies. The data plane is not told through which parent a request
 arrived, so the route has one policy for all of them. When the parents' policies differ, the controller merges the
 Gateway and listener policies of every parent, then the route and route-rule policies, in one chain:
 
@@ -57,6 +63,12 @@ report `Programmed=False` with reason `AmbiguousRoute`, naming the route and the
 conflict. Without a route-level policy, the Gateway and listener policies in the route's namespace report it. Owner
 policies in other namespaces get a warning instead, so a route never changes the status of another namespace's
 policy. Make the `overrides` agree, or attach the route to fewer parents (with `sectionName`, or as two routes).
+
+Known limitation in 0.1: when listeners on the same port have overlapping hostnames (for example `a.example.com` and
+`*.example.com`), the controller attaches a route to every listener whose hostname intersects the route's, while the
+gateway sends each request only through the most specific listener. A route can then be refused for `overrides` of a
+listener that never carries its traffic. The result fails closed (the route is denied, nothing is let through). Give
+such listeners agreeing `overrides`, or pin the route with `sectionName`.
 
 The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
 that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.

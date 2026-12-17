@@ -1885,16 +1885,8 @@ mod tests {
                 uid: format!("uid-{name}"),
                 class: class.into(),
                 listeners: vec![
-                    ListenerView {
-                        name: "http".into(),
-                        port: 80,
-                        protocol: "HTTP".into(),
-                    },
-                    ListenerView {
-                        name: "https".into(),
-                        port: 443,
-                        protocol: "HTTPS".into(),
-                    },
+                    ListenerView::open("http", 80, "HTTP"),
+                    ListenerView::open("https", 443, "HTTPS"),
                 ],
             },
         );
@@ -2576,6 +2568,108 @@ mod tests {
             .find(|g| g.name == "fastwaf-lax" && g.gateway_kind == GatewayKind::Kgateway)
             .unwrap();
         assert_eq!(ir(&objects, &g.policy).mode, fastwaf_core::Mode::Strict);
+    }
+
+    fn lab_route_policy(name: &str, created: i64) -> crate::model::PolicyView {
+        policy(
+            "shop",
+            name,
+            created,
+            vec![target("HTTPRoute", name, None)],
+            PolicySettings {
+                mode: Some(ModeSpec::Monitor),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn lab_listener_policy(name: &str, listener: &str, mode: ModeSpec) -> crate::model::PolicyView {
+        overrides_only(
+            "shop",
+            name,
+            1,
+            vec![target("Gateway", "edge", Some(listener))],
+            PolicySettings {
+                mode: Some(mode),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn lab_bound(plan: &Plan, objects: &crate::build::Objects, route: &str) -> PolicyIr {
+        let b = plan
+            .bindings
+            .routes
+            .iter()
+            .find(|b| b.namespace == "shop" && b.name == route && b.rule.is_none())
+            .unwrap_or_else(|| panic!("no binding for {route}"));
+        ir(objects, &b.policy)
+    }
+
+    /// Regression rc.6-1: two hostname-scoped listeners with contradicting overrides deny only
+    /// the route whose hostname both listeners serve; routes on other hostnames keep their own
+    /// policy and no policy reports them as ambiguous.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflicting_listener_overrides_refuse_only_routes_on_those_listeners() {
+        let mut w = crate::analyze::tests::lab_world();
+        w.policies = vec![
+            lab_listener_policy("rc6-amb-a", "amb-a", ModeSpec::Strict),
+            lab_listener_policy("rc6-amb-b", "amb-b", ModeSpec::Monitor),
+            lab_route_policy("web", 2),
+            lab_route_policy("bench", 3),
+            lab_route_policy("rc6-amb", 4),
+        ];
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        for route in ["web", "bench", "other", "plain"] {
+            let bound = plan
+                .bindings
+                .routes
+                .iter()
+                .find(|b| b.namespace == "shop" && b.name == route)
+                .map(|b| ir(&objects, &b.policy));
+            assert!(!bound.is_some_and(|b| refused(&b)), "{route} is refused");
+        }
+        for route in ["web", "bench"] {
+            assert_eq!(
+                lab_bound(&plan, &objects, route).mode,
+                fastwaf_core::Mode::Monitor,
+                "{route}"
+            );
+        }
+        assert!(refused(&lab_bound(&plan, &objects, "rc6-amb")));
+        for (key, by_ancestor) in &plan.issues {
+            for issue in by_ancestor.values().flatten() {
+                if issue.reason == "AmbiguousRoute" {
+                    assert_eq!(key.name, "rc6-amb", "{key:?}: {}", issue.message);
+                }
+            }
+        }
+        assert!(
+            plan.issues[&PolicyKey::new("shop", "rc6-amb")]
+                .values()
+                .flatten()
+                .any(|i| i.reason == "AmbiguousRoute")
+        );
+    }
+
+    /// Regression rc.6-1: a listener policy's overrides reach only the routes whose hostnames
+    /// intersect the listener's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listener_overrides_reach_only_routes_with_matching_hostnames() {
+        let mut w = crate::analyze::tests::lab_world();
+        w.policies = vec![
+            lab_listener_policy("rc6-amb-a", "amb-a", ModeSpec::Strict),
+            lab_route_policy("web", 2),
+            lab_route_policy("rc6-amb", 3),
+        ];
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(
+            lab_bound(&plan, &objects, "web").mode,
+            fastwaf_core::Mode::Monitor
+        );
+        let amb = lab_bound(&plan, &objects, "rc6-amb");
+        assert_eq!(amb.mode, fastwaf_core::Mode::Strict);
+        assert!(!refused(&amb));
     }
 
     /// Owners whose overrides contradict each other: no policy keeps both, so the route gets

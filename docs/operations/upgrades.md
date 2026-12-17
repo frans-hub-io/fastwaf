@@ -25,6 +25,9 @@ helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values
 - A route attached to several Gateways or listeners whose policies differ is bound to one policy that keeps the
   `overrides` of every parent, and is denied when the parents' `overrides` conflict (`AmbiguousRoute` on the
   route-level policy); see [Routes with several parents](../concepts/merging.md#routes-with-several-parents).
+- The controller reads Namespaces (labels for listener `allowedRoutes` selectors; with `watchNamespaces` only those
+  namespaces). The chart and `deploy/rbac/` grant it; installations with their own RBAC must add `get`, `list` and
+  `watch` on `namespaces`, or the controller waits for the Namespace watch and does not reconcile.
 - With `tls.gateway` in `helm` or `certManager` mode and a client CA, the data plane accepts only client certificates
   with the SAN `fastwaf-gateway-client`. If a gateway presents a certificate of your own, list its SAN in
   `tls.gateway.clientSans`.

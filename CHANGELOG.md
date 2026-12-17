@@ -227,6 +227,12 @@ First release line, planned as 0.1.0. Nothing is published yet.
   (without them, on the owner policies in the route's namespace; owners in other namespaces get a warning); a route
   served through several parents without conflict no longer makes the owner's policy `Programmed=False`. Merge-code
   version 3.
+- Route attachment follows the listener's `hostname` and `allowedRoutes` (namespaces `Same`/`All`/`Selector`, kinds)
+  and the route's `hostnames`; before, a `parentRef` without `sectionName` and `port` attached the route to every
+  listener of the Gateway, so a listener policy's `overrides` reached routes that listener does not serve, and two
+  hostname-scoped listener policies with contradicting `overrides` denied every such route of the Gateway. The
+  controller now reads Namespace labels (RBAC: `get`, `list`, `watch` on `namespaces`; with `watchNamespaces` only
+  those namespaces by name). Offline commands read `Namespace` documents for selector labels.
 - Traefik: the Middleware forwards the request body when a virtual patch or CVE rule pack rule reads
   `multipart.filenames` or `multipart.partHeaders` (before, only `body.*` targets counted); a Middleware that does not
   forward the body adds the warning `glue.bodyNotForwarded`, because body limits and body parsing do not apply then.

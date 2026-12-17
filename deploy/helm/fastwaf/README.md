@@ -356,7 +356,7 @@ binding. The controller RBAC is the set its envtest exercises:
 
 | Scope | Rules |
 |---|---|
-| ClusterRole | Gateway API gatewayclasses and referencegrants get/list/watch; namespaces get on `kube-system` only (cluster id); events.k8s.io events create/patch |
+| ClusterRole | Gateway API gatewayclasses and referencegrants get/list/watch; namespaces get on `kube-system` (cluster id); namespaces get/list/watch (labels for listener `allowedRoutes` selectors; with `watchNamespaces` only those namespaces by name); events.k8s.io events create/patch |
 | ClusterRole, only without `watchNamespaces` | gateways, httproutes, grpcroutes, fastwafpolicies and configmaps get/list/watch; gateways/status and fastwafpolicies/status patch; httproutes patch only with `traefik.routeAttachment: patch`; glue objects (below) |
 | Role `fastwaf-controller-watch`, each of `watchNamespaces` | the same read and status rules, per namespace |
 | Role `fastwaf-controller-glue`, each glue namespace (with `watchNamespaces`) | policy and Gateway glue objects (below) without the data-plane kinds; `envoyfilters` is left out in `istio.rootNamespace` unless `glueNamespaces` lists it |

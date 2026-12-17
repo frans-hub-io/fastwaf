@@ -368,7 +368,7 @@ fn known_kind(group: &str, kind: &str, api_version: &str) -> bool {
                 GATEWAY_GROUP,
                 "GatewayClass" | "Gateway" | "HTTPRoute" | "GRPCRoute" | "ReferenceGrant"
             )
-            | ("", "ConfigMap")
+            | ("", "ConfigMap" | "Namespace")
     ) || (group == fastwaf_glue::kgateway::GROUP
         && matches!(kind, "GatewayExtension" | "TrafficPolicy")
         && api_version == fastwaf_glue::kgateway::API_VERSION)
@@ -600,6 +600,7 @@ impl PolicySource for OfflineFiles {
 struct Inputs {
     policies: Vec<FastWafPolicy>,
     classes: Vec<DynamicObject>,
+    namespaces: BTreeMap<String, BTreeMap<String, String>>,
     gateways: Vec<DynamicObject>,
     routes: Vec<(RouteKind, DynamicObject)>,
     grants: Vec<DynamicObject>,
@@ -623,7 +624,7 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
                 escaped(&kind)
             ));
         }
-        let namespaced = kind != "GatewayClass";
+        let namespaced = !matches!(kind.as_str(), "GatewayClass" | "Namespace");
         complete_meta(&mut v, &input.default_namespace, i, namespaced);
         if let Err(e) = check_names(&v, &group, &kind) {
             if known_kind(&group, &kind, &api_version_of(&v)) {
@@ -659,6 +660,18 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
             (GATEWAY_GROUP, "HTTPRoute") => out.routes.push((RouteKind::HttpRoute, dyn_obj(v)?)),
             (GATEWAY_GROUP, "GRPCRoute") => out.routes.push((RouteKind::GrpcRoute, dyn_obj(v)?)),
             (GATEWAY_GROUP, "ReferenceGrant") => out.grants.push(dyn_obj(v)?),
+            ("", "Namespace") => {
+                let labels = v
+                    .pointer("/metadata/labels")
+                    .and_then(Value::as_object)
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.namespaces.insert(name, labels);
+            }
             ("", "ConfigMap") => {
                 let cm: ConfigMap =
                     serde_json::from_value(v).map_err(|e| format!("{}: {e}", shown()))?;
@@ -695,10 +708,12 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
 }
 
 fn gateway_json(ns: &str, name: &str, class: &str, listeners: &[String]) -> Value {
-    let mut ls = vec![json!({"name": "http", "port": 80, "protocol": "HTTP"})];
+    let all = json!({"namespaces": {"from": "All"}});
+    let mut ls =
+        vec![json!({"name": "http", "port": 80, "protocol": "HTTP", "allowedRoutes": all})];
     for l in listeners {
         if l != "http" {
-            ls.push(json!({"name": l, "port": 8000 + ls.len(), "protocol": "HTTP"}));
+            ls.push(json!({"name": l, "port": 8000 + ls.len(), "protocol": "HTTP", "allowedRoutes": all}));
         }
     }
     json!({
@@ -782,6 +797,7 @@ fn build_world(
             world.classes.insert(v.name.clone(), v);
         }
     }
+    world.namespace_labels = inputs.namespaces.clone();
     for g in &inputs.gateways {
         if let Some(v) = GatewayView::from_object(g) {
             world.gateways.insert(v.key(), v);
@@ -1382,6 +1398,62 @@ spec:
                 .glue_objects
                 .iter()
                 .any(|o| o.types.as_ref().unwrap().kind == "EnvoyExtensionPolicy")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn namespace_documents_feed_listener_selectors() {
+        let text = r#"
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: public, namespace: infra}
+spec:
+  gatewayClassName: eg
+  listeners:
+    - {name: http, port: 80, protocol: HTTP, allowedRoutes: {namespaces: {from: All}}}
+    - name: tenants
+      port: 8080
+      protocol: HTTP
+      allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {tenant: "yes"}}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: orders, namespace: shop}
+spec:
+  parentRefs: [{name: public, namespace: infra}]
+  rules: [{}]
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels: {tenant: "yes"}
+"#;
+        let r = run(input(&format!("{POLICY}---\n{text}"))).await.unwrap();
+        assert!(
+            !r.notes.iter().any(|n| n.contains("ignored")),
+            "{:?}",
+            r.notes
+        );
+        let key = RouteKey {
+            kind: RouteKind::HttpRoute,
+            namespace: "shop".into(),
+            name: "orders".into(),
+        };
+        assert_eq!(
+            r.analysis.attachments[&key][0].listeners,
+            ["http", "tenants"]
+        );
+        let without = text.split("---\napiVersion: v1").next().unwrap();
+        let r = run(input(&format!("{POLICY}---\n{without}")))
+            .await
+            .unwrap();
+        assert_eq!(r.analysis.attachments[&key][0].listeners, ["http"]);
+        let r = run(input(POLICY)).await.unwrap();
+        assert_eq!(
+            r.analysis.attachments[&key][0].listeners,
+            ["http"],
+            "the stand-in listener admits every namespace"
         );
     }
 
