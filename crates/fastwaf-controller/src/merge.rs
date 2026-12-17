@@ -53,7 +53,7 @@ use crate::crd::{
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "2";
+pub const MERGE_CODE_VERSION: &str = "3";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]

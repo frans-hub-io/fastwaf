@@ -26,8 +26,12 @@ use crate::build::{
     Effective, FetchEnv, Objects, PolicyResolution, Resolver, serving_chain, summarize,
 };
 use crate::config::RouteAttachment;
-use crate::crd::ParentReference;
+use crate::crd::{
+    FailureModeSpec, ModeSpec, ParentReference, PolicySettings, StaticActionSpec, StaticMatchSpec,
+    StaticRuleSpec,
+};
 use crate::failopen::{Bound, FailOpenExtension};
+use crate::merge::{Layer, merge_chain};
 use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World, kind_str};
 
 /// A reason that keeps `fastwaf.franshub.io/Programmed` False for an ancestor.
@@ -152,6 +156,8 @@ pub struct PlanInput<'a> {
     pub max_tenant_body_bytes: u64,
 }
 
+/// Serving chains of the effective policies that one binding has to cover.
+type Chains = BTreeSet<Vec<(Level, PolicyKey)>>;
 /// Traefik patch mode: Middlewares (and rule selections) to attach per HTTPRoute.
 type PatchTargets = BTreeMap<RouteKey, Vec<(String, Option<Vec<u32>>)>>;
 /// Routes (and rule selections) covered by a policy, per gateway kind.
@@ -371,8 +377,11 @@ struct Planner<'a, 'r> {
     plan: Plan,
     /// Glue settings of effective policies per (policy, gateway kind).
     settings: BTreeMap<(PolicyKey, GatewayKind), Vec<GlueSettings>>,
-    /// First effective digest per (policy, gateway kind) and overall.
-    primary: BTreeMap<(PolicyKey, Option<GatewayKind>), Digest>,
+    /// Serving chains of the effective policies computed for anchors whose chain ends with a
+    /// policy, per (policy, gateway kind) and overall: what that policy's glue serves.
+    served: BTreeMap<(PolicyKey, Option<GatewayKind>), Chains>,
+    /// The refusal policy of this pass, once built ([`refusal_settings`]).
+    refused: Option<Effective>,
     /// Glue settings of effective policies per Gateway: the most specific contributor (blamed
     /// for the settings), the most specific route-level contributor that sets
     /// `bodyLimits.maxBodyBytes` (if any), and the settings.
@@ -456,7 +465,7 @@ impl Planner<'_, '_> {
         let key: Vec<(Level, PolicyKey)> =
             serving.iter().map(|(l, rp)| (*l, rp.key.clone())).collect();
         for n in (1..=key.len()).rev() {
-            if let Some(e) = Box::pin(self.effective_exact(&key[..n])).await {
+            if let Some(e) = Box::pin(self.effective_exact(&key[..n], true)).await {
                 return Some(e);
             }
         }
@@ -464,8 +473,12 @@ impl Planner<'_, '_> {
     }
 
     /// The merge of exactly the serving chain `key` (no fallback); failures are recorded on
-    /// the most specific member.
-    async fn effective_exact(&mut self, key: &[(Level, PolicyKey)]) -> Option<Effective> {
+    /// the most specific member when `blame` is set.
+    async fn effective_exact(
+        &mut self,
+        key: &[(Level, PolicyKey)],
+        blame_errors: bool,
+    ) -> Option<Effective> {
         if let Some(e) = self.plan.effective.get(key) {
             return Some(e.clone());
         }
@@ -517,7 +530,7 @@ impl Planner<'_, '_> {
             }
             Err(d) => d,
         };
-        if let Some(b) = blame {
+        if let Some(b) = blame.filter(|_| blame_errors) {
             self.plan
                 .merge_errors
                 .entry(b)
@@ -591,15 +604,19 @@ impl Planner<'_, '_> {
                 .entry(anc)
                 .or_default()
                 .insert(eff.digest);
-            self.primary.entry((p.clone(), None)).or_insert(eff.digest);
             if let Some(k) = kind {
                 self.settings
                     .entry((p.clone(), k))
                     .or_default()
                     .push(eff.glue.clone());
-                self.primary
-                    .entry((p.clone(), Some(k)))
-                    .or_insert(eff.digest);
+            }
+        }
+        if let Some((_, last)) = chain.last() {
+            for k in [None, kind] {
+                self.served
+                    .entry((last.clone(), k))
+                    .or_default()
+                    .insert(eff.chain.clone());
             }
         }
         if let Some(g) = &anchor.gateway
@@ -632,6 +649,262 @@ impl Planner<'_, '_> {
         self.contribute(&anchor, &chain, &eff);
         Some(eff)
     }
+
+    /// The effective policy for traffic that several serving chains share: the parents of one
+    /// route (binding tables are keyed by route, gateways do not say which parent a request
+    /// came through), or every route a policy's glue covers (glue-keyed gateways).
+    ///
+    /// One chain: its own merge. Several: one merge of the Gateway and listener policies of
+    /// every chain, then the route-level policies, so the `overrides` of every parent's owner
+    /// apply (contract §6.4). A merge failure drops route-level layers only. When the owners'
+    /// `overrides` contradict each other (or their merge fails), no policy keeps all of them:
+    /// the traffic gets the refusal policy ([`refusal_settings`]). `subject` names the traffic
+    /// in status messages and the namespace that owns it (the route's, or the glue policy's);
+    /// `None` reports nothing. A refusal is `AmbiguousRoute` on the route-level policies, or
+    /// without them on the Gateway and listener policies of that namespace; the other owners
+    /// get a warning, so a route never changes the status of another namespace's policy.
+    async fn bind(&mut self, chains: &Chains, subject: Option<(&str, &str)>) -> Option<Effective> {
+        let first = chains.first()?;
+        if chains.len() == 1 {
+            return Box::pin(self.effective_exact(first, true)).await;
+        }
+        let mut owners: Vec<(Level, PolicyKey)> = Vec::new();
+        let mut tenants: Vec<(Level, PolicyKey)> = Vec::new();
+        for level in [
+            Level::Gateway,
+            Level::Listener,
+            Level::Route,
+            Level::RouteRule,
+        ] {
+            for member in chains.iter().flatten().filter(|(l, _)| *l == level) {
+                let list = if is_owner_level(level) {
+                    &mut owners
+                } else {
+                    &mut tenants
+                };
+                if !list.contains(member) {
+                    list.push(member.clone());
+                }
+            }
+        }
+        let key: Vec<(Level, PolicyKey)> = owners.iter().chain(tenants.iter()).cloned().collect();
+        let mut combined = None;
+        for n in (owners.len().max(1)..=key.len()).rev() {
+            let blame = !is_owner_level(key[n - 1].0);
+            if let Some(e) = Box::pin(self.effective_exact(&key[..n], blame)).await {
+                combined = Some(e);
+                break;
+            }
+        }
+        let unkept: Vec<PolicyKey> = match &combined {
+            Some(e) => unkept_overrides(self.input.resolutions, &e.chain, chains),
+            None => owners.iter().map(|(_, k)| k.clone()).collect(),
+        };
+        let bound = if unkept.is_empty() {
+            combined?
+        } else {
+            self.refusal().await?
+        };
+        if let Some((subject, home)) = subject {
+            let report_on: Vec<PolicyKey> = if tenants.is_empty() {
+                owners
+                    .iter()
+                    .map(|(_, k)| k.clone())
+                    .filter(|k| k.namespace == home)
+                    .collect()
+            } else {
+                tenants.iter().map(|(_, k)| k.clone()).collect()
+            };
+            if unkept.is_empty() {
+                let message = format!(
+                    "{subject} is served through several parents with different policies; it is bound to one policy that applies the overrides of every parent's Gateway and listener policies"
+                );
+                for (_, p) in &tenants {
+                    self.warn(p, message.clone());
+                }
+            } else {
+                let names: Vec<String> = unkept
+                    .iter()
+                    .map(|k| format!("{}/{}", k.namespace, k.name))
+                    .collect();
+                let message = format!(
+                    "{subject} is served through several parents whose Gateway or listener policies set conflicting overrides ({}); FastWAF denies its requests until the overrides agree or the route has fewer parents",
+                    names.join(", ")
+                );
+                for p in &report_on {
+                    let ancestors: Vec<ParentReference> = self
+                        .plan
+                        .ancestors
+                        .get(p)
+                        .map(|m| {
+                            m.keys()
+                                .filter(|a| a.kind.as_deref() == Some("Gateway"))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for anc in ancestors {
+                        self.issue(p, anc, "AmbiguousRoute", message.clone());
+                    }
+                }
+                for (_, p) in &owners {
+                    if !report_on.contains(p) {
+                        self.warn(p, message.clone());
+                    }
+                }
+            }
+        }
+        let parts: BTreeSet<Digest> = chains
+            .iter()
+            .filter_map(|c| self.plan.effective.get(c))
+            .map(|e| e.digest)
+            .collect();
+        for set in self
+            .plan
+            .contributions
+            .values_mut()
+            .flat_map(|m| m.values_mut())
+        {
+            if set.iter().any(|d| parts.contains(d)) {
+                set.insert(bound.digest);
+            }
+        }
+        Some(bound)
+    }
+
+    /// Records the gateway-facing settings of a route's combined policy on each of its
+    /// Gateways (buffer sizes of the gateway-level glue).
+    fn per_route_gateways(&mut self, gateways: &BTreeSet<NsName>, eff: &Effective) {
+        let Some((_, blame)) = eff.chain.last() else {
+            return;
+        };
+        let tenant_body = eff
+            .chain
+            .iter()
+            .rev()
+            .find(|(l, k)| !is_owner_level(*l) && sets_max_body(self.input.resolutions, k))
+            .map(|(_, k)| k.clone());
+        for g in gateways {
+            self.per_gateway
+                .entry(g.clone())
+                .or_default()
+                .push(GatewayContribution {
+                    blame: blame.clone(),
+                    tenant_body: tenant_body.clone(),
+                    settings: eff.glue.clone(),
+                });
+        }
+    }
+
+    /// The policy of traffic the controller refuses to serve ([`refusal_settings`]).
+    async fn refusal(&mut self) -> Option<Effective> {
+        if let Some(e) = &self.refused {
+            return Some(e.clone());
+        }
+        let settings = refusal_settings();
+        let (eff, _, _) = self
+            .resolver
+            .effective_with(&[], Some(&settings), self.input.env, self.input.now)
+            .await
+            .ok()?;
+        self.refused = Some(eff.clone());
+        Some(eff)
+    }
+}
+
+/// Name of the static rule of the refusal policy.
+pub const REFUSAL_RULE: &str = "fastwaf-conflicting-overrides";
+
+/// Settings of the refusal policy: strict, fail-closed, and one static `deny` rule that
+/// matches every request. It serves traffic for which the `overrides` of several Gateway and
+/// listener owners cannot all hold.
+fn refusal_settings() -> PolicySettings {
+    PolicySettings {
+        mode: Some(ModeSpec::Strict),
+        shadow: Some(false),
+        failure_mode: Some(FailureModeSpec::FailClosed),
+        static_rules: Some(vec![StaticRuleSpec {
+            name: REFUSAL_RULE.into(),
+            action: StaticActionSpec::Deny,
+            comment: "the route's parents have policies with conflicting overrides".into(),
+            tags: None,
+            r#match: StaticMatchSpec::default(),
+        }]),
+        ..PolicySettings::default()
+    }
+}
+
+/// Gateway and listener levels: the Gateway owner's policies.
+fn is_owner_level(level: Level) -> bool {
+    matches!(level, Level::Gateway | Level::Listener)
+}
+
+/// The Gateway and listener policies of `chains` whose `overrides` the merge of `combined`
+/// does not keep: applying a chain's owner `overrides` again (listener, then Gateway) must not
+/// change the merged settings. `exclusions` only relax inspection and are left out.
+fn unkept_overrides(
+    resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+    combined: &[(Level, PolicyKey)],
+    chains: &Chains,
+) -> Vec<PolicyKey> {
+    let spec = |k: &PolicyKey| {
+        resolutions
+            .get(k)
+            .and_then(|r| r.serving.as_ref())
+            .map(|rp| &rp.spec)
+    };
+    let mut layers: Vec<Layer<'_>> = Vec::new();
+    for (level, k) in combined {
+        if let Some(d) = spec(k).and_then(|s| s.defaults.as_ref()) {
+            layers.push(Layer {
+                level: *level,
+                settings: d,
+            });
+        }
+    }
+    for (level, k) in combined.iter().rev() {
+        if let Some(o) = spec(k).and_then(|s| s.overrides.as_ref()) {
+            layers.push(Layer {
+                level: *level,
+                settings: o,
+            });
+        }
+    }
+    let mut merged = merge_chain(&layers);
+    merged.exclusions = None;
+    let again = |extra: &[(Level, &PolicySettings)]| {
+        let mut l = vec![Layer {
+            level: Level::Gateway,
+            settings: &merged,
+        }];
+        l.extend(extra.iter().map(|(level, settings)| Layer {
+            level: *level,
+            settings,
+        }));
+        let mut out = merge_chain(&l);
+        out.exclusions = None;
+        out
+    };
+    let base = again(&[]);
+    let mut out: Vec<PolicyKey> = Vec::new();
+    for chain in chains {
+        let owners: Vec<(Level, &PolicyKey, &PolicySettings)> = chain
+            .iter()
+            .rev()
+            .filter(|(l, _)| is_owner_level(*l))
+            .filter_map(|(l, k)| spec(k)?.overrides.as_ref().map(|o| (*l, k, o)))
+            .collect();
+        let extra: Vec<(Level, &PolicySettings)> =
+            owners.iter().map(|(l, _, o)| (*l, *o)).collect();
+        if again(&extra) != base {
+            for (_, k, _) in owners {
+                if !out.contains(k) {
+                    out.push(k.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `overrides.bodyLimits.maxBodyBytes` of the policy attached to the whole Gateway `g`, when
@@ -738,7 +1011,8 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         resolver,
         plan: Plan::empty(),
         settings: BTreeMap::new(),
-        primary: BTreeMap::new(),
+        served: BTreeMap::new(),
+        refused: None,
         per_gateway: BTreeMap::new(),
         failed: BTreeSet::new(),
         kinds: HashMap::new(),
@@ -810,8 +1084,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         .collect();
     for r in &routes {
         let parents = a.parents(r);
-        let mut first: Option<(NsName, Option<String>, Effective)> = None;
-        let mut ambiguous: Vec<(NsName, Vec<(Level, PolicyKey)>)> = Vec::new();
+        let mut chains: Chains = BTreeSet::new();
         for (g, l) in &parents {
             let anchor = Anchor {
                 gateway: Some(g.clone()),
@@ -819,28 +1092,17 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 route: Some(r.clone()),
                 rule: None,
             };
-            let chain = a.chain(&anchor);
-            let Some(eff) = pl.at(anchor).await else {
-                continue;
-            };
-            match &first {
-                None => first = Some((g.clone(), l.clone(), eff)),
-                Some((_, _, f)) if f.digest != eff.digest => ambiguous.push((g.clone(), chain)),
-                Some(_) => {}
+            if let Some(eff) = pl.at(anchor).await {
+                chains.insert(eff.chain);
             }
         }
-        let Some((g0, l0, route_eff)) = first else {
+        let subject = r.display();
+        let Some(route_eff) = pl.bind(&chains, Some((&subject, &r.namespace))).await else {
             continue;
         };
-        for (g, chain) in ambiguous {
-            for (_, p) in chain {
-                pl.issue(
-                    &p,
-                    gateway_ref(&g, None),
-                    "AmbiguousRoute",
-                    format!("{} is attached to several Gateways with different effective policies; the policy of Gateway {}/{} is used", r.display(), g0.0, g0.1),
-                );
-            }
+        if chains.len() > 1 {
+            let gateways: BTreeSet<NsName> = parents.iter().map(|(g, _)| g.clone()).collect();
+            pl.per_route_gateways(&gateways, &route_eff);
         }
         route_bindings.push(RouteBindingIr {
             kind: r.kind,
@@ -857,22 +1119,34 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             if !a.winners.contains_key(&AttachKey::Rule(r.clone(), i)) {
                 continue;
             }
-            let anchor = Anchor {
-                gateway: Some(g0.clone()),
-                listener: l0.clone(),
-                route: Some(r.clone()),
-                rule: Some(i),
-            };
-            if let Some(eff) = pl.at(anchor).await
-                && eff.digest != route_eff.digest
-            {
-                route_bindings.push(RouteBindingIr {
-                    kind: r.kind,
-                    namespace: r.namespace.clone(),
-                    name: r.name.clone(),
+            let mut rule_chains: Chains = BTreeSet::new();
+            for (g, l) in &parents {
+                let anchor = Anchor {
+                    gateway: Some(g.clone()),
+                    listener: l.clone(),
+                    route: Some(r.clone()),
                     rule: Some(i),
-                    policy: eff.digest,
-                });
+                };
+                if let Some(eff) = pl.at(anchor).await {
+                    rule_chains.insert(eff.chain);
+                }
+            }
+            let subject = format!("{}/rule/{i}", r.display());
+            if let Some(eff) = pl.bind(&rule_chains, Some((&subject, &r.namespace))).await {
+                if rule_chains.len() > 1 {
+                    let gateways: BTreeSet<NsName> =
+                        parents.iter().map(|(g, _)| g.clone()).collect();
+                    pl.per_route_gateways(&gateways, &eff);
+                }
+                if eff.digest != route_eff.digest {
+                    route_bindings.push(RouteBindingIr {
+                        kind: r.kind,
+                        namespace: r.namespace.clone(),
+                        name: r.name.clone(),
+                        rule: Some(i),
+                        policy: eff.digest,
+                    });
+                }
             }
         }
     }
@@ -1014,11 +1288,26 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 }
                 continue;
             }
-            let settings_list = pl
+            let served = pl
+                .served
+                .get(&(p.clone(), Some(kind)))
+                .cloned()
+                .unwrap_or_default();
+            let subject = format!(
+                "the {} configuration of policy {}/{}",
+                kind.as_str(),
+                p.namespace,
+                p.name
+            );
+            let bound = pl.bind(&served, Some((&subject, &p.namespace))).await;
+            let mut settings_list = pl
                 .settings
                 .get(&(p.clone(), kind))
                 .cloned()
                 .unwrap_or_default();
+            if let Some(b) = &bound {
+                settings_list.push(b.glue.clone());
+            }
             let Some(settings) = GlueSettings::strictest_union(settings_list.iter()) else {
                 continue;
             };
@@ -1054,7 +1343,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                         pl.warn(p, w.to_string());
                     }
                     grants.extend(out.reference_grants.iter().cloned());
-                    let primary = pl.primary.get(&(p.clone(), Some(kind))).copied();
+                    let primary = bound.as_ref().map(|b| b.digest);
                     for k in &out.binding_keys {
                         if let (BindingKey::Glue { namespace, name }, Some(policy_digest)) =
                             (k, primary)
@@ -1147,7 +1436,12 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 }
             }
         }
-        if let Some(d) = pl.primary.get(&(p.clone(), None)).copied() {
+        let served = pl
+            .served
+            .get(&(p.clone(), None))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(d) = pl.bind(&served, None).await.map(|b| b.digest) {
             glue_bindings.push(GlueBindingIr {
                 namespace: p.namespace.clone(),
                 name: glue_name(&p.name),
@@ -1444,6 +1738,19 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
     glue_bindings.dedup_by(|x, y| {
         x.namespace == y.namespace && x.name == y.name && x.gateway_kind == y.gateway_kind
     });
+    let bound: BTreeSet<Digest> = route_bindings
+        .iter()
+        .map(|b| b.policy)
+        .chain(glue_bindings.iter().map(|b| b.policy))
+        .collect();
+    for set in pl
+        .plan
+        .contributions
+        .values_mut()
+        .flat_map(|m| m.values_mut())
+    {
+        set.retain(|d| bound.contains(d));
+    }
     pl.plan.bindings = BindingTableIr {
         routes: route_bindings,
         glue: glue_bindings,
@@ -2028,7 +2335,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn ambiguous_routes_use_the_first_parent() {
+    async fn routes_with_several_parents_bind_one_combined_policy() {
         let mut w = world_with(EG);
         let gw2 = w.gateways[&("infra".to_owned(), "public".to_owned())].clone();
         w.gateways.insert(
@@ -2072,12 +2379,321 @@ mod tests {
         ];
         let (plan, objects) = run(&w, RouteAttachment::Manual).await;
         assert_eq!(plan.bindings.routes.len(), 1);
+        let bound = ir(&objects, &plan.bindings.routes[0].policy);
         assert_eq!(
-            ir(&objects, &plan.bindings.routes[0].policy).mode,
-            fastwaf_core::Mode::Monitor
+            bound.mode,
+            fastwaf_core::Mode::Strict,
+            "defaults in policy order"
         );
-        let z = &plan.issues[&PolicyKey::new("infra", "z")];
-        assert!(z.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
+        assert_eq!(bound.origins.len(), 2);
+        for name in ["a", "z"] {
+            let p = PolicyKey::new("infra", name);
+            assert!(plan.issues.get(&p).is_none_or(|m| m.is_empty()));
+        }
+    }
+
+    /// A tenant-owned Gateway `app/gw` next to the platform Gateway `infra/public`, a tenant
+    /// route attached to both, the platform policy with `overrides` (strict, fail-closed) on
+    /// `infra/public` and a lax tenant route policy (`monitor`, `failOpen`).
+    fn tenant_gateway_world(controller: &str) -> World {
+        let mut w = world_with(controller);
+        let gw = w.gateways[&("infra".to_owned(), "public".to_owned())].clone();
+        w.gateways.insert(
+            ("app".into(), "gw".into()),
+            GatewayView {
+                namespace: "app".into(),
+                name: "gw".into(),
+                uid: "gw-tenant".into(),
+                ..gw
+            },
+        );
+        add_route(&mut w, "app", "orders", &[None], true, controller);
+        {
+            let r = w.routes.values_mut().next().unwrap();
+            let mut p2 = r.parent_refs[0].clone();
+            p2.namespace = "app".into();
+            p2.name = "gw".into();
+            r.parent_refs.push(p2.clone());
+            let mut s2 = r.parents_status[0].clone();
+            s2.parent = p2;
+            r.parents_status.push(s2);
+        }
+        w.policies = vec![
+            overrides_only(
+                "infra",
+                "base",
+                1,
+                vec![target("Gateway", "public", None)],
+                PolicySettings {
+                    mode: Some(ModeSpec::Strict),
+                    failure_mode: Some(crate::crd::FailureModeSpec::FailClosed),
+                    ..Default::default()
+                },
+            ),
+            policy(
+                "app",
+                "lax",
+                2,
+                vec![target("HTTPRoute", "orders", None)],
+                PolicySettings {
+                    mode: Some(ModeSpec::Monitor),
+                    failure_mode: Some(crate::crd::FailureModeSpec::FailOpen),
+                    ..Default::default()
+                },
+            ),
+        ];
+        w
+    }
+
+    fn overrides_only(
+        ns: &str,
+        name: &str,
+        created: i64,
+        targets: Vec<crate::crd::PolicyTargetRef>,
+        overrides: PolicySettings,
+    ) -> crate::model::PolicyView {
+        let mut p = policy(ns, name, created, targets, PolicySettings::default());
+        p.spec.defaults = None;
+        p.spec.overrides = Some(overrides);
+        p
+    }
+
+    fn refused(p: &PolicyIr) -> bool {
+        p.static_rules.iter().any(|r| r.name == REFUSAL_RULE)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_parent_does_not_lift_the_platform_overrides_on_envoy_gateway() {
+        let w = tenant_gateway_world(EG);
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(plan.bindings.routes.len(), 1);
+        let bound = ir(&objects, &plan.bindings.routes[0].policy);
+        assert_eq!(bound.mode, fastwaf_core::Mode::Strict);
+        assert_eq!(bound.failure_mode, fastwaf_ir::FailureMode::FailClosed);
+        assert!(!refused(&bound));
+        let base = PolicyKey::new("infra", "base");
+        assert!(
+            plan.issues.get(&base).is_none_or(|m| m.is_empty()),
+            "{:?}",
+            plan.issues
+        );
+        assert!(
+            plan.warnings[&PolicyKey::new("app", "lax")]
+                .iter()
+                .any(|m| m.contains("several parents"))
+        );
+        let d = plan.bindings.routes[0].policy;
+        assert!(
+            plan.contributions[&base]
+                .values()
+                .any(|set| set.contains(&d)),
+            "the owner's status follows the bound policy"
+        );
+        let bound_digests: BTreeSet<Digest> = plan.bindings.policy_digests().copied().collect();
+        for set in plan.contributions.values().flat_map(|m| m.values()) {
+            assert!(set.iter().all(|d| bound_digests.contains(d)));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_parent_does_not_lift_the_platform_overrides_on_kgateway() {
+        let w = tenant_gateway_world(KG);
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        for kind in [GatewayKind::Kgateway, GatewayKind::ExternalAuth] {
+            let g = plan
+                .bindings
+                .glue
+                .iter()
+                .find(|g| g.namespace == "app" && g.name == "fastwaf-lax" && g.gateway_kind == kind)
+                .unwrap();
+            let bound = ir(&objects, &g.policy);
+            assert_eq!(bound.mode, fastwaf_core::Mode::Strict, "{kind:?}");
+            assert_eq!(bound.failure_mode, fastwaf_ir::FailureMode::FailClosed);
+        }
+    }
+
+    /// The same escape on one Gateway: a route without `sectionName` attaches to both listeners
+    /// and only `https` has a policy with `overrides`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listener_overrides_hold_for_routes_attached_to_every_listener() {
+        let mut w = world_with(EG);
+        add_route(&mut w, "app", "orders", &[None], true, EG);
+        w.policies = vec![
+            overrides_only(
+                "infra",
+                "tls-only",
+                1,
+                vec![target("Gateway", "public", Some("https"))],
+                PolicySettings {
+                    mode: Some(ModeSpec::Strict),
+                    ..Default::default()
+                },
+            ),
+            policy(
+                "app",
+                "lax",
+                2,
+                vec![target("HTTPRoute", "orders", None)],
+                PolicySettings {
+                    mode: Some(ModeSpec::Monitor),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        let bound = ir(&objects, &plan.bindings.routes[0].policy);
+        assert_eq!(bound.mode, fastwaf_core::Mode::Strict);
+        assert!(!refused(&bound));
+    }
+
+    /// A route-level policy that targets two routes on different Gateways: its glue binding
+    /// keeps the overrides of both owners, whatever the route names sort like.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn glue_bindings_keep_the_overrides_of_every_route_they_cover() {
+        let mut w = tenant_gateway_world(KG);
+        w.routes.clear();
+        add_route(&mut w, "app", "b-protected", &[None], true, KG);
+        let mut tenant_parent = None;
+        add_route(&mut w, "app", "a-own", &[None], true, KG);
+        for (k, r) in w.routes.iter_mut() {
+            if k.name == "a-own" {
+                r.parent_refs[0].namespace = "app".into();
+                r.parent_refs[0].name = "gw".into();
+                r.parents_status[0].parent = r.parent_refs[0].clone();
+                tenant_parent = Some(k.clone());
+            }
+        }
+        assert!(tenant_parent.is_some());
+        w.policies[1].spec.target_refs = vec![
+            target("HTTPRoute", "a-own", None),
+            target("HTTPRoute", "b-protected", None),
+        ];
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        let g = plan
+            .bindings
+            .glue
+            .iter()
+            .find(|g| g.name == "fastwaf-lax" && g.gateway_kind == GatewayKind::Kgateway)
+            .unwrap();
+        assert_eq!(ir(&objects, &g.policy).mode, fastwaf_core::Mode::Strict);
+    }
+
+    /// Owners whose overrides contradict each other: no policy keeps both, so the route gets
+    /// the refusal policy and only the route-level policy reports `AmbiguousRoute`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflicting_owner_overrides_refuse_the_route() {
+        let mut w = tenant_gateway_world(EG);
+        w.policies.push(overrides_only(
+            "app",
+            "own-gw",
+            3,
+            vec![target("Gateway", "gw", None)],
+            PolicySettings {
+                mode: Some(ModeSpec::Monitor),
+                failure_mode: Some(crate::crd::FailureModeSpec::FailOpen),
+                ..Default::default()
+            },
+        ));
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        let bound = ir(&objects, &plan.bindings.routes[0].policy);
+        assert!(refused(&bound));
+        assert_eq!(bound.mode, fastwaf_core::Mode::Strict);
+        assert_eq!(bound.failure_mode, fastwaf_ir::FailureMode::FailClosed);
+        let lax = &plan.issues[&PolicyKey::new("app", "lax")];
+        assert!(lax.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
+        let base = PolicyKey::new("infra", "base");
+        assert!(plan.issues.get(&base).is_none_or(|m| m.is_empty()));
+        assert!(
+            plan.warnings[&base]
+                .iter()
+                .any(|m| m.contains("conflicting overrides"))
+        );
+    }
+
+    /// The same conflict on a route without a route-level policy: the route is refused, and
+    /// only the owner policy in the route's namespace reports `AmbiguousRoute`; the platform
+    /// policy keeps its status and gets a warning.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflicting_owner_overrides_do_not_change_other_namespaces_status() {
+        let mut w = tenant_gateway_world(EG);
+        w.policies.truncate(1);
+        w.policies.push(overrides_only(
+            "app",
+            "own-gw",
+            3,
+            vec![target("Gateway", "gw", None)],
+            PolicySettings {
+                mode: Some(ModeSpec::Monitor),
+                ..Default::default()
+            },
+        ));
+        let (plan, objects) = run(&w, RouteAttachment::Manual).await;
+        assert!(refused(&ir(&objects, &plan.bindings.routes[0].policy)));
+        let own = &plan.issues[&PolicyKey::new("app", "own-gw")];
+        assert!(own.values().flatten().any(|i| i.reason == "AmbiguousRoute"));
+        let base = PolicyKey::new("infra", "base");
+        assert!(
+            plan.issues.get(&base).is_none_or(|m| m.is_empty()),
+            "{:?}",
+            plan.issues
+        );
+        assert!(
+            plan.warnings[&base]
+                .iter()
+                .any(|m| m.contains("conflicting overrides"))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn traefik_forwards_the_body_for_multipart_rules() {
+        let mut w = world_with(TRAEFIK);
+        add_route(&mut w, "infra", "upload", &[None], true, TRAEFIK);
+        let vp: crate::crd::VirtualPatchSpec = serde_json::from_value(serde_json::json!({
+            "id": "no-jsp-upload", "comment": "block jsp uploads",
+            "rule": {"targets": ["multipart.filenames"], "match": {"endsWith": ".jsp"}}
+        }))
+        .unwrap();
+        let no_signatures = |patches| PolicySettings {
+            signatures: Some(crate::crd::SignaturesSpec {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            virtual_patches: patches,
+            ..Default::default()
+        };
+        let middleware = |plan: &Plan| {
+            plan.glue_objects
+                .iter()
+                .find(|o| o.types.as_ref().unwrap().kind == "Middleware")
+                .unwrap()
+                .data["spec"]["forwardAuth"]
+                .clone()
+        };
+        w.policies = vec![policy(
+            "infra",
+            "p",
+            1,
+            vec![target("HTTPRoute", "upload", None)],
+            no_signatures(Some(vec![vp])),
+        )];
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert_eq!(middleware(&plan)["forwardBody"], true);
+        let p = PolicyKey::new("infra", "p");
+        assert!(
+            plan.warnings
+                .get(&p)
+                .is_none_or(|ws| !ws.iter().any(|m| m.contains("glue.bodyNotForwarded")))
+        );
+        w.policies[0].spec.defaults = Some(no_signatures(None));
+        let (plan, _) = run(&w, RouteAttachment::Manual).await;
+        assert!(middleware(&plan).get("forwardBody").is_none());
+        assert!(
+            plan.warnings[&p]
+                .iter()
+                .any(|m| m.contains("glue.bodyNotForwarded")),
+            "{:?}",
+            plan.warnings
+        );
     }
 
     #[tokio::test]

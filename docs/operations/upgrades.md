@@ -22,6 +22,12 @@ helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values
   default: the watched namespaces). List every namespace that holds a Gateway targeted by your policies.
 - Route-level policies raise a shared Gateway's buffer only up to `controller.config.maxTenantBodyBytes` (default
   4 MiB) or the Gateway policy's `overrides.bodyLimits.maxBodyBytes`; see [Gateways](../gateways/index.md).
+- A route attached to several Gateways or listeners whose policies differ is bound to one policy that keeps the
+  `overrides` of every parent, and is denied when the parents' `overrides` conflict (`AmbiguousRoute` on the
+  route-level policy); see [Routes with several parents](../concepts/merging.md#routes-with-several-parents).
+- With `tls.gateway` in `helm` or `certManager` mode and a client CA, the data plane accepts only client certificates
+  with the SAN `fastwaf-gateway-client`. If a gateway presents a certificate of your own, list its SAN in
+  `tls.gateway.clientSans`.
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
 
 ## CRD

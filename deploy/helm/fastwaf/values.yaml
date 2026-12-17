@@ -130,6 +130,7 @@ tls:
     mode: auto
     existingSecret: ""
     clientAuth: required
+    clientSans: []
     listeners:
       - grpc
       - http

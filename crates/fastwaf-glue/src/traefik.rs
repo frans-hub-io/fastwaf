@@ -206,6 +206,12 @@ impl GlueGenerator for TraefikGlue {
                 "response processing: Traefik ForwardAuth is request-only",
             ));
         }
+        if !s.request_body {
+            out.warnings.push(Diagnostic::warning(
+                codes::BODY_NOT_FORWARDED,
+                "the Traefik Middleware does not forward the request body because the policy has no signatures, OpenAPI document or body and multipart rules: bodyLimits (maxBodyBytes, allowedContentTypes) and the JSON, XML and multipart limits are not applied on these routes",
+            ));
+        }
         if s.request_body && s.body_mode == BodyMode::Streamed {
             out.warnings.push(Diagnostic::warning(
                 codes::BODY_MODE_UNSUPPORTED,

@@ -701,7 +701,7 @@ pub fn glue_settings(ir: &PolicyIr) -> GlueSettings {
     let body_targets = ir
         .virtual_patches
         .iter()
-        .any(|p| p.rule.targets.iter().any(|t| t.starts_with("body")));
+        .any(|p| p.rule.targets.iter().any(|t| reads_body(t)));
     GlueSettings {
         fail_open: ir.failure_mode == FailureMode::FailOpen,
         message_timeout: Duration::from_millis(ir.timeouts.message_timeout_ms),
@@ -711,6 +711,16 @@ pub fn glue_settings(ir: &PolicyIr) -> GlueSettings {
         response_headers: false,
         response_body: false,
         shadow: ir.shadow,
+    }
+}
+
+/// True when a rule target reads the request body (`body.*`, `multipart.*`). A target that
+/// does not parse counts as reading the body, so an unknown spelling never makes a gateway
+/// drop the body.
+fn reads_body(target: &str) -> bool {
+    match fastwaf_rules::Target::parse(target) {
+        Some(t) => !t.negated && t.kind.location() == fastwaf_core::Location::Body,
+        None => true,
     }
 }
 

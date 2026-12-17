@@ -82,14 +82,23 @@ check() {
 }
 
 pr() {
-  local tag branch
+  local tag branch candidate outside
   tag="$(cat "$out/tag")"
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected CRS tag in the artifact" >&2; exit 1; }
   branch="crs/$tag"
-  [ -d "$out/candidate/rules/crs/$tag" ] || { echo "no candidate for $tag in $out" >&2; exit 1; }
+  candidate="$out/candidate/rules/crs/$tag"
+  [ -d "$candidate" ] && [ ! -L "$candidate" ] || { echo "no candidate for $tag in $out" >&2; exit 1; }
+  if [ -n "$(find "$candidate" ! -type f ! -type d -print -quit)" ]; then
+    echo "the candidate holds something other than files and directories" >&2
+    exit 1
+  fi
   cd "$root"
+  [ ! -e "rules/crs/$tag" ] || { echo "rules/crs/$tag already exists" >&2; exit 1; }
   git switch -c "$branch"
-  cp -r "$out/candidate/rules/crs/$tag" rules/crs/
+  cp -r "$candidate" rules/crs/
   git add "rules/crs/$tag"
+  outside="$(git diff --cached --name-only | grep -v "^rules/crs/$tag/" || true)"
+  [ -z "$outside" ] || { echo "staged paths outside rules/crs/$tag" >&2; exit 1; }
   git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
     commit --quiet -m "Add transpiled CRS $tag rule set"
   git push origin "$branch"

@@ -29,6 +29,14 @@ spec:
   rules:
     - backendRefs: [{name: back-office, port: 8080}]
 ---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: catalog, namespace: shop}
+spec:
+  parentRefs: [{name: public, namespace: infra}]
+  rules:
+    - backendRefs: [{name: catalog, port: 8080}]
+---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
 metadata: {name: gateway-baseline, namespace: infra}
@@ -154,3 +162,27 @@ spec:
   defaults:
     bodyLimits:
       maxBodyBytes: 3Gi
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: http-listener, namespace: infra}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: public, sectionName: http}
+  overrides:
+    staticRules:
+      - name: deny-debug
+        action: deny
+        comment: no debug endpoints on the public listener
+        match:
+          paths:
+            - {type: PathPrefix, value: /debug}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: catalog, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: catalog}
+  defaults:
+    mode: monitor

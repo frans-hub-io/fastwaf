@@ -36,9 +36,30 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 Several policies at the same level and target: the oldest `creationTimestamp` wins (ties by `namespace/name`); the
 others get `Accepted=False` with reason `Conflicted` for that ancestor.
 
-A route attached to several Gateways whose merges differ: the data plane is not told through which Gateway a
-request arrived, so the merge of the first parent (sorted by namespace, name, section) is used, and the other
-ancestors report `Programmed=False` with reason `AmbiguousRoute`.
+## Routes with several parents
+
+A route can be attached to several Gateways, or to several listeners of one Gateway (a `parentRef` without
+`sectionName` attaches to every listener that allows it). The data plane is not told through which parent a request
+arrived, so the route has one policy for all of them. When the parents' policies differ, the controller merges the
+Gateway and listener policies of every parent, then the route and route-rule policies, in one chain:
+
+- the `overrides` of every parent's Gateway and listener policy apply to all of the route's traffic, so a second
+  parent never lifts an owner's `overrides` (for example a listener policy on `https` also applies to requests that
+  arrive on `http` when the route is attached to both);
+- the `defaults` of the parents' policies are merged in the order of their namespace and name, so which of them wins
+  is not tied to a parent; route-level policies still win over all of them;
+- the route-level policies get a warning that the route is served through several parents.
+
+When the `overrides` of two owners contradict each other (for example one sets `mode: strict` and the other
+`mode: monitor`), no single policy keeps both. The controller then refuses the route: it is bound to a policy that
+denies every request (static rule `fastwaf-conflicting-overrides`, strict, `failClosed`), and the route-level policies
+report `Programmed=False` with reason `AmbiguousRoute`, naming the route and the owner policies whose `overrides`
+conflict. Without a route-level policy, the Gateway and listener policies in the route's namespace report it. Owner
+policies in other namespaces get a warning instead, so a route never changes the status of another namespace's
+policy. Make the `overrides` agree, or attach the route to fewer parents (with `sectionName`, or as two routes).
+
+The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
+that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.
 
 ## Where policies live
 
@@ -62,4 +83,6 @@ route) until the merge succeeds. A route-level policy that does not merge with t
 never takes the route out of the owner's settings: the route keeps the Gateway and listener `defaults` and `overrides`
 (and is never treated as unmapped), the route-level policy reports `Accepted=False` with reason `Invalid` and the
 merge error, and the Gateway or listener policy reports `fastwaf.franshub.io/RoutePolicies=False` with reason
-`TenantMergeFailed`, naming the route and the policy that was left out.
+`TenantMergeFailed`, naming the route and the policy that was left out. For a route with several parents only route
+and route-rule policies are left out; if the Gateway and listener policies of the parents do not merge with each
+other, the route is refused as described in [Routes with several parents](#routes-with-several-parents).

@@ -1,7 +1,7 @@
 {
-  "corpusDigest": "sha256:5ee469478d98bda5bc0fd3e97faf943bf5a4860138f2ad06eb1d17221cd00f39",
-  "digest": "sha256:6903cb4f68d0c5b78c1569f0f850b9136aad9d68c0c1ec69ba4eb230047eac3e",
-  "mergeCodeVersion": "2",
+  "corpusDigest": "sha256:1b8f732302e1f796d79d18f8d6a3f8d7f87a0045746455797b1d8e463b2fd55c",
+  "digest": "sha256:e7b028619631b84dfd35a26e4485339bb823d658eea53d9956c48db0f880d8e1",
+  "mergeCodeVersion": "3",
   "output": {
     "bindings": {
       "glue": [
@@ -25,9 +25,25 @@
           "forwardSource": "pathSuffix",
           "gatewayKind": "external-auth",
           "glueKind": "ExternalAuth",
+          "name": "fastwaf-http-listener",
+          "namespace": "infra",
+          "policy": "sha256:5c1b4edf09fb2886b448e6128fd42561f9aba6375d052c9a5416c3de5ac1ff8a"
+        },
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
+          "name": "fastwaf-catalog",
+          "namespace": "shop",
+          "policy": "sha256:21e95e29964ff1fcc84ea17b22704f24a46ccb39c3a30babc315e2c836166f6b"
+        },
+        {
+          "forwardSource": "pathSuffix",
+          "gatewayKind": "external-auth",
+          "glueKind": "ExternalAuth",
           "name": "fastwaf-orders",
           "namespace": "shop",
-          "policy": "sha256:5e86a9a8c7fd7fa16b5fa6b3d80737b3e9a74bfc4aab0bba73131bee083cefae"
+          "policy": "sha256:64ad6af786ad7fe16635098459d8b3dfc2bd2f84a1fa0185a5ed7251d826338f"
         },
         {
           "forwardSource": "pathSuffix",
@@ -35,7 +51,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-orders-upload",
           "namespace": "shop",
-          "policy": "sha256:f81c1879e3623b640ebb621ea15bd2ae36205c7ae44ce53a6b1159b39dab8dff"
+          "policy": "sha256:8ad2834ed54366187e079a24deb90b03d10be50b57c28953252229d1e16b668e"
         }
       ],
       "routes": [
@@ -48,16 +64,23 @@
         },
         {
           "kind": "HTTPRoute",
-          "name": "orders",
+          "name": "catalog",
           "namespace": "shop",
-          "policy": "sha256:5e86a9a8c7fd7fa16b5fa6b3d80737b3e9a74bfc4aab0bba73131bee083cefae",
+          "policy": "sha256:21e95e29964ff1fcc84ea17b22704f24a46ccb39c3a30babc315e2c836166f6b",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "orders",
           "namespace": "shop",
-          "policy": "sha256:f81c1879e3623b640ebb621ea15bd2ae36205c7ae44ce53a6b1159b39dab8dff",
+          "policy": "sha256:64ad6af786ad7fe16635098459d8b3dfc2bd2f84a1fa0185a5ed7251d826338f",
+          "rule": null
+        },
+        {
+          "kind": "HTTPRoute",
+          "name": "orders",
+          "namespace": "shop",
+          "policy": "sha256:8ad2834ed54366187e079a24deb90b03d10be50b57c28953252229d1e16b668e",
           "rule": 1
         }
       ],
@@ -361,6 +384,368 @@
             "infra/gateway-baseline"
           ],
           [
+            "listener",
+            "infra/admin-listener"
+          ],
+          [
+            "listener",
+            "infra/http-listener"
+          ],
+          [
+            "route",
+            "shop/catalog"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 1048576,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 16384,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "monitor",
+          "normalization": {
+            "strict": true
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "catalog",
+                "namespace": "shop"
+              },
+              "level": "route",
+              "uid": "offline-fastwafpolicy-shop-catalog"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "http-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-http-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "admin-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-admin-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 100,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 60000,
+              "requests": 100
+            }
+          ],
+          "shadow": false,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 7,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "known scanner",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*sqlmap.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            },
+            {
+              "action": "deny",
+              "comment": "no debug endpoints on the public listener",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "PathPrefix",
+                    "value": "/debug"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "deny-debug"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 250,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": []
+        }
+      },
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ],
+          [
+            "listener",
+            "infra/http-listener"
+          ]
+        ],
+        "policy": {
+          "api": null,
+          "audit": {
+            "allowSamplePermille": 0,
+            "includeMatchedSnippet": false
+          },
+          "blockResponse": {
+            "body": null,
+            "contentType": null,
+            "status": 403
+          },
+          "body": {
+            "decompression": {
+              "maxBytes": 8388608,
+              "maxRatio": 50,
+              "mode": "decompress"
+            },
+            "maxBodyBytes": 1048576,
+            "mode": "bufferedPartial",
+            "oversizeAction": "block"
+          },
+          "exclusions": [
+            {
+              "comment": "gateway override replaces gateway default exclusion 0",
+              "fields": [],
+              "operations": [],
+              "paths": [
+                "/healthz",
+                "/readyz"
+              ],
+              "ruleIds": [],
+              "tags": [
+                "family/protocol"
+              ]
+            }
+          ],
+          "extensions": [],
+          "failureMode": "failClosed",
+          "limits": {
+            "json": {
+              "maxArrayLength": 10000,
+              "maxDepth": 20,
+              "maxKeysPerObject": 1000,
+              "maxStringBytes": 1048576
+            },
+            "maxArgs": 1000,
+            "maxHeaderBytes": 16384,
+            "maxHeaders": 80,
+            "maxTotalHeaderBytes": 65536,
+            "multipart": {
+              "maxFilenameBytes": 255,
+              "maxPartHeaderBytes": 4096,
+              "maxParts": 100
+            }
+          },
+          "mode": "monitor",
+          "normalization": {
+            "strict": false
+          },
+          "origins": [
+            {
+              "generation": 1,
+              "key": {
+                "name": "http-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-http-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
+                "name": "gateway-baseline",
+                "namespace": "infra"
+              },
+              "level": "gateway",
+              "uid": "offline-fastwafpolicy-infra-gateway-baseline"
+            }
+          ],
+          "rateLimits": [
+            {
+              "burst": 100,
+              "key": "clientIP",
+              "name": "per-client",
+              "periodMs": 60000,
+              "requests": 100
+            }
+          ],
+          "shadow": false,
+          "signatures": {
+            "blockingPl": 1,
+            "detectionPl": 2,
+            "disabledRules": [
+              "913100",
+              "920350"
+            ],
+            "earlyBlocking": false,
+            "families": {
+              "php": false
+            },
+            "ruleSet": "sha256:fac3b9783dde9f2aa9764d3cc6a00b3bff1cfbe43b5e42259603270cf20961a9",
+            "threshold": 7,
+            "typeAware": true
+          },
+          "staticRules": [
+            {
+              "action": "deny",
+              "comment": "known scanner",
+              "match": {
+                "headers": [
+                  {
+                    "name": "user-agent",
+                    "type": "RegularExpression",
+                    "value": ".*sqlmap.*"
+                  }
+                ],
+                "methods": [],
+                "paths": [],
+                "sourceCIDRs": []
+              },
+              "name": "deny-scanner"
+            },
+            {
+              "action": "deny",
+              "comment": "no debug endpoints on the public listener",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "PathPrefix",
+                    "value": "/debug"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "deny-debug"
+            }
+          ],
+          "timeouts": {
+            "messageTimeoutMs": 200,
+            "requestCpuBudgetMs": 50
+          },
+          "violationScores": {
+            "authMissing": 5,
+            "bodySchema": 5,
+            "contentType": 5,
+            "requiredMissing": 5,
+            "typeMismatch": 5,
+            "undefinedEndpoint": 5,
+            "undefinedParameter": 5
+          },
+          "virtualPatches": []
+        }
+      },
+      {
+        "chain": [
+          [
+            "gateway",
+            "infra/gateway-baseline"
+          ],
+          [
+            "listener",
+            "infra/http-listener"
+          ],
+          [
             "route",
             "shop/orders"
           ]
@@ -455,6 +840,15 @@
             {
               "generation": 1,
               "key": {
+                "name": "http-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-http-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
                 "name": "gateway-baseline",
                 "namespace": "infra"
               },
@@ -522,6 +916,22 @@
                 "sourceCIDRs": []
               },
               "name": "allow-probe"
+            },
+            {
+              "action": "deny",
+              "comment": "no debug endpoints on the public listener",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "PathPrefix",
+                    "value": "/debug"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "deny-debug"
             }
           ],
           "timeouts": {
@@ -572,6 +982,10 @@
           [
             "gateway",
             "infra/gateway-baseline"
+          ],
+          [
+            "listener",
+            "infra/http-listener"
           ],
           [
             "route",
@@ -681,6 +1095,15 @@
             {
               "generation": 1,
               "key": {
+                "name": "http-listener",
+                "namespace": "infra"
+              },
+              "level": "listener",
+              "uid": "offline-fastwafpolicy-infra-http-listener"
+            },
+            {
+              "generation": 1,
+              "key": {
                 "name": "gateway-baseline",
                 "namespace": "infra"
               },
@@ -748,6 +1171,22 @@
                 "sourceCIDRs": []
               },
               "name": "allow-probe"
+            },
+            {
+              "action": "deny",
+              "comment": "no debug endpoints on the public listener",
+              "match": {
+                "headers": [],
+                "methods": [],
+                "paths": [
+                  {
+                    "type": "PathPrefix",
+                    "value": "/debug"
+                  }
+                ],
+                "sourceCIDRs": []
+              },
+              "name": "deny-debug"
             }
           ],
           "timeouts": {

@@ -36,8 +36,12 @@ verifies it against that CA. `clientAuth` decides what a missing certificate mea
 | `optional` | a connection without a certificate is accepted (server-authenticated TLS only); a certificate that is presented is still verified, and a bad one is refused |
 | `none` | no client CA, no client certificate is requested; the server certificate only |
 
-`clientSans` (optional) lists exact DNS SANs that client certificates must carry. Empty means any certificate issued by
-the CA. One gateway CA signs the server certificate and all client certificates, so keep that CA private to this use.
+`clientSans` lists exact DNS SANs that client certificates must carry; empty means any certificate issued by the CA.
+When the chart issues the certificates (`helm` and `certManager` modes) it sets `clientSans` to the client
+certificate's name, `fastwaf-gateway-client`, so a certificate that the same issuer signed for another workload is
+refused (`san_mismatch`). Set `tls.gateway.clientSans` to replace that list, for example when a gateway presents a
+certificate you issued yourself; with `existingSecret` the chart sets none, so set it to the DNS SAN of your client
+certificates. Keep the gateway CA private to this use all the same.
 
 ## Install
 

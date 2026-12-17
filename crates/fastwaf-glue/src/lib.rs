@@ -112,6 +112,9 @@ pub mod codes {
     pub const RESPONSE_UNSUPPORTED: &str = "glue.responseUnsupported";
     /// The body mode cannot be expressed on this gateway.
     pub const BODY_MODE_UNSUPPORTED: &str = "glue.bodyModeUnsupported";
+    /// The gateway does not send the request body (Traefik headers-only Middleware): body
+    /// limits, body parsing and its limits are not applied on these routes.
+    pub const BODY_NOT_FORWARDED: &str = "glue.bodyNotForwarded";
     /// The gateway has no active health check on the data-plane admin port: passive only.
     pub const ACTIVE_HEALTH_UNSUPPORTED: &str = "glue.activeHealthUnsupported";
     /// Gateway TLS to the data plane: the active health check on the plaintext admin port is

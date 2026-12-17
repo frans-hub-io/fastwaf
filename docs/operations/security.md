@@ -7,9 +7,15 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
 - `FastWafPolicy` controls what is blocked and what is allowed. Grant `create`, `update` and `patch` on
   `fastwafpolicies` only to the teams that own the target routes, and limit Gateway-level policies to the platform team.
 - Use `overrides` at the Gateway for settings that route owners must not weaken, such as `failureMode: failClosed`.
+  A route attached to several Gateways or listeners keeps the `overrides` of every parent, and the controller denies
+  a route whose parents' `overrides` conflict (see [Routes with several parents](../concepts/merging.md#routes-with-several-parents)).
+  Limit who may create Gateways of FastWAF-covered classes, and use `allowedRoutes` on platform Gateways.
 - Review changes to `staticRules` with action `allow`, `exclusions` and `oversizeAction: allowUninspected`: they
   reduce protection. All of them require a `comment` so reviewers see the intent.
 - Restrict write access to ConfigMaps that hold specifications and rule sets in the namespaces the controller reads.
+- Install FastWAF in a namespace of its own and keep other workloads' ConfigMaps out of it. With `edition: enterprise`
+  the controller stores the accepted Enterprise settings of each policy in a ConfigMap named after the policy's uid,
+  so its Role allows ConfigMap updates and deletes in that namespace.
 
 ## Keep the data plane unreachable from workloads
 

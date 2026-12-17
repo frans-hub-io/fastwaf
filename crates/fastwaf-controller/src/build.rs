@@ -1882,6 +1882,18 @@ impl Resolver {
         env: &FetchEnv,
         now: DateTime<Utc>,
     ) -> Result<(Effective, PolicyIr, Vec<Diagnostic>), Vec<Diagnostic>> {
+        self.effective_with(chain, None, env, now).await
+    }
+
+    /// [`Self::effective`] with `last` merged after every layer of the chain (it wins over all
+    /// of them). The controller uses it for the policy of a route it refuses to serve.
+    pub async fn effective_with(
+        &mut self,
+        chain: &[(Level, &ResolvedPolicy)],
+        last: Option<&PolicySettings>,
+        env: &FetchEnv,
+        now: DateTime<Utc>,
+    ) -> Result<(Effective, PolicyIr, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut layers: Vec<Layer<'_>> = Vec::new();
         for (level, rp) in chain {
             if let Some(d) = &rp.spec.defaults {
@@ -1898,6 +1910,12 @@ impl Resolver {
                     settings: o,
                 });
             }
+        }
+        if let Some(settings) = last {
+            layers.push(Layer {
+                level: Level::Gateway,
+                settings,
+            });
         }
         let merged = merge_chain(&layers);
         let strict = merged.mode == Some(ModeSpec::Strict);

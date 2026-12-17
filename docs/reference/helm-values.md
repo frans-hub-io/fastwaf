@@ -68,6 +68,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `tls.gateway.mode` | `auto` | `auto` (cert-manager when its API is served, else `helm`), `certManager`, `helm`, `existingSecret` |
 | `tls.gateway.existingSecret` | `""` | `existingSecret` mode: server Secret in the release namespace with `tls.crt`, `tls.key`, `ca.crt` (the CA of the gateway client certificates and of the server certificate) |
 | `tls.gateway.clientAuth` | `required` | `required`, `optional` (connections without a client certificate are accepted, presented certificates are verified), `none` (server authentication only) |
+| `tls.gateway.clientSans` | `[]` | exact DNS SANs a gateway client certificate must carry (up to 16); empty = `[fastwaf-gateway-client]` (the name of the client certificates the chart issues) in `helm` and `certManager` modes, and no SAN check with `existingSecret` |
 | `tls.gateway.listeners` | `[grpc, http]` | listeners served over TLS: `grpc` (9002, ext_proc and ext_authz), `http` (8081, forward auth) |
 | `tls.gateway.clientSecretName` | `fastwaf-gateway-client` | name of the client Secret (`tls.crt`, `tls.key`, `ca.crt`) |
 | `tls.gateway.clientSecretNamespaces` | `[]` | namespaces besides the release namespace that get the client Secret; not used with `existingSecret` |
