@@ -125,6 +125,10 @@ blocked by findings elsewhere, so the target needs more than further cookie defa
 
 The earlier-default column was measured with the same harness and the 0.1.0-rc.4 policy defaults.
 
+The scripts that send the corpus and count the outcomes, with the steps to download it and reproduce these numbers
+locally or through a gateway in a cluster, are in
+[`bench/false-positives`](https://github.com/frans-hub-io/fastwaf/tree/main/bench/false-positives) of the repository.
+
 ## Context: Coraza with the CRS
 
 For orientation only, not as a comparison: Coraza v3.8.2 with CRS v4.31.0 at paranoia level 1 (inbound threshold 5,
