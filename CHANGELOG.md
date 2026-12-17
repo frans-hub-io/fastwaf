@@ -171,6 +171,10 @@ First release line, planned as 0.1.0. Nothing is published yet.
   and drift between pods, and policies whose specifications or rule sets live in ConfigMaps no longer show as
   uninspected: their effective settings, route coverage and operation catalogue come from a plan with stand-in
   sources and from the pods, marked with the pod and snapshot they came from.
+- Known issue: when one Helm upgrade rolls the console and the data plane together, the new collector does not open a
+  session to a data-plane pod that is already draining, so the console records one gap per old pod and misses the
+  decisions counted during its drain window. Traffic and enforcement are not affected. Upgrading the data plane on
+  its own drains cleanly. A fix is planned for 0.1.1.
 
 ### Licensing
 
