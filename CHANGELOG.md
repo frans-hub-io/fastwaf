@@ -206,6 +206,9 @@ First release line, planned as 0.1.0. Nothing is published yet.
   `refreshInterval` is at most `24h`.
 - Credential Secrets of remote sources must list where the credentials may be sent
   (`fastwaf.franshub.io/source-hosts`, scheme, host and port).
+- Payload capture (Enterprise): the controller checks each `payloadCapture.neverFields` pattern the way the data plane
+  matches it (case-insensitive, same size limit) and rejects the policy otherwise; the data plane compiles the patterns
+  one by one, so a long list always applies, and captures nothing for a policy whose list does not compile.
 - Offline commands validate object and reference names like the API server, escape control characters in text
   output, write output files without following existing symbolic links, show only verified objects in
   `snapshot inspect`, and bound the size of generated conformance samples.

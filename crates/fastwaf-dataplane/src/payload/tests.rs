@@ -288,6 +288,54 @@ fn the_policy_picks_the_key_and_adds_never_fields() {
     assert_eq!(p.state, "captured");
 }
 
+/// Fable review E4: a long list of ordinary patterns used to make the joined pattern exceed its
+/// size limit, and the whole policy list was then ignored silently.
+#[test]
+fn long_never_field_lists_are_not_dropped() {
+    let (_, key) = recipient();
+    let cap = PayloadCapturer::new(&cfg(&[&key])).unwrap().unwrap();
+    let id = RequestId::generate();
+    let mut fields = vec!["^ssn$".to_owned(), "^email$".to_owned()];
+    fields.extend((0..30).map(|i| format!("custom{i}_\\w+")));
+    let never = PolicyCapture {
+        digest: "sha256:long-list",
+        never_fields: &fields,
+        ..POLICY
+    };
+    for field in ["ssn", "EMAIL", "custom29_x"] {
+        let mut f = vec![finding(field, 5, true)];
+        let (p, r) = cap.capture(&mut f, false, &id, 1, None, &never);
+        assert_eq!(
+            (p.state, p.reason),
+            ("not_captured", Some("never_field")),
+            "{field}"
+        );
+        assert_eq!(r, vec![CaptureResult::NeverField]);
+    }
+    let mut f = vec![finding("comment", 5, true)];
+    let (p, _) = cap.capture(&mut f, false, &id, 1, None, &never);
+    assert_eq!(p.state, "captured");
+}
+
+/// A pattern the data plane cannot compile makes the policy capture nothing (fail closed).
+#[test]
+fn an_uncompilable_never_field_captures_nothing() {
+    let (_, key) = recipient();
+    let cap = PayloadCapturer::new(&cfg(&[&key])).unwrap().unwrap();
+    let id = RequestId::generate();
+    let fields = vec!["^ssn$".to_owned(), "k{500}".to_owned()];
+    let never = PolicyCapture {
+        digest: "sha256:too-big",
+        never_fields: &fields,
+        ..POLICY
+    };
+    let mut f = vec![finding("comment", 5, true)];
+    let (p, r) = cap.capture(&mut f, false, &id, 1, None, &never);
+    assert_eq!((p.state, p.reason), ("not_captured", Some("never_field")));
+    assert_eq!(r, vec![CaptureResult::NeverField]);
+    assert!(f[0].match_meta.as_ref().unwrap().snippet.is_none());
+}
+
 #[test]
 fn capture_takes_snippets_out_and_applies_the_rules() {
     let (sk, key) = recipient();

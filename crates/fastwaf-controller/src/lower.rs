@@ -27,6 +27,11 @@ use crate::packs::{ResolvedPack, lower_packs};
 /// Name of the embedded CRS rule set in `signatures.ruleSet`.
 pub const BUILTIN_RULE_SET: &str = "crs-v4";
 
+/// Compiled size limit of one `payloadCapture.neverFields` pattern, checked on `(?i:<pattern>)`:
+/// the data plane compiles each pattern so, under the same limit (`fastwaf-dataplane`
+/// `payload::NEVER_FIELD_SIZE_LIMIT`), so a pattern accepted here always compiles there.
+const NEVER_FIELD_SIZE_LIMIT: usize = 1 << 16;
+
 /// What [`lower`] needs besides the settings.
 #[derive(Clone, Debug)]
 pub struct LowerInput<'a> {
@@ -648,10 +653,20 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             ));
         }
         for (i, f) in never_fields.iter().enumerate() {
-            if let Err(e) = regex::RegexBuilder::new(f).size_limit(1 << 16).build() {
+            let at = format!("/payloadCapture/neverFields/{i}");
+            if let Err(e) = regex::RegexBuilder::new(f)
+                .size_limit(NEVER_FIELD_SIZE_LIMIT)
+                .build()
+            {
+                cx.errors
+                    .push(bad(&at, format!("not a regular expression: {e}")));
+            } else if let Err(e) = regex::RegexBuilder::new(&format!("(?i:{f})"))
+                .size_limit(NEVER_FIELD_SIZE_LIMIT)
+                .build()
+            {
                 cx.errors.push(bad(
-                    &format!("/payloadCapture/neverFields/{i}"),
-                    format!("not a regular expression: {e}"),
+                    &at,
+                    format!("too large once case-insensitive, as the data plane matches it: {e}"),
                 ));
             }
         }
@@ -798,6 +813,14 @@ mod tests {
             bad.iter()
                 .any(|d| d.message.contains("not a regular expression")),
             "{bad:?}"
+        );
+        let big = lower(&input(&pc(true, vec!["^ssn$".into(), "k{500}".into()]))).unwrap_err();
+        assert!(
+            big.iter().any(
+                |d| d.pointer.as_deref() == Some("/payloadCapture/neverFields/1")
+                    && d.message.contains("case-insensitive")
+            ),
+            "{big:?}"
         );
     }
 
