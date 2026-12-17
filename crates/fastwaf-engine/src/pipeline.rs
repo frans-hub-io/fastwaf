@@ -68,6 +68,7 @@ use fastwaf_ir::{
     ViolationAction,
 };
 use fastwaf_rules::clock::thread_cpu_time;
+use fastwaf_rules::eval::VENDOR_COOKIE_FIELD;
 use fastwaf_rules::{
     BudgetLimit, CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair,
     RequestFields, RuleSelection, ScanBudget, ScanState,
@@ -93,7 +94,7 @@ use crate::schema::{
     emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
-use crate::vendor_cookies::is_vendor_cookie;
+use crate::vendor_cookies::skips_value;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 mod detail;
@@ -227,8 +228,82 @@ fn text_prefix(buf: &[u8]) -> &[u8] {
     &buf[..end]
 }
 
+/// `text` with JSON string escapes decoded, or `None` when it has none. Lenient: `\"`, `\\`,
+/// `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX` (a surrogate pair as one character, a lone
+/// surrogate as U+FFFD) are decoded wherever they appear, inside or outside JSON strings;
+/// any other backslash stays as written.
+fn json_unescaped(text: &[u8]) -> Option<Vec<u8>> {
+    fn hex4(b: &[u8]) -> Option<u32> {
+        let s = std::str::from_utf8(b.get(..4)?).ok()?;
+        if !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(s, 16).ok()
+    }
+    let first = memchr::memchr(b'\\', text)?;
+    let mut out = Vec::with_capacity(text.len());
+    out.extend_from_slice(&text[..first]);
+    let mut i = first;
+    let mut changed = false;
+    while i < text.len() {
+        let b = text[i];
+        if b != b'\\' || i + 1 >= text.len() {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        let simple = match text[i + 1] {
+            b'"' => Some(b'"'),
+            b'\\' => Some(b'\\'),
+            b'/' => Some(b'/'),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b't' => Some(b'\t'),
+            _ => None,
+        };
+        if let Some(c) = simple {
+            out.push(c);
+            i += 2;
+            changed = true;
+            continue;
+        }
+        let Some(hi) = (text[i + 1] == b'u')
+            .then(|| hex4(&text[i + 2..]))
+            .flatten()
+        else {
+            out.push(b);
+            i += 1;
+            continue;
+        };
+        i += 6;
+        changed = true;
+        let mut cp = hi;
+        if (0xd800..0xdc00).contains(&hi)
+            && text.get(i..i + 2) == Some(b"\\u")
+            && let Some(lo) = hex4(&text[i + 2..])
+            && (0xdc00..0xe000).contains(&lo)
+        {
+            cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+            i += 6;
+        }
+        let c = char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER);
+        let mut tmp = [0_u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+    }
+    changed.then_some(out)
+}
+
+/// Detail of a request whose headers announce a body (`content-length` above 0 or
+/// `transfer-encoding: chunked`) that the gateway did not send although the policy inspects
+/// bodies: the request is decided on its head, and a request that is not blocked gets the
+/// decision `log`. The same code as `fastwaf_core::AuditNote::BODY_NOT_DELIVERED`.
+pub const BODY_NOT_DELIVERED: &str = "body.notDelivered";
 /// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
 const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
+/// Violation keyword of a parameter that is not an array and is sent more than once.
+const DUPLICATE_PARAMETER: &str = "duplicateParameter";
 /// Code of the finding for a `Content-Type` that does not parse.
 const CT_INVALID: &str = "body.contentTypeInvalid";
 /// Code of the finding for JSON keys equal under case folding.
@@ -451,17 +526,25 @@ fn typed_head_pairs<'a>(
 }
 
 /// Signatures do not see the values of the built-in vendor cookies
-/// ([`crate::vendor_cookies`]) unless the matched operation declares the cookie
-/// (`signatures.inspectVendorCookies: false`, the default). Names stay inspected.
+/// ([`crate::vendor_cookies`]) that have their vendor's format as cookie values, unless the
+/// matched operation declares the cookie (`signatures.inspectVendorCookies: false`, the
+/// default). Names stay inspected, and a value of any other shape is scanned like every other
+/// cookie. A skipped value is passed on as a header value named [`VENDOR_COOKIE_FIELD`], so
+/// the rules that read every header value (the CRS rules that read cookies and every header
+/// exclude the `Cookie` header itself, as in the CRS) still read it.
 fn blank_vendor_cookies(pairs: &mut HeadPairs<'_>, op: Option<&CompiledOperation>) {
     for c in &mut pairs.cookies {
-        if is_vendor_cookie(c.name)
+        if skips_value(c.name, c.value)
             && !op.is_some_and(|o| {
                 o.params
                     .iter()
                     .any(|p| p.location == ParamIn::Cookie && p.name.as_bytes() == c.name)
             })
         {
+            pairs.headers.push(Pair {
+                name: VENDOR_COOKIE_FIELD,
+                value: c.value,
+            });
             c.value = b"";
         }
     }
@@ -540,6 +623,11 @@ pub struct Transaction {
     view: Option<ViewFacts>,
     static_rule: Option<String>,
     skip_inspection: bool,
+    /// The path as sent resolves to the routing form the same way on every server
+    /// ([`PathIssues::UNRESOLVED`] not set): the matched operation's relaxations
+    /// (`x-fastwaf-mode: monitor`, `x-fastwaf-skip-signatures`, an `x-fastwaf-max-body` above
+    /// the policy's, `x-fastwaf-skip-signatures` on a parameter or schema) apply only then.
+    op_relaxed: bool,
     oversize_allowed: bool,
     uninspected_body: bool,
     budget: ScanBudget,
@@ -608,6 +696,7 @@ impl Transaction {
             view: None,
             static_rule: None,
             skip_inspection: false,
+            op_relaxed: true,
             oversize_allowed: false,
             uninspected_body: false,
             budget: ScanBudget::unlimited(),
@@ -1165,6 +1254,10 @@ impl Transaction {
             method: head.method,
             path,
             alternate_path: alternate.as_deref(),
+            resolved: self
+                .path
+                .as_ref()
+                .is_none_or(|p| !p.issues.intersects(PathIssues::UNRESOLVED)),
             headers: head.headers,
         };
         let outcome = policy.statics.evaluate(&req);
@@ -1352,7 +1445,7 @@ impl Transaction {
         head: &RequestHead<'_>,
         op: Option<&CompiledOperation>,
     ) -> bool {
-        if self.skip_inspection || op.is_some_and(|o| o.skip_signatures) {
+        if self.skip_inspection || op.is_some_and(|o| o.skip_signatures && self.op_relaxed) {
             return false;
         }
         let (Some(set), Some(sel)) = (policy.signatures.rule_set(), policy.signatures.selection())
@@ -1402,7 +1495,7 @@ impl Transaction {
                 .as_ref()
                 .and_then(|p| p.api.as_ref())
                 .and_then(|a| a.operations.get(self.operation?))
-                .is_some_and(|op| op.skip_signatures);
+                .is_some_and(|op| op.skip_signatures && self.op_relaxed);
         if policy.patches.parts().is_none() && (skip_sigs || policy.signatures.is_empty()) {
             if !skip_sigs {
                 self.body_detectors(&policy);
@@ -1415,7 +1508,7 @@ impl Transaction {
             .iter()
             .map(|f| {
                 let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
-                (s, e, v, f.skips_signatures())
+                (s, e, v, f.skips_signatures() && self.op_relaxed)
             })
             .collect();
         let names: Vec<(usize, usize, &str, bool)> = if self.xml_body {
@@ -1425,7 +1518,7 @@ impl Transaction {
                 .names()
                 .map(|f| {
                     let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
-                    (s, e, v, f.skips_signatures())
+                    (s, e, v, f.skips_signatures() && self.op_relaxed)
                 })
                 .collect()
         };
@@ -1710,6 +1803,7 @@ impl Transaction {
             return self.done();
         }
         self.cookies = parse_cookies(head.headers);
+        self.op_relaxed = !np.issues.intersects(PathIssues::UNRESOLVED);
         self.path = Some(np);
         self.client_ip_text = head.client_ip.map(|ip| ip.to_string());
 
@@ -1755,7 +1849,8 @@ impl Transaction {
                 } => {
                     if let Some(op) = api.operations.get(operation) {
                         self.operation = Some(operation);
-                        if let Some(m) = op.mode {
+                        if let Some(m) = op.mode.filter(|m| self.op_relaxed || *m != Mode::Monitor)
+                        {
                             self.mode = m;
                             if self.enforcement != Enforcement::Shadow {
                                 self.enforcement = if m == Mode::Monitor {
@@ -1811,6 +1906,10 @@ impl Transaction {
         self.cur_step = detail::TraceStep::Limits;
 
         if head.end_of_stream {
+            if !framing.no_body() && !self.skip_inspection && policy.needs.request_body {
+                self.uninspected_body = true;
+                self.detail.get_or_insert(BODY_NOT_DELIVERED);
+            }
             if let Some((_, op)) = op_ref
                 && op.body.as_ref().is_some_and(|b| b.required)
             {
@@ -1825,6 +1924,7 @@ impl Transaction {
         }
         let limit = op_ref
             .and_then(|(_, op)| op.max_body)
+            .filter(|m| self.op_relaxed || *m <= ir.body.max_body_bytes)
             .unwrap_or(ir.body.max_body_bytes);
         self.body_limit = limit;
         if let Some(cl) = framing.content_length
@@ -1997,7 +2097,7 @@ impl Transaction {
         } else {
             limit
         };
-        let skip = op_ref.is_some_and(|(_, op)| op.skip_signatures);
+        let skip = self.op_relaxed && op_ref.is_some_and(|(_, op)| op.skip_signatures);
         let collect = !skip || !policy.patches.is_empty();
         let declared_binary = schema.is_some_and(|(spec, node)| {
             policy
@@ -2158,14 +2258,16 @@ impl Transaction {
                 if values.len() > 1 {
                     self.push_violation(
                         ViolationClass::TypeMismatch,
-                        "duplicateParameter",
+                        DUPLICATE_PARAMETER,
                         location,
                         Some(p.name.clone()),
                     );
                     for v in &values {
                         let value = cookie_text_value(schemas, p, v);
                         self.check_param_value(schemas, op, p, location, Some(value));
-                        if !op.skip_signatures && !schemas.skips_signatures(p.node) {
+                        if !(op.skip_signatures && self.op_relaxed)
+                            && !(schemas.skips_signatures(p.node) && self.op_relaxed)
+                        {
                             self.head_free.push(HeadField {
                                 location,
                                 name: p.name.clone(),
@@ -2182,6 +2284,18 @@ impl Transaction {
                 ParamIn::Header => header_value(schemas, p, headers),
                 ParamIn::Cookie => cookie_value(schemas, p, &self.cookies),
             };
+            if matches!(value, Some(Err(DUPLICATE_PARAMETER)))
+                && !(op.skip_signatures && self.op_relaxed)
+                && !(schemas.skips_signatures(p.node) && self.op_relaxed)
+            {
+                for a in self.query.iter().filter(|a| a.name == p.name.as_bytes()) {
+                    self.head_free.push(HeadField {
+                        location,
+                        name: p.name.clone(),
+                        value: String::from_utf8_lossy(&a.value).into_owned(),
+                    });
+                }
+            }
             self.check_param_value(schemas, op, p, location, value);
         }
         let deep_prefixes: Vec<String> = op
@@ -2196,7 +2310,7 @@ impl Transaction {
                 continue;
             }
             let name = String::from_utf8_lossy(&a.name).into_owned();
-            if !op.skip_signatures {
+            if !(op.skip_signatures && self.op_relaxed) {
                 self.head_free.push(HeadField {
                     location: Location::Query,
                     name: name.clone(),
@@ -2271,7 +2385,7 @@ impl Transaction {
                 Some(p.name.clone()),
             ),
             Some(Ok(v)) => {
-                let skip = op.skip_signatures;
+                let skip = op.skip_signatures && self.op_relaxed;
                 let mut state = ValidatorState::new(Some(p.node), self.validator_cfg(!skip));
                 let stopped = emit_pval(&v, &mut state.sink(schemas)).is_err();
                 if stopped || state.limit().is_some() {
@@ -2301,7 +2415,11 @@ impl Transaction {
                         );
                     }
                 }
-                for f in state.free_text().iter().filter(|f| !f.skips_signatures()) {
+                for f in state
+                    .free_text()
+                    .iter()
+                    .filter(|f| !(f.skips_signatures() && self.op_relaxed))
+                {
                     self.head_free.push(HeadField {
                         location,
                         name: format!("{}{}", p.name, f.pointer()),
@@ -2420,13 +2538,22 @@ impl Transaction {
     }
 
     fn end_body(&mut self) {
+        self.close_body(false);
+    }
+
+    /// Finishes the body parsers. `truncated`: the gateway delivered only the start of the body
+    /// ([`Transaction::partial_body`]), so the end of the content coding, the JSON document
+    /// and the multipart stream is not required and the detectors do not run; what was
+    /// received is collected as for a complete body, and the string value a JSON body was cut
+    /// in becomes a free-text field `""`.
+    fn close_body(&mut self, truncated: bool) {
         let Some(policy) = self.policy.clone() else {
             return;
         };
         let Some(mut body) = self.body.take() else {
             return;
         };
-        if let Some(mut dec) = body.decoder.take() {
+        if let Some(mut dec) = body.decoder.take().filter(|_| !truncated) {
             let r = {
                 let mut emit = |chunk: &[u8]| -> Result<(), ()> {
                     if self.feed_decoded(&policy, &mut body, chunk) {
@@ -2458,10 +2585,10 @@ impl Transaction {
                 let schemas = spec
                     .and_then(|s| policy.api.as_ref().and_then(|a| a.specs.get(s)))
                     .unwrap_or(&empty);
-                if decoded == 0 {
+                if decoded == 0 && !truncated {
                     return self.empty_body();
                 }
-                if let Err(e) = tok.finish(&mut val.sink(schemas)) {
+                if !truncated && let Err(e) = tok.finish(&mut val.sink(schemas)) {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
                     return;
@@ -2470,10 +2597,16 @@ impl Transaction {
                     self.case_variant_found();
                 }
                 self.collect_body_result(&mut val);
+                if truncated && let Some(text) = tok.unfinished_string() {
+                    self.body_text.push((String::new(), text.to_vec()));
+                }
             }
             BodyParser::Buffer { kind, buf, schema } => {
                 if decoded == 0 {
-                    return self.empty_body();
+                    if !truncated {
+                        self.empty_body();
+                    }
+                    return;
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
@@ -2491,20 +2624,22 @@ impl Transaction {
                 }
             }
             BodyParser::Multipart { mut parser, schema } => {
-                if let Err(e) = parser.finish() {
+                if !truncated && let Err(e) = parser.finish() {
                     self.multipart_error(e);
                     return;
                 }
                 self.multipart_body(&policy, parser.into_parts(), schema);
             }
             BodyParser::Count => {
-                if decoded == 0 {
-                    return self.empty_body();
+                if decoded == 0 && !truncated {
+                    self.empty_body();
                 }
             }
             BodyParser::Skip => {}
         }
-        self.body_copy = tee;
+        if !truncated {
+            self.body_copy = tee;
+        }
     }
 
     fn empty_body(&mut self) {
@@ -2550,7 +2685,9 @@ impl Transaction {
 
     /// A body without a structured parser: the raw body for `body.raw` (text types), and its
     /// text as one free-text field `""` (the whole body for text types, otherwise
-    /// [`text_prefix`]).
+    /// [`text_prefix`]). When the text has JSON string escapes, a second free-text field `""`
+    /// holds it with the escapes decoded ([`json_unescaped`]): a backend that parses the body
+    /// as JSON whatever its content type sees the decoded values.
     fn other_body(&mut self, buf: Vec<u8>, text_type: bool) {
         let declared_text = text_type && self.body_media.is_some();
         let text: &[u8] = if declared_text {
@@ -2559,7 +2696,11 @@ impl Transaction {
             text_prefix(&buf)
         };
         if !text.is_empty() {
+            let unescaped = json_unescaped(text);
             self.body_text.push((String::new(), text.to_vec()));
+            if let Some(u) = unescaped {
+                self.body_text.push((String::new(), u));
+            }
         }
         if text_type && (declared_text || std::str::from_utf8(&buf).is_ok()) {
             self.body_raw = Some(buf);
@@ -2745,7 +2886,7 @@ impl Transaction {
             .as_ref()
             .and_then(|p| p.api.as_ref())
             .and_then(|a| a.operations.get(self.operation?))
-            .is_some_and(|op| op.skip_signatures)
+            .is_some_and(|op| op.skip_signatures && self.op_relaxed)
     }
 
     fn form_body(
@@ -3177,7 +3318,7 @@ fn query_value(
         return Some(Ok(build_repeated(schemas, Some(p.node), &values)));
     }
     if values.len() > 1 {
-        return Some(Err("duplicateParameter"));
+        return Some(Err(DUPLICATE_PARAMETER));
     }
     let sep = match p.style {
         Style::SpaceDelimited => ' ',
@@ -3258,9 +3399,36 @@ impl Transaction {
             return self.finish_body_phase();
         }
         if chunk.last_delivery {
-            return self.oversize("body.partial");
+            return self.partial_body();
         }
         Step::NeedBody
+    }
+
+    /// The gateway sent its last delivery without the end of the body (ext_proc
+    /// `BUFFERED_PARTIAL`): the body was cut at the gateway's buffer, or the stream ends with
+    /// trailers (HTTP/2 and HTTP/3), which the gateway does not forward. When a declared
+    /// `content-length` equals the bytes received the body is complete and finishes normally.
+    /// Otherwise what was received is inspected first ([`Transaction::close_body`]: a cut
+    /// JSON document, multipart stream or content coding is not an error); when that decides a block,
+    /// the request is blocked, and only then does `oversizeAction` apply (`body.partial`), so
+    /// `allowUninspected` never lets through bytes that were not scanned.
+    fn partial_body(&mut self) -> Step {
+        if self.content_length.is_some() && self.content_length == Some(self.body_seen) {
+            self.end_body();
+            return self.finish_body_phase();
+        }
+        self.close_body(true);
+        self.step7_body_signatures();
+        self.step8_exclusions();
+        let threshold = self
+            .policy
+            .as_ref()
+            .map_or(u32::MAX, |p| p.ir.signatures.threshold);
+        let score = self.findings.score();
+        if self.hard.is_some() || self.failure.is_some() || (score > 0 && score >= threshold) {
+            return self.done();
+        }
+        self.oversize("body.partial")
     }
 }
 
@@ -3328,5 +3496,27 @@ impl Phases for Transaction {
             s.action = Action::Allow;
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_unescaped;
+
+    #[test]
+    fn json_escapes_are_decoded_leniently() {
+        let u = |s: &str| {
+            json_unescaped(s.as_bytes()).map(|v| String::from_utf8_lossy(&v).into_owned())
+        };
+        assert_eq!(u("plain text"), None);
+        assert_eq!(u(r"C:\Users\x"), None);
+        assert_eq!(u(r#"a\tb\nc\/d\"e\\f"#).as_deref(), Some("a\tb\nc/d\"e\\f"));
+        assert_eq!(u(r"\u0027 OR \u00271\u0027").as_deref(), Some("' OR '1'"));
+        assert_eq!(u(r"\ud83d\ude00").as_deref(), Some("\u{1f600}"));
+        assert_eq!(u(r"\ud83dx").as_deref(), Some("\u{fffd}x"));
+        assert_eq!(u(r"\u00zz\t").as_deref(), Some("\\u00zz\t"));
+        assert_eq!(u(r"\\t").as_deref(), Some("\\t"));
+        assert_eq!(u("end\\").as_deref(), None);
+        assert_eq!(u(r"\u12").as_deref(), None);
     }
 }

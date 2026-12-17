@@ -1137,6 +1137,15 @@ impl Record {
                 .inc();
         }
         let detail = tx.as_ref().and_then(|t| t.detail);
+        let not_delivered = detail == Some(fastwaf_engine::BODY_NOT_DELIVERED);
+        if not_delivered {
+            metrics
+                .body_not_delivered
+                .get_or_create(&AdapterLabels {
+                    adapter: self.adapter.as_str(),
+                })
+                .inc();
+        }
         if let Some(code) = detail {
             match reason {
                 Reason::LimitExceeded | Reason::BodyOversize | Reason::HeaderLimit => {
@@ -1435,6 +1444,7 @@ impl Record {
                 .gateway_decides
                 .then(AuditNote::gateway_fail_mode)
                 .into_iter()
+                .chain(not_delivered.then(AuditNote::body_not_delivered))
                 .chain(limited.iter().map(|r| AuditNote::backtrack_limit(r)))
                 .collect(),
             rule_sets: tx

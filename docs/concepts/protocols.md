@@ -34,6 +34,15 @@ If the delivered body is partial (larger than `maxBodyBytes`), the policy's `ove
 (default, 413) or `allowUninspected` (the request passes uninspected and the decision is logged; the policy must
 carry a comment explaining why). Without such a rule, a large request could hide a payload in its tail.
 
+A gateway can also deliver a body below `maxBodyBytes` without its end: when the HTTP/2 or HTTP/3 request ends
+with trailers (the gateway does not forward them), or when its own buffer is smaller than `maxBodyBytes` (an
+Istio `maxRequestBytes` below the limit, for example). FastWAF then inspects what it received first, as a body:
+when `content-length` equals the bytes received the body is complete and is decided normally; otherwise a block
+found in the received part blocks the request, a JSON document or multipart stream cut short is not a
+`parse_error`, and only a request that is not blocked gets the `oversizeAction` (`body.partial`). With
+`allowUninspected`, only the part FastWAF did not receive goes uninspected. A request with trailers and no
+`content-length` therefore gets 413 with the default `block`.
+
 Compressed request bodies are handled by `bodyLimits.decompression`: `decompress` (with `maxBytes` and
 `maxRatio` limits), `block`, or `passThrough`.
 

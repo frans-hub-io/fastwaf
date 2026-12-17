@@ -220,3 +220,42 @@ async fn tag_rules_send_tags_upstream_and_remove_client_tags() {
         .collect();
     assert_eq!(tags, ["office,trusted"]);
 }
+
+#[tokio::test]
+async fn a_body_the_gateway_does_not_send_is_noted_and_counted() {
+    let (snap, _) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+    let (shared, capture) = shared(DataPlaneConfig::default(), Some(snap));
+    let metrics = Arc::clone(&shared);
+    let mut c = client(shared).await;
+    let mut req = check(
+        "/api/orders",
+        b"",
+        Some("demo/ea"),
+        &[
+            ("content-type", "application/json"),
+            ("content-length", "48"),
+        ],
+    );
+    if let Some(http) = req
+        .attributes
+        .as_mut()
+        .and_then(|a| a.request.as_mut())
+        .and_then(|r| r.http.as_mut())
+    {
+        http.method = "POST".into();
+    }
+    let r = c.check(req).await.expect("check").into_inner();
+    assert_eq!(r.status.as_ref().map(|s| s.code), Some(0));
+    let ev = capture.wait(1).await.remove(0);
+    assert_eq!(ev.decision.action, Action::Log);
+    assert_eq!(
+        ev.notes,
+        vec![fastwaf_core::AuditNote::body_not_delivered()]
+    );
+    assert!(
+        metrics
+            .metrics
+            .encode()
+            .contains("fastwaf_body_not_delivered_total{adapter=\"ext_authz\"} 1")
+    );
+}

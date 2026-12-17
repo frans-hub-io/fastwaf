@@ -633,3 +633,105 @@ fn sensitive_operation_keeps_no_payload_snippet() {
             .all(|f| f.match_meta.as_ref().is_some_and(|m| m.snippet.is_none()))
     );
 }
+
+#[test]
+fn every_value_of_a_repeated_declared_query_parameter_is_scanned() {
+    let once = format!("/v1/search?term={SQLI_Q}");
+    let twice = format!("/v1/search?term=x&term={SQLI_Q}");
+    let p = policy();
+    let (v, tx) = drive(&p, req("GET", &twice));
+    assert_eq!(v.action, Action::Block);
+    assert!(has_class(&tx, ViolationClass::TypeMismatch));
+    assert!(
+        signature_fields(&tx).contains(&(Location::Query, "term".to_owned())),
+        "{:?}",
+        tx.findings()
+    );
+    let p = policy_with(|ir| ir.signatures.threshold = 10);
+    let (v1, tx1) = drive(&p, req("GET", &once));
+    let (v2, tx2) = drive(&p, req("GET", &twice));
+    assert_eq!(v1.action, Action::Log);
+    assert_eq!(v2.action, Action::Block, "violation and signature add up");
+    assert!(v2.score > v1.score);
+    assert_eq!(signature_fields(&tx1), signature_fields(&tx2));
+    let p = policy_with(|ir| {
+        ir.violation_actions.insert(
+            ViolationClass::TypeMismatch,
+            fastwaf_ir::ViolationAction::Log,
+        );
+    });
+    let (v, tx) = drive(&p, req("GET", &twice));
+    assert_eq!(v.action, Action::Block, "{:?}", tx.findings());
+    let (v, tx) = drive(&p, req("GET", &format!("/v1/search?q=x&q={SQLI_Q}")));
+    assert!(
+        signature_fields(&tx).is_empty(),
+        "a parameter that skips signatures stays skipped: {:?} {:?}",
+        v,
+        tx.findings()
+    );
+}
+
+fn assets_allow(ir: &mut PolicyIr) {
+    ir.static_rules.push(StaticRuleIr {
+        name: "assets".into(),
+        action: StaticAction::Allow,
+        comment: "static assets".into(),
+        tags: Vec::new(),
+        r#match: StaticMatchIr {
+            paths: vec![fastwaf_ir::PathMatchIr {
+                r#type: fastwaf_ir::PathMatchType::PathPrefix,
+                value: "/assets".into(),
+            }],
+            ..StaticMatchIr::default()
+        },
+    });
+}
+
+#[test]
+fn relaxations_do_not_apply_to_paths_fastwaf_resolved_itself() {
+    let p = policy_with(assets_allow);
+    let (v, tx) = drive(&p, req("GET", &format!("/assets/x?term={SQLI_Q}")));
+    assert!(tx.inspection_skipped());
+    assert_eq!(v.action, Action::Allow);
+    for t in [
+        format!("/v1/search/%2e%2e/%2e%2e/assets/x?term={SQLI_Q}"),
+        format!("/v1/search/.%2e/.%2e/assets/x?term={SQLI_Q}"),
+        format!("/v1/search/x/../../../assets/x?term={SQLI_Q}"),
+        format!("//assets/x?term={SQLI_Q}"),
+        format!("/x/../assets/x?term={SQLI_Q}"),
+    ] {
+        let (v, tx) = drive(&p, req("GET", &t));
+        assert!(!tx.inspection_skipped(), "{t}");
+        assert_eq!(v.action, Action::Block, "{t}");
+    }
+    let p = policy();
+    for t in [
+        format!("/v1/items/%2e%2e/legacy?term={SQLI_Q}"),
+        format!("/v1//legacy?term={SQLI_Q}"),
+        format!("/v1/x/../legacy?term={SQLI_Q}"),
+    ] {
+        let (v, tx) = drive(&p, req("GET", &t));
+        assert_eq!(tx.operation_id(), Some("legacy"), "{t}");
+        assert_eq!(
+            (v.action, v.would_be),
+            (Action::Block, None),
+            "x-fastwaf-mode: monitor does not apply: {t}"
+        );
+    }
+    let (v, tx) = drive(&p, req("GET", &format!("/v1/x/../search?q={SQLI_Q}")));
+    assert_eq!(tx.operation_id(), Some("search"));
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "x-fastwaf-skip-signatures does not apply"
+    );
+    let (v, _) = drive(&p, req("GET", &format!("/v1/search?q={SQLI_Q}")));
+    assert_eq!(v.action, Action::Allow);
+    let big = format!(r#"{{"data":"{}"}}"#, "a".repeat(2048));
+    let (v, _) = drive(&p, req("POST", "/v1/x/../uploads").json(&big));
+    assert_eq!(
+        (v.action, v.status),
+        (Action::Block, 413),
+        "a lower x-fastwaf-max-body still applies"
+    );
+}

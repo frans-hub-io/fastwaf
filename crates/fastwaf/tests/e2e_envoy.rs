@@ -382,12 +382,14 @@ async fn envoy_gateway_shape_end_to_end() {
     assert_eq!(ev.decision.reason, Reason::OpenapiViolation);
     assert_eq!(ev.request.operation_id.as_deref(), Some("getOrder"));
 
-    let big = vec![b'a'; 100 * 1024];
+    let mut big = br#"{"item":""#.to_vec();
+    big.extend(vec![b'a'; 100 * 1024]);
+    big.extend(br#""}"#);
     let r = http(
         eg,
         "POST",
         "/api/orders",
-        &[("content-type", "text/plain")],
+        &[("content-type", "application/json")],
         &big,
     )
     .await;
@@ -807,4 +809,205 @@ async fn no_snapshot_follows_each_route_fail_mode_in_envoy() {
     let r = http(at(ports.authz_open), "GET", sqli, &[], b"").await;
     assert_eq!(r.status, 403, "ext_authz inspects again: {}", r.body_text());
     drop(envoy);
+}
+
+fn h2_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let n = u32::try_from(payload.len()).expect("frame size");
+    let mut f = n.to_be_bytes()[1..].to_vec();
+    f.extend_from_slice(&[kind, flags]);
+    f.extend_from_slice(&stream.to_be_bytes());
+    f.extend_from_slice(payload);
+    f
+}
+
+/// One HPACK header field, literal without indexing, new name, no Huffman coding.
+fn hpack(name: &str, value: &str) -> Vec<u8> {
+    let mut o = vec![0x00, u8::try_from(name.len()).expect("short name")];
+    o.extend_from_slice(name.as_bytes());
+    o.push(u8::try_from(value.len()).expect("short value"));
+    o.extend_from_slice(value.as_bytes());
+    o
+}
+
+/// One HTTP/2 (prior knowledge) POST whose stream ends with a trailer instead of a DATA frame
+/// with END_STREAM. Returns the text of the response DATA frames.
+async fn h2_post_with_trailer(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> String {
+    let mut s = TcpStream::connect(addr).await.expect("connect");
+    let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    out.extend(h2_frame(4, 0, 0, &[]));
+    let mut block = Vec::new();
+    for (n, v) in [
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":path", path),
+        (":authority", "www.example.com"),
+    ]
+    .iter()
+    .chain(headers)
+    {
+        block.extend(hpack(n, v));
+    }
+    out.extend(h2_frame(1, 0x4, 1, &block));
+    out.extend(h2_frame(0, 0, 1, body));
+    out.extend(h2_frame(1, 0x5, 1, &hpack("x-checksum", "abc")));
+    s.write_all(&out).await.expect("write");
+    let mut buf = Vec::new();
+    let mut tmp = [0_u8; 4096];
+    let mut data = String::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), s.read(&mut tmp)).await {
+            Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+            _ => return data,
+        }
+        let mut i = 0;
+        data.clear();
+        let mut done = false;
+        while i + 9 <= buf.len() {
+            let len = (usize::from(buf[i]) << 16)
+                | (usize::from(buf[i + 1]) << 8)
+                | usize::from(buf[i + 2]);
+            if i + 9 + len > buf.len() {
+                break;
+            }
+            let (kind, flags) = (buf[i + 3], buf[i + 4]);
+            let stream =
+                u32::from_be_bytes([buf[i + 5] & 0x7f, buf[i + 6], buf[i + 7], buf[i + 8]]);
+            if stream == 1 && kind == 0 {
+                data.push_str(&String::from_utf8_lossy(&buf[i + 9..i + 9 + len]));
+            }
+            if stream == 1 && ((kind <= 1 && flags & 1 == 1) || kind == 3) {
+                done = true;
+            }
+            i += 9 + len;
+        }
+        if done {
+            return data;
+        }
+    }
+}
+
+/// Name, body, request headers and the expected action of one trailer case.
+type TrailerCase<'a> = (&'a str, &'a [u8], Vec<(&'a str, &'a str)>, Action);
+
+/// Envoy sends a body whose HTTP/2 stream ends with request trailers with
+/// `end_of_stream: false` in `BUFFERED_PARTIAL` (review RP-02): the body is still inspected,
+/// complete when `content-length` matches, and `allowUninspected` never lets an attack through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_trailers_do_not_hide_a_buffered_body() {
+    let Ok(envoy_bin) = std::env::var("FASTWAF_ENVOY_BIN") else {
+        eprintln!("skipped: FASTWAF_ENVOY_BIN is not set");
+        return;
+    };
+    let benign = br#"{"item":"hello"}"#;
+    let attack = br#"{"item":"1' UNION SELECT password FROM users--"}"#;
+    for oversize in ["block", "allowUninspected"] {
+        let dir = scratch(&format!("envoy-trailers-{oversize}"));
+        let policy = POLICY.replace(
+            "  openapi: [orders.yaml]\n",
+            &format!("  oversizeAction: {oversize}\n  openapi: [orders.yaml]\n"),
+        );
+        let snapshot = build_policy_snapshot_into(&dir, &dir.join("snapshot"), &policy);
+        let dp = start_dataplane(&snapshot).await;
+        let backend = start_backend().await;
+        let ws = start_ws_backend().await;
+        let ports = Ports {
+            admin: free_port(),
+            eg: free_port(),
+            kg: free_port(),
+            down: free_port(),
+        };
+        let cfg_path = dir.join("envoy.yaml");
+        std::fs::write(&cfg_path, envoy_config(&ports, dp.grpc, backend, ws))
+            .expect("envoy config");
+        let envoy = ChildGuard::spawn(
+            "envoy",
+            Command::new(&envoy_bin)
+                .arg("-c")
+                .arg(&cfg_path)
+                .arg("--disable-hot-restart")
+                .arg("--concurrency")
+                .arg("2")
+                .arg("-l")
+                .arg("warning"),
+            dir.join("envoy.log"),
+        );
+        let admin: SocketAddr = ([127, 0, 0, 1], ports.admin).into();
+        wait_http_ok(admin, "/ready", "envoy").await;
+        let eg: SocketAddr = ([127, 0, 0, 1], ports.eg).into();
+        let json = ("content-type", "application/json");
+        let benign_len = benign.len().to_string();
+        let attack_len = attack.len().to_string();
+        let cases: [TrailerCase<'_>; 4] = [
+            (
+                "benign, content-length",
+                benign,
+                vec![json, ("content-length", &benign_len)],
+                Action::Allow,
+            ),
+            (
+                "attack, content-length",
+                attack,
+                vec![json, ("content-length", &attack_len)],
+                Action::Block,
+            ),
+            (
+                "attack, no content-length",
+                attack,
+                vec![json],
+                Action::Block,
+            ),
+            (
+                "benign, no content-length",
+                benign,
+                vec![json],
+                if oversize == "block" {
+                    Action::Block
+                } else {
+                    Action::Log
+                },
+            ),
+        ];
+        for (what, body, headers, expected) in cases {
+            let before = dp.capture.events.lock().map(|g| g.len()).unwrap_or(0);
+            let data = h2_post_with_trailer(eg, "/api/orders", &headers, body).await;
+            if expected == Action::Allow {
+                assert!(data.contains("backend ok"), "{oversize}, {what}: {data}");
+                continue;
+            }
+            let events = dp.capture.wait_count(before + 1).await;
+            let ev = events.get(before).unwrap_or_else(|| {
+                panic!(
+                    "{oversize}, {what}: no event; answer {data:?}; {}",
+                    envoy.log_text()
+                )
+            });
+            assert_eq!(
+                ev.decision.action, expected,
+                "{oversize}, {what}: {:?}",
+                ev.decision
+            );
+            match expected {
+                Action::Block => {
+                    assert!(!data.contains("backend ok"), "{oversize}, {what}: {data}");
+                    if what.starts_with("attack") {
+                        assert_eq!(
+                            ev.decision.reason,
+                            Reason::SignatureScore,
+                            "{oversize}, {what}"
+                        );
+                    } else {
+                        assert_eq!(ev.decision.status, Some(413), "{oversize}, {what}");
+                    }
+                }
+                _ => assert!(data.contains("backend ok"), "{oversize}, {what}: {data}"),
+            }
+        }
+        drop(envoy);
+        dp.token.cancel();
+    }
 }

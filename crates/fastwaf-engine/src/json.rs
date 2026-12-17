@@ -396,6 +396,21 @@ impl JsonTokenizer {
         self.offset
     }
 
+    /// The decoded part of a string value that the input ended inside (not a key), for
+    /// inspecting a body the gateway cut short.
+    pub fn unfinished_string(&self) -> Option<&[u8]> {
+        let in_string = matches!(
+            self.state,
+            State::Str
+                | State::Esc
+                | State::Uni { .. }
+                | State::LowBackslash { .. }
+                | State::LowU { .. }
+                | State::LowUni { .. }
+        );
+        (in_string && !self.str_is_key && !self.buf.is_empty()).then_some(self.buf.as_slice())
+    }
+
     fn fail(&mut self, kind: JsonErrorKind, at: u64) -> JsonError {
         self.state = State::Failed(kind);
         JsonError { kind, offset: at }

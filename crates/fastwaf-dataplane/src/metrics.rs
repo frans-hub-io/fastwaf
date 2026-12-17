@@ -111,6 +111,8 @@ pub struct Metrics {
     pub openapi_violations: Family<PolicyClassLabels, Counter>,
     /// `fastwaf_body_bytes_inspected_total`.
     pub body_bytes: Family<AdapterLabels, Counter>,
+    /// `fastwaf_body_not_delivered_total`.
+    pub body_not_delivered: Family<AdapterLabels, Counter>,
     /// `fastwaf_parse_errors_total`.
     pub parse_errors: Family<ParserLabels, Counter>,
     /// `fastwaf_limit_exceeded_total`.
@@ -195,6 +197,7 @@ impl Metrics {
         let exclusion_hits = Family::default();
         let openapi_violations = Family::default();
         let body_bytes = Family::default();
+        let body_not_delivered = Family::default();
         let parse_errors = Family::default();
         let limit_exceeded = Family::default();
         let failure_mode_applied = Family::default();
@@ -282,6 +285,11 @@ impl Metrics {
             base(m::BODY_BYTES_INSPECTED_TOTAL),
             "Request body bytes inspected",
             body_bytes.clone(),
+        );
+        registry.register(
+            base(m::BODY_NOT_DELIVERED_TOTAL),
+            "Requests whose headers announce a body the gateway did not send while the policy inspects bodies",
+            body_not_delivered.clone(),
         );
         registry.register(
             base(m::PARSE_ERRORS_TOTAL),
@@ -435,6 +443,7 @@ impl Metrics {
             exclusion_hits,
             openapi_violations,
             body_bytes,
+            body_not_delivered,
             parse_errors,
             limit_exceeded,
             failure_mode_applied,

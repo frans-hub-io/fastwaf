@@ -42,15 +42,21 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Stricter and more predictable body handling: multipart file parts, bodies without a structured parser, XML encodings
   and `DOCTYPE`, duplicate cookies, path parameters with static rules, JSON keys that differ only in case
   (`limits.json.caseVariantKeys`) and `bodyLimits.allowedContentTypes`.
-- Defaults for browser traffic: signatures skip the values of well-known third-party vendor cookies (Akamai Bot Manager
-  `_abck` and its siblings, Mixpanel `mp_*_mixpanel`, IAB `usprivacy`, Xandr `anj`, Parse.ly `_parsely_*`;
-  `signatures.inspectVendorCookies` turns scanning back on), a `text/plain` request body that is one JSON object or
-  array within `limits.json` is inspected as JSON (every other `text/plain` body is still inspected and scored as free
+- Defaults for browser traffic: signatures skip the values of well-known third-party vendor cookies when the value has
+  the format of the vendor that sets the cookie (Akamai Bot Manager `_abck` and its siblings, Mixpanel
+  `mp_<project>_mixpanel`, IAB `usprivacy`, Xandr `anj`, Parse.ly `_parsely_session`, `_parsely_visitor`,
+  `_parsely_slot_click`; checked per vendor, at most 4 KiB, never a value with a comma, semicolon, space or quote; any
+  other value is scanned like every other cookie; the rules that read every header value, such as the Log4Shell rules,
+  still read the skipped values; `signatures.inspectVendorCookies` turns scanning back on), a `text/plain` request body
+  that is one JSON object or array within `limits.json` is inspected as JSON (every other `text/plain` body is still inspected and scored as free
   text, and the check never answers 400 by itself), `text/plain` is in the built-in `bodyLimits.allowedContentTypes`,
   and `limits.maxHeaderBytes` defaults to 16 KiB instead of 8 KiB. Operations that declare the cookie or the body type
   in their OpenAPI document are inspected as before. On the waf-comparison-project legitimate corpus the default profile
   still blocks more than the 1 % target; the numbers, method and known false positives are in
   [False positives on browser traffic](docs/benchmarks/false-positives.md).
+- A request body inspected as free text (a `text/plain` body that is not one clean JSON document, a body without
+  `Content-Type`, any type without a structured parser) that holds JSON string escapes is also inspected with the
+  escapes decoded.
 - Limits for body, headers, JSON and multipart input, static rules, virtual patches, and `failClosed` or `failOpen` per route.
 - Static rules with `action: tag` and `tags`: a request that is not blocked gets the decision `tag` and the tags in
   `X-Fastwaf-Tags` towards the backend (ext_proc, ext_authz and Traefik forward-auth remove client-sent values);
@@ -229,7 +235,19 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Gateway TLS: in `helm` and `certManager` modes the data plane accepts only client certificates with the chart's
   client SAN (`fastwaf-gateway-client`); `tls.gateway.clientSans` sets the list.
 - The release workflow publishes and signs the chart and the rule pack only after the image job, which waits for the
-  `release` environment; the CRS watcher checks the candidate artifact before its pull request job commits it.
+  `release` environment, and a rule pack released on its own (`rules-v*`) is signed only after the same environment
+  approves; the CRS watcher checks the candidate artifact before its pull request job commits it.
+- A request body that the gateway delivers below `maxBodyBytes` but without its end (HTTP/2 or HTTP/3 request
+  trailers, a gateway buffer smaller than the limit) is inspected before `oversizeAction` applies: it is complete
+  when `content-length` matches, a block found in the received part blocks, and `allowUninspected` covers only the
+  part that was not received.
+- Static `allow` and `tag` rules and per-operation relaxations (`x-fastwaf-mode: monitor`,
+  `x-fastwaf-skip-signatures`, a larger `x-fastwaf-max-body`) apply only to paths that are already in normalized form;
+  a path FastWAF resolved itself (dot segments, repeated slashes, `;`, `\`, `%2F`) gets the stricter treatment.
+- Every value of a declared query parameter sent more than once is scanned by signatures, as for cookies.
+- A request whose headers announce a body that the gateway did not send, while the policy inspects bodies, is no longer a
+  plain allow: decision `log`, audit note `body.notDelivered` and `fastwaf_body_not_delivered_total`; ext_proc with
+  request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD

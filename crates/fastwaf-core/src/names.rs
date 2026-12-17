@@ -60,6 +60,8 @@ pub mod metrics {
     pub const OPENAPI_VIOLATIONS_TOTAL: &str = "fastwaf_openapi_violations_total";
     /// counter: adapter.
     pub const BODY_BYTES_INSPECTED_TOTAL: &str = "fastwaf_body_bytes_inspected_total";
+    /// counter: adapter.
+    pub const BODY_NOT_DELIVERED_TOTAL: &str = "fastwaf_body_not_delivered_total";
     /// counter: parser, reason.
     pub const PARSE_ERRORS_TOTAL: &str = "fastwaf_parse_errors_total";
     /// counter: limit.
