@@ -12,7 +12,8 @@
 //!    [`MAX_EPOCH_STEP`] above it, is refused with `FAILED_PRECONDITION`. The pod answers
 //!    `HelloAck`. The stream ends with `UNAUTHENTICATED` when the client certificate reaches its
 //!    `notAfter`, and with `UNAVAILABLE` when [`SnapshotSinkService::close_streams`] closes it
-//!    (the client CA changed).
+//!    (the client CA changed). A stream still waiting for its `Hello` when `close_streams` runs
+//!    is refused with `UNAVAILABLE` once the `Hello` arrives, before its epoch is recorded.
 //! 3. `Offer`: the manifest is verified (§5.3 step 1) and admitted by `(epoch, sequence)`.
 //!    A manifest equal to the current one gets `Need{}` and `Applied{ok}` (no-op); a refused
 //!    one gets `Applied{ok: false}` without `Need`; otherwise the pod answers `Need` with the
@@ -222,6 +223,9 @@ struct Shared {
     cache: Mutex<ObjectCache>,
     apply_lock: tokio::sync::Mutex<()>,
     streams: Mutex<HashMap<String, StreamSlot>>,
+    /// Incremented by [`SnapshotSinkService::close_streams`] under the `streams` lock: a
+    /// stream authorized before a change is refused when it registers after it.
+    stream_generation: AtomicU64,
     next_stream: AtomicU64,
     max_epoch: Mutex<u64>,
     ready: watch::Sender<bool>,
@@ -325,6 +329,7 @@ impl SnapshotSinkService {
                 store,
                 apply_lock: tokio::sync::Mutex::new(()),
                 streams: Mutex::new(HashMap::new()),
+                stream_generation: AtomicU64::new(0),
                 next_stream: AtomicU64::new(1),
                 max_epoch: Mutex::new(max_epoch),
                 ready,
@@ -394,10 +399,15 @@ impl SnapshotSinkService {
     }
 
     /// Ends every open stream with `UNAVAILABLE` and keeps accepting new ones (the client CA
-    /// changed: the controller reconnects and is verified against the new CA). Returns the
+    /// changed: the controller reconnects and is verified against the new CA). Streams that
+    /// were authorized but still wait for `Hello` are refused when it arrives. Returns the
     /// number of streams closed.
     pub fn close_streams(&self) -> usize {
-        let slots: Vec<StreamSlot> = lock(&self.shared.streams).drain().map(|(_, s)| s).collect();
+        let slots: Vec<StreamSlot> = {
+            let mut streams = lock(&self.shared.streams);
+            self.shared.stream_generation.fetch_add(1, Ordering::SeqCst);
+            streams.drain().map(|(_, s)| s).collect()
+        };
         for s in &slots {
             s.token.cancel();
         }
@@ -439,6 +449,7 @@ impl SnapshotSink for SnapshotSinkService {
             }
             let (identity, expires) =
                 authorize(&request, &shared.config.controller_san).map_err(refused)?;
+            let generation = shared.stream_generation.load(Ordering::SeqCst);
             let mut inbound = request.into_inner();
             let hello = match tokio::time::timeout(HELLO_TIMEOUT, inbound.message()).await {
                 Ok(Ok(Some(ControllerMessage {
@@ -452,6 +463,12 @@ impl SnapshotSink for SnapshotSinkService {
                     )));
                 }
             };
+            let mut streams = lock(&shared.streams);
+            if shared.stream_generation.load(Ordering::SeqCst) != generation {
+                return Err(refused(Status::unavailable(
+                    "the client CA changed while the stream waited for Hello; reconnect",
+                )));
+            }
             {
                 let mut max = lock(&shared.max_epoch);
                 let applied = shared.store.load().map_or(0, |s| s.manifest.epoch);
@@ -478,7 +495,7 @@ impl SnapshotSink for SnapshotSinkService {
             }
             let id = shared.next_stream.fetch_add(1, Ordering::Relaxed);
             let token = shared.root.child_token();
-            if let Some(old) = lock(&shared.streams).insert(
+            if let Some(old) = streams.insert(
                 identity.clone(),
                 StreamSlot {
                     id,
@@ -488,6 +505,7 @@ impl SnapshotSink for SnapshotSinkService {
                 old.token.cancel();
                 bump(&shared.counters.replaced, 1);
             }
+            drop(streams);
             bump(&shared.counters.streams, 1);
             let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
             let ack = hello_ack(&shared);

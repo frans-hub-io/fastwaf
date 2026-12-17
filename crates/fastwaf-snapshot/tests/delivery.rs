@@ -626,6 +626,57 @@ async fn a_client_ca_change_closes_open_streams() {
     assert_ne!(again.code(), Code::Ok);
 }
 
+/// A stream authorized under the old client CA that still waits for `Hello` when the CA
+/// changes is refused once the `Hello` arrives, and its epoch is not recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_ca_change_refuses_streams_waiting_for_hello() {
+    use fastwaf_snapshot::ClientTls;
+    use fastwaf_snapshot::proto::snapshot_sink_client::SnapshotSinkClient;
+    use fastwaf_snapshot::proto::{ControllerMessage, Hello};
+    use tokio_stream::wrappers::ReceiverStream;
+
+    let server_files = copy_files("client-ca-change-pending", "server", "ca.crt");
+    let pod = start_pod_at(
+        "pod-a",
+        "127.0.0.1:0".parse().unwrap(),
+        server_files.clone(),
+        Duration::from_millis(100),
+    )
+    .await;
+    let tls = ClientTls::new(
+        files("controller", "ca.crt"),
+        DATAPLANE_NAME,
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let channel = tls.endpoint(pod.addr).unwrap().connect().await.unwrap();
+    let mut client = SnapshotSinkClient::new(channel);
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let call = tokio::spawn(async move { client.sync(ReceiverStream::new(rx)).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    replace_files(&server_files, "server", "ca2.crt");
+    eventually("reload", || pod.server.tls_generation() >= 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let epoch = 1000;
+    tx.send(ControllerMessage::new(C::Hello(Hello {
+        epoch,
+        controller_version: "test".into(),
+        formats: vec![1],
+    })))
+    .await
+    .unwrap();
+    let status = call.await.unwrap().expect_err("stream refused");
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+    assert_eq!(pod.service.open_streams(), 0);
+    assert!(!pod.service.store().has_snapshot());
+    replace_files(&server_files, "server", "ca.crt");
+    eventually("reload back", || pod.server.tls_generation() >= 2).await;
+    let mut fresh = raw_with(pod.addr, files("controller", "ca.crt"), 1)
+        .await
+        .expect("an epoch below the refused Hello is accepted: the refused epoch was not recorded");
+    assert!(fresh.push(&snapshot(1, 1, 0)).await.1.ok);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_ends_when_the_client_certificate_expires() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
