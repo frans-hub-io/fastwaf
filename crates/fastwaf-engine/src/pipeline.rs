@@ -93,6 +93,7 @@ use crate::schema::{
     emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
+use crate::vendor_cookies::is_vendor_cookie;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 mod detail;
@@ -449,6 +450,23 @@ fn typed_head_pairs<'a>(
     }
 }
 
+/// Signatures do not see the values of the built-in vendor cookies
+/// ([`crate::vendor_cookies`]) unless the matched operation declares the cookie
+/// (`signatures.inspectVendorCookies: false`, the default). Names stay inspected.
+fn blank_vendor_cookies(pairs: &mut HeadPairs<'_>, op: Option<&CompiledOperation>) {
+    for c in &mut pairs.cookies {
+        if is_vendor_cookie(c.name)
+            && !op.is_some_and(|o| {
+                o.params
+                    .iter()
+                    .any(|p| p.location == ParamIn::Cookie && p.name.as_bytes() == c.name)
+            })
+        {
+            c.value = b"";
+        }
+    }
+}
+
 /// The virtual-patch selection for this request's scope facts (step 2): the method and the
 /// method-override header values, the normalized path and its alternate form.
 fn scope_selection(
@@ -515,6 +533,10 @@ pub struct Transaction {
     body_raw: Option<Vec<u8>>,
     body_copy: Option<Vec<u8>>,
     body_media: Option<MediaType>,
+    /// The body is `text/plain` with no charset or a UTF-8 one and no matched operation declares
+    /// the body's types: at the end of the body it is sniffed for JSON
+    /// ([`Transaction::text_plain_body`]).
+    text_plain_sniff: bool,
     view: Option<ViewFacts>,
     static_rule: Option<String>,
     skip_inspection: bool,
@@ -582,6 +604,7 @@ impl Transaction {
             body_raw: None,
             body_copy: None,
             body_media: None,
+            text_plain_sniff: false,
             view: None,
             static_rule: None,
             skip_inspection: false,
@@ -1348,6 +1371,10 @@ impl Transaction {
                 ),
                 None => all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref()),
             };
+            let mut pairs = pairs;
+            if !policy.ir.signatures.inspect_vendor_cookies {
+                blank_vendor_cookies(&mut pairs, op);
+            }
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
             eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget)
@@ -1878,6 +1905,10 @@ impl Transaction {
         let declares_types = op_ref
             .and_then(|(_, op)| op.body.as_ref())
             .is_some_and(|b| !b.content.is_empty());
+        self.text_plain_sniff = !declares_types
+            && media
+                .as_ref()
+                .is_some_and(|m| m.main == "text" && m.sub == "plain" && m.charset_is_utf8());
         if !declares_types
             && let Some(range) = media.as_ref().and_then(MediaType::as_range)
             && !policy
@@ -2453,6 +2484,8 @@ impl Transaction {
                         .is_some_and(|m| is_xml_media(&m.main, &m.sub))
                 {
                     self.xml_body(&policy, buf);
+                } else if raw_text && self.text_plain_sniff {
+                    self.text_plain_body(&policy, buf);
                 } else {
                     self.other_body(buf, raw_text);
                 }
@@ -2531,6 +2564,57 @@ impl Transaction {
         if text_type && (declared_text || std::str::from_utf8(&buf).is_ok()) {
             self.body_raw = Some(buf);
         }
+    }
+
+    /// A `text/plain` body that no operation declares, with no charset or a UTF-8 one (browser
+    /// beacons and other CORS-simple requests often carry JSON as `text/plain`). When the whole
+    /// decoded body is one JSON object or array that parses within `limits.json`, without
+    /// duplicate keys or keys equal under case folding, its keys and values are inspected as
+    /// for `application/json`, and `body.raw` still holds the whole body. Every other body (not
+    /// JSON, a scalar, a JSON or schema limit, a duplicate or case-variant key) is inspected as
+    /// free text like any other text body ([`Transaction::other_body`]); a failed sniff adds no
+    /// finding and never a `parse_error` or `limit_exceeded` of its own. Only the scan budget
+    /// stays hard, as everywhere.
+    fn text_plain_body(&mut self, policy: &CompiledPolicy, buf: Vec<u8>) {
+        let structured = buf
+            .iter()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            .is_some_and(|b| matches!(b, b'{' | b'['));
+        if structured {
+            if !self.charge(buf.len()) {
+                return;
+            }
+            if let Some(free) = self.sniff_json(policy, &buf) {
+                self.body_free = free;
+                self.body_raw = Some(buf);
+                return;
+            }
+        }
+        self.other_body(buf, true);
+    }
+
+    /// The free-text set of `buf` parsed as JSON without a schema, or `None` when it does not
+    /// parse cleanly ([`Transaction::text_plain_body`]).
+    fn sniff_json(&self, policy: &CompiledPolicy, buf: &[u8]) -> Option<FreeTextSet> {
+        let j = &policy.ir.limits.json;
+        let limits = JsonLimits {
+            max_depth: j.max_depth,
+            max_keys_per_object: j.max_keys_per_object,
+            max_array_length: j.max_array_length,
+            max_string_bytes: j.max_string_bytes,
+            max_number_bytes: policy.limits.max_number_bytes,
+            max_total_bytes: buf.len() as u64,
+        };
+        let mut tok = JsonTokenizer::new(limits).with_case_variant_keys(true);
+        let collect = self.collect_body(self.op_skips_signatures());
+        let mut val = ValidatorState::new(None, self.validator_cfg(collect));
+        let empty = CompiledSchemas::default();
+        tok.feed(buf, &mut val.sink(&empty)).ok()?;
+        tok.finish(&mut val.sink(&empty)).ok()?;
+        if tok.case_variant_key().is_some() || val.limit().is_some() {
+            return None;
+        }
+        Some(val.take_free_text())
     }
 
     /// Inspects an XML body that did not parse as raw text: `body.raw` and one free-text

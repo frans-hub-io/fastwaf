@@ -638,7 +638,7 @@ fn hard_reasons() {
     );
     assert_eq!(o.verdict.reason, Reason::ProtocolViolation);
 
-    let big = "x".repeat(9000);
+    let big = "x".repeat(17_000);
     let o = drive(&p, req("GET", "/v1/orders/1").header("x-big", &big));
     assert_eq!(
         (o.verdict.reason, o.verdict.status),

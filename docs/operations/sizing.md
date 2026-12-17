@@ -306,7 +306,7 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 |---|---|---|
 | `bodyLimits.maxBodyBytes` | 1Mi (range 1Ki to 16Mi) | raises the gateway buffer too (largest value + 1 MiB per Gateway; route-level policies up to `maxTenantBodyBytes`, default 4 MiB, or the Gateway policy's override) |
 | `bodyLimits.decompression.maxBytes`, `maxRatio` | 8Mi, 100 | |
-| `limits.maxHeaders`, `maxHeaderBytes`, `maxTotalHeaderBytes` | 100, 8Ki, 64Ki | |
+| `limits.maxHeaders`, `maxHeaderBytes`, `maxTotalHeaderBytes` | 100, 16Ki, 64Ki | |
 | `limits.maxArgs` | 1000 (max 100000) | |
 | `limits.json.*` | depth 32, 1000 keys per object, 10000 array items, 1Mi per string | |
 | `limits.multipart.*` | 100 parts, 4Ki part headers, 255-byte filenames | |

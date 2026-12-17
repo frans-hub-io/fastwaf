@@ -48,6 +48,9 @@ jobs:
           - crate: fastwaf-engine
             target: decompress
             dict: ""
+          - crate: fastwaf-engine
+            target: text_plain_body
+            dict: ""
           - crate: fastwaf-openapi
             target: openapi_json
             dict: ""

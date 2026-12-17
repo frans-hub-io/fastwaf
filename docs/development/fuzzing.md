@@ -6,7 +6,7 @@ files are in `crates/<crate>/fuzz/corpus/<target>/` and dictionaries next to `Ca
 
 | Crate | Targets | Covers |
 |---|---|---|
-| `fastwaf-engine` | `path_normalize`, `form_body`, `multipart_body`, `json_stream`, `xml_body`, `decompress` | path normalizer, query and urlencoded form bodies, multipart bodies, streaming JSON validation, XML bodies, gzip, deflate and br request bodies |
+| `fastwaf-engine` | `path_normalize`, `form_body`, `multipart_body`, `json_stream`, `xml_body`, `decompress`, `text_plain_body` | path normalizer, query and urlencoded form bodies, multipart bodies, streaming JSON validation, XML bodies, gzip, deflate and br request bodies, `text/plain` bodies through the pipeline with the CRS (JSON sniffing never errors, never weaker than `application/json`) |
 | `fastwaf-openapi` | `openapi_json`, `openapi_yaml` | OpenAPI import from JSON and YAML |
 | `fastwaf-crs` | `seclang_parse`, `crs_transpile` | SecLang parser and the CRS transpiler |
 | `fastwaf-rules` | `rules_eval` | rule evaluation |

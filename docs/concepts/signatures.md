@@ -55,6 +55,28 @@ Each rule has a paranoia level from 1 to 4. Higher levels catch more but produce
 A single rule hit does not automatically block: it adds to an anomaly score, and the request is blocked when the
 score reaches the threshold. See [Scoring](scoring.md).
 
+## Defaults for browser traffic
+
+Four defaults keep ordinary browser traffic from scoring as an attack. They were chosen on the waf-comparison-project
+legitimate corpus (1 040 242 requests from 185 sites), so that corpus is not an independent test of them; the
+measured effect, the remaining false positives and the method are in
+[False positives on browser traffic](../benchmarks/false-positives.md). None of them makes FastWAF stop blocking a
+CRS regression test or a request of the malicious corpus that it blocked before.
+
+| Default | Setting | Why |
+|---|---|---|
+| Values of well-known third-party vendor cookies are not scanned | `signatures.inspectVendorCookies: false` | Bot-manager, analytics and consent cookies (Akamai `_abck`, `ak_bmsc`, `bm_sz`, `bm_sv`, `bm_mi`; Mixpanel `mp_*_mixpanel`; IAB `usprivacy`; Xandr `anj`; Parse.ly `_parsely_*`) are written and read by the vendor, not by your application. Their formats look like attacks: `_abck` carries `~-1~` separators that rule 932270 reads as shell tilde expansion, Mixpanel stores URL-encoded JSON that rule 942550 reads as JSON-based SQL injection. The names are still scanned, and a cookie that an OpenAPI operation declares is scanned as usual |
+| A `text/plain` body that is one JSON document is inspected as JSON | built in | Browsers send analytics beacons (`navigator.sendBeacon`) and other CORS-simple requests as `text/plain`, often with a JSON document inside. Scanned as one string, the document's quotes, braces and keys together look like JSON-based SQL injection. When the whole body (after decompression) is one JSON object or array that parses within `limits.json`, has no duplicate keys or keys equal under case folding, and the charset is absent or UTF-8, its keys and values are inspected and scored as for `application/json`; rules on the raw body still see the whole body. Every other `text/plain` body is inspected and scored as free text, and failing the JSON check never causes a `parse_error`, `limit_exceeded` or 400 by itself. An operation that declares the body's media type is inspected as declared |
+| `text/plain` is an allowed body type | built-in `bodyLimits.allowedContentTypes` | so that such bodies do not score `body.contentTypeNotAllowed` |
+| One header may be 16 KiB | `limits.maxHeaderBytes` | tracking and bot-manager cookies make `Cookie` headers above 8 KiB common |
+
+These cookie exclusions add to those the CRS itself ships in `REQUEST-999-COMMON-EXCEPTIONS-AFTER` (Google Analytics
+`_ga`, Google Ads `__gads`, Prebid `pbjs-*`, Matomo `_pk_ref` and others), which the translated rules keep.
+
+If your application reads one of the listed cookies, set `signatures.inspectVendorCookies: true` for its policy or
+declare the cookie in the operation's OpenAPI parameters. For the false positives these defaults do not remove, see
+[Known false positives](../operations/tuning-exclusions.md#known-false-positives-of-the-default-profile).
+
 ## Transforms and targets
 
 Each rule says which parts of the request it looks at (targets such as `query.values`, `body.freeText`,

@@ -11,7 +11,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 fastwaf-engine = { path = ".." }
+fastwaf-core = { path = "../../fastwaf-core" }
 fastwaf-ir = { path = "../../fastwaf-ir" }
+fastwaf-rules = { path = "../../fastwaf-rules" }
 
 [[bin]]
 name = "path_normalize"
@@ -53,6 +55,13 @@ bench = false
 [[bin]]
 name = "xml_body"
 path = "fuzz_targets/xml_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_plain_body"
+path = "fuzz_targets/text_plain_body.rs"
 test = false
 doc = false
 bench = false

@@ -1,7 +1,7 @@
 {
   "corpusDigest": "sha256:5ee469478d98bda5bc0fd3e97faf943bf5a4860138f2ad06eb1d17221cd00f39",
-  "digest": "sha256:a9131bccf8603864961a7a499506da026f703721a275ad097d2e49e2531f9f6b",
-  "mergeCodeVersion": "1",
+  "digest": "sha256:6903cb4f68d0c5b78c1569f0f850b9136aad9d68c0c1ec69ba4eb230047eac3e",
+  "mergeCodeVersion": "2",
   "output": {
     "bindings": {
       "glue": [
@@ -11,7 +11,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-admin-listener",
           "namespace": "infra",
-          "policy": "sha256:43ab5024662b2a8d35dadc568b540ccefa1000e61ca51cdd7bbe51f6df2bf687"
+          "policy": "sha256:bd19034ca9040100fa967a27eb3a7e0474539516ffbc3a71e7d5a8654d069bfb"
         },
         {
           "forwardSource": "pathSuffix",
@@ -19,7 +19,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-gateway-baseline",
           "namespace": "infra",
-          "policy": "sha256:127869dcb06f5020dad84cd72fb362174c4e0caacfece7e74459a06579a40547"
+          "policy": "sha256:d892d04b5720c15eae96b924f239c90c34341f5ef1489e52d0bc56c83ed86c4f"
         },
         {
           "forwardSource": "pathSuffix",
@@ -27,7 +27,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-orders",
           "namespace": "shop",
-          "policy": "sha256:dd16cc79beba5be7258d7059dcaedd9bd6413dae2f177cb33cbf5fdb2d1fbc7c"
+          "policy": "sha256:5e86a9a8c7fd7fa16b5fa6b3d80737b3e9a74bfc4aab0bba73131bee083cefae"
         },
         {
           "forwardSource": "pathSuffix",
@@ -35,7 +35,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-orders-upload",
           "namespace": "shop",
-          "policy": "sha256:83db3935dc660875a9a7bf00563a50137e14f1ab27027744a03ae94f4daeebb1"
+          "policy": "sha256:f81c1879e3623b640ebb621ea15bd2ae36205c7ae44ce53a6b1159b39dab8dff"
         }
       ],
       "routes": [
@@ -43,27 +43,27 @@
           "kind": "HTTPRoute",
           "name": "back-office",
           "namespace": "shop",
-          "policy": "sha256:43ab5024662b2a8d35dadc568b540ccefa1000e61ca51cdd7bbe51f6df2bf687",
+          "policy": "sha256:bd19034ca9040100fa967a27eb3a7e0474539516ffbc3a71e7d5a8654d069bfb",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "orders",
           "namespace": "shop",
-          "policy": "sha256:dd16cc79beba5be7258d7059dcaedd9bd6413dae2f177cb33cbf5fdb2d1fbc7c",
+          "policy": "sha256:5e86a9a8c7fd7fa16b5fa6b3d80737b3e9a74bfc4aab0bba73131bee083cefae",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "orders",
           "namespace": "shop",
-          "policy": "sha256:83db3935dc660875a9a7bf00563a50137e14f1ab27027744a03ae94f4daeebb1",
+          "policy": "sha256:f81c1879e3623b640ebb621ea15bd2ae36205c7ae44ce53a6b1159b39dab8dff",
           "rule": 1
         }
       ],
       "unmapped": {
         "action": "baseline",
-        "policy": "sha256:cf5e4e9f2721d990ef6448e297de07d9060428e2ded39c9a9e61cae2899c0ff0"
+        "policy": "sha256:4a91a066c1cbb0a39745db8c7cd45675e0561e3a318f6651648cc0f8cfd500e9"
       }
     },
     "effective": [
@@ -120,7 +120,7 @@
               "maxStringBytes": 1048576
             },
             "maxArgs": 1000,
-            "maxHeaderBytes": 8192,
+            "maxHeaderBytes": 16384,
             "maxHeaders": 80,
             "maxTotalHeaderBytes": 65536,
             "multipart": {
@@ -261,7 +261,7 @@
               "maxStringBytes": 1048576
             },
             "maxArgs": 1000,
-            "maxHeaderBytes": 8192,
+            "maxHeaderBytes": 16384,
             "maxHeaders": 80,
             "maxTotalHeaderBytes": 65536,
             "multipart": {
@@ -429,7 +429,7 @@
               "maxStringBytes": 1048576
             },
             "maxArgs": 1000,
-            "maxHeaderBytes": 8192,
+            "maxHeaderBytes": 16384,
             "maxHeaders": 80,
             "maxTotalHeaderBytes": 65536,
             "multipart": {
@@ -646,7 +646,7 @@
               "maxStringBytes": 1048576
             },
             "maxArgs": 1000,
-            "maxHeaderBytes": 8192,
+            "maxHeaderBytes": 16384,
             "maxHeaders": 80,
             "maxTotalHeaderBytes": 65536,
             "multipart": {
