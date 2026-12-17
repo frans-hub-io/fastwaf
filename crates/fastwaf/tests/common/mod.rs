@@ -146,8 +146,13 @@ pub fn build_snapshot(dir: &Path) -> PathBuf {
 /// Builds the demo snapshot next to `out` and renames it into place, so a data plane polling
 /// `out` never reads a half-written directory.
 pub fn build_snapshot_into(dir: &Path, out: &Path) -> PathBuf {
+    build_policy_snapshot_into(dir, out, POLICY)
+}
+
+/// [`build_snapshot_into`] with another policy file next to the demo OpenAPI document.
+pub fn build_policy_snapshot_into(dir: &Path, out: &Path, policy: &str) -> PathBuf {
     std::fs::write(dir.join("orders.yaml"), OPENAPI).expect("spec");
-    std::fs::write(dir.join("policy.yaml"), POLICY).expect("policy");
+    std::fs::write(dir.join("policy.yaml"), policy).expect("policy");
     let staging = dir.join("snapshot-staging");
     let _ = std::fs::remove_dir_all(&staging);
     fastwaf::devsnap::build_snapshot(&dir.join("policy.yaml"), &[], &staging)

@@ -1204,3 +1204,106 @@ fn json_escapes_in_ordinary_text_bodies_stay_allowed() {
         assert!(!signature_hit(&tx), "{ct}: {body}");
     }
 }
+
+fn run_partial(p: &Arc<CompiledPolicy>, r: R) -> (Verdict, Transaction) {
+    let mut headers = HeaderList::new();
+    for (n, v) in &r.headers {
+        headers.push(n.clone(), v.clone());
+    }
+    let head = RequestHead {
+        method: r.method.as_bytes(),
+        path_and_query: r.path.as_bytes(),
+        authority: b"shop.example.com",
+        scheme: b"https",
+        headers: &headers,
+        client_ip: Some("203.0.113.9".parse().unwrap()),
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: false,
+    };
+    let mut tx = Transaction::new(
+        p.clone(),
+        TxMeta {
+            request_id: RequestId::parse(b"body-partial").unwrap(),
+            adapter: AdapterKind::ExtProc,
+            gateway: GatewayKind::EnvoyGateway,
+            started: Instant::now(),
+        },
+    );
+    let step = tx.on_request_headers(&head);
+    assert!(matches!(step, Step::NeedBody));
+    let Step::Done(v) = tx.on_request_body(BodyChunk {
+        data: r.body.as_deref().unwrap_or(&[]),
+        end_of_stream: false,
+        last_delivery: true,
+    }) else {
+        panic!("no verdict")
+    };
+    (v, tx)
+}
+
+fn without_length(mut r: R) -> R {
+    r.headers.retain(|(n, _)| n != "content-length");
+    r
+}
+
+#[test]
+fn a_last_delivery_without_end_of_stream_is_inspected_before_the_oversize_action() {
+    let benign = r#"{"note":"hello"}"#;
+    let attack = format!(r#"{{"note":"{SQLI}"}}"#);
+    for action in [
+        fastwaf_ir::OversizeAction::Block,
+        fastwaf_ir::OversizeAction::AllowUninspected,
+    ] {
+        let p = crs_policy(false, |ir| ir.body.oversize_action = action);
+        let (v, tx) = run_partial(&p, post("/notes", "application/json", benign));
+        assert_eq!(
+            v.action,
+            Action::Allow,
+            "{action:?}: content-length complete"
+        );
+        assert!(!tx.body_uninspected());
+        let (v, _) = run_partial(&p, post("/notes", "application/json", &attack));
+        assert_eq!(
+            (v.action, v.reason),
+            (Action::Block, Reason::SignatureScore),
+            "{action:?}: content-length complete"
+        );
+        let (v, tx) = run_partial(
+            &p,
+            without_length(post("/notes", "application/json", &attack)),
+        );
+        assert_eq!(
+            (v.action, v.reason),
+            (Action::Block, Reason::SignatureScore),
+            "{action:?}: no content-length"
+        );
+        assert!(has(&tx, "942100").is_some() || signature_hit(&tx));
+        let cut = &attack[..attack.len() - 3];
+        let (v, _) = run_partial(&p, without_length(post("/notes", "application/json", cut)));
+        assert_eq!(
+            (v.action, v.reason),
+            (Action::Block, Reason::SignatureScore),
+            "{action:?}: a cut document is still scanned"
+        );
+        let (v, tx) = run_partial(
+            &p,
+            without_length(post("/notes", "application/json", benign)),
+        );
+        let cut = &benign[..benign.len() - 3];
+        let (vc, txc) = run_partial(&p, without_length(post("/notes", "application/json", cut)));
+        match action {
+            fastwaf_ir::OversizeAction::Block => {
+                assert_eq!((v.action, v.status), (Action::Block, 413));
+                assert_eq!(tx.detail(), Some("body.partial"));
+                assert_eq!((vc.action, vc.status), (Action::Block, 413));
+            }
+            fastwaf_ir::OversizeAction::AllowUninspected => {
+                assert_eq!(v.action, Action::Log);
+                assert!(tx.body_uninspected());
+                assert_eq!(vc.action, Action::Log, "a cut document is no parse error");
+                assert!(txc.body_uninspected());
+            }
+        }
+    }
+}

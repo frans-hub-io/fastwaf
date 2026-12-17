@@ -212,6 +212,10 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Offline commands validate object and reference names like the API server, escape control characters in text
   output, write output files without following existing symbolic links, show only verified objects in
   `snapshot inspect`, and bound the size of generated conformance samples.
+- A request body that the gateway delivers below `maxBodyBytes` but without its end (HTTP/2 or HTTP/3 request
+  trailers, a gateway buffer smaller than the limit) is inspected before `oversizeAction` applies: it is complete
+  when `content-length` matches, a block found in the received part blocks, and `allowUninspected` covers only the
+  part that was not received.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD

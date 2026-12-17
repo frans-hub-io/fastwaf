@@ -2487,13 +2487,22 @@ impl Transaction {
     }
 
     fn end_body(&mut self) {
+        self.close_body(false);
+    }
+
+    /// Finishes the body parsers. `truncated`: the gateway delivered only the start of the body
+    /// ([`Transaction::partial_body`]), so the end of the content coding, the JSON document
+    /// and the multipart stream is not required and the detectors do not run; what was
+    /// received is collected as for a complete body, and the string value a JSON body was cut
+    /// in becomes a free-text field `""`.
+    fn close_body(&mut self, truncated: bool) {
         let Some(policy) = self.policy.clone() else {
             return;
         };
         let Some(mut body) = self.body.take() else {
             return;
         };
-        if let Some(mut dec) = body.decoder.take() {
+        if let Some(mut dec) = body.decoder.take().filter(|_| !truncated) {
             let r = {
                 let mut emit = |chunk: &[u8]| -> Result<(), ()> {
                     if self.feed_decoded(&policy, &mut body, chunk) {
@@ -2525,10 +2534,10 @@ impl Transaction {
                 let schemas = spec
                     .and_then(|s| policy.api.as_ref().and_then(|a| a.specs.get(s)))
                     .unwrap_or(&empty);
-                if decoded == 0 {
+                if decoded == 0 && !truncated {
                     return self.empty_body();
                 }
-                if let Err(e) = tok.finish(&mut val.sink(schemas)) {
+                if !truncated && let Err(e) = tok.finish(&mut val.sink(schemas)) {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
                     return;
@@ -2537,10 +2546,16 @@ impl Transaction {
                     self.case_variant_found();
                 }
                 self.collect_body_result(&mut val);
+                if truncated && let Some(text) = tok.unfinished_string() {
+                    self.body_text.push((String::new(), text.to_vec()));
+                }
             }
             BodyParser::Buffer { kind, buf, schema } => {
                 if decoded == 0 {
-                    return self.empty_body();
+                    if !truncated {
+                        self.empty_body();
+                    }
+                    return;
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
@@ -2558,20 +2573,22 @@ impl Transaction {
                 }
             }
             BodyParser::Multipart { mut parser, schema } => {
-                if let Err(e) = parser.finish() {
+                if !truncated && let Err(e) = parser.finish() {
                     self.multipart_error(e);
                     return;
                 }
                 self.multipart_body(&policy, parser.into_parts(), schema);
             }
             BodyParser::Count => {
-                if decoded == 0 {
-                    return self.empty_body();
+                if decoded == 0 && !truncated {
+                    self.empty_body();
                 }
             }
             BodyParser::Skip => {}
         }
-        self.body_copy = tee;
+        if !truncated {
+            self.body_copy = tee;
+        }
     }
 
     fn empty_body(&mut self) {
@@ -3331,9 +3348,36 @@ impl Transaction {
             return self.finish_body_phase();
         }
         if chunk.last_delivery {
-            return self.oversize("body.partial");
+            return self.partial_body();
         }
         Step::NeedBody
+    }
+
+    /// The gateway sent its last delivery without the end of the body (ext_proc
+    /// `BUFFERED_PARTIAL`): the body was cut at the gateway's buffer, or the stream ends with
+    /// trailers (HTTP/2 and HTTP/3), which the gateway does not forward. When a declared
+    /// `content-length` equals the bytes received the body is complete and finishes normally.
+    /// Otherwise what was received is inspected first ([`Transaction::close_body`]: a cut
+    /// JSON document, multipart stream or content coding is not an error); when that decides a block,
+    /// the request is blocked, and only then does `oversizeAction` apply (`body.partial`), so
+    /// `allowUninspected` never lets through bytes that were not scanned.
+    fn partial_body(&mut self) -> Step {
+        if self.content_length.is_some() && self.content_length == Some(self.body_seen) {
+            self.end_body();
+            return self.finish_body_phase();
+        }
+        self.close_body(true);
+        self.step7_body_signatures();
+        self.step8_exclusions();
+        let threshold = self
+            .policy
+            .as_ref()
+            .map_or(u32::MAX, |p| p.ir.signatures.threshold);
+        let score = self.findings.score();
+        if self.hard.is_some() || self.failure.is_some() || (score > 0 && score >= threshold) {
+            return self.done();
+        }
+        self.oversize("body.partial")
     }
 }
 
