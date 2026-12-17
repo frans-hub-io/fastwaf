@@ -643,10 +643,16 @@ struct Fired<'v> {
     group: Option<&'v GroupMatcher>,
 }
 
+/// Name of the header field under which the engine passes the values of vendor cookies that
+/// it does not scan as cookies, so that rules reading every header value still see them. No
+/// HTTP header can have this name (`:` is not a token character).
+pub const VENDOR_COOKIE_FIELD: &[u8] = b"cookie:vendor";
+
 /// Header names whose values are never captured.
-const NEVER_CAPTURE_HEADERS: [&[u8]; 4] = [
+const NEVER_CAPTURE_HEADERS: [&[u8]; 5] = [
     b"authorization",
     b"cookie",
+    VENDOR_COOKIE_FIELD,
     b"proxy-authorization",
     b"x-api-key",
 ];

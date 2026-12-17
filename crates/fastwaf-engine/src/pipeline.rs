@@ -68,6 +68,7 @@ use fastwaf_ir::{
     ViolationAction,
 };
 use fastwaf_rules::clock::thread_cpu_time;
+use fastwaf_rules::eval::VENDOR_COOKIE_FIELD;
 use fastwaf_rules::{
     BudgetLimit, CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair,
     RequestFields, RuleSelection, ScanBudget, ScanState,
@@ -93,7 +94,7 @@ use crate::schema::{
     emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
-use crate::vendor_cookies::is_vendor_cookie;
+use crate::vendor_cookies::skips_value;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 mod detail;
@@ -518,17 +519,25 @@ fn typed_head_pairs<'a>(
 }
 
 /// Signatures do not see the values of the built-in vendor cookies
-/// ([`crate::vendor_cookies`]) unless the matched operation declares the cookie
-/// (`signatures.inspectVendorCookies: false`, the default). Names stay inspected.
+/// ([`crate::vendor_cookies`]) that have their vendor's format as cookie values, unless the
+/// matched operation declares the cookie (`signatures.inspectVendorCookies: false`, the
+/// default). Names stay inspected, and a value of any other shape is scanned like every other
+/// cookie. A skipped value is passed on as a header value named [`VENDOR_COOKIE_FIELD`], so
+/// the rules that read every header value (the CRS rules that read cookies and every header
+/// exclude the `Cookie` header itself, as in the CRS) still read it.
 fn blank_vendor_cookies(pairs: &mut HeadPairs<'_>, op: Option<&CompiledOperation>) {
     for c in &mut pairs.cookies {
-        if is_vendor_cookie(c.name)
+        if skips_value(c.name, c.value)
             && !op.is_some_and(|o| {
                 o.params
                     .iter()
                     .any(|p| p.location == ParamIn::Cookie && p.name.as_bytes() == c.name)
             })
         {
+            pairs.headers.push(Pair {
+                name: VENDOR_COOKIE_FIELD,
+                value: c.value,
+            });
             c.value = b"";
         }
     }
