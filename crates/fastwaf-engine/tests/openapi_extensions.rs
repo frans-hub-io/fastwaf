@@ -633,3 +633,40 @@ fn sensitive_operation_keeps_no_payload_snippet() {
             .all(|f| f.match_meta.as_ref().is_some_and(|m| m.snippet.is_none()))
     );
 }
+
+#[test]
+fn every_value_of_a_repeated_declared_query_parameter_is_scanned() {
+    let once = format!("/v1/search?term={SQLI_Q}");
+    let twice = format!("/v1/search?term=x&term={SQLI_Q}");
+    let p = policy();
+    let (v, tx) = drive(&p, req("GET", &twice));
+    assert_eq!(v.action, Action::Block);
+    assert!(has_class(&tx, ViolationClass::TypeMismatch));
+    assert!(
+        signature_fields(&tx).contains(&(Location::Query, "term".to_owned())),
+        "{:?}",
+        tx.findings()
+    );
+    let p = policy_with(|ir| ir.signatures.threshold = 10);
+    let (v1, tx1) = drive(&p, req("GET", &once));
+    let (v2, tx2) = drive(&p, req("GET", &twice));
+    assert_eq!(v1.action, Action::Log);
+    assert_eq!(v2.action, Action::Block, "violation and signature add up");
+    assert!(v2.score > v1.score);
+    assert_eq!(signature_fields(&tx1), signature_fields(&tx2));
+    let p = policy_with(|ir| {
+        ir.violation_actions.insert(
+            ViolationClass::TypeMismatch,
+            fastwaf_ir::ViolationAction::Log,
+        );
+    });
+    let (v, tx) = drive(&p, req("GET", &twice));
+    assert_eq!(v.action, Action::Block, "{:?}", tx.findings());
+    let (v, tx) = drive(&p, req("GET", &format!("/v1/search?q=x&q={SQLI_Q}")));
+    assert!(
+        signature_fields(&tx).is_empty(),
+        "a parameter that skips signatures stays skipped: {:?} {:?}",
+        v,
+        tx.findings()
+    );
+}

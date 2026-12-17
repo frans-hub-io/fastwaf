@@ -297,6 +297,8 @@ fn json_unescaped(text: &[u8]) -> Option<Vec<u8>> {
 
 /// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
 const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
+/// Violation keyword of a parameter that is not an array and is sent more than once.
+const DUPLICATE_PARAMETER: &str = "duplicateParameter";
 /// Code of the finding for a `Content-Type` that does not parse.
 const CT_INVALID: &str = "body.contentTypeInvalid";
 /// Code of the finding for JSON keys equal under case folding.
@@ -2234,7 +2236,7 @@ impl Transaction {
                 if values.len() > 1 {
                     self.push_violation(
                         ViolationClass::TypeMismatch,
-                        "duplicateParameter",
+                        DUPLICATE_PARAMETER,
                         location,
                         Some(p.name.clone()),
                     );
@@ -2258,6 +2260,18 @@ impl Transaction {
                 ParamIn::Header => header_value(schemas, p, headers),
                 ParamIn::Cookie => cookie_value(schemas, p, &self.cookies),
             };
+            if matches!(value, Some(Err(DUPLICATE_PARAMETER)))
+                && !op.skip_signatures
+                && !schemas.skips_signatures(p.node)
+            {
+                for a in self.query.iter().filter(|a| a.name == p.name.as_bytes()) {
+                    self.head_free.push(HeadField {
+                        location,
+                        name: p.name.clone(),
+                        value: String::from_utf8_lossy(&a.value).into_owned(),
+                    });
+                }
+            }
             self.check_param_value(schemas, op, p, location, value);
         }
         let deep_prefixes: Vec<String> = op
@@ -3276,7 +3290,7 @@ fn query_value(
         return Some(Ok(build_repeated(schemas, Some(p.node), &values)));
     }
     if values.len() > 1 {
-        return Some(Err("duplicateParameter"));
+        return Some(Err(DUPLICATE_PARAMETER));
     }
     let sep = match p.style {
         Style::SpaceDelimited => ' ',
