@@ -712,7 +712,7 @@ impl Planner<'_, '_> {
                 let message = format!(
                     "{subject} is served through several parents with different policies; it is bound to one policy that applies the overrides of every parent's Gateway and listener policies"
                 );
-                for p in &report_on {
+                for (_, p) in &tenants {
                     self.warn(p, message.clone());
                 }
             } else {
@@ -2382,11 +2382,6 @@ mod tests {
         for name in ["a", "z"] {
             let p = PolicyKey::new("infra", name);
             assert!(plan.issues.get(&p).is_none_or(|m| m.is_empty()));
-            assert!(
-                plan.warnings[&p]
-                    .iter()
-                    .any(|m| m.contains("several parents"))
-            );
         }
     }
 
@@ -2474,6 +2469,11 @@ mod tests {
             plan.issues.get(&base).is_none_or(|m| m.is_empty()),
             "{:?}",
             plan.issues
+        );
+        assert!(
+            plan.warnings[&PolicyKey::new("app", "lax")]
+                .iter()
+                .any(|m| m.contains("several parents"))
         );
         let d = plan.bindings.routes[0].policy;
         assert!(

@@ -48,7 +48,7 @@ Gateway and listener policies of every parent, then the route and route-rule pol
   arrive on `http` when the route is attached to both);
 - the `defaults` of the parents' policies are merged in the order of their namespace and name, so which of them wins
   is not tied to a parent; route-level policies still win over all of them;
-- the most specific policies get the warning that the route is served through several parents.
+- the route-level policies get a warning that the route is served through several parents.
 
 When the `overrides` of two owners contradict each other (for example one sets `mode: strict` and the other
 `mode: monitor`), no single policy keeps both. The controller then refuses the route: it is bound to a policy that
