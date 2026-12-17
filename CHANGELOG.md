@@ -209,6 +209,23 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Offline commands validate object and reference names like the API server, escape control characters in text
   output, write output files without following existing symbolic links, show only verified objects in
   `snapshot inspect`, and bound the size of generated conformance samples.
+- A route attached to several Gateways or listeners whose policies differ is bound to one policy that keeps the
+  `overrides` of every parent's Gateway and listener policy; before, the policy of the first parent was used for all
+  of them, so a second parent could take the route out of a Gateway owner's `overrides` (including
+  `enforcedPacks`). The per-policy glue of kgateway, Traefik and `ExternalAuth` gets the same treatment for every
+  route it covers. When the owners' `overrides` contradict each other the route is denied (static rule
+  `fastwaf-conflicting-overrides`) and `Programmed=False, AmbiguousRoute` is reported on the route-level policies
+  only; a route served through several parents without conflict no longer makes the owner's policy
+  `Programmed=False`. Merge-code version 3.
+- Traefik: the Middleware forwards the request body when a virtual patch or CVE rule pack rule reads
+  `multipart.filenames` or `multipart.partHeaders` (before, only `body.*` targets counted); a Middleware that does not
+  forward the body adds the warning `glue.bodyNotForwarded`, because body limits and body parsing do not apply then.
+- The data plane refuses a snapshot stream that was authorized under the previous controller CA and sends its `Hello`
+  after a CA change.
+- Gateway TLS: in `helm` and `certManager` modes the data plane accepts only client certificates with the chart's
+  client SAN (`fastwaf-gateway-client`); `tls.gateway.clientSans` sets the list.
+- The release workflow publishes and signs the chart and the rule pack only after the image job, which waits for the
+  `release` environment; the CRS watcher checks the candidate artifact before its pull request job commits it.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD

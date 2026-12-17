@@ -78,9 +78,10 @@ the merged result), and reports `Invalid` with the field path. For example `shad
 the merged result, and the merged `rateLimits` list may hold at most 16 entries, the Gateway owner's included.
 
 When the merge fails, the most specific policies of the chain are left out one level at a time (route rule, then
-route) until the merge succeeds. For a route with several parents only route and route-rule policies are left out;
-if the Gateway and listener policies of the parents do not merge with each other, the route is refused as above. A route-level policy that does not merge with the Gateway or listener policy therefore
+route) until the merge succeeds. A route-level policy that does not merge with the Gateway or listener policy therefore
 never takes the route out of the owner's settings: the route keeps the Gateway and listener `defaults` and `overrides`
 (and is never treated as unmapped), the route-level policy reports `Accepted=False` with reason `Invalid` and the
 merge error, and the Gateway or listener policy reports `fastwaf.franshub.io/RoutePolicies=False` with reason
-`TenantMergeFailed`, naming the route and the policy that was left out.
+`TenantMergeFailed`, naming the route and the policy that was left out. For a route with several parents only route
+and route-rule policies are left out; if the Gateway and listener policies of the parents do not merge with each
+other, the route is refused as described in [Routes with several parents](#routes-with-several-parents).
