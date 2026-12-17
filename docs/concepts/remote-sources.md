@@ -142,7 +142,8 @@ air-gapped clusters.
   yet.
 
 The public key lives in a ConfigMap in the policy namespace (another namespace needs a ReferenceGrant, as for
-ConfigMap sources).
+ConfigMap sources). When the key changes, an unchanged document (`304`, the same commit or manifest digest) is not
+kept: it is downloaded and verified again with the new key.
 
 ## Credentials
 
@@ -175,6 +176,9 @@ stringData:
   token as the password). OCI uses them for the registry token endpoint, or `token` directly as a bearer token.
 - Documents fetched for one namespace are never served to policies of another namespace from the cache.
 - Credentials in the URL itself are refused.
+- A connection that carries a Secret's credentials trusts only a CA bundle of the operator: key `ca.crt` of the same
+  Secret, or a `caConfigMapRef` in the controller namespace (with a ReferenceGrant there). A `caConfigMapRef` in any
+  other namespace together with `secretRef` is refused (`RefNotPermitted`).
 
 ## Network rules
 
@@ -186,7 +190,7 @@ stringData:
 | Proxies | not used (`HTTPS_PROXY` is ignored) |
 | Timeouts | connect `sources.remote.connectTimeoutSeconds` (10), whole fetch `sources.remote.timeoutSeconds` (60) |
 | Sizes | document `sources.maxSpecBytes` (8 MiB), Git pack `sources.remote.maxGitPackBytes`, manifests and signatures 4 MiB and 16 KiB |
-| TLS | public roots, or only the CA bundle of `caConfigMapRef` when it is set |
+| TLS | public roots, or only the CA bundle of `caConfigMapRef` (or of key `ca.crt` of the credential Secret) when it is set; see Credentials |
 
 `sources.remote.allowedCIDRs` applies to every namespace whose policies may use remote sources: a range opened for one
 team's Git server can be reached by the sources of every such namespace. Open only the addresses of the servers that

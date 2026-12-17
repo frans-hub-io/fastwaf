@@ -406,7 +406,54 @@ pub struct PayloadCapturer {
     bucket: Mutex<(f64, Instant)>,
     prefixes: Mutex<HashMap<(IpAddr, u8), Instant>>,
     /// Compiled `neverFields` of policies, by policy digest (bounded).
-    policy_never: Mutex<HashMap<String, Option<Arc<regex::Regex>>>>,
+    policy_never: Mutex<HashMap<String, Arc<PolicyNever>>>,
+}
+
+/// Compiled size limit of one policy `neverFields` pattern. The controller accepts a pattern
+/// only when `(?i:<pattern>)` compiles under this limit (`fastwaf-controller` `lower.rs`), so
+/// every accepted pattern compiles here.
+pub const NEVER_FIELD_SIZE_LIMIT: usize = 1 << 16;
+
+/// The compiled `neverFields` of one policy.
+#[derive(Debug)]
+enum PolicyNever {
+    /// One case-insensitive regex per pattern (compiled one by one, so the list can never be
+    /// too large as a whole).
+    Patterns(Vec<regex::Regex>),
+    /// A pattern did not compile: the policy captures nothing (fail closed).
+    Invalid,
+}
+
+impl PolicyNever {
+    fn compile(digest: &str, patterns: &[String]) -> Self {
+        let mut out = Vec::with_capacity(patterns.len());
+        for (i, p) in patterns.iter().enumerate() {
+            match regex::RegexBuilder::new(&format!("(?i:{p})"))
+                .size_limit(NEVER_FIELD_SIZE_LIMIT)
+                .build()
+            {
+                Ok(r) => out.push(r),
+                Err(e) => {
+                    tracing::warn!(
+                        policy_digest = digest,
+                        index = i,
+                        error = %e,
+                        "payloadCapture.neverFields pattern does not compile: nothing is captured for this policy"
+                    );
+                    return PolicyNever::Invalid;
+                }
+            }
+        }
+        PolicyNever::Patterns(out)
+    }
+
+    /// Whether `field` (`None` = no field name) must not be captured.
+    fn excludes(&self, field: Option<&str>) -> bool {
+        match self {
+            PolicyNever::Invalid => true,
+            PolicyNever::Patterns(rs) => field.is_some_and(|n| rs.iter().any(|r| r.is_match(n))),
+        }
+    }
 }
 
 /// Most policies whose compiled `neverFields` are kept.
@@ -547,30 +594,23 @@ impl PayloadCapturer {
         }
     }
 
-    fn policy_never(&self, p: &PolicyCapture<'_>) -> Option<Arc<regex::Regex>> {
+    fn policy_never(&self, p: &PolicyCapture<'_>) -> Option<Arc<PolicyNever>> {
         if p.never_fields.is_empty() {
             return None;
         }
-        let mut cache = self.policy_never.lock().ok()?;
+        let mut cache = self
+            .policy_never
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(r) = cache.get(p.digest) {
-            return r.clone();
+            return Some(Arc::clone(r));
         }
         if cache.len() >= POLICY_NEVER_CACHE {
             cache.clear();
         }
-        let pattern = p
-            .never_fields
-            .iter()
-            .map(|f| format!("(?i:{f})"))
-            .collect::<Vec<_>>()
-            .join("|");
-        let r = regex::RegexBuilder::new(&pattern)
-            .size_limit(1 << 20)
-            .build()
-            .ok()
-            .map(Arc::new);
-        cache.insert(p.digest.to_owned(), r.clone());
-        r
+        let r = Arc::new(PolicyNever::compile(p.digest, p.never_fields));
+        cache.insert(p.digest.to_owned(), Arc::clone(&r));
+        Some(r)
     }
 
     /// Takes the snippets out of `findings` (always, so plaintext never leaves the request)
@@ -618,9 +658,11 @@ impl PayloadCapturer {
             if !f.counted || f.excluded_by.is_some() {
                 continue;
             }
-            if f.field.as_deref().is_some_and(|n| {
-                self.never.is_match(n) || extra.as_ref().is_some_and(|r| r.is_match(n))
-            }) {
+            if f.field.as_deref().is_some_and(|n| self.never.is_match(n))
+                || extra
+                    .as_ref()
+                    .is_some_and(|r| r.excludes(f.field.as_deref()))
+            {
                 never = true;
                 continue;
             }
