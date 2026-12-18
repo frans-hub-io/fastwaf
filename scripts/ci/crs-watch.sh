@@ -87,7 +87,10 @@ pr() {
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected CRS tag in the artifact" >&2; exit 1; }
   branch="crs/$tag"
   candidate="$out/candidate/rules/crs/$tag"
-  [ -d "$candidate" ] && [ ! -L "$candidate" ] || { echo "no candidate for $tag in $out" >&2; exit 1; }
+  if [ ! -d "$candidate" ] || [ -L "$candidate" ]; then
+    echo "no candidate for $tag in $out" >&2
+    exit 1
+  fi
   if [ -n "$(find "$candidate" ! -type f ! -type d -print -quit)" ]; then
     echo "the candidate holds something other than files and directories" >&2
     exit 1
