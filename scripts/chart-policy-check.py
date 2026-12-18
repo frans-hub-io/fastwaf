@@ -22,6 +22,10 @@ the console container never mounts the schema-owner login; besides the two inter
 Secrets, only the console collector certificate and the console CA (cert-manager mode, by
 design) may hold a private key.
 
+The trial database StatefulSet (when rendered) runs under its own
+ServiceAccount (never "default") that is rendered, mounts no token (pod and ServiceAccount) and
+has no RBAC binding.
+
 Requires Python 3.9+ and PyYAML.
 """
 
@@ -163,6 +167,30 @@ def console_errors(kinds, deployments):
     return errors
 
 
+def database_errors(kinds):
+    errors = []
+    accounts = {(a["metadata"].get("namespace", ""), a["metadata"]["name"]): a for a in kinds.get("ServiceAccount", [])}
+    for sts in kinds.get("StatefulSet", []):
+        name = sts["metadata"]["name"]
+        spec = sts["spec"]["template"]["spec"]
+        sa = spec.get("serviceAccountName")
+        if not sa or sa == "default":
+            errors.append(f"{name}: no dedicated serviceAccountName")
+            continue
+        if spec.get("automountServiceAccountToken") is not False:
+            errors.append(f"{name}: pod automountServiceAccountToken is not false")
+        account = accounts.get((sts["metadata"].get("namespace", ""), sa))
+        if account is None:
+            errors.append(f"{name}: ServiceAccount {sa} is not rendered")
+        elif account.get("automountServiceAccountToken") is not False:
+            errors.append(f"ServiceAccount {sa}: automountServiceAccountToken is not false")
+        for b in kinds.get("RoleBinding", []) + kinds.get("ClusterRoleBinding", []):
+            for s in b.get("subjects") or []:
+                if s.get("kind") == "ServiceAccount" and s.get("name") == sa:
+                    errors.append(f"{b['kind']} {b['metadata']['name']} binds the {name} ServiceAccount")
+    return errors
+
+
 def check(path):
     with open(path, encoding="utf-8") as f:
         docs = [d for d in yaml.safe_load_all(f) if isinstance(d, dict)]
@@ -217,6 +245,7 @@ def check(path):
                 errors.append(f"NetworkPolicy {name}: policyTypes are not Ingress and Egress")
     errors += tls_errors(kinds, deployments)
     errors += console_errors(kinds, deployments)
+    errors += database_errors(kinds)
     for s in kinds.get("Secret", []):
         if s.get("type") != "kubernetes.io/tls":
             errors.append(f"Secret {s['metadata']['name']}: unexpected type {s.get('type')}")

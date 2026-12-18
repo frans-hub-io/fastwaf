@@ -34,6 +34,8 @@ An exclusion needs a mandatory `comment` (logged with every excluded finding) an
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
 
 `fields` syntax: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
+In a body pointer a `*` segment matches any array index: `/body/*/error/message` covers the `error.message` member of every
+element of a top-level array, for example the lines of an NDJSON body.
 An exclusion of rule id `X` also covers the split rule `X.full` that some translated CRS rules have.
 
 An excluded finding is still written to the audit log (with `excludedBy`) but does not add to the score.

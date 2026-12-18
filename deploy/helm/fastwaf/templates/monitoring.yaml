@@ -110,6 +110,54 @@ spec:
           annotations:
             summary: FastWafPolicy objects are not fully accepted
             description: Some FastWafPolicy objects are invalid, conflicted, without target or need a license; see their status conditions.
+        - alert: FastWafPolicyNotProgrammed
+          expr: max(fastwaf_policies{namespace="{{ $ns }}", state="accepted"}) > 0
+          for: {{ $m.prometheusRule.policyNotProgrammedFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWafPolicy objects are accepted but not programmed
+            description: >-
+              {{ "{{ $value }}" }} FastWafPolicy object(s) have stayed Accepted=True without Programmed=True
+              for {{ $m.prometheusRule.policyNotProgrammedFor }}, so their rules are not enforced.
+              What to do: list them with kubectl get fastwafpolicies -A, read the Programmed condition and its
+              reason (Pending, ApplyFailed, NoDataPlane, GatewayUnsupported, GlueConflict, BufferLimitTooSmall,
+              ExtensionRefMissing, AmbiguousRoute, DataPlaneMissingPlugin), then follow the Conditions and
+              reasons reference. For ApplyFailed or NoDataPlane also check the FastWafDataPlaneDisconnected and
+              FastWafSnapshotApplyFailed alerts and the data-plane pod logs.
+        - alert: FastWafDataPlaneMemoryHigh
+          expr: >-
+            max by (pod) (container_memory_working_set_bytes{namespace="{{ $ns }}", pod=~"{{ include "fastwaf.dataplaneName" . }}-.+", container="dataplane"})
+            / on (pod)
+            max by (pod) (kube_pod_container_resource_limits{namespace="{{ $ns }}", pod=~"{{ include "fastwaf.dataplaneName" . }}-.+", container="dataplane", resource="memory"})
+            > {{ $m.prometheusRule.memoryHighRatio }}
+          for: {{ $m.prometheusRule.memoryHighFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF data-plane memory is close to its limit
+            description: >-
+              The dataplane container of {{ "{{ $labels.pod }}" }} uses {{ "{{ $value | humanizePercentage }}" }}
+              of its memory limit (alert above {{ $m.prometheusRule.memoryHighRatio }} for {{ $m.prometheusRule.memoryHighFor }}).
+              At the limit the kernel kills the container (OOMKilled) and the pod restarts, and the gateway applies
+              its fail mode meanwhile. What to do: check restarts and the body, JSON and multipart limits of the
+              policies (large inspected bodies and many concurrent requests raise memory), raise
+              dataplane.resources.limits.memory or add replicas, and see the sizing guide.
+{{- if eq .Values.edition "enterprise" }}
+        - alert: FastWafLicenseExpiring
+          expr: max(fastwaf_license_expiry_timestamp_seconds{namespace="{{ $ns }}"}) - time() < {{ mul (int $m.prometheusRule.licenseExpiringDays) 86400 }}
+          for: {{ $m.prometheusRule.licenseExpiringFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF Enterprise license expires soon
+            description: >-
+              The license expires within {{ $m.prometheusRule.licenseExpiringDays }} days
+              ({{ "{{ $value | humanizeDuration }}" }} left; a negative value means it has expired).
+              What to do: get a renewed license from FransHub, replace the license in the Secret
+              {{ include "fastwaf.licenseSecretName" . }}, and check afterwards that fastwaf_license_state shows
+              the state valid.
+{{- end }}
 {{- end }}
 {{- if $m.dashboard.configMap }}
 ---

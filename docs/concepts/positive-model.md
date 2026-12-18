@@ -135,6 +135,45 @@ value. For example `x-fastwaf-skip-signatures: true` on a property turns signatu
 validation still applies; the number of such places is reported as a warning. Use it sparingly: it removes
 protection. See [OpenAPI extensions](../reference/openapi-extensions.md) for every extension and its JSON Schema.
 
+## Writing a specification WAF-ready
+
+FastWAF validates what the specification says, so a specification that is only approximately true produces violations on
+legitimate traffic. These are the points that caused false violations when FastWAF checked a real application's traffic
+against its own OpenAPI document; each is something the specification should state the way the client really behaves.
+Introduce a policy in `monitor` mode and read the `openapi` findings in the [audit log](../reference/audit-log.md)
+before you move to `enforce-known`.
+
+- **Declare the media types that clients really send**, including `application/x-ndjson` for line-delimited JSON and
+  `*/*` or a range such as `image/*` for uploads of any type. A request whose `Content-Type` matches no declared type of
+  the operation is a `contentType` violation. FastWAF parses `application/json` and `+json` as JSON, form bodies, and
+  `multipart/form-data`; every other type, NDJSON included, has no structural parser: its schema is not applied and the
+  body is inspected as text.
+- **Describe binary bodies as `type: string` with `format: binary`** under their own media type (`application/octet-stream`,
+  `image/png`, `*/*`). For a type without a structural parser the body is then only counted and not scanned by signatures
+  ([pipeline](pipeline.md)). Under `application/json` the same schema does not help: the body is parsed as JSON and
+  checked against the string schema.
+- **Give multipart bodies an object schema with the real part names.** Each part is validated as the property of that name;
+  a part that appears more than once is validated as an array, and a file part (one with a `filename`) as a string. A part
+  is parsed as JSON when its own `Content-Type` is `application/json` or `+json`, otherwise it is a string, so the
+  schema of such a part must be the object, not `type: string` with `contentMediaType`. Add `encoding` entries so that
+  the document says which part has which type, but note that FastWAF decides from the part's own header.
+- **Use separate schemas for requests and responses.** A schema that serves both and lists response-only fields (a
+  server-generated `id`, timestamps, derived fields) in `required` makes every legitimate request lacking them a
+  `requiredMissing` or `bodySchema` violation. Mark such fields `readOnly: true`: FastWAF drops the `required` entry of
+  a `readOnly` property from the request side. Better still, define a request schema without them.
+- **Make security optional where clients probe without credentials.** An operation that the web application calls before
+  sign-in (a "who am I" endpoint, for example) should list an empty requirement `{}` next to the real ones, or no
+  `security` at all; otherwise each unauthenticated probe is an `authMissing` violation. FastWAF checks only that the
+  credential is present, so this does not weaken authentication, which stays with the application.
+- **Document every path the clients call**, including health checks, authentication and configuration endpoints, proxy
+  or compatibility routes and static assets served on the same host. A path without an operation is an
+  `undefinedEndpoint` violation: logged in `monitor`, scored in `strict`, and in `enforce-known` not a violation (see
+  [Modes](#modes)), so only signatures apply to such traffic. A path under no server in `servers` (or
+  `basePath`) is undeclared too.
+- **Constrain free-text fields only as far as clients agree.** A `format`, `enum` or anchored `pattern` also tells
+  [type-aware scanning](#type-aware-scanning) that the field cannot carry attack text; leave unconstrained only what is
+  really free text.
+
 ## Reading the status
 
 ```yaml
@@ -144,3 +183,23 @@ status:
   warnings:
     - "spec.patternRejected: orders /components/schemas/Sku/pattern (look-around)"
 ```
+
+## Known limits
+
+- **Keywords that are not enforced.** In OpenAPI 3.1 documents, `if`/`then`/`else`, `dependentSchemas`,
+  `dependentRequired`, `unevaluatedProperties`, `unevaluatedItems`, `contains`, `minContains`, `maxContains`, `$dynamicRef`
+  and `$recursiveRef` are not evaluated; the schema is imported without them and `status.warnings` carries
+  `spec.unsupported` ("keywords not enforced: ...") with the location. A request is never rejected on their account.
+  Also not applied: `patternProperties` and `const` in OpenAPI 3.0 documents, and patterns that need look-around or
+  back-references (see [Inputs](#inputs)). Changes to this list are in the [release notes](../release-notes.md).
+- **OpenAPI violations cannot be excluded.** [Exclusions](../operations/tuning-exclusions.md) remove findings of rules
+  by rule id or family; a violation has no rule id, so no exclusion applies to it. To relax a violation, lower its score
+  with `openapi.violationScores`, set `x-fastwaf-mode` on the operation, or (Enterprise) use `openapi.violationActions`
+  with `log` or `ignore`; or correct the specification.
+- **Line-delimited JSON is not parsed per line.** An `application/x-ndjson` body is matched against the declared media
+  types, but its lines are not validated against a schema, and the whole body is scanned as one text.
+- **Only the request side is imported.** Responses are not validated, and response bodies are not inspected (see
+  [What FastWAF does not inspect](limits.md)).
+- **Presence, not validity, of credentials.** `authMissing` means the header, query parameter or cookie that a security
+  scheme names is absent; tokens are not verified.
+- **Remote and non-local `$ref` are not fetched** ([Inputs](#inputs)).

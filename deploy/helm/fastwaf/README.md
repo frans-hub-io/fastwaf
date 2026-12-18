@@ -197,6 +197,7 @@ What the chart renders:
 | NetworkPolicies | console, release | see below |
 | HTTPRoute and `FastWafPolicy` `fastwaf-console` | console | with `console.route.enabled` |
 | StatefulSet and Service `fastwaf-console-db` | console | with `console.database.mode: trial` |
+| ServiceAccount `fastwaf-console-db` | console | with `console.database.mode: trial`; the trial database pod runs under it and mounts no token (`console.database.trial.serviceAccount`) |
 
 Secrets are only referenced: create the database logins, the OIDC client secret and the other Secrets in the console
 namespace before installing. With `createNamespace: false` (default) the namespace must exist too, and the migration
@@ -216,7 +217,11 @@ certificate goes to ConfigMap `fastwaf-console-ca` in the release namespace for 
 serving CA to ConfigMap `fastwaf-dataplane-ca` in the console namespace. The data-plane pods mount
 `fastwaf-console-ca`, accept the collector SAN on 9444 (`tls.snapshot.console`) and turn on the decision stream
 (`plugins.decision-stream`, sized by `console.ingest`). `helm` generates both certificates and keeps them across
-upgrades (renewal inside `renewBeforeDays`, the previous CA stays in the bundle); `certManager` keeps a
+upgrades (renewal inside `renewBeforeDays`, the previous CA stays in the bundle); with `tls.internal.mode: helm` the
+chart generates the data-plane certificate in the same release, so the console gets the data-plane CA (and the collector
+is configured) on the very first install; with `certManager` or `existingSecrets` the CA is read from the data-plane
+Secret, which does not exist before the first install: set `console.tls.dataPlaneCaBundle` or run `helm upgrade` once
+the Secret exists (the install notes say so); `certManager` keeps a
 chart-generated CA key pair in Secret `fastwaf-console-ca` behind a CA Issuer in the console namespace that issues
 the collector Certificate; `existing` takes your Secret and CA bundle. The console's ServiceAccount has no access to
 the controller CA or any TLS Secret in the release namespace.
@@ -380,7 +385,11 @@ leftover glue only when the label carries its own id.
 `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services;
 `metrics.prometheusRule.enabled` adds alerts (no leader, data plane without controller stream,
 snapshot apply failures, data planes out of sync, caught panics, shedding for
-`metrics.prometheusRule.sheddingFor`, policies not accepted);
+`metrics.prometheusRule.sheddingFor`, gateway extensions that fail open, policies not accepted, policies accepted but
+not programmed, data-plane memory above `memoryHighRatio` of its limit and, with `edition: enterprise`, a license that
+expires within `licenseExpiringDays`; every alert and its `for` value is in
+[Observability](../../../docs/operations/observability.md#alerts)). The memory alert needs cAdvisor and
+kube-state-metrics series;
 `metrics.dashboard.configMap` ships a Grafana dashboard ConfigMap labelled for the Grafana
 sidecar (`grafana_dashboard: "1"`). Allow Prometheus in `networkPolicy.metricsFrom`.
 
@@ -483,6 +492,9 @@ starts keeps no label and is not removed automatically; find it with
 | `payloadCapture.perPodPerSecond` | `5` | snippets each data-plane pod seals per second at most (1–50) |
 | `metrics.serviceMonitor.enabled` / `interval` / `scrapeTimeout` / `labels` | `false` / `30s` / `10s` / `{}` | |
 | `metrics.prometheusRule.enabled` / `labels` / `disconnectedFor` / `sheddingFor` | `false` / `{}` / `10m` / `5m` | `sheddingFor`: how long a data-plane pod must shed requests before `FastWafShedding` fires |
+| `metrics.prometheusRule.policyNotProgrammedFor` | `15m` | how long a policy may stay `Accepted` without `Programmed` before `FastWafPolicyNotProgrammed` fires |
+| `metrics.prometheusRule.memoryHighRatio` / `memoryHighFor` | `0.85` / `15m` | `FastWafDataPlaneMemoryHigh`: working set of the data-plane container above this fraction of its memory limit (0 to 1) for this long |
+| `metrics.prometheusRule.licenseExpiringDays` / `licenseExpiringFor` | `30` / `1h` | `FastWafLicenseExpiring` (rendered only with `edition: enterprise`): the license expires within this many days |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
 | `otel.endpoint` | `""` | OTLP collector (`OTEL_EXPORTER_OTLP_ENDPOINT`) for traces and logs of both components, for example `http://otel-collector.observability.svc:4317`; empty turns OTLP export off and no `OTEL_*` variable is set. See [Observability](../../../docs/operations/observability.md#otlp-traces-and-logs) |
 | `otel.protocol` | `grpc` | `grpc` or `http/protobuf` (`OTEL_EXPORTER_OTLP_PROTOCOL`); with `http/protobuf` the components append `/v1/traces` and `/v1/logs` to the endpoint |
@@ -511,13 +523,14 @@ starts keeps no label and is not removed automatically; find it with
 | `console.database.external.host` / `port` / `name` / `sslMode` / `caConfigMap` | `""` / `5432` / `fastwaf_console` / `verify-full` / `""` | `caConfigMap`: ConfigMap with key `ca.crt` for `verify-*` |
 | `console.database.external.existingSecrets.{collector,api,maintenance,owner}` | `""` | one Secret per login (keys `username`, `password`); `owner` is mounted only into the migration Job |
 | `console.database.trial.existingSecret` / `storage` / `storageClassName` / `image` / `runAsUser` / `resources` | `""` / `10Gi` / `""` / `docker.io/library/postgres:18-alpine` / `70` / 100m/256Mi, 1 CPU/1Gi | trial database; the Secret (keys `username`, `password`) is required |
+| `console.database.trial.serviceAccount.create` / `name` / `annotations` | `true` / `""` / `{}` | ServiceAccount of the trial database pod (token never mounted); empty `name` is `fastwaf-console-db`; with `create: false` set `name` to an existing ServiceAccount in the console namespace |
 | `console.database.events.engine` | `postgres` | `postgres` or `greptimedb` (raw events in a GreptimeDB you run; PostgreSQL stays required for everything else) |
 | `console.database.events.greptimedb.grpcEndpoint` / `sqlEndpoint` / `database` | `""` / `""` / `fastwaf_console` | `host:port` of the gRPC ingester (4001) and the PostgreSQL-wire SQL endpoint (4003) |
 | `console.database.events.greptimedb.tls.existingSecret` | `""` | Secret with `ca.crt`, `tls.crt`, `tls.key`; empty = plain |
 | `console.database.events.greptimedb.existingSecrets.{collector,api,maintenance,owner}` | `""` | all four or none (GreptimeDB without authentication) |
 | `console.tls.mode` | `auto` | console identity on 9444: `auto` (`certManager` when cert-manager is installed, else `helm`), `helm`, `certManager`, `existing` |
 | `console.tls.existingSecret` / `caBundle` | `""` | `existing` mode: the collector certificate Secret and the PEM of its dedicated CA |
-| `console.tls.dataPlaneCaBundle` | `""` | PEM of the CA that issues the data-plane serving certificate; empty = read from the data-plane TLS Secret on upgrade |
+| `console.tls.dataPlaneCaBundle` | `""` | PEM of the CA that issues the data-plane serving certificate; empty = the CA of the certificate the chart generates (`tls.internal.mode: helm`), else read from the data-plane TLS Secret, which exists from the second `helm upgrade` on |
 | `console.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `365` / `60` | |
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key` (at least 32 random bytes; the console refuses a shorter one), so all replicas mask client addresses alike |

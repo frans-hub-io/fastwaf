@@ -6,6 +6,26 @@ console switches roles with, labelled "trial database" in the UI. Not for produc
 {{- $c := .Values.console -}}
 {{- $t := $c.database.trial -}}
 {{- $ns := $c.namespace -}}
+{{- $sa := $t.serviceAccount -}}
+{{- $saName := default (printf "%s-db" (include "fastwaf.consoleName" .)) $sa.name -}}
+{{- if and (not $sa.create) (not $sa.name) }}
+{{- fail "console.database.trial.serviceAccount.name is required when serviceAccount.create is false" }}
+{{- end }}
+{{- if $sa.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 4 }}
+  {{- with $sa.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -41,6 +61,7 @@ spec:
       labels:
         {{- include "fastwaf.componentLabels" (dict "root" . "component" "console-database") | nindent 8 }}
     spec:
+      serviceAccountName: {{ $saName }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
