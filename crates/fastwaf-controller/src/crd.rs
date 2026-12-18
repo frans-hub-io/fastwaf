@@ -441,7 +441,7 @@ pub struct BodyLimitsSpec {
     pub decompression: Option<DecompressionSpec>,
     /// Media ranges a request body's `Content-Type` must match when no OpenAPI operation
     /// declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-    /// Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
+    /// Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, NDJSON, text/plain) as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 32))]
     #[schemars(inner(length(min = 3, max = 255)))]

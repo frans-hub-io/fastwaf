@@ -385,7 +385,7 @@ requests:
 
 | Key | Meaning |
 |---|---|
-| `contentTypes` | media ranges (`type/subtype`, `type/*`, `type/*+suffix`) allowed for request bodies in addition to the built-in list, as an operator protecting the product sets them in `bodyLimits.allowedContentTypes`. The gate uses the built-in list plus these for the file's requests, both for the packs and for the CRS baseline; at most 20 extra ranges (32 in all) |
+| `contentTypes` | media ranges (`type/subtype`, `type/*`, `type/*+suffix`) allowed for request bodies in addition to the built-in list, as an operator protecting the product sets them in `bodyLimits.allowedContentTypes`. The gate uses the built-in list plus these for the file's requests, both for the packs and for the CRS baseline; at most 17 extra ranges (32 in all, 15 are built in) |
 | `crsExpected` | CRS rules that are known false positives on this product's legitimate traffic, each with a one-line `reason`. A request the CRS baseline blocks only through these rules is reported as an expected CRS false positive and does not fail the gate; a block where any other rule scores, or a block for another reason (protocol, content type), still fails. Ids must be rules of the embedded CRS; entries no request needed are listed in the summary |
 
 A short summary goes to stdout. Exit code 0 when every check passes, 1 when one fails, 2 for an input error

@@ -94,7 +94,7 @@ spec:
                         description: |-
                           Media ranges a request body's `Content-Type` must match when no OpenAPI operation
                           declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, NDJSON, text/plain) as a whole.
                         items:
                           maxLength: 255
                           minLength: 3
@@ -1417,7 +1417,7 @@ spec:
                         description: |-
                           Media ranges a request body's `Content-Type` must match when no OpenAPI operation
                           declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32.
-                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole.
+                          Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, NDJSON, text/plain) as a whole.
                         items:
                           maxLength: 255
                           minLength: 3

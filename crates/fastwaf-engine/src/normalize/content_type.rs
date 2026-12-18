@@ -227,11 +227,12 @@ impl MediaType {
 
 /// The `Content-Type` ranges accepted with a body when a policy lists none
 /// (`body.allowedContentTypes`): the types the body parsers handle, as in the CRS default
-/// `allowed_request_content_type` plus every `+json` and `+xml` subtype, gRPC and `text/plain`
-/// (browser beacons such as `navigator.sendBeacon` and CORS-simple requests send text bodies; a
-/// `text/plain` body is still inspected, as JSON when it is one clean JSON document and as free
-/// text otherwise, it only adds no content-type score).
-pub const DEFAULT_ALLOWED_CONTENT_TYPES: [&str; 12] = [
+/// `allowed_request_content_type` plus every `+json` and `+xml` subtype, gRPC, the NDJSON types
+/// and `text/plain` (browser beacons such as `navigator.sendBeacon` and CORS-simple requests send
+/// text bodies; a `text/plain` body is still inspected, as JSON when it is one clean JSON
+/// document and as free text otherwise, it only adds no content-type score; an NDJSON body is
+/// inspected line by line as JSON).
+pub const DEFAULT_ALLOWED_CONTENT_TYPES: [&str; 15] = [
     "application/x-www-form-urlencoded",
     "multipart/form-data",
     "application/json",
@@ -243,6 +244,9 @@ pub const DEFAULT_ALLOWED_CONTENT_TYPES: [&str; 12] = [
     "application/grpc",
     "application/grpc+proto",
     "application/grpc-web",
+    "application/x-ndjson",
+    "application/ndjson",
+    "application/jsonl",
     "text/plain",
 ];
 

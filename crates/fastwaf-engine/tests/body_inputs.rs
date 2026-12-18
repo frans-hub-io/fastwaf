@@ -1427,3 +1427,303 @@ fn a_body_the_headers_announce_but_the_gateway_does_not_send_is_flagged() {
     );
     assert_eq!(v.action, Action::Block, "the head is still inspected");
 }
+
+const APM_METADATA: &str = r#"{"metadata":{"service":{"name":"webstore","agent":{"name":"rum-js","version":"5.16.0"},"language":{"name":"javascript"}}}}"#;
+const APM_TRANSACTION: &str = r#"{"transaction":{"id":"49aae7c2f3b021e7","trace_id":"bcfbc7ed4ef8a1f73ef969191ce2a6b5","name":"Click - a","type":"user-interaction","duration":2061,"context":{"custom":{"classes":"list-block__link"},"page":{"referer":"https://www.google.com/","url":"https://shop.example.com/"}},"sampled":true}}"#;
+
+fn apm_span(url: &str) -> String {
+    format!(
+        r#"{{"span":{{"id":"9cdf2a002b7ace5b","transaction_id":"49aae7c2f3b021e7","name":"GET {url}","type":"external","subtype":"http","start":49,"duration":18,"context":{{"http":{{"method":"GET","url":"{url}","status_code":200}},"destination":{{"address":"cdn.example.com"}}}},"outcome":"success"}}}}"#
+    )
+}
+
+fn apm_lines(span_url: &str) -> Vec<String> {
+    vec![
+        APM_METADATA.to_owned(),
+        APM_TRANSACTION.to_owned(),
+        apm_span(span_url),
+    ]
+}
+
+fn ndjson_body(lines: &[String]) -> String {
+    format!("{}\n", lines.join("\n"))
+}
+
+fn json_array_body(lines: &[String]) -> String {
+    format!("[{}]", lines.join(","))
+}
+
+fn finding_keys(tx: &Transaction) -> Vec<(String, String, u32)> {
+    let mut out: Vec<_> = tx
+        .findings()
+        .iter()
+        .filter(|f| f.score > 0)
+        .map(|f| {
+            (
+                f.rule.clone().unwrap_or_default(),
+                f.field.clone().unwrap_or_default(),
+                f.score,
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn ndjson_content_types_are_allowed_by_default() {
+    let p = crs_policy(false, |_| {});
+    for ct in [
+        "application/x-ndjson",
+        "application/ndjson",
+        "application/jsonl",
+        "application/x-ndjson; charset=utf-8",
+    ] {
+        let (v, tx) = run(&p, post("/logs", ct, "{\"a\":1}\n{\"a\":2}\n"));
+        assert_eq!(has(&tx, "body.contentTypeNotAllowed"), None, "{ct}");
+        assert_eq!(v.action, Action::Allow, "{ct}");
+        assert!(tx.findings().is_empty(), "{ct}: {:?}", tx.findings());
+    }
+    let p = crs_policy(false, strict);
+    let (v, _) = run(&p, post("/logs", "application/x-ndjson", "{\"a\":1}\n"));
+    assert_eq!(v.action, Action::Allow, "strict parsing accepts NDJSON");
+
+    let p = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = vec!["application/json".into()];
+    });
+    let (_, tx) = run(&p, post("/logs", "application/x-ndjson", "{\"a\":1}\n"));
+    assert_eq!(
+        has(&tx, "body.contentTypeNotAllowed"),
+        Some(3),
+        "a policy list replaces the built-in one"
+    );
+}
+
+#[test]
+fn ndjson_attack_is_still_blocked_with_the_default_content_types() {
+    let p = crs_policy(false, |_| {});
+    for ct in [
+        "application/x-ndjson",
+        "application/ndjson",
+        "application/jsonl",
+    ] {
+        let body = format!("{{\"a\":1}}\n{{\"q\":\"{SQLI}\"}}\n");
+        let (v, tx) = run(&p, post("/logs", ct, &body));
+        assert_eq!(
+            (v.action, v.reason),
+            (Action::Block, Reason::SignatureScore),
+            "{ct}"
+        );
+        let fields = body_signature_fields(&tx);
+        assert!(
+            !fields.is_empty() && fields.iter().all(|f| f == "/1/q"),
+            "{ct}: {fields:?}"
+        );
+    }
+}
+
+#[test]
+fn ndjson_lines_score_like_the_same_document_as_a_json_array() {
+    let p = crs_policy(false, |_| {});
+    for (what, url) in [
+        ("clean", "https://cdn.example.com/lib.js?v=3"),
+        (
+            "url ending in a question mark",
+            "https://api.example.com/jsdata?",
+        ),
+        (
+            "sql injection in a url",
+            "https://api.example.com/x?id=1%27%20UNION%20SELECT%20password%20FROM%20users--",
+        ),
+        (
+            "markup in a url",
+            "https://api.example.com/x?q=<script>alert(1)</script>",
+        ),
+    ] {
+        let lines = apm_lines(url);
+        let (vn, nd) = run(
+            &p,
+            post(
+                "/intake/v2/rum/events",
+                "application/x-ndjson",
+                ndjson_body(&lines),
+            ),
+        );
+        let (vj, js) = run(
+            &p,
+            post(
+                "/intake/v2/rum/events",
+                "application/json",
+                json_array_body(&lines),
+            ),
+        );
+        assert_eq!(finding_keys(&nd), finding_keys(&js), "{what}");
+        assert_eq!((vn.action, vn.reason), (vj.action, vj.reason), "{what}");
+    }
+    let lines = apm_lines("https://api.example.com/jsdata?");
+    let (v, tx) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&lines),
+        ),
+    );
+    assert_eq!(v.action, Action::Block);
+    assert_eq!(
+        finding_keys(&tx),
+        [(
+            "931120".to_owned(),
+            "/2/span/context/http/url".to_owned(),
+            5
+        )],
+        "rule 931120 reads the URL value the span carries, as in a JSON body"
+    );
+}
+
+#[test]
+fn apm_payload_is_not_scanned_as_one_string() {
+    let p = crs_policy(false, |_| {});
+    let body = ndjson_body(&apm_lines("https://api.example.com/jsdata?"));
+    let (v, tx) = run(&p, post("/intake/v2/rum/events", "text/plain", &body));
+    assert_eq!(v.action, Action::Allow, "{:?}", tx.findings());
+    let (v, _) = run(
+        &p,
+        post("/intake/v2/rum/events", "application/x-ndjson", &body),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "per-value scanning sees the URL value alone"
+    );
+}
+
+fn apm_exclusion(fields: &[&str]) -> fastwaf_ir::ExclusionIr {
+    fastwaf_ir::ExclusionIr {
+        comment: "APM RUM span URLs end in a question mark".into(),
+        rule_ids: vec!["931120".into()],
+        tags: vec![],
+        operations: vec![],
+        paths: vec!["/intake/v2/rum/events".into()],
+        fields: fields.iter().map(|f| (*f).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn apm_span_url_exclusion_with_the_array_wildcard_covers_every_line() {
+    let p = crs_policy(false, |ir| {
+        ir.exclusions
+            .push(apm_exclusion(&["/body/*/span/context/http/url"]));
+    });
+    let mut lines = apm_lines("https://cdn.example.com/lib.js?v=3");
+    lines.push(apm_span("https://cas.example.com/jsdata?"));
+    let (v, tx) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&lines),
+        ),
+    );
+    assert_ne!(v.action, Action::Block, "{:?}", tx.findings());
+    let hits: Vec<_> = tx
+        .findings()
+        .iter()
+        .filter(|f| f.rule.as_deref() == Some("931120"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{:?}", tx.findings());
+    assert_eq!(hits[0].field.as_deref(), Some("/3/span/context/http/url"));
+    assert!(hits[0].excluded_by.is_some());
+
+    let exact = crs_policy(false, |ir| {
+        ir.exclusions
+            .push(apm_exclusion(&["/body/2/span/context/http/url"]));
+    });
+    let (v, _) = run(
+        &exact,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&lines),
+        ),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "an exact index covers one line only"
+    );
+
+    let (v, _) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/json",
+            json_array_body(&lines),
+        ),
+    );
+    assert_ne!(
+        v.action,
+        Action::Block,
+        "the same exclusion covers a JSON array body"
+    );
+}
+
+#[test]
+fn apm_span_url_exclusion_does_not_open_other_fields_or_rules() {
+    let p = crs_policy(false, |ir| {
+        ir.exclusions
+            .push(apm_exclusion(&["/body/*/span/context/http/url"]));
+    });
+    let mut lines = apm_lines("https://api.example.com/jsdata?");
+    let (v, _) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&lines),
+        ),
+    );
+    assert_ne!(v.action, Action::Block);
+
+    let mut other = lines.clone();
+    other[1] = APM_TRANSACTION.replace("https://shop.example.com/", "https://shop.example.com/x?");
+    let (v, tx) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&other),
+        ),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "931120 on another member is not excluded"
+    );
+    assert_eq!(
+        finding_keys(&tx),
+        [(
+            "931120".to_owned(),
+            "/1/transaction/context/page/url".to_owned(),
+            5
+        )]
+    );
+
+    lines[2] = apm_span(&format!(
+        "https://api.example.com/x?id={}",
+        "1%27%20UNION%20SELECT%20password%20FROM%20users--"
+    ));
+    let (v, _) = run(
+        &p,
+        post(
+            "/intake/v2/rum/events",
+            "application/x-ndjson",
+            ndjson_body(&lines),
+        ),
+    );
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "other rules on the excluded member still apply"
+    );
+}

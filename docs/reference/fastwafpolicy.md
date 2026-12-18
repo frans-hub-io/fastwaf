@@ -72,7 +72,7 @@ Body limits.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `bodyLimits` | object |  |  |  |  |
-| `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, text/plain) as a whole. |
+| `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, NDJSON, text/plain) as a whole. |
 | `bodyLimits.bodyMode` | string |  |  | one of: `bufferedPartial`, `streamed` | Body mode. |
 | `bodyLimits.decompression` | object |  |  |  | Decompression. |
 | `bodyLimits.decompression.maxBytes` | int or string |  |  |  | Largest decompressed size (default 8Mi). |

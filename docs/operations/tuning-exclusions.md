@@ -73,6 +73,7 @@ your own.
 | IAB US privacy string in the query (`us_privacy=1---`, `usp=1YNN`) | 942100 | libinjection reads `1---` as a number followed by an SQL comment | `ruleIds: ["942100"]`, `fields: ["/query/us_privacy"]` |
 | JSON in a query parameter (tracking and configuration parameters that carry `{"…":…}`) | 942550 | JSON-based SQL injection pattern on a JSON value | `ruleIds: ["942550"]`, `fields: ["/query/<parameter>"]` |
 | Akamai Bot Manager sensor posts (a JSON body `{"sensor_data":"…"}`, often `text/plain`, on a random path) | 932130, 933180, 934200, 941100, 942190 and other 93x/94x rules | the encoded sensor string reads as shell, PHP, Node.js, XSS and SQL syntax | `families: ["rce", "php", "generic", "xss", "sqli"]`, `fields: ["/body/sensor_data"]`, only on hosts behind Akamai Bot Manager |
+| Elastic APM RUM intake (`POST /intake/v2/rum/events`, `application/x-ndjson`) | 931120 | a span whose `context.http.url` ends in `?` (an analytics or bot-manager beacon the page called): rule 931120 reads a value that starts with a URL scheme and ends in `?` as a remote file inclusion | `ruleIds: ["931120"]`, `paths: ["/intake/v2/rum/events"]`, `fields: ["/body/*/span/context/http/url"]` |
 
 ```yaml
 spec:
@@ -88,7 +89,19 @@ spec:
       - comment: "IAB US privacy string 1--- matches libinjection"
         ruleIds: ["942100"]
         fields: ["/query/us_privacy"]
+      - comment: "APM RUM spans: a called URL that ends in ? matches 931120"
+        ruleIds: ["931120"]
+        paths: ["/intake/v2/rum/events"]
+        fields: ["/body/*/span/context/http/url"]
 ```
+
+An NDJSON body is judged value by value, like the same lines as one JSON array: each line is a document at
+`/<line>/…` (`/10/span/context/http/url`), and a value gets the findings it would get in a JSON body. So an
+APM payload that carries a URL ending in `?` scores 5 on rule 931120 whichever way it is sent, and the exclusion above
+covers both: the `*` segment stands for the line number (or array index). It does not matter that earlier
+releases did not report it for NDJSON: they scanned the whole body as one string, where the rule's `^` and `$` never
+matched a single value, and the same scan raised other rules on ordinary APM payloads (932235, 942190). Do not lower
+the threshold or disable 931120 for this: exclude the one member on the one path.
 
 Only add the Akamai exclusion to the policy of a host that uses Akamai Bot Manager, and keep it to the one body
 member: an application that reads a body member named `sensor_data` would lose its inspection.
