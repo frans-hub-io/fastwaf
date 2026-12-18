@@ -52,6 +52,7 @@ latency smoke numbers.
 | `ISTIO_CHARTS_DIR` | empty | `manifests/charts` of an unpacked Istio release; empty = download and verify the release archive |
 | `OUT_DIR`, `WORK_DIR` | `./kind-results`, a temp dir | output and scratch directories |
 | `KEEP_CLUSTER` | `0` | `1` keeps the cluster for debugging (delete it yourself) |
+| `RETRY_ATTEMPTS`, `RETRY_DELAY` | `6`, `5` | network steps (image build, kind cluster creation, Gateway API CRDs, chart and release-archive downloads) are retried this many times in all (the same variables as `scripts/ci/retry.sh`), waiting `RETRY_DELAY` seconds and doubling the wait after each failure |
 | `LATENCY_QPS`, `LATENCY_DURATION`, `LATENCY_CONNECTIONS` | `200`, `30s`, `8` | latency smoke |
 | `FASTWAF_HELM_ARGS` | empty | extra arguments for `helm install fastwaf` |
 | `GATEWAY_TLS` | `0` | `1` installs the chart with `tls.gateway.enabled=true` (Helm mode; for `istio` and `traefik` the client Secret is also created in `shop`) and, for `eg`, Envoy Gateway with `config.envoyGateway.extensionApis.enableBackend=true`; adds the gateway TLS scenarios |

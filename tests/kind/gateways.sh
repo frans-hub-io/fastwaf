@@ -135,7 +135,7 @@ for f in g["metadata"].get("managedFields", []):
 }
 
 gw_install_eg() {
-  h pull oci://docker.io/envoyproxy/gateway-helm --version "$eg_version" -d "$work" > /dev/null
+  retry h pull oci://docker.io/envoyproxy/gateway-helm --version "$eg_version" -d "$work" > /dev/null
   tar -xzf "$work/gateway-helm-$eg_version.tgz" -C "$work"
   k apply --server-side -f "$work/gateway-helm/charts/crds/crds/generated/" > /dev/null
   local eg_args=()
@@ -234,7 +234,7 @@ e3_check() {
 x1_check() {
   local st
   k delete validatingadmissionpolicybinding,validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io --ignore-not-found > /dev/null 2>&1
-  "$CURL" -fsSL --max-time 120 -o "$work/gateway-api-experimental-all.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_api_version/experimental-install.yaml"
+  retry "$CURL" -fsSL --max-time 120 -o "$work/gateway-api-experimental-all.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_api_version/experimental-install.yaml"
   "$PYTHON" -c '
 import re, sys
 docs = re.split(r"(?m)^---[ \t]*$", open(sys.argv[1]).read())
@@ -297,9 +297,12 @@ unmapped_common() {
 }
 
 gw_install_kgateway() {
-  h install kgateway-crds oci://cr.kgateway.dev/kgateway-dev/charts/kgateway-crds --version "$kgateway_version" \
+  mkdir -p "$work/kgateway-crds-chart" "$work/kgateway-chart"
+  retry h pull oci://cr.kgateway.dev/kgateway-dev/charts/kgateway-crds --version "$kgateway_version" -d "$work/kgateway-crds-chart" > /dev/null
+  retry h pull oci://cr.kgateway.dev/kgateway-dev/charts/kgateway --version "$kgateway_version" -d "$work/kgateway-chart" > /dev/null
+  h install kgateway-crds "$work"/kgateway-crds-chart/kgateway-crds-*.tgz \
     -n kgateway-system --create-namespace --wait --timeout 6m > /dev/null
-  h install kgateway oci://cr.kgateway.dev/kgateway-dev/charts/kgateway --version "$kgateway_version" \
+  h install kgateway "$work"/kgateway-chart/kgateway-*.tgz \
     -n kgateway-system --wait --timeout 6m > /dev/null
   echo "kgateway $kgateway_version" >> "$out/versions.txt"
   cp "$m/kgateway/gateway.yaml" "$work/gateway.yaml"
@@ -362,8 +365,8 @@ gw_unmapped_kgateway() {
 
 gw_install_istio() {
   if [ -z "$ISTIO_CHARTS_DIR" ]; then
-    "$CURL" -fsSL --max-time 300 -o "$work/istio.tgz" "https://github.com/istio/istio/releases/download/$istio_version/istio-$istio_version-linux-$TARGET_ARCH.tar.gz"
-    "$CURL" -fsSL --max-time 60 -o "$work/istio.tgz.sha256" "https://github.com/istio/istio/releases/download/$istio_version/istio-$istio_version-linux-$TARGET_ARCH.tar.gz.sha256"
+    retry "$CURL" -fsSL --max-time 300 -o "$work/istio.tgz" "https://github.com/istio/istio/releases/download/$istio_version/istio-$istio_version-linux-$TARGET_ARCH.tar.gz"
+    retry "$CURL" -fsSL --max-time 60 -o "$work/istio.tgz.sha256" "https://github.com/istio/istio/releases/download/$istio_version/istio-$istio_version-linux-$TARGET_ARCH.tar.gz.sha256"
     (cd "$work" && echo "$(cut -d' ' -f1 istio.tgz.sha256)  istio.tgz" | sha256sum -c - > /dev/null)
     tar -xzf "$work/istio.tgz" -C "$work"
     ISTIO_CHARTS_DIR=$work/istio-$istio_version/manifests/charts
@@ -415,7 +418,7 @@ gw_unmapped_istio() {
 }
 
 gw_install_traefik() {
-  h pull traefik --repo https://traefik.github.io/charts --version "$traefik_chart_version" -d "$work" > /dev/null
+  retry h pull traefik --repo https://traefik.github.io/charts --version "$traefik_chart_version" -d "$work" > /dev/null
   h install traefik "$work/traefik-$traefik_chart_version.tgz" \
     -n traefik --create-namespace -f "$m/traefik/values.yaml" --wait --timeout 6m > /dev/null
   echo "traefik chart $traefik_chart_version" >> "$out/versions.txt"

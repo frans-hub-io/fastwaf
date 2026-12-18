@@ -69,6 +69,28 @@ h() { "$HELM" --kubeconfig "$kubeconfig" "$@"; }
 step() { printf '\n=== %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 note() { printf '%s\n' "$*" | tee -a "$out/notes.txt"; }
 
+RETRY_ATTEMPTS=${RETRY_ATTEMPTS:-6}
+RETRY_DELAY=${RETRY_DELAY:-5}
+
+retry() {
+  local attempt=1 delay=$RETRY_DELAY rc=0
+  while :; do
+    rc=0
+    "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$RETRY_ATTEMPTS" ]; then
+      printf 'retry: %s failed with exit %s after %s attempts\n' "$1" "$rc" "$attempt" >&2
+      return "$rc"
+    fi
+    printf 'retry: %s failed with exit %s (attempt %s of %s), waiting %ss\n' "$1" "$rc" "$attempt" "$RETRY_ATTEMPTS" "$delay" >&2
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+
 record() {
   local id=$1 scenario=$2 expected=$3 observed=$4 verdict=$5
   printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$scenario" "$expected" "$observed" "$verdict" >> "$results"
@@ -510,19 +532,22 @@ if [ "$BUILD_IMAGE" = 1 ]; then
     echo "no dist/$TARGET_ARCH/fastwaf: run scripts/build-binaries.sh or set FASTWAF_BINARY" >&2
     exit 1
   fi
-  $BUILDX build --load --platform "linux/$TARGET_ARCH" --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" "$repo" > "$work/image-build.log" 2>&1
+  retry $BUILDX build --load --platform "linux/$TARGET_ARCH" --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" "$repo" > "$work/image-build.log" 2>&1
 fi
 "$DOCKER" image inspect "$FASTWAF_IMAGE" --format '{{.Id}} {{.Architecture}}' | tee "$out/image.txt"
 
 step "kind cluster $cluster"
-KUBECONFIG=$work/kind-kubeconfig "$KIND" delete cluster --name "$cluster" > /dev/null 2>&1 || true
-KUBECONFIG=$work/kind-kubeconfig "$KIND" create cluster --name "$cluster" --wait 180s
+kind_create_cluster() {
+  KUBECONFIG=$work/kind-kubeconfig "$KIND" delete cluster --name "$cluster" > /dev/null 2>&1 || true
+  KUBECONFIG=$work/kind-kubeconfig "$KIND" create cluster --name "$cluster" --wait 180s
+}
+retry kind_create_cluster
 "$KIND" get kubeconfig $kind_kubeconfig_flag --name "$cluster" > "$kubeconfig"
 "$KIND" load docker-image "$FASTWAF_IMAGE" --name "$cluster"
 k version -o json | "$PYTHON" -c 'import json,sys; print("kubernetes", json.load(sys.stdin)["serverVersion"]["gitVersion"])' | tee "$out/versions.txt"
 
 step "Gateway API $gateway_api_version CRDs"
-"$CURL" -fsSL --max-time 120 -o "$work/gateway-api.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_api_version/standard-install.yaml"
+retry "$CURL" -fsSL --max-time 120 -o "$work/gateway-api.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_api_version/standard-install.yaml"
 k apply --server-side -f "$work/gateway-api.yaml" > /dev/null
 
 step "install $gw"
