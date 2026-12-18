@@ -4,7 +4,7 @@ site_url: https://fastwaf.franshub.io/
 repo_url: https://github.com/frans-hub-io/fastwaf
 repo_name: frans-hub-io/fastwaf
 edit_uri: edit/main/docs/
-copyright: FastWAF by <a href="https://franshub.io/">FransHub</a> Community edition is licensed under the Apache License 2.0
+copyright: FastWAF by <a href="https://franshub.io/">FransHub</a> is licensed under the Apache License 2.0 (Community edition); the Enterprise edition is proprietary
 docs_dir: docs
 exclude_docs: |
   tools/
@@ -33,10 +33,10 @@ theme:
   favicon: assets/brand/favicon.svg
   font: false
   features:
-    - navigation.sections
     - navigation.path
     - navigation.top
     - navigation.footer
+    - navigation.indexes
     - search.suggest
     - search.highlight
     - content.code.copy
@@ -75,6 +75,9 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
@@ -82,6 +85,12 @@ markdown_extensions:
   - pymdownx.superfences
   - pymdownx.tabbed:
       alternate_style: true
+
+validation:
+  links:
+    absolute_links: relative_to_docs
+    anchors: warn
+    unrecognized_links: warn
 
 nav:
   - Home: index.md
@@ -136,3 +145,4 @@ nav:
   - Benchmarks:
       - False positives on browser traffic: benchmarks/false-positives.md
   - Editions: editions.md
+  - Release notes: release-notes.md
