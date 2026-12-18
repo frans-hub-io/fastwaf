@@ -180,6 +180,7 @@ fn schema_strategy(n: usize, i: usize) -> BoxedStrategy<SchemaNode> {
                     required,
                     additional,
                     pattern_properties: pp.map(|s| vec![(PatternId(1), s)]).unwrap_or_default(),
+                    property_names: None,
                     min_properties,
                     max_properties,
                 },

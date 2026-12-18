@@ -181,7 +181,7 @@ spec:
                           type: array
                         fields:
                           default: []
-                          description: "Fields: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
+                          description: "Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
                           items:
                             maxLength: 1024
                             minLength: 1
@@ -1504,7 +1504,7 @@ spec:
                           type: array
                         fields:
                           default: []
-                          description: "Fields: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
+                          description: "Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
                           items:
                             maxLength: 1024
                             minLength: 1

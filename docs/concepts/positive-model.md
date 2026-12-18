@@ -24,7 +24,7 @@ Warnings appear in `status.warnings`.
   the base; `matchHosts` also compares the host);
 - **parameters** in path, query, header and cookie: required, type, format, enum, length, pattern, style and explode;
 - the **request body**: media type, and for JSON a streaming validation against the schema (types, required,
-  `additionalProperties`, limits, duplicate keys rejected); form and multipart bodies are parsed;
+  `additionalProperties`, `propertyNames`, limits, duplicate keys rejected); form and multipart bodies are parsed;
 - **security presence**: the request carries a credential in a place a security scheme requires. FastWAF checks
   presence only; it does not verify tokens.
 
@@ -50,6 +50,42 @@ A declared query or cookie parameter that is not an exploded array and appears m
 Undeclared headers and cookies are never violations. Undeclared body properties follow the schema's
 `additionalProperties`. Violation scores are tunable per class with `openapi.violationScores` (0 to 1000,
 default 5, which equals the default threshold).
+
+### `propertyNames`
+
+`propertyNames` (OpenAPI 3.1) is enforced: every member name of the object must satisfy the schema. The string
+keywords `type`, `minLength`, `maxLength`, `pattern`, `format`, `enum` and `const` are checked, and `allOf`, `anyOf`,
+`oneOf` and `not` over them. A name that fails is a `bodySchema` violation with the keyword `propertyNames` and the
+pointer of the member (`/fields/Bad-Name`). The names stay in the free-text set and are still scanned by signatures:
+a pattern on names does not switch scanning off. A `propertyNames` schema that nests deeper than 32 levels or needs
+more than 256 evaluations for one name is not decided and accepts the name. `propertyNames` is ignored in
+OpenAPI 3.0 documents, as before.
+
+### When `oneOf` or `anyOf` fails
+
+A body that matches no branch (or, for `oneOf`, more than one) is reported with the keyword `oneOf` or `anyOf` at the
+value, as before. When no branch matched, the violations of the closest failing branch follow, each with the pointer
+of its field (`/owner/id`, `/size`): the branch with the fewest violations, where a branch that fails on its
+`discriminator` property ranks after every branch that does not, and a tie goes to the branch declared first. Both
+kinds of finding belong to the `bodySchema` class, which is scored once per request, so the score does not change.
+At most 16 violations of a branch are kept for the report; the total count is exact.
+
+### Opaque binary bodies
+
+A request body whose media type is matched by a declared `*/*` (or another wildcard range) or
+`application/octet-stream` entry whose schema is `type: string, format: binary` is opaque: FastWAF does not parse it,
+whatever `Content-Type` the client sent (a JSON file uploaded as `application/json`, a multipart or form body, NDJSON),
+does not validate it against the string schema and does not scan its bytes with signatures. The body limit,
+`Content-Encoding` handling and the other request checks still apply. A body that matches an entry for its own type (`application/json` with a schema) is parsed and
+validated as before.
+
+The trade-off: for such an operation the bytes are not looked at at all. A client that sends a JSON, XML or script
+payload to a binary upload endpoint is not detected by signatures there, which is the point of declaring the body
+binary, but anything that later reads the stored file as JSON, XML or HTML sees content FastWAF did not inspect.
+Declare `format: binary` only on endpoints that store or forward bytes, give such operations `x-fastwaf-max-body`,
+and keep a narrower entry (`application/json` with its schema) for endpoints that also accept structured input.
+Multipart bodies matched this way are not parsed either, so their part names, file names and part headers are not
+inspected.
 
 ## Per-class actions (Enterprise)
 

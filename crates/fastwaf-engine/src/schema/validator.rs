@@ -240,6 +240,48 @@ impl FreeTextSet {
         self.add_name(node, name);
     }
 
+    /// Appends the fields and member names of `other` under a new top-level pointer segment
+    /// `seg` (the line index of an NDJSON body).
+    pub(crate) fn append_under(&mut self, other: &FreeTextSet, seg: &str) {
+        if other.fields.is_empty() && other.names.is_empty() {
+            return;
+        }
+        let top = self.add_node(NONE, seg);
+        let mut map: Vec<u32> = Vec::with_capacity(other.nodes.len());
+        for &(parent, s, e) in &other.nodes {
+            let parent = if parent == NONE {
+                top
+            } else {
+                map.get(parent as usize).copied().unwrap_or(top)
+            };
+            let seg = other.segs.get(s as usize..e as usize).unwrap_or("");
+            map.push(self.add_node(parent, seg));
+        }
+        let node = |n: u32| {
+            if n == NONE {
+                top
+            } else {
+                map.get(n as usize).copied().unwrap_or(top)
+            }
+        };
+        let field_base = self.fields.len() as u32;
+        let name_base = self.names.len() as u32;
+        for &(n, s, e) in &other.fields {
+            let v = other.text.get(s as usize..e as usize).unwrap_or("");
+            self.add_field(node(n), v);
+        }
+        for &(n, s, e) in &other.names {
+            let v = other.text.get(s as usize..e as usize).unwrap_or("");
+            self.add_name(node(n), v);
+        }
+        self.skipped_fields
+            .extend(other.skipped_fields.iter().map(|i| i + field_base));
+        self.skipped_names
+            .extend(other.skipped_names.iter().map(|i| i + name_base));
+        self.sensitive_fields
+            .extend(other.sensitive_fields.iter().map(|i| i + field_base));
+    }
+
     fn add_node(&mut self, parent: u32, seg: &str) -> u32 {
         let s = self.segs.len() as u32;
         self.segs.push_str(seg);
@@ -307,8 +349,33 @@ struct Slot {
     inst: u32,
 }
 
+const SHADOW_PER_BRANCH: u32 = 16;
+const SHADOW_TOTAL: usize = 64;
+
+/// A violation inside an `anyOf`/`oneOf` branch that is not reported by itself: kept so that,
+/// when no branch matches, the closest one can be named.
+struct Shadow {
+    branch: u32,
+    pointer: String,
+    keyword: &'static str,
+}
+
+/// The closest failing branch of a combinator so far: fewest violations, a discriminator
+/// mismatch ranking last.
+struct Best {
+    rank: (bool, u32),
+    decl: u32,
+    entries: Vec<(String, &'static str)>,
+}
+
 struct Inst {
     node: u32,
+    branch: u32,
+    decl: u32,
+    n_shadow: u32,
+    disc_ptr: Option<String>,
+    disc_bad: bool,
+    best: Option<Box<Best>>,
     subs: Subs,
     must_hold: bool,
     forced: bool,
@@ -468,6 +535,7 @@ pub struct ValidatorState {
     marks: Vec<Mark>,
     violations: Vec<Violation>,
     violation_count: u32,
+    shadows: Vec<Shadow>,
     free: FreeTextSet,
     root_ok: Option<bool>,
     complete: bool,
@@ -497,6 +565,111 @@ fn type_matches(types: u8, vt: VType) -> bool {
         VType::Obj => tbits::OBJECT,
     };
     types & need != 0
+}
+
+/// Node evaluations one member name may cost in [`name_valid`].
+const NAME_STEPS: u32 = 256;
+
+/// Checks a member name against a `propertyNames` schema: the string keywords (`type`,
+/// `minLength`, `maxLength`, `pattern`, `format`, `enum`, `const`) and the combinators
+/// (`allOf`, `anyOf`, `oneOf`, `not`). Keywords for other types do not apply to a string. A
+/// schema graph that needs more than [`NAME_STEPS`] evaluations or nests deeper than 32 levels
+/// is not decided and accepts the name.
+fn name_valid(s: &CompiledSchemas, node: u32, name: &str) -> bool {
+    let mut steps = NAME_STEPS;
+    let mut chars: Option<u64> = None;
+    name_ok(s, node, name, &mut chars, &mut steps, 0)
+}
+
+fn name_ok(
+    s: &CompiledSchemas,
+    id: u32,
+    name: &str,
+    chars: &mut Option<u64>,
+    steps: &mut u32,
+    depth: u32,
+) -> bool {
+    if depth > 32 || *steps == 0 {
+        return true;
+    }
+    *steps -= 1;
+    let Some(node) = s.node(id) else {
+        return false;
+    };
+    match node.kind {
+        NodeKind::True => return true,
+        NodeKind::False => return false,
+        NodeKind::Schema => {}
+    }
+    if !type_matches(node.types, VType::Str) {
+        return false;
+    }
+    if node.min_len.is_some() || node.max_len.is_some() {
+        let n = *chars.get_or_insert_with(|| name.chars().count() as u64);
+        if node.min_len.is_some_and(|m| n < m) || node.max_len.is_some_and(|m| n > m) {
+            return false;
+        }
+    }
+    if let Some(p) = node.pattern
+        && let Some(Some(re)) = s.regexes.get(p as usize)
+        && !re.is_match(name)
+    {
+        return false;
+    }
+    if let Some(f) = node.format
+        && check_string(f, name) == FormatCheck::Invalid
+    {
+        return false;
+    }
+    if node
+        .enum_set
+        .as_ref()
+        .is_some_and(|set| !set.contains(&Canon::Str(name.into())))
+    {
+        return false;
+    }
+    if node
+        .const_val
+        .as_ref()
+        .is_some_and(|c| *c != Canon::Str(name.into()))
+    {
+        return false;
+    }
+    if !node
+        .all_of
+        .iter()
+        .all(|c| name_ok(s, *c, name, chars, steps, depth + 1))
+    {
+        return false;
+    }
+    if !node.any_of.is_empty()
+        && !node
+            .any_of
+            .iter()
+            .any(|c| name_ok(s, *c, name, chars, steps, depth + 1))
+    {
+        return false;
+    }
+    if !node.one_of.is_empty() {
+        let mut hits = 0;
+        for c in &node.one_of {
+            if name_ok(s, *c, name, chars, steps, depth + 1) {
+                hits += 1;
+                if hits > 1 {
+                    break;
+                }
+            }
+        }
+        if hits != 1 {
+            return false;
+        }
+    }
+    if let Some(c) = node.not
+        && name_ok(s, c, name, chars, steps, depth + 1)
+    {
+        return false;
+    }
+    true
 }
 
 fn escape_into(out: &mut String, seg: &str) {
@@ -551,6 +724,7 @@ impl ValidatorState {
             marks: Vec::new(),
             violations: Vec::new(),
             violation_count: 0,
+            shadows: Vec::new(),
             free: FreeTextSet::default(),
             root_ok: None,
             complete: false,
@@ -606,19 +780,62 @@ impl ValidatorState {
         std::mem::take(&mut self.free)
     }
 
+    fn pointer_with(&self, extra: Option<&str>) -> String {
+        let mut pointer = cut(&self.path, MAX_POINTER_BYTES);
+        if let Some(e) = extra
+            && pointer.len() < MAX_POINTER_BYTES
+        {
+            pointer.push('/');
+            escape_into(&mut pointer, e);
+            pointer = cut(&pointer, MAX_POINTER_BYTES);
+        }
+        pointer
+    }
+
     fn record(&mut self, keyword: &'static str, extra: Option<&str>) {
         self.violation_count = self.violation_count.saturating_add(1);
         if self.violations.len() < self.cfg.max_violations as usize {
-            let mut pointer = cut(&self.path, MAX_POINTER_BYTES);
-            if let Some(e) = extra
-                && pointer.len() < MAX_POINTER_BYTES
-            {
-                pointer.push('/');
-                escape_into(&mut pointer, e);
-                pointer = cut(&pointer, MAX_POINTER_BYTES);
-            }
+            let pointer = self.pointer_with(extra);
             self.violations.push(Violation { pointer, keyword });
         }
+    }
+
+    fn record_at(&mut self, keyword: &'static str, pointer: String) {
+        self.violation_count = self.violation_count.saturating_add(1);
+        if self.violations.len() < self.cfg.max_violations as usize {
+            self.violations.push(Violation { pointer, keyword });
+        }
+    }
+
+    /// Notes a violation of instance `i` that is not reported because the instance sits in an
+    /// `anyOf`/`oneOf` branch, for the closest-branch report of the combinator.
+    fn shadow(&mut self, i: usize, keyword: &'static str, extra: Option<&str>) {
+        if self.insts.get(i).is_none_or(|x| x.branch == NONE) {
+            return;
+        }
+        let pointer = self.pointer_with(extra);
+        self.shadow_at(i, keyword, pointer);
+    }
+
+    fn shadow_at(&mut self, i: usize, keyword: &'static str, pointer: String) {
+        let Some(branch) = self.insts.get(i).map(|x| x.branch) else {
+            return;
+        };
+        let Some(b) = self.insts.get_mut(branch as usize) else {
+            return;
+        };
+        b.n_shadow = b.n_shadow.saturating_add(1);
+        if b.disc_ptr.as_deref() == Some(pointer.as_str()) {
+            b.disc_bad = true;
+        }
+        if b.n_shadow > SHADOW_PER_BRANCH || self.shadows.len() >= SHADOW_TOTAL {
+            return;
+        }
+        self.shadows.push(Shadow {
+            branch,
+            pointer,
+            keyword,
+        });
     }
 
     fn fail(&mut self, i: usize, keyword: &'static str) {
@@ -628,6 +845,8 @@ impl ValidatorState {
         inst.ok = false;
         if inst.must_hold {
             self.record(keyword, None);
+        } else {
+            self.shadow(i, keyword, None);
         }
     }
 
@@ -752,6 +971,11 @@ impl ValidatorState {
                 && let Some(word) = inst.req_seen.get_mut(bit / 64)
             {
                 *word |= 1 << (bit % 64);
+            }
+            if let Some(pn) = node.property_names
+                && !name_valid(s, pn, k)
+            {
+                self.fail(i, "propertyNames");
             }
             let mut matched = false;
             if let Ok(pi) = node.props.binary_search_by(|(n, _)| n.as_ref().cmp(k)) {
@@ -935,8 +1159,46 @@ impl ValidatorState {
             }
             let idx = self.insts.len();
             self.slots[si as usize].inst = idx as u32;
+            let mut branch = NONE;
+            let mut decl = 0;
+            let mut disc_ptr = None;
+            for (p, rel) in &subs {
+                match rel {
+                    Rel::AnyOf | Rel::OneOf => {
+                        branch = idx as u32;
+                        let owner = self.insts.get(*p as usize).and_then(|x| s.node(x.node));
+                        decl = owner
+                            .and_then(|n| {
+                                let list = if *rel == Rel::AnyOf {
+                                    &n.any_of
+                                } else {
+                                    &n.one_of
+                                };
+                                list.iter().position(|x| *x == node_id)
+                            })
+                            .unwrap_or(0) as u32;
+                        disc_ptr = owner.and_then(|n| n.discriminator.as_deref()).map(|name| {
+                            let mut ptr = cut(&self.path, MAX_POINTER_BYTES);
+                            ptr.push('/');
+                            escape_into(&mut ptr, name);
+                            cut(&ptr, MAX_POINTER_BYTES)
+                        });
+                        break;
+                    }
+                    Rel::Child | Rel::AllOf if branch == NONE => {
+                        branch = self.insts.get(*p as usize).map_or(NONE, |x| x.branch);
+                    }
+                    _ => {}
+                }
+            }
             self.insts.push(Inst {
                 node: node_id,
+                branch,
+                decl,
+                n_shadow: 0,
+                disc_ptr,
+                disc_bad: false,
+                best: None,
                 subs,
                 must_hold: must,
                 forced,
@@ -1231,6 +1493,8 @@ impl ValidatorState {
                         inst.ok = false;
                         if inst.must_hold {
                             self.record("required", Some(name));
+                        } else {
+                            self.shadow(i, "required", Some(name));
                         }
                     }
                 }
@@ -1259,6 +1523,50 @@ impl ValidatorState {
             return;
         }
         self.finish_value(s, f.inst_start as usize, canon);
+    }
+
+    /// A branch of an `anyOf`/`oneOf` ended: its notes are taken, and when it failed it becomes
+    /// the closest branch of its combinators if it has fewer violations (a discriminator
+    /// mismatch ranks after every other failure; ties keep the branch declared first).
+    fn close_branch(&mut self, i: usize, fin: bool, subs: &Subs) {
+        let mut mine = Vec::new();
+        if !self.shadows.is_empty() {
+            let (m, rest): (Vec<Shadow>, Vec<Shadow>) = std::mem::take(&mut self.shadows)
+                .into_iter()
+                .partition(|x| x.branch == i as u32);
+            self.shadows = rest;
+            mine = m;
+        }
+        if fin {
+            return;
+        }
+        let Some(inst) = self.insts.get(i) else {
+            return;
+        };
+        let rank = (inst.disc_bad, inst.n_shadow);
+        let decl = inst.decl;
+        for (parent, rel) in subs {
+            if !matches!(rel, Rel::AnyOf | Rel::OneOf) {
+                continue;
+            }
+            let Some(p) = self.insts.get_mut(*parent as usize) else {
+                continue;
+            };
+            let better = p
+                .best
+                .as_ref()
+                .is_none_or(|b| rank < b.rank || (rank == b.rank && decl < b.decl));
+            if better {
+                p.best = Some(Box::new(Best {
+                    rank,
+                    decl,
+                    entries: mine
+                        .iter()
+                        .map(|x| (x.pointer.clone(), x.keyword))
+                        .collect(),
+                }));
+            }
+        }
     }
 
     fn finish_value(&mut self, s: &CompiledSchemas, start: usize, canon: Option<Canon>) {
@@ -1323,12 +1631,24 @@ impl ValidatorState {
                     kw = Some("not");
                 }
             }
-            if let Some(kw) = kw
-                && must_hold
-            {
-                self.record(kw, None);
+            if let Some(kw) = kw {
+                let best = self.insts[i].best.take();
+                if must_hold {
+                    self.record(kw, None);
+                    for (pointer, keyword) in best.into_iter().flat_map(|b| b.entries) {
+                        self.record_at(keyword, pointer);
+                    }
+                } else if self.insts[i].branch != NONE {
+                    self.shadow(i, kw, None);
+                    for (pointer, keyword) in best.into_iter().flat_map(|b| b.entries) {
+                        self.shadow_at(i, keyword, pointer);
+                    }
+                }
             }
             let subs = std::mem::take(&mut self.insts[i].subs);
+            if self.insts[i].branch == i as u32 {
+                self.close_branch(i, fin, &subs);
+            }
             for (parent, rel) in subs {
                 self.report(parent, rel, fin);
             }

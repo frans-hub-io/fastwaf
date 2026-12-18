@@ -115,8 +115,8 @@ pub(crate) struct CBody {
 }
 
 impl CBody {
-    /// The schema of the most specific range containing `media` (ties: spec order).
-    pub fn select(&self, media: &MediaRange) -> Option<u32> {
+    /// The most specific declared range containing `media` and its schema (ties: spec order).
+    pub fn select_entry(&self, media: &MediaRange) -> Option<(&MediaRange, u32)> {
         self.content
             .iter()
             .filter(|(r, _)| r.matches(media))
@@ -125,7 +125,7 @@ impl CBody {
                     .cmp(&range_specificity(&b.0))
                     .then(std::cmp::Ordering::Greater)
             })
-            .map(|(_, s)| *s)
+            .map(|(r, s)| (r, *s))
     }
 }
 

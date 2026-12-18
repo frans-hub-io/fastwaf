@@ -16,6 +16,9 @@ pub enum BodyKind {
     Form,
     /// `multipart/form-data` (streaming parser in [`crate::multipart`]).
     Multipart,
+    /// `application/x-ndjson`, `application/ndjson` and `application/jsonl`: one JSON value per
+    /// line.
+    Ndjson,
     /// Anything else: no structural parser.
     Other,
 }
@@ -199,6 +202,10 @@ impl MediaType {
             BodyKind::Form
         } else if self.main == "multipart" && self.sub == "form-data" {
             BodyKind::Multipart
+        } else if self.main == "application"
+            && matches!(self.sub.as_str(), "x-ndjson" | "ndjson" | "jsonl")
+        {
+            BodyKind::Ndjson
         } else {
             BodyKind::Other
         }

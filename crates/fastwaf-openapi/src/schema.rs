@@ -37,7 +37,7 @@ const ANNOTATIONS: [&str; 12] = [
     "externalDocs",
 ];
 
-const UNSUPPORTED_31: [&str; 13] = [
+const UNSUPPORTED_31: [&str; 12] = [
     "if",
     "then",
     "else",
@@ -48,7 +48,6 @@ const UNSUPPORTED_31: [&str; 13] = [
     "contains",
     "minContains",
     "maxContains",
-    "propertyNames",
     "$dynamicRef",
     "$recursiveRef",
 ];
@@ -709,6 +708,11 @@ impl<'a> Ctx<'a> {
                     "patternProperties must be an object",
                 );
             }
+        }
+        if v31 && let Some(pn) = map.get("propertyNames") {
+            has_object = true;
+            object.property_names =
+                Some(self.schema(pn, &push(ptr, "propertyNames"), depth + 1)?);
         }
         object.min_properties = self.uint(map, "minProperties", ptr);
         object.max_properties = self.uint(map, "maxProperties", ptr);

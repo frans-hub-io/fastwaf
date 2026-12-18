@@ -127,6 +127,7 @@ pub(crate) struct CNode {
     pub required: Vec<Box<str>>,
     pub additional: CAdditional,
     pub pattern_props: Vec<(u32, u32)>,
+    pub property_names: Option<u32>,
     pub min_props: Option<u64>,
     pub max_props: Option<u64>,
     pub all_of: Vec<u32>,
@@ -138,6 +139,7 @@ pub(crate) struct CNode {
     pub sensitive: bool,
     pub has_object_kw: bool,
     pub has_array_kw: bool,
+    pub discriminator: Option<Box<str>>,
 }
 
 impl CNode {
@@ -168,6 +170,7 @@ impl CNode {
             required: Vec::new(),
             additional: CAdditional::Allow,
             pattern_props: Vec::new(),
+            property_names: None,
             min_props: None,
             max_props: None,
             all_of: Vec::new(),
@@ -179,6 +182,7 @@ impl CNode {
             sensitive: false,
             has_object_kw: false,
             has_array_kw: false,
+            discriminator: None,
         }
     }
 }
@@ -454,6 +458,7 @@ impl CompiledSchemas {
                         None => bad_ref = true,
                     }
                 }
+                c.property_names = o.property_names.map(|i| fix(i.0, &mut bad_ref));
                 c.min_props = o.min_properties;
                 c.max_props = o.max_properties;
             }
@@ -467,6 +472,7 @@ impl CompiledSchemas {
                 || safe_pattern;
             c.skip_signatures = s.skip_signatures;
             c.sensitive = s.sensitive;
+            c.discriminator = s.discriminator.as_deref().map(Into::into);
             nodes.push(c);
         }
         if false_id.is_some() {

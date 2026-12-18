@@ -6,6 +6,33 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `propertyNames` is enforced in request body schemas (OpenAPI 3.1): `type`, `minLength`, `maxLength`, `pattern`,
+  `format`, `enum`, `const` and the combinators over them. A failing member name is a `bodySchema` violation with the
+  keyword `propertyNames` at the member's pointer. The `spec.unsupported` warning for `propertyNames` is gone.
+- NDJSON bodies (`application/x-ndjson`, `application/ndjson`, `application/jsonl`) are inspected line by line as JSON
+  documents, with pointers such as `/0/message`. A line over 1 MiB is a `limit_exceeded` (`ndjson.lineTooLong`); a line
+  that is not JSON is the finding `ndjson.invalidLine` (score 3, a `parse_error` in strict parsing) and is inspected as
+  free text.
+- `exclusions[].fields` accepts a `*` segment in body pointers that matches any array index
+  (`/body/*/error/message`, `/*/error/message`).
+
+### Changed
+
+- A body that matches a declared `*/*` or `application/octet-stream` entry with the schema
+  `type: string, format: binary` is opaque whatever `Content-Type` the client sends: it is no longer parsed as JSON,
+  form or multipart and validated against the string schema, and its bytes are not scanned by signatures. Body limits
+  and decoding still apply. See "Opaque binary bodies" in the positive model page for the trade-off.
+- When `oneOf` or `anyOf` fails, the violations of the closest failing branch (the discriminator-selected one when the
+  schema has a `discriminator`) follow the `oneOf`/`anyOf` violation, each with its field pointer.
+
+### Fixed
+
+- NDJSON bodies are no longer scanned as one raw string: an ANSI escape such as `\u001b[36m` in a log line no longer
+  raises rule 920540 (Possible Unicode character bypass).
+- End-to-end tests wait up to 90 s (was 20 s) for Envoy to become ready, which was flaky on GitHub runners.
+
 ## [0.1.1] - 2026-12-18
 
 The same code as 0.1.0, released again because the 0.1.0 release pipeline did not sign the Helm chart and stopped

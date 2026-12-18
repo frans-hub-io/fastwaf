@@ -448,7 +448,12 @@ fn combinators_enum_const_unique() {
     let (_, viol, _, _) = validate_chunks(&s, br#"[2, 2, "z"]"#, &[]);
     assert_eq!(
         viol,
-        vec![("/1".to_owned(), "uniqueItems"), ("/2".to_owned(), "oneOf")]
+        vec![
+            ("/1".to_owned(), "uniqueItems"),
+            ("/2".to_owned(), "oneOf"),
+            ("/2".to_owned(), "type"),
+        ],
+        "oneOf is followed by the first declared of the equally close branches"
     );
 }
 

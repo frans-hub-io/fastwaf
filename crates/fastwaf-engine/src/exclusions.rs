@@ -15,6 +15,10 @@
 //! JSON pointer (`/notes`: a body field), or a bare name (`id`: a query, header, cookie or path
 //! parameter of that name, or the top-level body member `/id`, with everything under it).
 //!
+//! In a body pointer the segment `*` matches any one array index (`/body/*/error/message` or
+//! `/*/error/message` covers `/0/error/message`, `/1/error/message`, ...); it does not match an
+//! object member name, and `*` elsewhere in a segment is literal.
+//!
 //! Suppressed findings stay in the list with `excludedBy` = `exclusions/<index>` (the position
 //! in the effective policy), so the audit event shows them and the exclusion comment.
 //! OpenAPI violations are never excluded (they have no rule id).
@@ -120,6 +124,32 @@ fn under(field: &str, sel: &str, case_insensitive: bool) -> bool {
         && field.as_bytes()[sel.len()] == b'/'
 }
 
+/// Like [`under`] for body pointers: a `*` segment in `sel` matches any array index (a
+/// non-empty run of ASCII digits).
+fn under_pointer(field: &str, sel: &str) -> bool {
+    if !sel.split('/').any(|seg| seg == "*") {
+        return under(field, sel, false);
+    }
+    let mut sel_segs = sel.split('/');
+    let mut field_segs = field.split('/');
+    loop {
+        match (sel_segs.next(), field_segs.next()) {
+            (None, _) => return true,
+            (Some(_), None) => return false,
+            (Some("*"), Some(f)) => {
+                if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+            }
+            (Some(s), Some(f)) => {
+                if s != f {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
 fn body_pointer(field: &str) -> std::borrow::Cow<'_, str> {
     if field.starts_with('/') {
         std::borrow::Cow::Borrowed(field)
@@ -133,7 +163,7 @@ impl FieldSel {
         let field = f.field.as_deref().unwrap_or("");
         match self.location {
             Some(Location::Body) => {
-                f.location == Location::Body && under(&body_pointer(field), &self.name, false)
+                f.location == Location::Body && under_pointer(&body_pointer(field), &self.name)
             }
             Some(Location::Path) => f.location == Location::Path,
             Some(l) => f.location == l && under(field, &self.name, l == Location::Header),

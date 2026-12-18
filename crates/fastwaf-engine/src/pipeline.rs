@@ -176,8 +176,20 @@ enum BodyParser {
         parser: Box<MultipartParser>,
         schema: Option<(usize, u32)>,
     },
+    Ndjson(Box<NdjsonState>),
     Count,
     Skip,
+}
+
+/// An NDJSON body in progress: the unfinished line, and the free text of the lines read so far
+/// under `/<line index>` (the index counts the non-blank lines).
+struct NdjsonState {
+    line: Vec<u8>,
+    records: u32,
+    free: FreeTextSet,
+    cfg: ValidatorConfig,
+    case_variant: bool,
+    invalid_reported: bool,
 }
 
 struct BodyState {
@@ -212,6 +224,19 @@ fn is_text_media(m: &MediaType) -> bool {
             m.sub.as_str(),
             "javascript" | "x-javascript" | "ecmascript" | "graphql" | "yaml" | "x-yaml"
         )
+}
+
+/// JSON errors that mean "this is not JSON", as opposed to a limit or a duplicate key.
+fn is_syntax_error(kind: JsonErrorKind) -> bool {
+    matches!(
+        kind,
+        JsonErrorKind::Syntax
+            | JsonErrorKind::InvalidUtf8
+            | JsonErrorKind::InvalidEscape
+            | JsonErrorKind::ControlCharacter
+            | JsonErrorKind::LoneSurrogate
+            | JsonErrorKind::Truncated
+    )
 }
 
 /// The leading part of a body that reads as text: up to the first NUL, other C0 control byte
@@ -2028,13 +2053,19 @@ impl Transaction {
             );
         }
         let mut schema: Option<(usize, u32)> = None;
+        let mut open_range = false;
         if let Some((_, op)) = op_ref
             && let Some(body) = &op.body
             && !body.content.is_empty()
         {
             match media.as_ref().and_then(MediaType::as_range) {
-                Some(range) => match body.select(&range) {
-                    Some(s) => schema = Some((op.spec, s)),
+                Some(range) => match body.select_entry(&range) {
+                    Some((declared, s)) => {
+                        schema = Some((op.spec, s));
+                        open_range = declared.subtype().contains('*')
+                            || (declared.main_type() == "application"
+                                && declared.subtype() == "octet-stream");
+                    }
                     None => self.push_violation(
                         ViolationClass::ContentType,
                         "contentType",
@@ -2051,7 +2082,16 @@ impl Transaction {
             }
         }
         let kind = media.as_ref().map_or(BodyKind::Other, MediaType::kind);
+        let declared_binary = schema.is_some_and(|(spec, node)| {
+            policy
+                .api
+                .as_ref()
+                .and_then(|a| a.specs.get(spec))
+                .is_some_and(|s| s.is_binary(node))
+        });
+        let opaque = declared_binary && (kind == BodyKind::Other || open_range);
         if matches!(kind, BodyKind::Json | BodyKind::Form)
+            && !opaque
             && media.as_ref().is_some_and(|m| !m.charset_is_utf8())
         {
             self.set_hard(Reason::ParseError, 400, "body.charset");
@@ -2099,13 +2139,6 @@ impl Transaction {
         };
         let skip = self.op_relaxed && op_ref.is_some_and(|(_, op)| op.skip_signatures);
         let collect = !skip || !policy.patches.is_empty();
-        let declared_binary = schema.is_some_and(|(spec, node)| {
-            policy
-                .api
-                .as_ref()
-                .and_then(|a| a.specs.get(spec))
-                .is_some_and(|s| s.is_binary(node))
-        });
         let cfg = ValidatorConfig {
             max_instances: policy.limits.max_schema_instances,
             max_violations: policy.limits.max_violations,
@@ -2115,6 +2148,7 @@ impl Transaction {
         };
         let mut raw_text = false;
         let parser = match kind {
+            _ if opaque => BodyParser::Count,
             BodyKind::Json => {
                 let j = &ir.limits.json;
                 let limits = JsonLimits {
@@ -2138,6 +2172,14 @@ impl Transaction {
                 buf: Vec::new(),
                 schema,
             },
+            BodyKind::Ndjson => BodyParser::Ndjson(Box::new(NdjsonState {
+                line: Vec::new(),
+                records: 0,
+                free: FreeTextSet::default(),
+                cfg,
+                case_variant: false,
+                invalid_reported: false,
+            })),
             BodyKind::Multipart => {
                 let m = &ir.limits.multipart;
                 let limits = MultipartLimits {
@@ -2159,14 +2201,10 @@ impl Transaction {
             }
             BodyKind::Other => {
                 raw_text = media.as_ref().is_none_or(is_text_media);
-                if declared_binary {
-                    BodyParser::Count
-                } else {
-                    BodyParser::Buffer {
-                        kind,
-                        buf: Vec::new(),
-                        schema: None,
-                    }
+                BodyParser::Buffer {
+                    kind,
+                    buf: Vec::new(),
+                    schema: None,
                 }
             }
         };
@@ -2492,11 +2530,136 @@ impl Transaction {
                     return false;
                 }
             }
+            BodyParser::Ndjson(nd) => {
+                if !self.ndjson_feed(policy, nd, data) {
+                    return false;
+                }
+            }
             BodyParser::Count | BodyParser::Skip => {}
         }
         true
     }
 
+    /// Splits decoded NDJSON bytes into lines and inspects each complete one. A line longer
+    /// than `max_ndjson_line_bytes` is a hard `limit_exceeded` (`ndjson.lineTooLong`).
+    fn ndjson_feed(&mut self, policy: &CompiledPolicy, nd: &mut NdjsonState, data: &[u8]) -> bool {
+        let max = policy.limits.max_ndjson_line_bytes;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (head, tail, complete) = match memchr::memchr(b'\n', rest) {
+                Some(p) => (&rest[..p], &rest[p + 1..], true),
+                None => (rest, &rest[rest.len()..], false),
+            };
+            rest = tail;
+            if nd.line.len().saturating_add(head.len()) > max {
+                self.set_hard(Reason::LimitExceeded, 400, "ndjson.lineTooLong");
+                return false;
+            }
+            if !complete {
+                nd.line.extend_from_slice(head);
+                break;
+            }
+            let ok = if nd.line.is_empty() {
+                self.ndjson_line(policy, nd, head, false)
+            } else {
+                nd.line.extend_from_slice(head);
+                let line = std::mem::take(&mut nd.line);
+                self.ndjson_line(policy, nd, &line, false)
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Inspects one NDJSON line as a JSON document under the `limits.json` limits, its free
+    /// text at `/<index>/...`. Blank lines are skipped. A line that is not valid JSON is a
+    /// `ndjson.invalidLine` parse issue (hard `parse_error` in strict parsing, one scored
+    /// finding otherwise) and is inspected as raw text like any other body without a parser;
+    /// limit errors and duplicate keys are hard, as in a JSON body. `partial`: the line is the
+    /// last one of a truncated body and may be cut, so it is not an issue.
+    fn ndjson_line(
+        &mut self,
+        policy: &CompiledPolicy,
+        nd: &mut NdjsonState,
+        raw: &[u8],
+        partial: bool,
+    ) -> bool {
+        let line = raw.trim_ascii();
+        if line.is_empty() {
+            return true;
+        }
+        let j = &policy.ir.limits.json;
+        if nd.records >= j.max_array_length {
+            self.body_error(JsonErrorKind::ArrayTooLong, None);
+            return false;
+        }
+        let index = nd.records;
+        nd.records += 1;
+        let limits = JsonLimits {
+            max_depth: j.max_depth,
+            max_keys_per_object: j.max_keys_per_object,
+            max_array_length: j.max_array_length,
+            max_string_bytes: j.max_string_bytes,
+            max_number_bytes: policy.limits.max_number_bytes,
+            max_total_bytes: line.len() as u64,
+        };
+        let mut tok = JsonTokenizer::new(limits)
+            .with_case_variant_keys(self.case_variant_keys() != CaseVariantKeys::Ignore);
+        let mut val = ValidatorState::new(None, nd.cfg);
+        let empty = CompiledSchemas::default();
+        let parsed = tok
+            .feed(line, &mut val.sink(&empty))
+            .and_then(|()| tok.finish(&mut val.sink(&empty)));
+        match parsed {
+            Ok(()) => {
+                if tok.case_variant_key().is_some() {
+                    nd.case_variant = true;
+                }
+                nd.free
+                    .append_under(&val.take_free_text(), &index.to_string());
+                true
+            }
+            Err(e) if is_syntax_error(e.kind) => {
+                if partial {
+                    self.ndjson_text(index, line);
+                    return true;
+                }
+                if !nd.invalid_reported {
+                    nd.invalid_reported = true;
+                    if self.parse_issues(
+                        Location::Body,
+                        vec![("ndjson.invalidLine", format!("/{index}"))],
+                    ) {
+                        return false;
+                    }
+                }
+                self.ndjson_text(index, line);
+                true
+            }
+            Err(e) => {
+                let limit = val.limit().map(|l| l.code());
+                self.body_error(e.kind, limit);
+                false
+            }
+        }
+    }
+
+    /// A line that did not parse: its text, and with JSON string escapes decoded, as free-text
+    /// fields `/<index>` (see [`Transaction::other_body`]).
+    fn ndjson_text(&mut self, index: u32, line: &[u8]) {
+        let text = text_prefix(line);
+        if text.is_empty() {
+            return;
+        }
+        let name = format!("/{index}");
+        let unescaped = json_unescaped(text);
+        self.body_text.push((name.clone(), text.to_vec()));
+        if let Some(u) = unescaped {
+            self.body_text.push((name, u));
+        }
+    }
     fn feed_body(&mut self, data: &[u8]) -> bool {
         let Some(policy) = self.policy.clone() else {
             return true;
@@ -2629,6 +2792,21 @@ impl Transaction {
                     return;
                 }
                 self.multipart_body(&policy, parser.into_parts(), schema);
+            }
+            BodyParser::Ndjson(mut nd) => {
+                if decoded == 0 && !truncated {
+                    return self.empty_body();
+                }
+                if !nd.line.is_empty() {
+                    let line = std::mem::take(&mut nd.line);
+                    if !self.ndjson_line(&policy, &mut nd, &line, truncated) {
+                        return;
+                    }
+                }
+                if nd.case_variant {
+                    self.case_variant_found();
+                }
+                self.body_free = std::mem::take(&mut nd.free);
             }
             BodyParser::Count => {
                 if decoded == 0 && !truncated {

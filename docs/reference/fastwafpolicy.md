@@ -100,7 +100,7 @@ Rule exclusions.
 | `exclusions` | []object |  |  | maxItems 512 |  |
 | `exclusions[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the exclusion exists (logged with every excluded finding). |
 | `exclusions[].families` | []string |  | `[]` | maxItems 16 | Rule families (`sqli`, `xss`, ...). |
-| `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
+| `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
 | `exclusions[].operations` | []string |  | `[]` | maxItems 256 | Operation ids. |
 | `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Paths. |
 | `exclusions[].ruleIds` | []string |  | `[]` | maxItems 1000 | Rule ids. |

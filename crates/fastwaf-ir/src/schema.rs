@@ -108,6 +108,7 @@ impl Schema {
                 out.push(id);
             }
             out.extend(o.pattern_properties.iter().map(|(_, s)| *s));
+            out.extend(o.property_names);
         }
         out.extend(self.all_of.iter().copied());
         out.extend(self.any_of.iter().copied());
@@ -587,6 +588,9 @@ pub struct ObjectC {
     /// `patternProperties`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pattern_properties: Vec<(PatternId, SchemaId)>,
+    /// `propertyNames`: a schema every member name must satisfy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_names: Option<SchemaId>,
     /// `minProperties`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_properties: Option<u64>,

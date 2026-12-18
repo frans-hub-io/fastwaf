@@ -1233,7 +1233,7 @@ pub struct ExclusionSpec {
     #[schemars(length(max = 256))]
     #[schemars(inner(length(min = 1, max = 1024)))]
     pub paths: Vec<String>,
-    /// Fields: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
+    /// Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
     #[serde(default)]
     #[schemars(length(max = 256))]
     #[schemars(inner(length(min = 1, max = 1024)))]

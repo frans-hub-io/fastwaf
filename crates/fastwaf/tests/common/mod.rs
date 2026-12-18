@@ -406,8 +406,12 @@ impl Drop for ChildGuard {
     }
 }
 
+/// How long [`wait_http_ok`] waits for a child process to answer `200`: 20 s was too short for
+/// the shared GitHub runners, where Envoy takes longer to start.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(90);
+
 pub async fn wait_http_ok(addr: SocketAddr, path: &str, what: &str) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + READY_TIMEOUT;
     loop {
         if TcpStream::connect(addr).await.is_ok() {
             let r = http(addr, "GET", path, &[], b"").await;
@@ -415,7 +419,11 @@ pub async fn wait_http_ok(addr: SocketAddr, path: &str, what: &str) {
                 return;
             }
         }
-        assert!(Instant::now() < until, "{what} did not become ready");
+        assert!(
+            Instant::now() < until,
+            "{what} did not become ready: no 200 from {addr}{path} within {} s",
+            READY_TIMEOUT.as_secs()
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
