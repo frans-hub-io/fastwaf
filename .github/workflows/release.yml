@@ -263,6 +263,7 @@ jobs:
         run: |
           set -euo pipefail
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
           helm push "assets/fastwaf-$VERSION.tgz" "oci://$GHCR_CHART" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
           digest="$(sed -n 's/^Digest: *//p' "$RUNNER_TEMP/helm-push.txt" | tail -n 1)"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest in the helm push output"; exit 1; }
