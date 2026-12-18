@@ -67,6 +67,8 @@ The full walk-through, including a test Gateway and how to verify a block, is in
 
 ## Documentation
 
+The documentation site is at <https://fastwaf.franshub.io/>.
+
 | | |
 |---|---|
 | [Getting started](docs/getting-started/install.md) | Install, first policy, verify a block, uninstall |
