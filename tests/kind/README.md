@@ -23,7 +23,7 @@ on Istio it targets the Gateway (route-level policies wait for §12 I1).
 Docker, kind, kubectl, helm, curl, python3 and Docker Buildx (or a prebuilt image). One cluster
 of one node is created at a time and needs about 4 CPUs and 6 GB of memory. The machine running
 the script must reach the kind API server (the kubeconfig from `kind get kubeconfig --internal`,
-so run it from a container on the `kind` Docker network or adjust the kubeconfig) and must be able
+so run it from a container on the `kind` Docker network, or set `KIND_EXTERNAL_KUBECONFIG=1` to use the published API server address when the script runs on the Docker host, as the GitHub workflow does) and must be able
 to `kubectl port-forward` to pods.
 
 ## Run

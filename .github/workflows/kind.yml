@@ -117,6 +117,7 @@ jobs:
         env:
           OUT_DIR: ${{ runner.temp }}/kind-results
           TARGET_ARCH: amd64
+          KIND_EXTERNAL_KUBECONFIG: "1"
         run: |
           chmod +x dist/amd64/fastwaf
           tests/kind/run.sh "${{ matrix.gateway }}"

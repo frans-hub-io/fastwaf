@@ -48,6 +48,10 @@ host=www.example.com
 other_host=other.example.com
 
 cluster=fastwaf-$gw
+kind_kubeconfig_flag=--internal
+if [ "${KIND_EXTERNAL_KUBECONFIG:-0}" = 1 ]; then
+  kind_kubeconfig_flag=
+fi
 out=$(mkdir -p "${OUT_DIR:-$PWD/kind-results}/$gw" && cd "${OUT_DIR:-$PWD/kind-results}/$gw" && pwd)
 ev=$out/evidence
 work=${WORK_DIR:-}
@@ -491,7 +495,7 @@ source "$here/gateways.sh"
 sqli_q_path="/search?q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 
 if [ "${REUSE_CLUSTER:-0}" = 1 ]; then
-  "$KIND" get kubeconfig --internal --name "$cluster" > "$kubeconfig"
+  "$KIND" get kubeconfig $kind_kubeconfig_flag --name "$cluster" > "$kubeconfig"
   gw_addr=$("gw_addr_$gw")
   sqli_q="$(url_for "$sqli_q_path")"
 else
@@ -513,7 +517,7 @@ fi
 step "kind cluster $cluster"
 KUBECONFIG=$work/kind-kubeconfig "$KIND" delete cluster --name "$cluster" > /dev/null 2>&1 || true
 KUBECONFIG=$work/kind-kubeconfig "$KIND" create cluster --name "$cluster" --wait 180s
-"$KIND" get kubeconfig --internal --name "$cluster" > "$kubeconfig"
+"$KIND" get kubeconfig $kind_kubeconfig_flag --name "$cluster" > "$kubeconfig"
 "$KIND" load docker-image "$FASTWAF_IMAGE" --name "$cluster"
 k version -o json | "$PYTHON" -c 'import json,sys; print("kubernetes", json.load(sys.stdin)["serverVersion"]["gitVersion"])' | tee "$out/versions.txt"
 
