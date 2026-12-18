@@ -96,6 +96,20 @@ grep -q -- '- name: PGUSER$' "$t" || fail "the trial database probes do not conn
 grep -q '^kind: Namespace$' "$t" || fail "console.createNamespace did not render the Namespace"
 if grep -q '^kind: Job$' "$t"; then fail "the trial database renders a migration Job (it migrates in an init container)"; fi
 if grep -q '"events":.*"engine"' "$t"; then fail "store.events is rendered for the PostgreSQL engine"; fi
+grep -q '^      serviceAccountName: fastwaf-console-db$' "$t" || fail "the trial database pod has no dedicated serviceAccountName"
+grep -q -- '^  name: fastwaf-console-db$' "$t" || fail "the trial database ServiceAccount is not rendered"
+grep -q '^      automountServiceAccountToken: false$' "$t" || fail "the trial database pod mounts a ServiceAccount token"
+"$helm" "${render[@]}" -f "$chart/ci/console-trial-values.yaml" --set console.database.trial.serviceAccount.name=pg-trial \
+  --set 'console.database.trial.serviceAccount.annotations.example\.com/role=db' > "$console_out/trial-sa-name.yaml"
+grep -q '^      serviceAccountName: pg-trial$' "$console_out/trial-sa-name.yaml" || fail "console.database.trial.serviceAccount.name is not used by the pod"
+grep -q '^  name: pg-trial$' "$console_out/trial-sa-name.yaml" || fail "console.database.trial.serviceAccount.name is not used for the ServiceAccount"
+grep -q 'example.com/role: db' "$console_out/trial-sa-name.yaml" || fail "console.database.trial.serviceAccount.annotations are not rendered"
+"$helm" "${render[@]}" -f "$chart/ci/console-trial-values.yaml" --set console.database.trial.serviceAccount.create=false \
+  --set console.database.trial.serviceAccount.name=existing-pg > "$console_out/trial-sa-existing.yaml"
+grep -q '^      serviceAccountName: existing-pg$' "$console_out/trial-sa-existing.yaml" || fail "an existing trial database ServiceAccount is not used"
+[ "$(grep -c '^kind: ServiceAccount$' "$console_out/trial-sa-existing.yaml")" -eq "$(($(grep -c '^kind: ServiceAccount$' "$t") - 1))" ] || fail "serviceAccount.create=false still renders the trial database ServiceAccount"
+"$helm" "${render[@]}" -f "$chart/ci/console-values.yaml" --set tls.internal.mode=helm --set console.tls.dataPlaneCaBundle= > "$console_out/first-install-helm.yaml"
+"$python" "$root/scripts/chart-console-collector-check.py" "$console_out/first-install-helm.yaml" || fail "the console collector is not configured on a first install with tls.internal.mode helm"
 "$helm" "${render[@]}" "${capabilities[@]}" -f "$chart/ci/console-values.yaml" --set console.tls.mode=auto > "$out/console-cert-manager.yaml"
 grep -q '^  name: fastwaf-console-ca$' "$out/console-cert-manager.yaml" || fail "console.tls.mode auto did not pick cert-manager"
 grep -q 'secretName: fastwaf-console-ca' "$out/console-cert-manager.yaml" || fail "the console CA Issuer is not rendered"
@@ -116,6 +130,8 @@ reject_console "console in the release namespace" --set console.namespace=fastwa
 reject_console "console without a sign-in method" --set console.oidc.issuerUrl=
 reject_console "console OIDC without publicUrl" --set console.publicUrl=
 reject_console "console database without the owner login" --set console.database.external.existingSecrets.owner=
+reject_console "trial database ServiceAccount that is neither created nor named" --set console.database.mode=trial \
+  --set console.database.trial.existingSecret=db --set console.database.events.engine=postgres --set console.database.trial.serviceAccount.create=false
 reject_console "trial database with GreptimeDB" --set console.database.mode=trial --set console.database.trial.existingSecret=db
 reject_console "GreptimeDB without endpoints" --set console.database.events.greptimedb.sqlEndpoint=
 reject_console "GreptimeDB with some logins only" --set console.database.events.greptimedb.existingSecrets.api=
@@ -126,6 +142,43 @@ reject_console "unknown console key" --set console.unknown=1
 reject_console "console events retention above 90 days" --set console.events.retentionDays=120
 reject_console "decision stream ring size that is not whole bytes" --set-string console.ingest.ringBytes=1.5Mi
 echo "console ok: off by default, Deployment, hook Job, RBAC by name, 9444 policy, decision stream, engines, trial, cert-manager"
+
+echo "== monitoring"
+monitoring_args=(--set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true --set metrics.dashboard.configMap=true)
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" "${monitoring_args[@]}" > "$out/monitoring-community.yaml"
+grep -q '^kind: ServiceMonitor$' "$out/monitoring-community.yaml" || fail "metrics.serviceMonitor.enabled did not render a ServiceMonitor"
+grep -q '^  name: fastwaf-dashboard$' "$out/monitoring-community.yaml" || fail "metrics.dashboard.configMap did not render the dashboard ConfigMap"
+"$python" "$root/scripts/chart-alerts-check.py" "$out/monitoring-community.yaml" || fail "alert rules (community)"
+"$helm" "${render[@]}" -f "$chart/ci/enterprise-values.yaml" "${monitoring_args[@]}" > "$out/monitoring-enterprise.yaml"
+"$python" "$root/scripts/chart-alerts-check.py" "$out/monitoring-enterprise.yaml" --enterprise || fail "alert rules (enterprise)"
+if grep -q 'FastWafLicenseExpiring' "$out/monitoring-community.yaml"; then fail "the license alert is rendered on community"; fi
+grep -q 'pod=~"fastwaf-dataplane-.+", container="dataplane"' "$out/monitoring-community.yaml" || fail "the memory alert is not restricted to the data-plane container"
+grep -q '> 0.85$' "$out/monitoring-community.yaml" || fail "the memory alert ratio does not default to 0.85"
+"$helm" "${render[@]}" -f "$chart/ci/enterprise-values.yaml" "${monitoring_args[@]}" --namespace shop-waf \
+  --set metrics.prometheusRule.memoryHighRatio=0.9 --set metrics.prometheusRule.memoryHighFor=7m \
+  --set metrics.prometheusRule.policyNotProgrammedFor=40m --set metrics.prometheusRule.licenseExpiringFor=3h \
+  --set metrics.prometheusRule.licenseExpiringDays=14 > "$work/monitoring-custom.yaml"
+"$python" "$root/scripts/chart-alerts-check.py" "$work/monitoring-custom.yaml" --enterprise || fail "alert rules (custom values)"
+grep -q '> 0.9$' "$work/monitoring-custom.yaml" || fail "metrics.prometheusRule.memoryHighRatio is not used"
+grep -q 'namespace="shop-waf", pod=~"fastwaf-dataplane-.+"' "$work/monitoring-custom.yaml" || fail "the memory alert is not restricted to the release namespace"
+[ "$(grep -c '^          for: 7m$' "$work/monitoring-custom.yaml")" = 1 ] || fail "metrics.prometheusRule.memoryHighFor is not used"
+[ "$(grep -c '^          for: 40m$' "$work/monitoring-custom.yaml")" = 1 ] || fail "metrics.prometheusRule.policyNotProgrammedFor is not used"
+[ "$(grep -c '^          for: 3h$' "$work/monitoring-custom.yaml")" = 1 ] || fail "metrics.prometheusRule.licenseExpiringFor is not used"
+grep -q '< 1209600$' "$work/monitoring-custom.yaml" || fail "metrics.prometheusRule.licenseExpiringDays is not used"
+reject_monitoring() {
+  local why="$1"
+  shift
+  if "$helm" "${render[@]}" -f "$chart/ci/enterprise-values.yaml" "${monitoring_args[@]}" "$@" >/dev/null 2>&1; then
+    fail "accepted: $why"
+  fi
+  echo "rejected: $why"
+}
+reject_monitoring "memory ratio above 1" --set metrics.prometheusRule.memoryHighRatio=1.5
+reject_monitoring "memory ratio 0" --set metrics.prometheusRule.memoryHighRatio=0
+reject_monitoring "license window of 0 days" --set metrics.prometheusRule.licenseExpiringDays=0
+reject_monitoring "alert duration that is not a duration" --set metrics.prometheusRule.policyNotProgrammedFor=soon
+reject_monitoring "unknown prometheusRule key" --set metrics.prometheusRule.unknown=1
+echo "monitoring ok: ServiceMonitor, dashboard, alert rules and their values, community without the license alert"
 
 echo "== CVE rule packs"
 grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"

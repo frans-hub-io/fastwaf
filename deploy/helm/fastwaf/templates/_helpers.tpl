@@ -418,9 +418,47 @@ fastwaf-console-collector-tls
 {{- end -}}
 {{- end -}}
 
+{{- define "fastwaf.helmLeaf" -}}
+{{- /*
+One chart-generated internal TLS leaf (tls.internal.mode helm): kept with lookup while valid,
+otherwise a new CA and certificate. The result is memoised per render in .Values so that every
+template that needs it (the Secret in tls-helm.yaml, the data-plane CA the console trusts)
+sees the same material; without that the console cannot know the CA of a Secret that the same
+release creates for the first time. Takes root, name, san and component; returns JSON with
+crt, key, caCrt (base64) and notAfter (string).
+*/ -}}
+{{- $root := .root -}}
+{{- if not (hasKey $root.Values "fastwafLeafCache") -}}
+{{- $_ := set $root.Values "fastwafLeafCache" (dict) -}}
+{{- end -}}
+{{- $cache := index $root.Values "fastwafLeafCache" -}}
+{{- if not (hasKey $cache .name) -}}
+{{- $h := $root.Values.tls.internal.helm -}}
+{{- $now := now | unixEpoch | int64 -}}
+{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
+{{- $s := lookup "v1" "Secret" $root.Release.Namespace .name | default dict -}}
+{{- $d := $s.data | default dict -}}
+{{- $ann := ($s.metadata | default dict).annotations | default dict -}}
+{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
+{{- $m := dict -}}
+{{- if and (index $d "tls.crt") (index $d "tls.key") (index $d "ca.crt") (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") .san) (eq (index $ann "fastwaf.franshub.io/ca-scope" | default "") .component) (gt $notAfter $renewAt) -}}
+{{- $m = dict "crt" (index $d "tls.crt") "key" (index $d "tls.key") "caCrt" (index $d "ca.crt") "notAfter" (toString $notAfter) -}}
+{{- else -}}
+{{- $ca := genCAWithKey (printf "fastwaf-%s-ca" .component) (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
+{{- $cert := genSignedCertWithKey .san nil (list .san) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
+{{- $m = dict "crt" ($cert.Cert | b64enc) "key" ($cert.Key | b64enc) "caCrt" ($ca.Cert | b64enc) "notAfter" (toString (add $now (mul (int $h.certValidityDays) 86400))) -}}
+{{- end -}}
+{{- $_ := set $cache .name $m -}}
+{{- end -}}
+{{- toJson (index $cache .name) -}}
+{{- end -}}
+
 {{- define "fastwaf.consoleDataPlaneCa" -}}
 {{- if .Values.console.tls.dataPlaneCaBundle -}}
 {{- .Values.console.tls.dataPlaneCaBundle -}}
+{{- else if eq (include "fastwaf.tlsMode" .) "helm" -}}
+{{- $m := include "fastwaf.helmLeaf" (dict "root" . "name" "fastwaf-dataplane-tls" "san" (include "fastwaf.dataplaneSan" .) "component" "dataplane") | fromJson -}}
+{{- b64dec $m.caCrt -}}
 {{- else -}}
 {{- $s := lookup "v1" "Secret" .Release.Namespace (include "fastwaf.dataplaneTlsSecret" .) | default dict -}}
 {{- $d := $s.data | default dict -}}

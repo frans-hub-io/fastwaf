@@ -181,6 +181,8 @@ Switching engines does not copy events: the new engine starts empty. The trial d
 
 `console.database.mode: trial` adds one PostgreSQL StatefulSet with a single login (`console.database.trial.existingSecret`,
 keys `username` and `password`). The UI labels it "trial database". Use it for evaluation only.
+The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted), so admission policies that forbid the
+`default` ServiceAccount admit it; rename it or use an existing one with `console.database.trial.serviceAccount`.
 
 ## Access scope and limits
 

@@ -720,7 +720,18 @@
             "enabled": {"type": "boolean"},
             "labels": {"$ref": "#/definitions/stringMap"},
             "disconnectedFor": {"$ref": "#/definitions/duration"},
-            "sheddingFor": {"$ref": "#/definitions/duration"}
+            "sheddingFor": {"$ref": "#/definitions/duration"},
+            "policyNotProgrammedFor": {"$ref": "#/definitions/duration"},
+            "memoryHighFor": {"$ref": "#/definitions/duration"},
+            "memoryHighRatio": {
+              "description": "Fraction of the memory limit, above 0 and at most 1. A string is accepted because helm --set passes decimals as strings.",
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                {"type": "string", "pattern": "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$"}
+              ]
+            },
+            "licenseExpiringFor": {"$ref": "#/definitions/duration"},
+            "licenseExpiringDays": {"type": "integer", "minimum": 1}
           }
         },
         "dashboard": {
@@ -862,6 +873,16 @@
                 "storage": {"$ref": "#/definitions/quantity"},
                 "storageClassName": {"type": "string"},
                 "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with keys username and password."},
+                "serviceAccount": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "ServiceAccount of the trial PostgreSQL pod. The pod never mounts a token.",
+                  "properties": {
+                    "create": {"type": "boolean"},
+                    "name": {"type": "string", "description": "Defaults to <console name>-db; required with create false."},
+                    "annotations": {"$ref": "#/definitions/stringMap"}
+                  }
+                },
                 "image": {"type": "string", "minLength": 1},
                 "runAsUser": {"type": "integer", "minimum": 1},
                 "resources": {"$ref": "#/definitions/resources"}

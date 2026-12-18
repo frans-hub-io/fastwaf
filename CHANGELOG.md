@@ -6,6 +6,38 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- Helm chart: the trial PostgreSQL pod of the Enterprise console (`console.database.mode: trial`) runs under its own
+  ServiceAccount `fastwaf-console-db` (no token mounted, pod and ServiceAccount), instead of the namespace's `default`
+  one, so policies that require a dedicated ServiceAccount admit it. Configure it with
+  `console.database.trial.serviceAccount.create`, `name` and `annotations`.
+- Helm chart: with `tls.internal.mode: helm` the console now has its collector (decision stream) configured on the first
+  install. The console read the data-plane CA from a Secret that the same release creates, so on a first install it did
+  not exist, `tls.collector` was missing and the collector did not run until a second `helm upgrade`. The chart now takes
+  the CA from the certificate it generates in the same render. With `certManager` or `existingSecrets` the CA is still read
+  from the data-plane Secret: set `console.tls.dataPlaneCaBundle` or run `helm upgrade` once the Secret exists (the install
+  notes say so).
+
+### Added
+
+- PrometheusRule alerts (`metrics.prometheusRule`): `FastWafPolicyNotProgrammed` (a policy stays `Accepted` without
+  `Programmed`, `policyNotProgrammedFor`), `FastWafDataPlaneMemoryHigh` (working set above `memoryHighRatio`, default
+  0.85, of the data-plane memory limit, `memoryHighFor`) and, with `edition: enterprise`, `FastWafLicenseExpiring`
+  (`licenseExpiringDays`, `licenseExpiringFor`). The alert table and the monitoring setup are in
+  [Observability](docs/operations/observability.md).
+- Chart checks: `scripts/chart-check.sh` covers the trial database ServiceAccount, the collector on a first install in
+  Helm TLS mode (`scripts/chart-console-collector-check.py`) and the alert rules (`scripts/chart-alerts-check.py`).
+- Documentation: "Writing a specification WAF-ready" and "Known limits" in
+  [Positive model](docs/concepts/positive-model.md).
+
+### Planned in this release
+
+- `propertyNames` is not enforced yet (it is reported as `keywords not enforced` in `status.warnings`); enforcement is
+  planned.
+- A failing `oneOf` is reported against the parent schema only, without the branch that failed; naming the branch is
+  planned.
+
 ## [0.1.1] - 2026-12-18
 
 The same code as 0.1.0, released again because the 0.1.0 release pipeline did not sign the Helm chart and stopped

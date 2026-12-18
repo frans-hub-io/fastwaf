@@ -1,31 +1,9 @@
 {{- if eq (include "fastwaf.tlsMode" .) "helm" }}
-{{- $h := .Values.tls.internal.helm -}}
-{{- $ns := .Release.Namespace -}}
-{{- $now := now | unixEpoch | int64 -}}
-{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
 {{- $leaves := list
   (dict "name" "fastwaf-controller-tls" "san" (include "fastwaf.controllerSan" .) "component" "controller")
   (dict "name" "fastwaf-dataplane-tls" "san" (include "fastwaf.dataplaneSan" .) "component" "dataplane") -}}
 {{- range $i, $leaf := $leaves }}
-{{- $s := lookup "v1" "Secret" $ns $leaf.name | default dict -}}
-{{- $d := $s.data | default dict -}}
-{{- $ann := ($s.metadata | default dict).annotations | default dict -}}
-{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
-{{- $crt := "" -}}
-{{- $key := "" -}}
-{{- $caCrt := "" -}}
-{{- if and (index $d "tls.crt") (index $d "tls.key") (index $d "ca.crt") (eq (index $ann "fastwaf.franshub.io/dns-names" | default "") $leaf.san) (eq (index $ann "fastwaf.franshub.io/ca-scope" | default "") $leaf.component) (gt $notAfter $renewAt) -}}
-{{- $crt = index $d "tls.crt" -}}
-{{- $key = index $d "tls.key" -}}
-{{- $caCrt = index $d "ca.crt" -}}
-{{- else -}}
-{{- $ca := genCAWithKey (printf "fastwaf-%s-ca" $leaf.component) (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
-{{- $cert := genSignedCertWithKey $leaf.san nil (list $leaf.san) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
-{{- $crt = $cert.Cert | b64enc -}}
-{{- $key = $cert.Key | b64enc -}}
-{{- $caCrt = $ca.Cert | b64enc -}}
-{{- $notAfter = add $now (mul (int $h.certValidityDays) 86400) -}}
-{{- end }}
+{{- $m := include "fastwaf.helmLeaf" (dict "root" $ "name" $leaf.name "san" $leaf.san "component" $leaf.component) | fromJson -}}
 {{- if $i }}
 ---
 {{- end }}
@@ -34,16 +12,16 @@ kind: Secret
 type: kubernetes.io/tls
 metadata:
   name: {{ $leaf.name }}
-  namespace: {{ $ns }}
+  namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "fastwaf.componentLabels" (dict "root" $ "component" $leaf.component) | nindent 4 }}
   annotations:
-    fastwaf.franshub.io/not-after: {{ $notAfter | quote }}
+    fastwaf.franshub.io/not-after: {{ $m.notAfter | quote }}
     fastwaf.franshub.io/dns-names: {{ $leaf.san | quote }}
     fastwaf.franshub.io/ca-scope: {{ $leaf.component | quote }}
 data:
-  tls.crt: {{ $crt }}
-  tls.key: {{ $key }}
-  ca.crt: {{ $caCrt }}
+  tls.crt: {{ $m.crt }}
+  tls.key: {{ $m.key }}
+  ca.crt: {{ $m.caCrt }}
 {{- end }}
 {{- end }}

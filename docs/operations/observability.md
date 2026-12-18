@@ -1,21 +1,57 @@
 # Observability
 
-## Metrics
+## Turn monitoring on
 
-Enable scraping with the chart:
+The chart ships three optional objects, all off by default and all in the release namespace:
+
+| Value | Object | Needs |
+|---|---|---|
+| `metrics.serviceMonitor.enabled` | `ServiceMonitor` `fastwaf`: scrapes `/metrics` on port 9090 of the controller and the data plane | Prometheus Operator CRDs |
+| `metrics.prometheusRule.enabled` | `PrometheusRule` `fastwaf` with the [alerts](#alerts) below | Prometheus Operator CRDs |
+| `metrics.dashboard.configMap` | ConfigMap `fastwaf-dashboard` with the Grafana dashboard, labelled `grafana_dashboard: "1"` | the Grafana dashboard sidecar |
+
+A values example for a Prometheus Operator installation (here the one from kube-prometheus-stack, whose Prometheus selects
+rules and monitors by the label `release: kube-prometheus-stack` and runs in the `monitoring` namespace):
 
 ```yaml
 metrics:
-  serviceMonitor: {enabled: true, interval: 30s}
-  prometheusRule: {enabled: true}
-  dashboard: {configMap: true}
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+    memoryHighRatio: 0.85
+  dashboard:
+    configMap: true
 networkPolicy:
   metricsFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
-`networkPolicy.metricsFrom` must allow your Prometheus; otherwise port 9090 is closed to it. The metrics are listed in
-[Metrics](../reference/metrics.md).
+- `labels` are added to the object's labels; set them to what your Prometheus uses in `serviceMonitorSelector` and
+  `ruleSelector`, otherwise it ignores the object.
+- `networkPolicy.metricsFrom` must allow your Prometheus; otherwise port 9090 is closed to it (the install notes warn
+  about it).
+- Prometheus must be allowed to select objects in the FastWAF namespace (`serviceMonitorNamespaceSelector` and
+  `ruleNamespaceSelector`).
+- The memory alert needs the cAdvisor series `container_memory_working_set_bytes` (kubelet) and the kube-state-metrics
+  series `kube_pod_container_resource_limits`; both come with kube-prometheus-stack. Without them it never fires.
+- The dashboard's ConfigMap can carry extra `annotations` (`metrics.dashboard.annotations`), for example the Grafana
+  folder annotation your sidecar reads.
+
+Check that it works:
+
+```sh
+kubectl -n fastwaf-system get servicemonitor,prometheusrule,configmap fastwaf fastwaf-dashboard
+```
+
+then open the Prometheus targets page (both components, port `admin`) and the rules page (group `fastwaf`). Without the
+Prometheus Operator, scrape port 9090 of both Services with your own configuration and use the alert expressions below
+as plain Prometheus rules. The metrics are listed in [Metrics](../reference/metrics.md).
 
 ## Dashboard
 
@@ -29,18 +65,37 @@ WAF time histogram, so under overload its p50 drops while the shed rate rises: r
 
 ## Alerts
 
-`metrics.prometheusRule.enabled` adds:
+`metrics.prometheusRule.enabled` adds one group, `fastwaf`, with these alerts. Every alert has a `severity` label, a
+`summary` and a `description`; the ones that need an action in the description end with a "What to do" step. The `for`
+column says which value sets how long the condition must hold.
 
-| Alert | Fires when |
-|---|---|
-| `FastWafNoLeader` | no controller is leader for 5 minutes |
-| `FastWafDataPlaneDisconnected` | a data-plane pod has no controller stream (`metrics.prometheusRule.disconnectedFor`, default 10 minutes) |
-| `FastWafSnapshotApplyFailed` | a data-plane pod failed to apply a snapshot in the last 10 minutes |
-| `FastWafDataPlanesOutOfSync` | data planes are out of sync, failed or disconnected for 15 minutes |
-| `FastWafInternalPanics` | a request panic was caught in the last 10 minutes |
-| `FastWafShedding` | a data-plane pod has shed requests (`fastwaf_shed_total`: `overloaded` or the stream limit) without pause for `metrics.prometheusRule.sheddingFor` (default 5 minutes) |
-| `FastWafGatewayFailOpen` | for 15 minutes, a gateway extension not written by FastWAF calls the data plane fail-open while a covered policy is `failClosed` or no policy covers the traffic (`fastwaf_controller_fail_open_extensions`; see the `GatewayFailMode` condition) |
-| `FastWafPoliciesInvalid` | policies are invalid, conflicted, without target or without license for 15 minutes |
+| Alert | Severity | Fires when | `for` |
+|---|---|---|---|
+| `FastWafNoLeader` | critical | no controller holds the leader lease (`fastwaf_controller_leader`) | 5m, fixed |
+| `FastWafDataPlaneDisconnected` | warning | a data-plane pod has no controller stream (`fastwaf_controller_connected`) | `disconnectedFor`, default 10m |
+| `FastWafSnapshotApplyFailed` | warning | a data-plane pod failed to apply a snapshot in the last 10 minutes (`fastwaf_snapshot_apply_total{result="error"}`) | none |
+| `FastWafDataPlanesOutOfSync` | warning | data planes are `out_of_sync`, `apply_failed` or `disconnected` (`fastwaf_controller_dataplanes`) | 15m, fixed |
+| `FastWafInternalPanics` | warning | a request panic was caught in the last 10 minutes (`fastwaf_internal_errors_total{kind="panic"}`) | none |
+| `FastWafShedding` | warning | a data-plane pod sheds requests (`fastwaf_shed_total`: `overloaded` or the stream limit) | `sheddingFor`, default 5m |
+| `FastWafGatewayFailOpen` | warning | a gateway extension not written by FastWAF calls the data plane fail-open while a covered policy is `failClosed` or no policy covers the traffic (`fastwaf_controller_fail_open_extensions`; see the `GatewayFailMode` condition) | 15m, fixed |
+| `FastWafPoliciesInvalid` | info | policies are `invalid`, `conflicted`, `target_not_found` or `license_required` (`fastwaf_policies`) | 15m, fixed |
+| `FastWafPolicyNotProgrammed` | warning | a policy stays `Accepted=True` without `Programmed=True` (`fastwaf_policies{state="accepted"}`), so its rules are not enforced; see [Conditions and reasons](../reference/conditions.md) | `policyNotProgrammedFor`, default 15m |
+| `FastWafDataPlaneMemoryHigh` | warning | the working set of a data-plane container is above `memoryHighRatio` (default 0.85) of its memory limit (`container_memory_working_set_bytes` over `kube_pod_container_resource_limits`, container `dataplane`, pods `fastwaf-dataplane-*` in the release namespace) | `memoryHighFor`, default 15m |
+| `FastWafLicenseExpiring` | warning | the Enterprise license expires within `licenseExpiringDays` (default 30; `fastwaf_license_expiry_timestamp_seconds`), also after it has expired; rendered only with `edition: enterprise` | `licenseExpiringFor`, default 1h |
+
+All the values are under `metrics.prometheusRule` (see [Helm values](../reference/helm-values.md)).
+
+How the two state alerts read the `fastwaf_policies` gauge: `programmed` counts policies with `Accepted=True` and
+`Programmed=True`; `accepted` counts those with `Accepted=True` and no `Programmed=True` (the controller is still
+delivering, or `Programmed` is `False` with a reason such as `ApplyFailed` or `NoDataPlane`); the other states are the
+`Accepted=False` reasons. A policy is `accepted` for a moment after every change, which is why the default `for` is
+15 minutes. The metric has no per-policy label: the alert tells that some policy is stuck, and
+`kubectl get fastwafpolicies -A` shows which.
+
+The memory alert restricts the series by the release namespace and the data-plane pod name prefix, because
+kube-state-metrics exposes pod labels only when you allow them. A data plane without a memory limit gives no
+`kube_pod_container_resource_limits` series, so the alert stays silent; the chart sets a limit by default
+(`dataplane.resources.limits.memory`).
 
 Without the chart's PrometheusRule, the shedding alert as a plain Prometheus rule:
 

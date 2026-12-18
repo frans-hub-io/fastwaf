@@ -190,6 +190,11 @@ metrics:
     labels: {}
     disconnectedFor: 10m
     sheddingFor: 5m
+    policyNotProgrammedFor: 15m
+    memoryHighFor: 15m
+    memoryHighRatio: 0.85
+    licenseExpiringFor: 1h
+    licenseExpiringDays: 30
   dashboard:
     configMap: false
     labels:
@@ -286,6 +291,10 @@ console:
       storage: 10Gi
       storageClassName: ""
       existingSecret: ""
+      serviceAccount:
+        create: true
+        name: ""
+        annotations: {}
       image: docker.io/library/postgres:18-alpine
       runAsUser: 70
       resources:
