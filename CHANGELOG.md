@@ -6,9 +6,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased candidate
+## [0.1.0] - 2026-12-18
 
-First release line, planned as 0.1.0. Nothing is published yet.
+First release.
 
 ### Gateways
 
@@ -120,6 +120,8 @@ First release line, planned as 0.1.0. Nothing is published yet.
   Pod Security profile, and optional ServiceMonitor and PrometheusRule objects (including `FastWafShedding`).
 - Data-plane autoscaling on by default (`cpu`, 2 to 10 replicas); modes `keda` and `prometheusAdapter` scale on a
   saturation ratio and an admission delay exported by the data plane.
+- The data plane requests 512Mi of memory by default; `docs/operations/sizing.md` gives the memory measured in a
+  3-hour soak (about 300 MiB resident per pod with the CRS at PL1) and the regex search caches behind it.
 - Prometheus metrics, JSON audit log with a request id that also appears in the block response, the W3C trace id in
   audit events, a Grafana dashboard with a "Find request" row, and go-ftw markers.
 - OTLP export of traces and logs over gRPC or HTTP/protobuf, configured by the standard `OTEL_*` variables or
@@ -257,4 +259,4 @@ First release line, planned as 0.1.0. Nothing is published yet.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 [Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/frans-hub-io/fastwaf/commits/main
+[0.1.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.0

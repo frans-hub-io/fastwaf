@@ -5,7 +5,7 @@
 | | Controller | Data plane |
 |---|---|---|
 | Replicas | 2 (one leader) | 2 (all serve); a PodDisruptionBudget `minAvailable: 1` from 2 replicas |
-| Requests | 100m CPU, 256Mi | 500m CPU, 256Mi |
+| Requests | 100m CPU, 256Mi | 500m CPU, 512Mi |
 | Limits | 1 CPU, 1Gi | 2 CPU, 1Gi |
 | Autoscaling | | on: HorizontalPodAutoscaler on CPU 70 %, 2 to 10 replicas (`dataplane.autoscaling`); the latency modes below are recommended |
 
@@ -49,6 +49,18 @@ measured about 22 MiB in total.
 `fastwaf_engine::Transaction::new` takes an `Arc<CompiledPolicy>`. The compiled rule set (`Arc<CompiledRuleSet>`) and
 the compiled OpenAPI model (`Arc<CompiledApi>`) are shared inside it. Adding workers or CPUs does not add policy
 memory. During a snapshot update the previous snapshot stays in memory until the requests that hold it finish.
+
+**Regex search caches.** Besides the compiled policies, each regular expression keeps search caches that grow with the
+inputs it has seen, up to 2 MiB per expression and 16 MiB per expression set, one per thread that evaluates it. Request
+bodies of 64 KiB or more are evaluated on separate blocking threads, which hold their own caches. This memory grows with
+the number of distinct requests a pod has seen, not with the request count, and levels off; it is not returned to the
+system when traffic stops, so resident memory shows the peak.
+
+**Measured under load.** A 3-hour soak of one data-plane pod (1 CPU, CRS 4.31.0 at PL1, 3.7 million requests at about
+300 requests per second: real-world legitimate traffic, attacks and bodies up to 1 MB) settled at about 300 MiB resident
+(337 MiB working set) after the first hour and grew by at most 4 MiB per hour after that. Replaying the same traffic adds
+almost nothing. A pod with a 384 MiB limit was killed for memory under such traffic, so give the data plane at least
+512 MiB, and more with large OpenAPI documents, many policies with their own rule sets or large `rateLimits.maxKeys`.
 
 **In-flight requests.** A request holds a `Transaction` while the gateway streams its headers and body. Measured with
 the CRS at paranoia 1, a client at 198.51.100.7, a browser-like header set (about 600 bytes of headers):
