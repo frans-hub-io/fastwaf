@@ -3,9 +3,9 @@ hide:
   - navigation
 ---
 
-<div class="fm-hero" markdown>
+<div class="fw-hero" markdown>
 
-<p class="fm-hero__eyebrow">FastWAF by FransHub</p>
+<p class="fw-hero__eyebrow">FastWAF by FransHub</p>
 
 # FastWAF documentation
 
@@ -16,7 +16,7 @@ data plane for every request, and the data plane decides: allow, log or block. A
 objects into the gateway configuration and into compiled policy snapshots. The Community edition is open source
 (Apache-2.0).
 
-<div class="fm-hero__actions" markdown>
+<div class="fw-hero__actions" markdown>
 [Get started :material-arrow-right:](getting-started/install.md){ .md-button .md-button--primary }
 [Concepts](concepts/architecture.md){ .md-button }
 [Reference](reference/fastwafpolicy.md){ .md-button }
@@ -26,34 +26,34 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 ## Why FastWAF
 
-<div class="grid cards fm-cards" markdown>
+<div class="grid cards fw-cards" markdown>
 
--   :material-check-decagram-outline:{ .fm-card__icon } **Positive security model**
+-   :material-check-decagram-outline:{ .fw-card__icon } **Positive security model**
 
     Import your OpenAPI (Swagger 2.0, OpenAPI 3.0 and 3.1) specifications. FastWAF learns which endpoints,
     parameters and bodies are valid and rejects the rest.
 
--   :material-shield-bug-outline:{ .fm-card__icon } **Signatures and CVE packs**
+-   :material-shield-bug-outline:{ .fw-card__icon } **Signatures and CVE packs**
 
     The OWASP Core Rule Set v4.31.0 in a native rule format, paranoia levels 1 to 4 and anomaly scoring, plus
     precise rule packs for known vulnerabilities in products such as Strapi.
 
--   :material-gate:{ .fm-card__icon } **Gateway API native**
+-   :material-gate:{ .fw-card__icon } **Gateway API native**
 
     `FastWafPolicy` is an inherited policy: attach it to a Gateway, a listener, a route or a route rule, and let
     more specific policies refine it.
 
--   :material-lock-outline:{ .fm-card__icon } **Safe by default**
+-   :material-lock-outline:{ .fw-card__icon } **Safe by default**
 
     The data plane has no Kubernetes API access and no egress. Failure mode is closed. Blocks are 4xx responses
     that name neither the rule nor the product, with one request id everywhere.
 
--   :material-chart-line:{ .fm-card__icon } **Observable**
+-   :material-chart-line:{ .fw-card__icon } **Observable**
 
     Prometheus metrics, a JSON audit log, a Grafana dashboard and alerts, and OTLP traces and logs: a span per
     inspected request inside the gateway's trace.
 
--   :material-license:{ .fm-card__icon } **Open core**
+-   :material-license:{ .fw-card__icon } **Open core**
 
     Community is Apache-2.0. Enterprise adds remote specification sources and a management console, activated by
     an offline signed license file with no phone-home.
@@ -62,29 +62,29 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 ## Start here
 
-<div class="grid cards fm-cards" markdown>
+<div class="grid cards fw-cards" markdown>
 
--   :material-rocket-launch-outline:{ .fm-card__icon } **[Install](getting-started/install.md)**
+-   :material-rocket-launch-outline:{ .fw-card__icon } **[Install](getting-started/install.md)**
 
     Install FastWAF with Helm on a cluster with a Gateway API gateway.
 
--   :material-file-document-edit-outline:{ .fm-card__icon } **[First policy](getting-started/first-policy.md)**
+-   :material-file-document-edit-outline:{ .fw-card__icon } **[First policy](getting-started/first-policy.md)**
 
     Attach a `FastWafPolicy` to a route and import an OpenAPI specification.
 
--   :material-block-helper:{ .fm-card__icon } **[Verify a block](getting-started/verify-block.md)**
+-   :material-block-helper:{ .fw-card__icon } **[Verify a block](getting-started/verify-block.md)**
 
     Send a request that FastWAF blocks and find it by request id.
 
--   :material-sitemap-outline:{ .fm-card__icon } **[Architecture](concepts/architecture.md)**
+-   :material-sitemap-outline:{ .fw-card__icon } **[Architecture](concepts/architecture.md)**
 
     The controller, the data plane and how the gateway calls them.
 
--   :material-pipe:{ .fm-card__icon } **[Request pipeline](concepts/pipeline.md)**
+-   :material-pipe:{ .fw-card__icon } **[Request pipeline](concepts/pipeline.md)**
 
     The steps a request goes through and which one decides.
 
--   :material-eye-off-outline:{ .fm-card__icon } **[What FastWAF does not inspect](concepts/limits.md)**
+-   :material-eye-off-outline:{ .fw-card__icon } **[What FastWAF does not inspect](concepts/limits.md)**
 
     gRPC messages, WebSocket frames, response bodies, layer 3 and 4 DDoS and bots.
 
@@ -92,29 +92,29 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 ## Gateways and reference
 
-<div class="grid cards fm-cards" markdown>
+<div class="grid cards fw-cards" markdown>
 
--   :material-gate:{ .fm-card__icon } **[Gateways](gateways/index.md)**
+-   :material-gate:{ .fw-card__icon } **[Gateways](gateways/index.md)**
 
     Envoy Gateway, kgateway, Istio, Traefik and Gateway API `ExternalAuth`.
 
--   :material-file-code-outline:{ .fm-card__icon } **[FastWafPolicy](reference/fastwafpolicy.md)**
+-   :material-file-code-outline:{ .fw-card__icon } **[FastWafPolicy](reference/fastwafpolicy.md)**
 
     Every field of the policy.
 
--   :material-code-json:{ .fm-card__icon } **[OpenAPI extensions](reference/openapi-extensions.md)**
+-   :material-code-json:{ .fw-card__icon } **[OpenAPI extensions](reference/openapi-extensions.md)**
 
     The `x-fastwaf-*` extensions and their JSON Schema.
 
--   :material-ship-wheel:{ .fm-card__icon } **[Helm values](reference/helm-values.md)**
+-   :material-ship-wheel:{ .fw-card__icon } **[Helm values](reference/helm-values.md)**
 
     Every value of the chart.
 
--   :material-chart-bar:{ .fm-card__icon } **[Metrics](reference/metrics.md)**
+-   :material-chart-bar:{ .fw-card__icon } **[Metrics](reference/metrics.md)**
 
     Prometheus metrics of the controller and the data plane.
 
--   :material-book-open-variant-outline:{ .fm-card__icon } **[Rule catalog](reference/rule-catalog.md)**
+-   :material-book-open-variant-outline:{ .fw-card__icon } **[Rule catalog](reference/rule-catalog.md)**
 
     One card per rule, with plain-language text and tuning snippets.
 
@@ -122,37 +122,37 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 ## Operate
 
-<div class="grid cards fm-cards" markdown>
+<div class="grid cards fw-cards" markdown>
 
--   :material-gauge:{ .fm-card__icon } **[Sizing and limits](operations/sizing.md)**
+-   :material-gauge:{ .fw-card__icon } **[Sizing and limits](operations/sizing.md)**
 
     Defaults, autoscaling and measured memory.
 
--   :material-update:{ .fm-card__icon } **[Upgrades](operations/upgrades.md)**
+-   :material-update:{ .fw-card__icon } **[Upgrades](operations/upgrades.md)**
 
     What to check before moving to a new release.
 
--   :material-check-seal-outline:{ .fm-card__icon } **[Releases and verification](operations/releases.md)**
+-   :material-check-seal-outline:{ .fw-card__icon } **[Releases and verification](operations/releases.md)**
 
     Signed images, chart and rule pack, SBOMs and provenance.
 
--   :material-chart-timeline-variant:{ .fm-card__icon } **[Observability](operations/observability.md)**
+-   :material-chart-timeline-variant:{ .fw-card__icon } **[Observability](operations/observability.md)**
 
     Metrics, audit log, dashboard, alerts and OTLP.
 
--   :material-tune-variant:{ .fm-card__icon } **[Tuning false positives](operations/tuning-exclusions.md)**
+-   :material-tune-variant:{ .fw-card__icon } **[Tuning false positives](operations/tuning-exclusions.md)**
 
     Exclusions and relaxations for rules that block legitimate traffic.
 
--   :material-swap-horizontal:{ .fm-card__icon } **[Migrating from ingress-nginx](operations/migrate-ingress-nginx.md)**
+-   :material-swap-horizontal:{ .fw-card__icon } **[Migrating from ingress-nginx](operations/migrate-ingress-nginx.md)**
 
     Translate ModSecurity annotations into `FastWafPolicy` objects.
 
--   :material-monitor-dashboard:{ .fm-card__icon } **[Console (Enterprise)](operations/console.md)**
+-   :material-monitor-dashboard:{ .fw-card__icon } **[Console (Enterprise)](operations/console.md)**
 
     Read-only management console for one cluster.
 
--   :material-compare-horizontal:{ .fm-card__icon } **[Editions](editions.md)**
+-   :material-compare-horizontal:{ .fw-card__icon } **[Editions](editions.md)**
 
     What Community and Enterprise include.
 
