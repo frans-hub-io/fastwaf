@@ -1,5 +1,55 @@
 # Release notes
 
+## 0.1.2
+
+Published as `docker.io/franshub/fastwaf:0.1.2` and `ghcr.io/frans-hub-io/fastwaf:0.1.2`; Helm chart `fastwaf` 0.1.2.
+
+A fix release for NDJSON bodies, OpenAPI request bodies and the Helm chart, from running 0.1.1 against FastProof's
+OpenAPI document and against browser traffic.
+
+- **NDJSON bodies.** `application/x-ndjson`, `application/ndjson` and `application/jsonl` are inspected line by line as
+  JSON documents, with pointers such as `/0/message`, instead of as one string. An ANSI escape in a log line no longer
+  raises rule 920540, and ordinary Elastic APM RUM payloads no longer raise rules 932235 or 942190. The three types are
+  allowed by default, so an NDJSON body no longer scores `body.contentTypeNotAllowed`. A line over 1 MiB is a
+  `limit_exceeded`; a line that is not JSON is the finding `ndjson.invalidLine`.
+- **OpenAPI.** `propertyNames` is enforced in request body schemas; when `oneOf` or `anyOf` fails, the violations of the
+  closest failing branch follow it, each with its field pointer.
+- **Exclusions.** A `*` segment in a body pointer matches any array index (`/body/*/error/message`), which also covers
+  the lines of an NDJSON body.
+- **Helm chart.** Alerts for a policy that is not programmed, high data-plane memory and, in Enterprise, an expiring
+  license (`metrics.prometheusRule`); the console's trial PostgreSQL runs under its own ServiceAccount
+  (`console.database.trial.serviceAccount.*`); with `tls.internal.mode: helm` the console collector works on the first
+  install. See [Observability](operations/observability.md).
+- **Tests.** The kind gateway matrix retries its network downloads, so a transient runner failure does not fail an entry.
+
+### Upgrading from 0.1.1
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 -n fastwaf-system --reuse-values
+```
+
+The chart ships the updated `FastWafPolicy` CRD (only a description changed); apply it with the chart as usual. Before
+you upgrade, check three things.
+
+- **NDJSON is judged per value.** A request that 0.1.1 blocked because a rule matched the whole body as text is allowed
+  now. A value that a rule reads as an attack on its own is blocked now, exactly as in an `application/json` body with
+  the same content. For example, rule 931120 scores 5 on a URL value that ends in `?`, such as the `context.http.url`
+  of an APM RUM span (`POST /intake/v2/rum/events`). If your traffic has it, add the narrow exclusion in
+  [Tuning false positives](operations/tuning-exclusions.md#known-false-positives-of-the-default-profile); do not lower
+  the threshold. In the lab corpus of browser traffic this changed the verdict of 17 of 1.04 million requests, all APM
+  RUM posts: 14 allowed that 0.1.1 blocked, 3 blocked that 0.1.1 allowed.
+- **Binary bodies are not scanned.** A body that matches a declared `*/*` or `application/octet-stream` entry with the
+  schema `type: string, format: binary` is opaque whatever `Content-Type` the client sends: it is no longer parsed as
+  JSON, form or multipart and validated against the string schema, and its bytes are not scanned by signatures. This
+  fixes uploads of JSON or other structured files to a binary endpoint being refused. The trade-off is that nothing looks
+  at those bytes: a JSON, XML or script payload sent to such an endpoint is not detected, and anything that later reads
+  the stored file as structured data sees content FastWAF did not inspect. Declare `format: binary` only on endpoints
+  that store or forward bytes, set `x-fastwaf-max-body` on them, and keep a narrower entry for endpoints that also accept
+  structured input. See [Opaque binary bodies](concepts/positive-model.md#opaque-binary-bodies).
+- **A policy list of content types replaces the built-in one.** If your policy sets `bodyLimits.allowedContentTypes`
+  and accepts NDJSON, add the NDJSON types to it. The built-in list has 15 ranges now; `fastwaf gate` corpus files may add
+  17 more.
+
 ## 0.1.1
 
 Published as `docker.io/franshub/fastwaf:0.1.1` and `ghcr.io/frans-hub-io/fastwaf:0.1.1`; Helm chart `fastwaf` 0.1.1.

@@ -6,6 +6,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-19
+
+Fixes and additions found by running 0.1.1 against FastProof's OpenAPI document and against browser traffic in a lab:
+NDJSON bodies, `propertyNames`, opaque binary uploads, the closest failing `oneOf` branch, and Helm chart fixes for the
+Enterprise console. Run `helm upgrade` with chart 0.1.2: the chart changes (see Fixed) need it, and the CRD is updated.
+Read the behaviour changes under Changed before you upgrade.
+
 ### Added
 
 - `propertyNames` is enforced in request body schemas (OpenAPI 3.1): `type`, `minLength`, `maxLength`, `pattern`,
@@ -17,6 +24,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   free text.
 - `exclusions[].fields` accepts a `*` segment in body pointers that matches any array index
   (`/body/*/error/message`, `/*/error/message`).
+- Tuning guide: the Elastic APM RUM intake (`/intake/v2/rum/events`) and rule 931120 on a span URL that ends in `?`, with
+  the exclusion for it ([Tuning false positives](docs/operations/tuning-exclusions.md)).
 
 - PrometheusRule alerts (`metrics.prometheusRule`): `FastWafPolicyNotProgrammed` (a policy stays `Accepted` without
   `Programmed`, `policyNotProgrammedFor`), `FastWafDataPlaneMemoryHigh` (working set above `memoryHighRatio`, default
@@ -30,6 +39,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- `application/x-ndjson`, `application/ndjson` and `application/jsonl` are in the built-in `bodyLimits.allowedContentTypes`
+  (15 built-in ranges, so a gate corpus file may add 17 more): an NDJSON body no longer scores `body.contentTypeNotAllowed`
+  (3 points, reason `content_type_mismatch`, 415 in strict parsing) although it has its own parser. A policy that sets
+  `allowedContentTypes` replaces the built-in list as before: add the NDJSON types to it when it should accept them.
+- NDJSON bodies are judged value by value, as the same lines in a JSON array would be, and not as one string. A payload
+  that 0.1.1 blocked because rules such as 932235 or 942190 read the whole body as text is allowed now, and a value that
+  a CRS rule reads as an attack on its own is blocked now, as it is in a JSON body (for example rule 931120 on a URL
+  value that ends in `?`). Exclude such a member with `exclusions` and the `*` pointer segment.
 - A body that matches a declared `*/*` or `application/octet-stream` entry with the schema
   `type: string, format: binary` is opaque whatever `Content-Type` the client sends: it is no longer parsed as JSON,
   form or multipart and validated against the string schema, and its bytes are not scanned by signatures. Body limits
@@ -39,6 +56,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Kind matrix (`tests/kind/run.sh`): the network steps (image build, kind cluster creation, Gateway API CRDs, chart and
+  release-archive downloads) are retried with a doubling wait (`RETRY_ATTEMPTS`, `RETRY_DELAY`, as in `scripts/ci/retry.sh`), so a transient runner
+  network failure no longer fails a matrix entry.
 - NDJSON bodies are no longer scanned as one raw string: an ANSI escape such as `\u001b[36m` in a log line no longer
   raises rule 920540 (Possible Unicode character bypass).
 - End-to-end tests wait up to 90 s (was 20 s) for Envoy to become ready, which was flaky on GitHub runners.
@@ -314,6 +334,7 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.2
 [0.1.1]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.1
 [0.1.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.0

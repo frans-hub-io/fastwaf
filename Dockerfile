@@ -38,7 +38,7 @@ COPY dist/${TARGETARCH}/fastwaf /out/fastwaf
 FROM ${BINARY_SOURCE} AS binary
 
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.1.1
+ARG VERSION=0.1.2
 LABEL org.opencontainers.image.title="fastwaf" \
       org.opencontainers.image.description="FastWAF: a web application firewall for Kubernetes Gateway API" \
       org.opencontainers.image.source="https://github.com/frans-hub-io/fastwaf" \

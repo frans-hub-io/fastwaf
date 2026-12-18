@@ -6,8 +6,8 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 
 | | |
 |---|---|
-| Chart version | 0.1.1 |
-| App version | 0.1.1 |
+| Chart version | 0.1.2 |
+| App version | 0.1.2 |
 | Kubernetes | 1.33 or newer (the three newest minors are tested) |
 | Gateway API | v1.7 (standard; experimental for GRPCRoute features) |
 | Gateways | Envoy Gateway 1.10, kgateway 2.5, Istio 1.32, Traefik v3 |
@@ -226,7 +226,7 @@ at it:
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.1 -n fastwaf-system --reuse-values \
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 -n fastwaf-system --reuse-values \
   --set edition=enterprise --set license.existingSecret=fastwaf-license
 ```
 
