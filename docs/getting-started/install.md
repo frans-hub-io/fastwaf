@@ -69,11 +69,26 @@ Pick the selector for your gateway:
 | Istio | the namespace of the `Gateway` | `gateway.networking.k8s.io/gateway-name: <gateway>` |
 | Traefik | the namespace of the Traefik Deployment | `app.kubernetes.io/name: traefik` |
 
+FastWAF 0.1.1 is the first release to install. The chart is published as an OCI artifact at
+`oci://ghcr.io/frans-hub-io/charts/fastwaf`, the Community image as `docker.io/franshub/fastwaf:0.1.1` and
+`ghcr.io/frans-hub-io/fastwaf:0.1.1`. Verify the chart signature before you install it (details in
+[Releases and verification](../operations/releases.md)):
+
+```sh
+VERSION=0.1.1
+cosign verify \
+  --certificate-identity "https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/frans-hub-io/charts/fastwaf:${VERSION}
+```
+
+The image can be verified the same way, with `ghcr.io/frans-hub-io/fastwaf:${VERSION}` as the last argument.
+
 Check the labels on your own proxy pods (`kubectl get pods -n <namespace> --show-labels`), then install.
 For Envoy Gateway:
 
 ```sh
-helm install fastwaf deploy/helm/fastwaf --namespace fastwaf-system --create-namespace \
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.1 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 ```
 

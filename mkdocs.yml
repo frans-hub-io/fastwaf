@@ -1,38 +1,87 @@
 site_name: FastWAF
-site_description: Web application firewall for Kubernetes Gateway API
-site_url: https://github.com/frans-hub-io/fastwaf
+site_description: Web application firewall for Kubernetes Gateway API with a positive model from OpenAPI, signatures and CVE rule packs for Envoy Gateway, kgateway, Istio and Traefik
+site_url: https://fastwaf.franshub.io/
 repo_url: https://github.com/frans-hub-io/fastwaf
 repo_name: frans-hub-io/fastwaf
+edit_uri: edit/main/docs/
+copyright: FastWAF by <a href="https://franshub.io/">FransHub</a> Community edition is licensed under the Apache License 2.0
 docs_dir: docs
 exclude_docs: |
   tools/
+  overrides/
+site_dir: site
+strict: true
 
 theme:
   name: material
+  custom_dir: docs/overrides
+  language: en
   palette:
     - scheme: slate
-      primary: indigo
-      accent: indigo
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/weather-sunny
+        icon: material/brightness-4
         name: Switch to light mode
     - scheme: default
-      primary: indigo
-      accent: indigo
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/weather-night
+        icon: material/brightness-7
         name: Switch to dark mode
+  logo: assets/brand/FransHub_monogram_light.svg
+  favicon: assets/brand/favicon.svg
+  font: false
   features:
     - navigation.sections
+    - navigation.path
     - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
     - content.code.copy
+    - content.tabs.link
+    - content.action.edit
+    - toc.follow
+
+plugins:
+  - search
+
+extra:
+  generator: false
+  social:
+    - icon: material/web
+      link: https://franshub.io/
+      name: FransHub
+    - icon: fontawesome/brands/github
+      link: https://github.com/frans-hub-io/fastwaf
+      name: FastWAF on GitHub
+    - icon: fontawesome/brands/docker
+      link: https://hub.docker.com/r/franshub/fastwaf
+      name: franshub/fastwaf on Docker Hub
+
+extra_css:
+  - stylesheets/brand-tokens.css
+  - stylesheets/fonts.css
+  - stylesheets/mkdocs-material.css
+  - stylesheets/fastwaf.css
 
 markdown_extensions:
   - admonition
+  - attr_list
+  - md_in_html
+  - def_list
+  - footnotes
+  - tables
   - toc:
       permalink: true
-  - tables
-  - fenced_code
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
 
 nav:
   - Home: index.md

@@ -42,7 +42,7 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
   --namespace envoy-gateway-system --create-namespace
 
 # 2. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
-helm install fastwaf deploy/helm/fastwaf --namespace fastwaf-system --create-namespace \
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.1 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 
 # 3. A policy for your Gateway (monitor mode first)

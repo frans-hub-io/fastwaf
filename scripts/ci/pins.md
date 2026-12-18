@@ -18,8 +18,8 @@ Dates are the release publication dates reported by the GitHub API when the pin 
 |---|---|---|---|---|
 | `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` | 2026-07-20 | all workflows |
 | `actions/cache` (`restore`, `save`) | v6.1.0 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` | 2026-06-26 | ci, fuzz, kind, scheduled |
-| `actions/upload-artifact` | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 2026-10-07 | fuzz, kind, release, rules-release, scheduled |
-| `actions/download-artifact` | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 2026-10-07 | kind, release, rules-release, scheduled |
+| `actions/upload-artifact` | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 2026-10-07 | docs, fuzz, kind, release, rules-release, scheduled |
+| `actions/download-artifact` | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 2026-10-07 | docs, kind, release, rules-release, scheduled |
 | `azure/setup-helm` | v5.1.0 | `2f5e7bc67f1f9972ab16657bb795f36d8f04de0e` | 2026-11-09 | ci, kind, release |
 | `docker/setup-buildx-action` | v4.4.1 | `f87e5991a6d7451dcb8d9637bfbc97413f497069` | 2026-09-16 | release |
 | `docker/login-action` | v4.8.0 | `8aa5831fb8d48d8f76594c7ddde61ae58019f550` | 2026-11-05 | release |
@@ -27,6 +27,8 @@ Dates are the release publication dates reported by the GitHub API when the pin 
 | `sigstore/cosign-installer` | v4.1.4 | `881c63bd87e38389154debd8331404ce7ca8a3ab` | 2026-11-24 | release, rules-release |
 | `anchore/sbom-action` (`download-syft`) | v0.24.4 | `dfcb83b97731532d72be422cbc51ee64adb6fd56` | 2026-11-23 | release |
 | `actions/attest-build-provenance` | v4.2.2 | `4d101475d8b20a2381f78447822ac1eab6504dd8` | 2026-08-06 | release, rules-release |
+| `actions/setup-python` | v7.1.0 | `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` | 2026-10-22 | docs |
+| `cloudflare/wrangler-action` | v4.1.3 | `953926a2e2182532811c01a25e53647d93bf07c0` | 2026-09-24 | docs |
 
 ## Tools installed by the actions above
 
@@ -35,6 +37,8 @@ Dates are the release publication dates reported by the GitHub API when the pin 
 | Helm | v3.22.1 | 2026-10-15 | `azure/setup-helm` (`version` input) |
 | cosign | v3.1.6 | 2026-11-25 | `sigstore/cosign-installer` (`cosign-release` input) |
 | syft | v1.57.2 | 2026-11-16 | `anchore/sbom-action/download-syft` (`syft-version` input) |
+| mkdocs-material | 9.8.0 | 2026-10-24 | `pip install` in the docs workflow (`MKDOCS_MATERIAL_VERSION`) |
+| wrangler | 4.157.0 | 2026-11-03 | `cloudflare/wrangler-action` (`wranglerVersion` input) |
 
 ## Tools installed by `scripts/ci/tools.sh`
 

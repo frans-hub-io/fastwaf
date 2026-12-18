@@ -53,7 +53,7 @@ optional Prometheus Operator and Grafana objects.
 3. FastWAF, allowing only the Envoy Gateway proxies to call the data plane:
 
    ```sh
-   helm install fastwaf deploy/helm/fastwaf --namespace fastwaf-system --create-namespace \
+   helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.1 --namespace fastwaf-system --create-namespace \
      --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
    kubectl -n fastwaf-system rollout status deployment/fastwaf-controller
    kubectl -n fastwaf-system rollout status deployment/fastwaf-dataplane
@@ -161,7 +161,7 @@ at it:
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf deploy/helm/fastwaf -n fastwaf-system --reuse-values \
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.1 -n fastwaf-system --reuse-values \
   --set edition=enterprise --set license.existingSecret=fastwaf-license
 ```
 
