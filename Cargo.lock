@@ -830,7 +830,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fastwaf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-controller"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-crs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "fastwaf-core",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-dataplane"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "brotli",
  "bytes",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-glue"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "envoy-types",
  "fastwaf-core",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-ir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "fastwaf-core",
@@ -1025,14 +1025,14 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-libinjection"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "fastwaf-memcheck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fastwaf-core",
  "fastwaf-engine",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-observe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-openapi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fastwaf-core",
  "fastwaf-ir",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-rules"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "fancy-regex",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "fastwaf-snapshot"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "bytes",

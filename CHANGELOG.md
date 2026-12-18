@@ -6,6 +6,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+The same code as 0.1.0, released again because the 0.1.0 release pipeline did not sign the Helm chart and stopped
+before the GitHub release. Install 0.1.1; the 0.1.0 images on Docker Hub and GHCR stay as they are.
+
+### Fixed
+
+- Release workflow: the chart job logs Docker into GHCR, so cosign can push the chart signature.
+
 ## [0.1.0] - 2026-12-18
 
 First release.
@@ -258,5 +267,6 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.1
 [0.1.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.0

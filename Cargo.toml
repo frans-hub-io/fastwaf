@@ -19,7 +19,7 @@ members = [
 exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"

@@ -7,8 +7,8 @@ optional Prometheus Operator and Grafana objects.
 
 | | |
 |---|---|
-| Chart version | 0.1.0 |
-| App version | 0.1.0 |
+| Chart version | 0.1.1 |
+| App version | 0.1.1 |
 | Kubernetes | 1.33 or newer (the three newest minors are tested) |
 | Gateway API | v1.7 (standard; experimental for GRPCRoute features) |
 | Gateways | Envoy Gateway 1.10, kgateway 2.5, Istio 1.32, Traefik v3 |
