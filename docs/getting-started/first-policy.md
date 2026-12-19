@@ -5,8 +5,40 @@ policy inspects traffic and logs what it would block, but never blocks.
 
 ## 1. A route and a backend
 
+The backend is a small test server (`agnhost netexec`) that answers every path with `200`; replace it with your own
+service later.
+
 ```sh
 kubectl apply -n shop -f - <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: orders}
+  template:
+    metadata:
+      labels: {app: orders}
+    spec:
+      containers:
+        - name: orders
+          image: registry.k8s.io/e2e-test-images/agnhost:2.61
+          args: ["netexec", "--http-port=8080"]
+          ports:
+            - containerPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+spec:
+  selector: {app: orders}
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -22,6 +54,7 @@ spec:
         - name: orders
           port: 8080
 YAML
+kubectl -n shop rollout status deployment/orders
 ```
 
 ## 2. A baseline policy on the Gateway
@@ -60,6 +93,54 @@ Wait until `fastwaf.franshub.io/Programmed=True`. If it is not, see [Conditions 
 
 ## 3. Add the API specification
 
+Save the specification of the orders API as `openapi.yaml`. The paths are relative to the route's `/api` prefix
+(`basePath` below):
+
+```sh
+cat > openapi.yaml <<'YAML'
+openapi: 3.1.0
+info:
+  title: Orders
+  version: 1.0.0
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      parameters:
+        - name: id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Orders
+    post:
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [item, quantity]
+              properties:
+                item:
+                  type: string
+                  maxLength: 64
+                quantity:
+                  type: integer
+                  minimum: 1
+                notes:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Created
+YAML
+```
+
 Store the OpenAPI document in a ConfigMap (at most 1 MiB; use `binaryData` with gzip for larger ones, or the
 `file` source for very large documents: a file under `/etc/fastwaf/specs/<policy namespace>/`, mounted with
 `controller.specVolumes`) and reference it:
@@ -90,6 +171,11 @@ spec:
 YAML
 ```
 
+```sh
+kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{range .status.ancestors[*].conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}'
+kubectl -n shop get fastwafpolicy orders-api -o jsonpath='{.status.openapi}{"\n"}'
+```
+
 The status reports what was imported: `status.openapi[]` has the digest, version, number of operations and
 warnings per source.
 
@@ -99,8 +185,10 @@ Run in `monitor` mode while real traffic flows. The audit log (one JSON line per
 what would be blocked, with `decision.wouldBe: "block"`:
 
 ```sh
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"target":"audit"'
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 --prefix | grep '"target":"audit"'
 ```
+
+The selector reads every data-plane pod; `kubectl logs deployment/...` would read only one of them.
 
 Deal with false positives using [exclusions](../operations/tuning-exclusions.md). When the log is quiet for
 your normal traffic, change `mode` to `enforce-known`:

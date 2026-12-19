@@ -10,7 +10,7 @@ transparency log), so you can check where an artifact came from before you run i
 | Helm chart | `oci://ghcr.io/frans-hub-io/charts/fastwaf` | cosign signature; build provenance |
 | Rule pack | GitHub release asset `fastwaf-rules-<version>.tar.gz` | `.sha256` file, cosign bundle `.sigstore.json`, build provenance |
 | Rule pack, own release | GitHub release `rules-v<version>`, `oci://ghcr.io/frans-hub-io/fastwaf-rules` | same files as above; cosign signature and build provenance on the OCI artifact |
-| Static binaries | GitHub release assets `fastwaf_<version>_linux_<arch>.tar.gz` | listed in `SHA256SUMS`, which is signed |
+| Static binaries | GitHub release assets `fastwaf_<version>_linux_<arch>.tar.gz` (the binary and `LICENSE`; `NOTICE` too in releases after 0.1.2) | listed in `SHA256SUMS`, which is signed |
 | SBOMs | GitHub release assets `sbom-*.json` | listed in `SHA256SUMS` |
 
 The signing identity of every release artifact is the release workflow at the release tag:
@@ -23,8 +23,9 @@ with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.
 accept any release of this repository, use `--certificate-identity-regexp` with
 `^https://github\.com/frans-hub-io/fastwaf/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`.
 
-You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.x or newer. The examples use shell
-variables:
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.x. The release signs with cosign 3,
+which stores image and chart signatures in the newer bundle format; cosign 2.x reports "no signatures found" for them.
+The examples use shell variables:
 
 ```sh
 VERSION=0.1.2
@@ -89,8 +90,12 @@ cosign verify \
   ghcr.io/frans-hub-io/charts/fastwaf:${VERSION}
 
 helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version ${VERSION} \
-  --namespace fastwaf-system --create-namespace
+  --namespace fastwaf-system --create-namespace \
+  --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 ```
+
+`networkPolicy.gatewaySelectors` is required; the example is for Envoy Gateway, see [Install](../getting-started/install.md#3-fastwaf)
+for the other gateways.
 
 The chart version equals the FastWAF version, and the chart's default image tag is the same version.
 
@@ -188,16 +193,19 @@ A CVE rule is written only after the vendor's advisory is public, and the same r
 
 ## Binaries and the checksum file
 
-`SHA256SUMS` lists every release asset except the signature bundles, and is signed:
+`SHA256SUMS` lists every release asset except the signature bundles, and is signed with the same identity as every
+other release artifact. Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and the assets you need into one directory,
+verify the signature of the checksum file first, then the assets against it:
 
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS
-
+VERSION=0.1.2
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER" \
+  --certificate-identity "https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
+
+sha256sum --ignore-missing -c SHA256SUMS
 
 gh attestation verify fastwaf_${VERSION}_linux_amd64.tar.gz --repo frans-hub-io/fastwaf
 ```

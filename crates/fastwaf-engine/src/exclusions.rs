@@ -20,7 +20,8 @@
 //! object member name, and `*` elsewhere in a segment is literal.
 //!
 //! Suppressed findings stay in the list with `excludedBy` = `exclusions/<index>` (the position
-//! in the effective policy), so the audit event shows them and the exclusion comment.
+//! in the effective policy), so the audit event shows them and which exclusion matched; the
+//! exclusion comment is not part of the event.
 //! OpenAPI violations are never excluded (they have no rule id).
 
 use std::collections::HashSet;

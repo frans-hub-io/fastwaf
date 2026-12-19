@@ -21,11 +21,21 @@ kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/re
 
 ## 2. A gateway
 
-Envoy Gateway:
+Envoy Gateway. Its chart bundles an older copy of the Gateway API CRDs (v1.6.1), and Gateway API v1.7.0 ships a
+`ValidatingAdmissionPolicy` that refuses to downgrade them ("Installing CRDs with version before v1.7.0 is prohibited by
+default"), so a plain `helm install` of the chart fails. Apply only the Envoy Gateway CRDs from the chart, then install
+the chart without its CRDs:
 
 ```sh
-helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
-  --namespace envoy-gateway-system --create-namespace
+helm pull oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 --untar --untardir eg-chart
+kubectl apply --server-side -f eg-chart/gateway-helm/charts/crds/crds/generated/
+helm install eg ./eg-chart/gateway-helm --namespace envoy-gateway-system --create-namespace \
+  --skip-crds --set crds.enabled=false --wait --timeout 5m
+```
+
+Then a namespace, the `GatewayClass` and a `Gateway`:
+
+```sh
 kubectl create namespace shop
 kubectl apply -f - <<'YAML'
 apiVersion: gateway.networking.k8s.io/v1
@@ -50,7 +60,8 @@ spec:
 YAML
 ```
 
-Other gateways: install them as their own documentation describes, then create a `Gateway` of their class.
+Other gateways: install them as their own documentation describes, then create a `Gateway` of their class. If
+their chart also bundles Gateway API CRDs, skip those and keep the v1.7.0 CRDs from step 1.
 The controller discovers the gateway kind from the `GatewayClass` controller name and from the presence of
 the gateway's CRDs (`gateways.*: auto`).
 
@@ -71,8 +82,9 @@ Pick the selector for your gateway:
 
 Install FastWAF 0.1.2. The chart is published as an OCI artifact at
 `oci://ghcr.io/frans-hub-io/charts/fastwaf`, the Community image as `docker.io/franshub/fastwaf:0.1.2` and
-`ghcr.io/frans-hub-io/fastwaf:0.1.2`. Verify the chart signature before you install it (details in
-[Releases and verification](../operations/releases.md)):
+`ghcr.io/frans-hub-io/fastwaf:0.1.2`. Verify the chart signature with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.x before you install it (cosign 2.x does not
+find the signature; details in [Releases and verification](../operations/releases.md)):
 
 ```sh
 VERSION=0.1.2

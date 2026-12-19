@@ -7,10 +7,11 @@ label `app.kubernetes.io/managed-by: fastwaf`). Remove the policies while the co
 
 ```sh
 kubectl delete fastwafpolicies --all --all-namespaces
-kubectl get envoyextensionpolicies,clienttrafficpolicies -A -l app.kubernetes.io/managed-by=fastwaf
+kubectl get envoyextensionpolicies,clienttrafficpolicies,backendtrafficpolicies -A -l app.kubernetes.io/managed-by=fastwaf
 ```
 
-Adapt the second command to your gateway (`gatewayextensions`, `trafficpolicies`, `listenerpolicies`,
+The controller removes the glue within a few seconds; repeat the second command until it prints `No resources found`.
+Adapt it to your gateway (`gatewayextensions`, `trafficpolicies`, `listenerpolicies`,
 `envoyfilters`, `middlewares`). In Traefik `patch` mode, also remove the `ExtensionRef` filters the controller
 added to your routes.
 
@@ -30,6 +31,18 @@ policies stay. To delete them too:
 kubectl delete crd fastwafpolicies.fastwaf.franshub.io
 ```
 
-Leftovers you may want to delete: the `ReferenceGrant` objects named `fastwaf-glue` (and `fastwaf-glue-2`, ...)
-that the controller wrote in the FastWAF namespace, the namespace `fastwaf-system`, and the ConfigMap
-`fastwaf-controller-state` if the namespace is kept.
+The controller writes a few objects at run time that Helm does not own, so they stay after `helm uninstall`:
+
+| Object | In namespace `fastwaf-system` |
+|---|---|
+| ConfigMap `fastwaf-controller-state` | the controller's persisted state |
+| ConfigMap `fastwaf-entitlements` | the edition and license state the controller publishes (also in Community) |
+| ConfigMap `fastwaf-license-state` | Enterprise edition only |
+| Lease `fastwaf-controller` | leader election |
+| ReferenceGrants `fastwaf-glue`, `fastwaf-glue-2`, ... | only when a gateway needed them for glue in another namespace |
+
+Delete the namespace to remove them all, or delete them one by one if you keep the namespace:
+
+```sh
+kubectl delete namespace fastwaf-system
+```

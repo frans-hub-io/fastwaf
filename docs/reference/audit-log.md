@@ -46,7 +46,9 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 | `decision.status`, `reason`, `score`, `threshold`, `mode` | the verdict |
 | `decidedBy`, `trace` | the pipeline step that decided and a compact per-step trace: see [Decision trace](#decision-trace) |
 | `hardContext` | only when a hard rule decided the request: see [Hard-rule context](#hard-rule-context) |
-| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy` (the exclusion comment), `severity`, `aboveBlockingParanoia` (only when true), `match` (see [Match metadata](#match-metadata)) |
+| `findings[]` | `kind` (`signature`, `openapi`, `detector`, `normalization`), `rule`, `family`, `paranoia`, `class`, `keyword`, `score`, `counted`, `location` (`method`, `path`, `query`, `header`, `cookie`, `body`, `clientIp`), `field`, `transforms`, `excludedBy`, `severity`, `aboveBlockingParanoia` (only when true), `match` (see [Match metadata](#match-metadata)) |
+| `findings[].counted` | `false` for findings that never add to the score: signature rules above `blockingParanoia`, virtual patch matches (they block or log on their own) and plain detector matches. It does not reflect exclusions: an excluded finding keeps its `score` and usually `counted: true` |
+| `findings[].excludedBy` | only when an exclusion suppressed the finding: `exclusions/<n>`, the position (from 0) of the exclusion in the effective policy named in `policy.name`. The finding stays in the event, with its rule score, but adds nothing to `decision.score`. A finding adds to the score only when `counted` is true and `excludedBy` is absent. How to map `<n>` back to a policy: [Tuning false positives](../operations/tuning-exclusions.md#an-exclusion) |
 | `request.headers`, `headerNames`, `cookieNames`, `bodyNames`, `sizes` | the safe request context: see [Safe request context](#safe-request-context) |
 | `ruleSets` | name and version of the rule sets the request ran on |
 | `detailTruncated` | only when true: optional detail was dropped to keep the event under 8 KiB |
@@ -123,7 +125,8 @@ and body names beyond 16 and then other optional detail are dropped, and `detail
 ## Searching
 
 ```sh
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"'
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 --prefix \
+  | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"'
 ```
 
 Loki: `{namespace="fastwaf-system", container="dataplane"} |= "k3vq7m2h5xw4n6p7r2t5y7z3ab" | json | target="audit" |

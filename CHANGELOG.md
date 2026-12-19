@@ -6,6 +6,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- Release artifacts: the static binary tarballs contain `NOTICE` next to `LICENSE`, and the source SBOMs name the
+  component `fastwaf` with the release version instead of `.`.
+
+### Fixed
+
+- Getting started works as written on a fresh cluster: Envoy Gateway 1.10 is installed without the older Gateway API
+  CRDs bundled in its chart (the Gateway API v1.7.0 `safe-upgrades` policy refused them), the first policy creates the
+  `orders` backend and shows the `openapi.yaml` it imports, clusters without a LoadBalancer reach the Gateway through
+  a port-forward, and the audit log is read from every data-plane pod. Chart and image signatures need cosign 3.x.
+- Documentation of exclusions: the audit event names an exclusion as `excludedBy: exclusions/<n>` (its position in the
+  effective policy), not by its comment; how to map it back, and that `counted` does not reflect exclusions.
+- Uninstall lists what stays after `helm uninstall` (`fastwaf-controller-state`, `fastwaf-entitlements`, the leader
+  Lease).
+
 ## [0.1.2] - 2026-12-19
 
 Fixes and additions found by running 0.1.1 against FastProof's OpenAPI document and against browser traffic in a lab:

@@ -11,6 +11,18 @@ Find the address of the Gateway:
 kubectl -n shop get gateway shop-gateway -o jsonpath='{.status.addresses[0].value}'
 ```
 
+!!! note "No LoadBalancer (kind, minikube, bare metal)"
+    Without a LoadBalancer implementation the Gateway gets no address: the command prints nothing, the Gateway
+    reports `Programmed=False` with reason `AddressNotAssigned` and its Service stays `<pending>`. Traffic still
+    works through the Envoy Service. Forward a local port to it and use `localhost:8080` as `<gateway-address>`:
+
+    ```sh
+    SVC=$(kubectl -n envoy-gateway-system get svc \
+      -l gateway.envoyproxy.io/owning-gateway-name=shop-gateway,gateway.envoyproxy.io/owning-gateway-namespace=shop \
+      -o jsonpath='{.items[0].metadata.name}')
+    kubectl -n envoy-gateway-system port-forward "svc/${SVC}" 8080:80 &
+    ```
+
 Send a request with a SQL injection pattern in a query parameter:
 
 ```sh
@@ -43,21 +55,35 @@ curl -i -H 'Host: shop.example.com' "http://<gateway-address>/api/orders?id=1"
 The request id in the response is the search key in the audit log:
 
 ```sh
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep 4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 --prefix \
+  | grep 4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18
 ```
 
 The audit event holds the policy, the decision (`action`, `reason`, `score`, `threshold`) and the findings
 (rule id, family, location, field name), never the values of the request. See [Audit log](../reference/audit-log.md).
-With several data-plane replicas, search the logs of all of them (a log aggregator is the practical way).
+The label selector reads the logs of every data-plane pod (the request may have been decided by any of them);
+`--prefix` shows which one. In production a log aggregator is the practical way, see
+[Find a request](../operations/observability.md#find-a-request).
 
 ## Check the metrics
 
 ```sh
 kubectl -n fastwaf-system port-forward deployment/fastwaf-dataplane 9090:9090 &
+sleep 3
 curl -s localhost:9090/metrics | grep '^fastwaf_requests_total'
 ```
 
-`fastwaf_requests_total{action="block",reason="signature_score",...}` increases with every block.
+The port-forward reaches one data-plane pod, and each pod counts only the requests it decided. With several replicas the
+block may have been counted by another pod: forward to each pod in turn
+(`kubectl -n fastwaf-system get pods -l app.kubernetes.io/component=dataplane`, then `port-forward pod/<name> 9090:9090`),
+or query Prometheus with `sum by (action, reason) (fastwaf_requests_total)`.
+
+`fastwaf_requests_total{action="block",...}` increases with every block. For a scored block the `reason` label comes
+from the highest-scoring finding that counted (the first one on a tie): `signature_score` for a signature rule,
+`openapi_violation` for a positive-model violation. With the `orders` specification from [First policy](first-policy.md)
+the request above is `openapi_violation`: `id` must be an integer, and that violation and the SQL injection signatures
+score 5 each, the violation first. Hard decisions have their own [reasons](../concepts/pipeline.md#reasons). The audit
+event has the same value in `decision.reason`.
 
 ## If nothing is blocked
 

@@ -98,7 +98,7 @@ Rule exclusions.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `exclusions` | []object |  |  | maxItems 512 |  |
-| `exclusions[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the exclusion exists (logged with every excluded finding). |
+| `exclusions[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the exclusion exists. Kept in the policy for review; the audit event names the exclusion by its position in the effective policy (excludedBy is exclusions/N, counted from 0). |
 | `exclusions[].families` | []string |  | `[]` | maxItems 16 | Rule families (`sqli`, `xss`, ...). |
 | `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
 | `exclusions[].operations` | []string |  | `[]` | maxItems 256 | Operation ids. |

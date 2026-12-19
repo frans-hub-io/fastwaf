@@ -144,5 +144,7 @@ nav:
       - Console (Enterprise): operations/console.md
   - Benchmarks:
       - False positives on browser traffic: benchmarks/false-positives.md
+  - Development:
+      - Fuzzing: development/fuzzing.md
   - Editions: editions.md
   - Release notes: release-notes.md

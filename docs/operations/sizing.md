@@ -21,7 +21,8 @@ specifications (several megabytes of JSON), raise the memory limit and watch `fa
 ### Measured figures
 
 The figures are bytes of heap that the engine allocated, counted by a counting allocator around mimalloc (the shipped
-allocator) on a release build of 0.1.0 on one development machine. Resident memory is higher by the allocator's
+allocator) on a release build on one development machine (measured with 0.1.0; rerun the command below for the
+version you run). Resident memory is higher by the allocator's
 overhead; plan 20 to 30 % on top. Reproduce them with:
 
 ```sh

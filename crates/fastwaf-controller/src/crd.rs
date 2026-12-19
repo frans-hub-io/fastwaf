@@ -1205,7 +1205,7 @@ pub enum SeveritySpec {
     {"rule": "size(self.ruleIds) + size(self.tags) + size(self.families) > 0", "message": "at least one of ruleIds, tags or families is required"}
 ]))]
 pub struct ExclusionSpec {
-    /// Why the exclusion exists (logged with every excluded finding).
+    /// Why the exclusion exists. Kept in the policy for review; the audit event names the exclusion by its position in the effective policy (excludedBy is exclusions/N, counted from 0).
     #[schemars(length(min = 1, max = 1024))]
     pub comment: String,
     /// Rule ids.

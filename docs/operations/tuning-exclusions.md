@@ -11,12 +11,31 @@ rule everywhere.
 3. Add an exclusion that is as narrow as possible.
 4. Watch `fastwaf_exclusion_hits_total` and the audit field `excludedBy` to confirm it works, then move on to enforcing.
 
+List the findings that add to the score (counted and not excluded), one line per finding, from every data-plane
+pod (needs `jq`):
+
 ```sh
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane \
-  | grep '"target":"audit"' | grep '"counted":true'
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 \
+  | grep '"target":"audit"' \
+  | jq -c '.fields as $e | $e.findings[]? | select(.counted and (.excludedBy == null))
+      | {requestId: $e.requestId, policy: $e.policy.name, operationId: $e.request.operationId, path: $e.request.path,
+         rule, location, field}'
 ```
 
+A plain `grep '"counted":true'` is not enough: `counted` says whether a finding can score at all (for example a rule
+at or below `blockingParanoia`), not whether an exclusion suppressed it, so excluded findings also carry
+`"counted":true` ([Audit log](../reference/audit-log.md#fields)). Replace `.excludedBy == null` with
+`.excludedBy != null` to see what your exclusions suppressed.
+
+The audit `location` and `field` of a finding map directly to an exclusion field: `location: body`, `field: /notes`
+is `/body/notes`; `location: query`, `field: id` is `/query/id`; `header` and `cookie` become `/headers/<name>` and
+`/cookies/<name>`; `location: path` is `/path`.
+
 ## An exclusion
+
+This exclusion belongs to the `createOrder` operation of the `orders` specification in
+[First policy](../getting-started/first-policy.md#3-add-the-api-specification), whose JSON body has a free-text
+member `notes`:
 
 ```yaml
 spec:
@@ -28,7 +47,7 @@ spec:
         fields: ["/body/notes"]
 ```
 
-An exclusion needs a mandatory `comment` (logged with every excluded finding) and:
+An exclusion needs a mandatory `comment` (the reason, kept in the policy for review) and:
 
 - **what to exclude**: at least one of `ruleIds`, `tags` or `families`;
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
@@ -38,7 +57,23 @@ In a body pointer a `*` segment matches any array index: `/body/*/error/message`
 element of a top-level array, for example the lines of an NDJSON body.
 An exclusion of rule id `X` also covers the split rule `X.full` that some translated CRS rules have.
 
-An excluded finding is still written to the audit log (with `excludedBy`) but does not add to the score.
+An excluded finding is still written to the audit log, with its rule score and `counted: true`, but does not add to
+`decision.score`. Its `excludedBy` is
+`exclusions/<n>`: the position, counted from 0, of the exclusion in the effective (merged) policy that decided the
+request, named in `policy.name` of the event. The comment itself is not in the audit event. To find the exclusion:
+
+- with one policy that sets only `defaults.exclusions`, `<n>` is the index in that list;
+- in general the effective list is built level by level, Gateway first, then listener, route and route rule: each
+  level's `defaults.exclusions` in order. The contributing policies are listed in `policy.origins`, but that list is
+  not in level order. An `overrides.exclusions[i]` takes
+  the place of `defaults.exclusions[i]` of the same level; overrides without such a counterpart come after all defaults
+  (see [Merging](#merging) and [Policy merging](../concepts/merging.md)).
+
+Because positions shift when a policy changes, match an `excludedBy` against the policy generations in
+`policy.origins` of the same event, and keep the rule ids and fields of each exclusion distinct enough to recognise
+it from the finding.
+
+`fastwaf_exclusion_hits_total{policy=...}` counts suppressed findings per effective policy.
 
 ## Other tools, narrowest first
 

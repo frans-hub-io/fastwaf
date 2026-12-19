@@ -91,7 +91,7 @@ jobs:
           mkdir -p assets
           for arch in amd64 arm64; do
             stage="$(mktemp -d)"
-            cp "dist/$arch/fastwaf" LICENSE "$stage/"
+            cp "dist/$arch/fastwaf" LICENSE NOTICE "$stage/"
             tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$stage" -cf - . | gzip -n -9 > "assets/fastwaf_${VERSION}_linux_${arch}.tar.gz"
             rm -rf "$stage"
           done
@@ -203,11 +203,14 @@ jobs:
           scripts/ci/sbom-attest.sh "$GHCR_IMAGE" "$DIGEST" "$RUNNER_TEMP/sbom/ghcr"
           scripts/ci/sbom-attest.sh "$DOCKERHUB_IMAGE" "$DIGEST" "$RUNNER_TEMP/sbom/dockerhub"
       - name: SBOMs of the source tree
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-sbom"
           cp "$RUNNER_TEMP"/sbom/ghcr/sbom-image-*.json "$RUNNER_TEMP/release-sbom/"
           syft scan dir:. --exclude './dist/**' --exclude './.git/**' \
+            --source-name fastwaf --source-version "$VERSION" \
             -o "spdx-json=$RUNNER_TEMP/release-sbom/sbom-source.spdx.json" \
             -o "cyclonedx-json=$RUNNER_TEMP/release-sbom/sbom-source.cdx.json"
           ls -l "$RUNNER_TEMP/release-sbom"

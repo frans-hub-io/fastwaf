@@ -2,7 +2,8 @@
 
 ## 0.1.2
 
-Published as `docker.io/franshub/fastwaf:0.1.2` and `ghcr.io/frans-hub-io/fastwaf:0.1.2`; Helm chart `fastwaf` 0.1.2.
+Published as `docker.io/franshub/fastwaf:0.1.2` and `ghcr.io/frans-hub-io/fastwaf:0.1.2` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.1.2.
 
 A fix release for NDJSON bodies, OpenAPI request bodies and the Helm chart, from running 0.1.1 against FastProof's
 OpenAPI document and against browser traffic.
@@ -52,7 +53,8 @@ you upgrade, check three things.
 
 ## 0.1.1
 
-Published as `docker.io/franshub/fastwaf:0.1.1` and `ghcr.io/frans-hub-io/fastwaf:0.1.1`; Helm chart `fastwaf` 0.1.1.
+Published as `docker.io/franshub/fastwaf:0.1.1` and `ghcr.io/frans-hub-io/fastwaf:0.1.1` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.1.1.
 
 The same code as 0.1.0, released again because the 0.1.0 release pipeline did not sign the Helm chart and stopped
 before the GitHub release. Install 0.1.1; the 0.1.0 images on Docker Hub and GHCR stay as they are.

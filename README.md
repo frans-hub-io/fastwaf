@@ -33,19 +33,52 @@ gateway objects that make the gateway call FastWAF.
 
 ## Quick start
 
-Requirements: Kubernetes 1.33 or newer, Gateway API v1.7 CRDs, and one supported gateway.
+Requirements: Kubernetes 1.33 or newer with a CNI that enforces NetworkPolicy, Helm 3, and one supported gateway. The
+commands below install Gateway API v1.7.0, Envoy Gateway 1.10, a test `Gateway` and FastWAF with a policy in monitor
+mode. The step-by-step version, with a backend, an OpenAPI document and how to verify a block, is
+[Getting started](https://fastwaf.franshub.io/getting-started/install/)
+([source](docs/getting-started/install.md)).
 
 ```sh
-# 1. Gateway API CRDs and Envoy Gateway
+# 1. Gateway API CRDs
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
-helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
-  --namespace envoy-gateway-system --create-namespace
 
-# 2. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
+# 2. Envoy Gateway without the older Gateway API CRDs bundled in its chart
+#    (the v1.7.0 CRDs refuse a downgrade, so a plain helm install fails)
+helm pull oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 --untar --untardir eg-chart
+kubectl apply --server-side -f eg-chart/gateway-helm/charts/crds/crds/generated/
+helm install eg ./eg-chart/gateway-helm --namespace envoy-gateway-system --create-namespace \
+  --skip-crds --set crds.enabled=false --wait --timeout 5m
+
+# 3. A test Gateway
+kubectl create namespace shop
+kubectl apply -f - <<'YAML'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop-gateway
+  namespace: shop
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: shop.example.com
+YAML
+
+# 4. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
 helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 
-# 3. A policy for your Gateway (monitor mode first)
+# 5. A policy for the Gateway (monitor mode first)
 kubectl apply -f - <<'YAML'
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -62,8 +95,9 @@ spec:
 YAML
 ```
 
-The full walk-through, including a test Gateway and how to verify a block, is in
-[docs/getting-started/install.md](docs/getting-started/install.md).
+Next: add a route and an OpenAPI document ([First policy](https://fastwaf.franshub.io/getting-started/first-policy/)),
+then [verify a block](https://fastwaf.franshub.io/getting-started/verify-block/). Verify the chart and image signatures
+first in production, see [Releases and verification](https://fastwaf.franshub.io/operations/releases/).
 
 ## Documentation
 

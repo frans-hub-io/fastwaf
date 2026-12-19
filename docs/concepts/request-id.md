@@ -103,8 +103,9 @@ rejected. A body requires a content type.
 ## Finding a request
 
 ```sh
-# one data-plane pod
-kubectl -n fastwaf-system logs deployment/fastwaf-dataplane | grep '"requestId":"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18"'
+# every data-plane pod
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 --prefix \
+  | grep '"requestId":"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18"'
 ```
 
 In a log system, filter on the JSON field `fields.requestId`. The bundled Grafana dashboard shows metrics only;

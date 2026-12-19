@@ -164,4 +164,4 @@ objects into the gateway configuration and into compiled policy snapshots. The C
   marked in the pages that mention them. See the [release notes](release-notes.md).
 - Example host names use `example.com`, example addresses `198.51.100.0/24` and `203.0.113.0/24`.
 - The signature rules are translated from the OWASP Core Rule Set, which is also Apache-2.0; see the `NOTICE` file in
-  `rules/crs/v4.31.0/`. Contact: info@franshub.io.
+  `rules/crs/v4.31.0/`. Contact: [info@franshub.io](mailto:info@franshub.io).
