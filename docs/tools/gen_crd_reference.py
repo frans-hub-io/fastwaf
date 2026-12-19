@@ -374,7 +374,7 @@ def render(crd, source_name):
         % source_name
     )
     out.append("")
-    out.append("| | |")
+    out.append("| Property | Value |")
     out.append("|---|---|")
     out.append("| API group and version | `%s/%s` |" % (spec["group"], version["name"]))
     out.append("| Kind | `%s` (plural `%s`, short name `%s`) |" % (names["kind"], names["plural"], ", ".join(names.get("shortNames", []))))

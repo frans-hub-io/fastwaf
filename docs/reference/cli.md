@@ -323,7 +323,8 @@ missing spec root or snapshot directory) do not change the exit code.
 
 ```sh
 fastwaf explain '<audit line>' [--json]
-kubectl -n fastwaf-system logs deploy/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"' | fastwaf explain
+kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 --prefix \
+  | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"' | fastwaf explain
 fastwaf explain --file audit.log [--json]
 ```
 

@@ -276,6 +276,14 @@ body {
   color: var(--fh-color-text);
 }
 
+.md-sidebar--primary .md-nav__container {
+  padding: 0;
+}
+
+.md-sidebar--primary .md-nav__container > .md-nav__link {
+  margin-top: 0;
+}
+
 @media screen and (min-width: 76.25em) {
   .md-sidebar--primary .md-nav--primary > .md-nav__list > .md-nav__item--nested > .md-nav > .md-nav__list {
     margin-left: 0.6rem;
@@ -354,6 +362,15 @@ body {
 
   .md-nav--primary .md-nav__link {
     margin: 0.1rem 0.4rem;
+    padding: 0.55rem 0.6rem;
+  }
+
+  .md-nav--primary .md-nav__container {
+    padding: 0;
+  }
+
+  .md-nav--primary .md-nav__container > .md-nav__link {
+    margin: 0;
     padding: 0.55rem 0.6rem;
   }
 }

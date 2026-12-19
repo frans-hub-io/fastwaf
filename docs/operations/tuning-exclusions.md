@@ -47,6 +47,10 @@ spec:
         fields: ["/body/notes"]
 ```
 
+List every rule id the audit query above reports for the field: SQL-like text in `notes` often matches more rules
+than these two (for example 942270 and 942360), and a rule left out keeps scoring. To cover a whole attack family on
+that field, use `families: [sqli]` instead of `ruleIds`.
+
 An exclusion needs a mandatory `comment` (the reason, kept in the policy for review) and:
 
 - **what to exclude**: at least one of `ruleIds`, `tags` or `families`;

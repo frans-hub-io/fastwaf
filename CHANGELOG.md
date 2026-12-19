@@ -17,6 +17,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Release binary tarballs `fastwaf_<version>_linux_<arch>.tar.gz` held a `./` entry with mode 0700, so extracting
   one changed the permissions of the target directory. They now hold only `fastwaf` (0755), `LICENSE` and `NOTICE`
   (0644), without a directory entry.
+- Documentation: the `fastwaf explain` example on the CLI page reads the audit log of every data-plane pod, the
+  "Releases and verification" card on the home page shows its icon, the requirements and metadata tables have header
+  rows, the "Gateways" navigation entry lines up with its neighbours, and the exclusion example in Tuning false
+  positives says to list every rule id the audit log reports for the field (or use `families`).
 
 ## [0.1.3] - 2026-12-19
 

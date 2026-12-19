@@ -132,7 +132,7 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
     What to check before moving to a new release.
 
--   :material-check-seal-outline:{ .fw-card__icon } **[Releases and verification](operations/releases.md)**
+-   :material-certificate-outline:{ .fw-card__icon } **[Releases and verification](operations/releases.md)**
 
     Signed images, chart and rule pack, SBOMs and provenance.
 

@@ -5,7 +5,7 @@ controller and the data plane (ext_proc / ext_authz on 9002, forward-auth on 808
 Deployments from one image, the `FastWafPolicy` CRD, RBAC, NetworkPolicies, internal mTLS and
 optional Prometheus Operator and Grafana objects.
 
-| | |
+| Property | Value |
 |---|---|
 | Chart version | 0.1.3 |
 | App version | 0.1.3 |

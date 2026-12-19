@@ -5,7 +5,7 @@ steps work for the others, see [Gateways](../gateways/index.md).
 
 ## Requirements
 
-| | |
+| Component | Supported |
 |---|---|
 | Kubernetes | 1.33 or newer; the CNI must enforce NetworkPolicy (otherwise the policies FastWAF ships are inert) |
 | Gateway API | v1.7 CRDs (standard channel) |

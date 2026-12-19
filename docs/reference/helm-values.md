@@ -4,7 +4,7 @@
 
 The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`; unknown keys are rejected.
 
-| | |
+| Property | Value |
 |---|---|
 | Chart version | 0.1.3 |
 | App version | 0.1.3 |
