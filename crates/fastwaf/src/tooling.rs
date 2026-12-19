@@ -378,6 +378,16 @@ pub struct Decision {
     pub policy: String,
 }
 
+/// The audit `binding.ref` of a resolution, or `unmapped`.
+pub fn binding_text(resolved: &Resolved) -> String {
+    match &resolved.resolution {
+        BindingResolution::Unmapped { .. } => "unmapped".to_owned(),
+        BindingResolution::Bound { .. } => binding_ref(resolved)
+            .reference
+            .unwrap_or_else(|| "bound".to_owned()),
+    }
+}
+
 /// Drives a transaction through the request headers and, when the engine asks for it, the
 /// whole body in one chunk (ext_proc `BUFFERED_PARTIAL`). Returns the verdict.
 pub fn drive(tx: &mut Transaction, head: &RequestHead<'_>, body: &[u8]) -> Option<Verdict> {
@@ -395,7 +405,8 @@ pub fn drive(tx: &mut Transaction, head: &RequestHead<'_>, body: &[u8]) -> Optio
     }
 }
 
-/// Rule ids of the findings, and those that added to the score, in order, once each.
+/// Rule ids of the findings, and those that added to the score (counted, not excluded), in
+/// order, once each.
 pub fn rule_ids(tx: &Transaction) -> (Vec<String>, Vec<String>) {
     let mut rules: Vec<String> = Vec::new();
     let mut scored: Vec<String> = Vec::new();
@@ -404,7 +415,7 @@ pub fn rule_ids(tx: &Transaction) -> (Vec<String>, Vec<String>) {
             if !rules.contains(id) {
                 rules.push(id.clone());
             }
-            if f.counted && f.score > 0 && !scored.contains(id) {
+            if f.counted && f.score > 0 && f.excluded_by.is_none() && !scored.contains(id) {
                 scored.push(id.clone());
             }
         }
@@ -415,6 +426,34 @@ pub fn rule_ids(tx: &Transaction) -> (Vec<String>, Vec<String>) {
 /// Evaluates one request on `resolved` with the snapshot's policy selection, as the data plane
 /// does for an ext_proc request.
 pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpRequest) -> Decision {
+    evaluate_detailed(snapshot, resolved, req).decision
+}
+
+/// [`evaluate`] with what the transaction saw.
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// The decision.
+    pub decision: Decision,
+    /// Every finding, excluded ones included (`excluded_by` names the exclusion).
+    pub findings: Vec<fastwaf_core::Finding>,
+    /// The pipeline step that decided (audit `decidedBy`).
+    pub decided_by: Option<&'static str>,
+    /// The decision trace (audit `trace`).
+    pub trace: Vec<String>,
+    /// The hard-rule context (audit `hardContext`) as JSON.
+    pub hard_context: Option<serde_json::Value>,
+    /// Exclusions of the effective policy, in the order `exclusions/<index>` counts.
+    pub exclusions: Vec<fastwaf_ir::ExclusionIr>,
+    /// Contributing policies of the effective policy, most specific first (as in the IR).
+    pub origins: Vec<fastwaf_ir::PolicyOrigin>,
+}
+
+/// [`evaluate`] keeping the findings, the trace and the effective policy's exclusions.
+pub fn evaluate_detailed(
+    snapshot: &EngineSnapshot,
+    resolved: &Resolved,
+    req: &HttpRequest,
+) -> Evaluation {
     let mut headers = HeaderList::new();
     for (n, v) in &req.headers {
         headers.push(n.clone().into_bytes(), v.clone().into_bytes());
@@ -439,10 +478,14 @@ pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpReques
         started: Instant::now(),
     };
     let selection = snapshot.select(&resolved.resolution);
+    let (exclusions, origins) = match &selection {
+        PolicySelection::Policy(p) => (p.ir.exclusions.clone(), p.ir.origins.clone()),
+        _ => (Vec::new(), Vec::new()),
+    };
     let policy = match &selection {
         PolicySelection::Policy(p) => {
             p.ir.origins
-                .last()
+                .first()
                 .map(|o| o.key.to_string())
                 .unwrap_or_else(|| "baseline".to_owned())
         }
@@ -454,12 +497,7 @@ pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpReques
     ));
     let verdict = drive(&mut tx, &head, &req.body);
     let (rules, scored) = rule_ids(&tx);
-    let binding = match &resolved.resolution {
-        BindingResolution::Unmapped { .. } => "unmapped".to_owned(),
-        BindingResolution::Bound { .. } => binding_ref(resolved)
-            .reference
-            .unwrap_or_else(|| "bound".to_owned()),
-    };
+    let binding = binding_text(resolved);
     let v = verdict.unwrap_or_else(|| Verdict {
         action: Action::Allow,
         would_be: None,
@@ -471,7 +509,8 @@ pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpReques
         block: None,
         gateway_metadata: Vec::new(),
     });
-    Decision {
+    let trace = tx.decision_trace();
+    let decision = Decision {
         request_id: request_id.as_str().to_owned(),
         action: v.action.as_str(),
         would_be: v.would_be.map(Action::as_str),
@@ -484,6 +523,15 @@ pub fn evaluate(snapshot: &EngineSnapshot, resolved: &Resolved, req: &HttpReques
         operation_id: tx.operation_id().map(str::to_owned),
         binding,
         policy,
+    };
+    Evaluation {
+        decision,
+        findings: tx.findings().iter().cloned().collect(),
+        decided_by: trace.decided_by,
+        trace: trace.entries.iter().map(|e| e.to_string()).collect(),
+        hard_context: tx.hard_context().and_then(|h| serde_json::to_value(h).ok()),
+        exclusions,
+        origins,
     }
 }
 
