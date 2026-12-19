@@ -1,0 +1,432 @@
+//! Status values the controller writes, and the merge with the current status: condition
+//! `lastTransitionTime` changes only when the status changes, conditions of other types are
+//! kept, and `status.parents[]` entries of other controllers are kept.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Map, Value, json};
+
+/// Condition types.
+pub mod types {
+    /// `Accepted`.
+    pub const ACCEPTED: &str = "Accepted";
+    /// `Programmed`.
+    pub const PROGRAMMED: &str = "Programmed";
+    /// `ResolvedRefs`.
+    pub const RESOLVED_REFS: &str = "ResolvedRefs";
+    /// `Conflicted`.
+    pub const CONFLICTED: &str = "Conflicted";
+    /// `SupportedVersion` (GatewayClass).
+    pub const SUPPORTED_VERSION: &str = "SupportedVersion";
+}
+
+/// Condition reasons.
+pub mod reasons {
+    /// `Accepted`.
+    pub const ACCEPTED: &str = "Accepted";
+    /// `Programmed`.
+    pub const PROGRAMMED: &str = "Programmed";
+    /// `ResolvedRefs`.
+    pub const RESOLVED_REFS: &str = "ResolvedRefs";
+    /// `Pending`.
+    pub const PENDING: &str = "Pending";
+    /// `Invalid`.
+    pub const INVALID: &str = "Invalid";
+    /// `InvalidParameters`.
+    pub const INVALID_PARAMETERS: &str = "InvalidParameters";
+    /// `SupportedVersion`.
+    pub const SUPPORTED_VERSION: &str = "SupportedVersion";
+    /// `UnsupportedVersion`.
+    pub const UNSUPPORTED_VERSION: &str = "UnsupportedVersion";
+    /// `ListenersNotValid`.
+    pub const LISTENERS_NOT_VALID: &str = "ListenersNotValid";
+    /// `UnsupportedAddress`.
+    pub const UNSUPPORTED_ADDRESS: &str = "UnsupportedAddress";
+    /// `AddressNotAssigned`.
+    pub const ADDRESS_NOT_ASSIGNED: &str = "AddressNotAssigned";
+    /// `UnsupportedProtocol`.
+    pub const UNSUPPORTED_PROTOCOL: &str = "UnsupportedProtocol";
+    /// `PortUnavailable`.
+    pub const PORT_UNAVAILABLE: &str = "PortUnavailable";
+    /// `UnsupportedValue`.
+    pub const UNSUPPORTED_VALUE: &str = "UnsupportedValue";
+    /// `NoConflicts`.
+    pub const NO_CONFLICTS: &str = "NoConflicts";
+    /// `ProtocolConflict`.
+    pub const PROTOCOL_CONFLICT: &str = "ProtocolConflict";
+    /// `HostnameConflict`.
+    pub const HOSTNAME_CONFLICT: &str = "HostnameConflict";
+    /// `InvalidCertificateRef`.
+    pub const INVALID_CERTIFICATE_REF: &str = "InvalidCertificateRef";
+    /// `RefNotPermitted`.
+    pub const REF_NOT_PERMITTED: &str = "RefNotPermitted";
+    /// `InvalidRouteKinds`.
+    pub const INVALID_ROUTE_KINDS: &str = "InvalidRouteKinds";
+    /// `NotAllowedByListeners`.
+    pub const NOT_ALLOWED_BY_LISTENERS: &str = "NotAllowedByListeners";
+    /// `NoMatchingListenerHostname`.
+    pub const NO_MATCHING_LISTENER_HOSTNAME: &str = "NoMatchingListenerHostname";
+    /// `NoMatchingParent`.
+    pub const NO_MATCHING_PARENT: &str = "NoMatchingParent";
+    /// `BackendNotFound`.
+    pub const BACKEND_NOT_FOUND: &str = "BackendNotFound";
+    /// `InvalidKind`.
+    pub const INVALID_KIND: &str = "InvalidKind";
+}
+
+/// One condition, without its transition time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Condition {
+    /// `type`.
+    pub type_: String,
+    /// `status`.
+    pub status: bool,
+    /// `reason`.
+    pub reason: String,
+    /// `message`.
+    pub message: String,
+    /// `observedGeneration`.
+    pub observed_generation: i64,
+}
+
+impl Condition {
+    /// A condition.
+    pub fn new(
+        type_: &str,
+        status: bool,
+        reason: &str,
+        message: impl Into<String>,
+        observed_generation: i64,
+    ) -> Self {
+        Condition {
+            type_: type_.to_owned(),
+            status,
+            reason: reason.to_owned(),
+            message: message.into(),
+            observed_generation,
+        }
+    }
+
+    fn status_str(&self) -> &'static str {
+        if self.status { "True" } else { "False" }
+    }
+}
+
+/// Finds a condition by type.
+pub fn find<'a>(conditions: &'a [Condition], type_: &str) -> Option<&'a Condition> {
+    conditions.iter().find(|c| c.type_ == type_)
+}
+
+fn time(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Merges `ours` into the `existing` condition list: our types are replaced (keeping
+/// `lastTransitionTime` when the status is unchanged), types in `owned` that we no longer set
+/// are dropped, other types are kept. Our conditions come first, in our order.
+pub fn merge_conditions(
+    existing: Option<&Value>,
+    ours: &[Condition],
+    owned: &[&str],
+    now: DateTime<Utc>,
+) -> Value {
+    let existing: &[Value] = existing
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut out = Vec::with_capacity(ours.len() + existing.len());
+    for c in ours {
+        let previous = existing
+            .iter()
+            .find(|e| e.get("type").and_then(Value::as_str) == Some(c.type_.as_str()));
+        let transition = previous
+            .filter(|p| p.get("status").and_then(Value::as_str) == Some(c.status_str()))
+            .and_then(|p| p.get("lastTransitionTime").cloned())
+            .unwrap_or_else(|| Value::from(time(now)));
+        out.push(json!({
+            "type": c.type_,
+            "status": c.status_str(),
+            "reason": c.reason,
+            "message": truncate(&c.message, 32_768),
+            "observedGeneration": c.observed_generation,
+            "lastTransitionTime": transition,
+        }));
+    }
+    for e in existing {
+        let Some(t) = e.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if ours.iter().any(|c| c.type_ == t) || owned.contains(&t) {
+            continue;
+        }
+        out.push(e.clone());
+    }
+    Value::Array(out)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+/// GatewayClass status to write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GatewayClassStatusPatch {
+    /// Class name.
+    pub name: String,
+    /// Conditions.
+    pub conditions: Vec<Condition>,
+    /// `status.supportedFeatures` names, sorted.
+    pub supported_features: Vec<String>,
+}
+
+impl GatewayClassStatusPatch {
+    /// The full status, merged with `current`.
+    pub fn render(&self, current: &Value, now: DateTime<Utc>) -> Value {
+        let mut status = current.as_object().cloned().unwrap_or_default();
+        status.insert(
+            "conditions".into(),
+            merge_conditions(
+                current.get("conditions"),
+                &self.conditions,
+                &[types::ACCEPTED, types::SUPPORTED_VERSION],
+                now,
+            ),
+        );
+        status.insert(
+            "supportedFeatures".into(),
+            Value::Array(
+                self.supported_features
+                    .iter()
+                    .map(|f| json!({ "name": f }))
+                    .collect(),
+            ),
+        );
+        Value::Object(status)
+    }
+}
+
+/// One listener status.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListenerStatusPatch {
+    /// Listener name.
+    pub name: String,
+    /// `supportedKinds` (route kind names, Gateway API group).
+    pub supported_kinds: Vec<String>,
+    /// `attachedRoutes`.
+    pub attached_routes: i32,
+    /// Conditions.
+    pub conditions: Vec<Condition>,
+}
+
+/// Gateway status to write: conditions, listeners, addresses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GatewayStatusPatch {
+    /// Conditions.
+    pub conditions: Vec<Condition>,
+    /// Listener statuses, in spec order.
+    pub listeners: Vec<ListenerStatusPatch>,
+    /// `status.addresses`: `(type, value)`.
+    pub addresses: Vec<(String, String)>,
+}
+
+const GATEWAY_OWNED: [&str; 2] = [types::ACCEPTED, types::PROGRAMMED];
+const LISTENER_OWNED: [&str; 4] = [
+    types::ACCEPTED,
+    types::PROGRAMMED,
+    types::RESOLVED_REFS,
+    types::CONFLICTED,
+];
+
+impl GatewayStatusPatch {
+    /// The full status, merged with `current`.
+    pub fn render(&self, current: &Value, now: DateTime<Utc>) -> Value {
+        let mut status = current.as_object().cloned().unwrap_or_default();
+        status.insert(
+            "conditions".into(),
+            merge_conditions(
+                current.get("conditions"),
+                &self.conditions,
+                &GATEWAY_OWNED,
+                now,
+            ),
+        );
+        let previous: &[Value] = current
+            .get("listeners")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let listeners: Vec<Value> = self
+            .listeners
+            .iter()
+            .map(|l| {
+                let prev = previous
+                    .iter()
+                    .find(|p| p.get("name").and_then(Value::as_str) == Some(l.name.as_str()));
+                json!({
+                    "name": l.name,
+                    "supportedKinds": l.supported_kinds.iter().map(|k| json!({"group": crate::model::GATEWAY_GROUP, "kind": k})).collect::<Vec<_>>(),
+                    "attachedRoutes": l.attached_routes,
+                    "conditions": merge_conditions(prev.and_then(|p| p.get("conditions")), &l.conditions, &LISTENER_OWNED, now),
+                })
+            })
+            .collect();
+        status.insert("listeners".into(), Value::Array(listeners));
+        if self.addresses.is_empty() {
+            status.remove("addresses");
+        } else {
+            status.insert(
+                "addresses".into(),
+                Value::Array(
+                    self.addresses
+                        .iter()
+                        .map(|(t, v)| json!({"type": t, "value": v}))
+                        .collect(),
+                ),
+            );
+        }
+        Value::Object(status)
+    }
+}
+
+/// One `status.parents[]` entry of a route.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RouteParentStatusPatch {
+    /// The parentRef as written in the route spec.
+    pub parent_ref: Value,
+    /// Conditions.
+    pub conditions: Vec<Condition>,
+}
+
+const ROUTE_OWNED: [&str; 2] = [types::ACCEPTED, types::RESOLVED_REFS];
+
+fn same_parent(a: &Value, b: &Value) -> bool {
+    let norm = |v: &Value| -> Map<String, Value> {
+        let mut m = v.as_object().cloned().unwrap_or_default();
+        m.retain(|_, v| !v.is_null());
+        m
+    };
+    norm(a) == norm(b)
+}
+
+/// The full route status: entries of other controllers from `current`, then ours (`ours` is
+/// every entry this controller wants on the route; an empty list removes ours).
+pub fn render_route_status(
+    current: &Value,
+    controller_name: &str,
+    ours: &[RouteParentStatusPatch],
+    now: DateTime<Utc>,
+) -> Value {
+    let mut status = current.as_object().cloned().unwrap_or_default();
+    let previous: &[Value] = current
+        .get("parents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut parents: Vec<Value> = previous
+        .iter()
+        .filter(|p| p.get("controllerName").and_then(Value::as_str) != Some(controller_name))
+        .cloned()
+        .collect();
+    for o in ours {
+        let prev = previous.iter().find(|p| {
+            p.get("controllerName").and_then(Value::as_str) == Some(controller_name)
+                && p.get("parentRef")
+                    .is_some_and(|r| same_parent(r, &o.parent_ref))
+        });
+        parents.push(json!({
+            "parentRef": o.parent_ref,
+            "controllerName": controller_name,
+            "conditions": merge_conditions(prev.and_then(|p| p.get("conditions")), &o.conditions, &ROUTE_OWNED, now),
+        }));
+    }
+    status.insert("parents".into(), Value::Array(parents));
+    Value::Object(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn transition_time_is_kept_while_the_status_holds() {
+        let first = merge_conditions(
+            None,
+            &[Condition::new("Accepted", true, "Accepted", "", 1)],
+            &[],
+            t("2026-01-01T00:00:00Z"),
+        );
+        let same = merge_conditions(
+            Some(&first),
+            &[Condition::new(
+                "Accepted",
+                true,
+                "Accepted",
+                "new message",
+                2,
+            )],
+            &[],
+            t("2026-01-02T00:00:00Z"),
+        );
+        assert_eq!(same[0]["lastTransitionTime"], "2026-01-01T00:00:00Z");
+        assert_eq!(same[0]["observedGeneration"], 2);
+        let flipped = merge_conditions(
+            Some(&same),
+            &[Condition::new("Accepted", false, "Invalid", "", 2)],
+            &[],
+            t("2026-01-03T00:00:00Z"),
+        );
+        assert_eq!(flipped[0]["lastTransitionTime"], "2026-01-03T00:00:00Z");
+    }
+
+    #[test]
+    fn foreign_conditions_stay_and_owned_ones_go() {
+        let existing = json!([
+            {"type": "example.com/Custom", "status": "True"},
+            {"type": "Programmed", "status": "True"}
+        ]);
+        let merged = merge_conditions(
+            Some(&existing),
+            &[Condition::new("Accepted", true, "Accepted", "", 1)],
+            &["Programmed"],
+            t("2026-01-01T00:00:00Z"),
+        );
+        let types: Vec<&str> = merged
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["Accepted", "example.com/Custom"]);
+    }
+
+    #[test]
+    fn route_parents_of_other_controllers_are_kept() {
+        let current = json!({"parents": [
+            {"controllerName": "example.com/other", "parentRef": {"name": "a"}, "conditions": []},
+            {"controllerName": "fastwaf.franshub.io/gateway", "parentRef": {"name": "gone"}, "conditions": []}
+        ]});
+        let out = render_route_status(
+            &current,
+            "fastwaf.franshub.io/gateway",
+            &[RouteParentStatusPatch {
+                parent_ref: json!({"name": "gw"}),
+                conditions: vec![Condition::new("Accepted", true, "Accepted", "", 1)],
+            }],
+            t("2026-01-01T00:00:00Z"),
+        );
+        let parents = out["parents"].as_array().unwrap();
+        assert_eq!(parents.len(), 2);
+        assert_eq!(parents[0]["controllerName"], "example.com/other");
+        assert_eq!(parents[1]["parentRef"]["name"], "gw");
+    }
+}

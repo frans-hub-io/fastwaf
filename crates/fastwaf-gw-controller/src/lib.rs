@@ -9,6 +9,7 @@
 //!
 //! Track C owns this crate; track 0 froze its entry point and [`plan::GatewayPlan`].
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use fastwaf_gw_model::ir::{BudgetIr, DrainIr};
@@ -16,7 +17,15 @@ use fastwaf_snapshot::TlsFiles;
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
 
+pub mod certs;
+pub mod model;
 pub mod plan;
+pub mod provision;
+pub mod rbac;
+mod runtime;
+pub mod status;
+
+pub use plan::CONTROLLER_NAME;
 
 /// The data plane the controller provisions for each accepted Gateway.
 #[derive(Clone, Debug, Default)]
@@ -33,6 +42,21 @@ pub struct DataPlaneTemplate {
     pub drain: DrainIr,
     /// Memory budget.
     pub budget: BudgetIr,
+    /// `imagePullPolicy` (default `IfNotPresent`).
+    pub image_pull_policy: String,
+    /// `imagePullSecrets` names.
+    pub image_pull_secrets: Vec<String>,
+    /// Secret with the proxies' snapshot server certificate (`tls.crt`, `tls.key`, `ca.crt`),
+    /// in the controller namespace.
+    pub tls_secret: String,
+    /// SAN the controller's client certificate carries; the proxies require it.
+    pub controller_san: String,
+    /// DNS name the proxies' server certificate carries; the controller verifies it.
+    pub proxy_san: String,
+    /// Labels of the controller pods (NetworkPolicy ingress to 9444).
+    pub controller_pod_labels: BTreeMap<String, String>,
+    /// NetworkPolicy peers allowed to scrape 9090 (`networkPolicy.monitoringSelectors`).
+    pub monitoring_selectors: Vec<serde_json::Value>,
 }
 
 /// Configuration of `fastwaf gateway controller`.
@@ -53,7 +77,13 @@ pub struct GatewayControllerConfig {
 }
 
 /// Runs the controller until `shutdown` is cancelled.
+///
+/// Settings that `fastwaf gateway controller` has no flag for yet are read from the
+/// environment when the template leaves them empty (the chart sets them):
+/// `FASTWAF_GATEWAY_PROXY_TLS_SECRET`, `FASTWAF_CONTROLLER_SAN`, `FASTWAF_GATEWAY_PROXY_SAN`,
+/// `FASTWAF_GATEWAY_CONTROLLER_LABELS` (JSON object), `FASTWAF_GATEWAY_MONITORING_SELECTORS`
+/// (JSON array), `FASTWAF_GATEWAY_IMAGE_PULL_POLICY`, `FASTWAF_GATEWAY_IMAGE_PULL_SECRETS`
+/// (comma-separated), `FASTWAF_GATEWAY_PROXY_RESOURCES` (JSON) and `POD_NAME`.
 pub async fn run(cfg: GatewayControllerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
-    let _ = (cfg, shutdown);
-    todo!("track C: gateway controller")
+    runtime::run(runtime::with_env_defaults(cfg), shutdown).await
 }

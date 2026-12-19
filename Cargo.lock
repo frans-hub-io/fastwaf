@@ -1032,11 +1032,25 @@ name = "fastwaf-gw-controller"
 version = "0.1.4"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
+ "fastwaf-controller",
+ "fastwaf-core",
  "fastwaf-gw-model",
  "fastwaf-snapshot",
+ "getrandom 0.4.3",
+ "hex",
+ "ipnet",
  "k8s-openapi",
+ "kube",
+ "rustls",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
