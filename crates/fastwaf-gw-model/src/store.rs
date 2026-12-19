@@ -11,7 +11,7 @@ use fastwaf_core::SnapshotError;
 use fastwaf_snapshot::{Admission, Manifest};
 
 use crate::ids::{ListenerId, RouteId};
-use crate::ir::{EndpointsIr, GwSettingsIr, ListenerIr, RouteIr};
+use crate::ir::{EndpointsIr, GwSettingsIr, L4Protocol, ListenerIr, RouteIr};
 use crate::policy::CompiledMqttPolicy;
 
 /// One compiled listener.
@@ -65,9 +65,62 @@ impl GatewaySnapshot {
     }
 
     /// The route that carries traffic for `listener` and, on TLS listeners, `sni`.
+    ///
+    /// TCP and UDP listeners carry at most one route (the controller picks the oldest), and
+    /// `sni` is ignored. A TLS listener needs `sni`: the attached route whose hostnames match
+    /// it most specifically wins (exact name over wildcard, longer wildcard suffix over
+    /// shorter, any-name last), ties go to the lower route id (the controller numbers routes
+    /// by age). A route without hostnames matches the listener hostname, or any name when the
+    /// listener has none.
     pub fn route_for(&self, listener: ListenerId, sni: Option<&str>) -> Option<&CompiledRoute> {
-        let _ = (listener, sni);
-        todo!("track B: route selection by listener and SNI")
+        let l = self.listener(listener)?;
+        let attached = self
+            .routes
+            .iter()
+            .filter(move |r| r.ir.listeners.contains(&listener));
+        if l.ir.protocol != L4Protocol::Tls {
+            return attached.into_iter().next();
+        }
+        let sni = normalize_host(sni?)?;
+        let mut best: Option<(u32, &CompiledRoute)> = None;
+        for r in attached {
+            let score = if r.ir.hostnames.is_empty() {
+                match &l.ir.hostname {
+                    Some(h) => host_score(h, &sni),
+                    None => Some(0),
+                }
+            } else {
+                r.ir.hostnames
+                    .iter()
+                    .filter_map(|h| host_score(h, &sni))
+                    .max()
+            };
+            if let Some(score) = score
+                && best.is_none_or(|(b, _)| score > b)
+            {
+                best = Some((score, r));
+            }
+        }
+        best.map(|(_, r)| r)
+    }
+}
+
+/// Lower-cased host name without a trailing dot; `None` for an empty name.
+pub fn normalize_host(host: &str) -> Option<String> {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    (!h.is_empty()).then_some(h)
+}
+
+/// How specifically `pattern` (an exact name or `*.suffix`) matches the normalized `host`:
+/// `None` when it does not match, `u32::MAX` for an exact match, `1 + suffix length` for a
+/// wildcard. A wildcard matches one or more leading labels, as Gateway API hostnames do.
+pub fn host_score(pattern: &str, host: &str) -> Option<u32> {
+    let pattern = normalize_host(pattern)?;
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        let rest = host.strip_suffix(suffix)?.strip_suffix('.')?;
+        (!rest.is_empty()).then(|| 1 + u32::try_from(suffix.len()).unwrap_or(u32::MAX - 1))
+    } else {
+        (pattern == host).then_some(u32::MAX)
     }
 }
 
