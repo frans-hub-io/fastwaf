@@ -1,0 +1,11 @@
+exit: 1
+   2997     helpers.go:302: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+      2 FAIL
+      1 FAIL	github.com/frans-hub-io/fastwaf/tests/kind-gateway/conformance	302.276s
+      1 === RUN   TestRunB
+      1 --- FAIL: TestRunB (302.21s)
+      1     suite.go:436: Test Setup: Ensuring Gateways and Pods from base manifests are ready
+      1     suite.go:397: Test Setup: Applying programmatic resources
+      1     suite.go:394: Test Setup: Applying base manifests
+      1     suite.go:388: Test Setup: Ensuring GatewayClass has been accepted
+      1         	            	context deadline exceeded

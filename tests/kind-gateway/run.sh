@@ -40,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-row() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$results"; echo "$4 $1: $2"; }
+row() { printf '%s\t%s\t%s\t%s\n' "$1" "${2:-<empty>}" "${3:-<empty>}" "$4" >> "$results"; echo "$4 $1: $2"; }
 check() {
   local name=$1 got=$2 want=$3
   if [ "$got" = "$want" ]; then row "$name" "$got" "$want" PASS; else row "$name" "$got" "$want" FAIL; fi
@@ -141,7 +141,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   check "proxy terminationGracePeriodSeconds" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}')" 50
   check "proxy readOnlyRootFilesystem" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}')" true
   check "Service ports" "$(jp service -n "$NS" "$name" -o 'jsonpath={.spec.ports[*].name}')" "tcp-1883 udp-5683 tcp-8883 tcp-9443"
-  check "NetworkPolicy egress namespaces" "$(jp networkpolicy -n "$NS" "$name" -o 'jsonpath={.spec.egress[*].to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}')" "$SMOKE"
+  check "NetworkPolicy egress namespaces" "$(jp networkpolicy -n "$NS" "$name" -o 'jsonpath={.spec.egress[*].to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}')" "$SMOKE $SMOKE"
   check "status.addresses (ClusterIP)" "$(wait_for addr IPAddress 30 jp "${g[@]}" -o 'jsonpath={.status.addresses[0].type}')" IPAddress
   check "Gateway Programmed reason (status-only build: proxy not Ready)" "$(wait_for p Pending 30 cond gateway "$SMOKE" smoke Programmed reason)" Pending
   check "observedGeneration current" "$(cond gateway "$SMOKE" smoke Accepted observedGeneration)" "$(jp "${g[@]}" -o 'jsonpath={.metadata.generation}')"
@@ -155,7 +155,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   check "controller logs without key material" "$(grep -c 'PRIVATE KEY' "$work/controller.log" || true)" 0
   "$KUBECTL" -n "$SMOKE" delete gateway smoke --wait=true > /dev/null
   gone=$(wait_for gc "" 30 jp deployments,services,networkpolicies -n "$NS" -l app.kubernetes.io/managed-by=fastwaf-gateway -o name)
-  check "objects of a deleted Gateway removed" "$(echo -n "$gone" | wc -l | tr -d ' ')" 0
+  check "objects of a deleted Gateway removed" "$(printf '%s' "$gone" | grep -c . || true)" 0
   check "route status of a deleted Gateway removed" "$(wait_for rs "" 15 jp tcproute -n "$SMOKE" mqtt -o 'jsonpath={.status.parents[*].controllerName}')" ""
   "$KUBECTL" delete namespace "$SMOKE" --wait=false > /dev/null
 fi
@@ -180,8 +180,10 @@ summarise() {
   local run=$1 log=$OUT/conformance-$1.log
   {
     echo "exit: $2"
-    grep -E 'Test Setup:|not Accepted yet|not Programmed yet|NamespacesMustBeReady|timed out|context deadline|^(--- |=== RUN|ok |FAIL|PASS)' "$log" | sort | uniq -c | sort -rn | head -40
+    grep -E 'Test Setup:|not Accepted yet|not Programmed yet|NamespacesMustBeReady|timed out|context deadline|^(--- |=== RUN|ok |FAIL|PASS)' "$log" \
+      | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z: //' | sort | uniq -c | sort -rn | head -40 || true
   } > "$OUT/conformance-$run-summary.txt"
+  "$KUBECTL" get gateways -n gateway-conformance-infra -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Accepted")].status}{"/"}{.status.conditions[?(@.type=="Accepted")].reason}{"\t"}{.status.conditions[?(@.type=="Programmed")].status}{"/"}{.status.conditions[?(@.type=="Programmed")].reason}{"\n"}{end}' > "$OUT/conformance-$run-gateways.tsv" 2>/dev/null || true
 }
 
 if [[ " $RUNS " == *" a "* ]]; then
@@ -190,12 +192,18 @@ if [[ " $RUNS " == *" a "* ]]; then
   stalled=no
   grep -q 'Gateway not Accepted yet' "$OUT/conformance-a.log" && stalled=yes
   row "run A (unmodified suite): stalls in Setup" "$stalled (exit $rc)" "yes (expected)" "$([ "$stalled" = yes ] && echo PASS || echo FAIL)"
+  while IFS=$'\t' read -r gname acc prog; do
+    row "run A base Gateway $gname Accepted/Programmed" "$acc $prog" "False/ListenersNotValid (HTTP and HTTPS only)" INFO
+  done < "$OUT/conformance-a-gateways.tsv"
 fi
 
 if [[ " $RUNS " == *" b "* ]]; then
   rc=$(conformance b . TestRunB)
   summarise b "$rc"
   row "run B dry (status-only build, modified base, skip list)" "exit $rc" "recorded, not gated before track B's proxy" INFO
+  while IFS=$'\t' read -r gname acc prog; do
+    row "run B base Gateway $gname Accepted/Programmed" "$acc $prog" "True, then Programmed once a proxy is Ready" INFO
+  done < "$OUT/conformance-b-gateways.tsv"
 fi
 
 {
@@ -206,7 +214,7 @@ fi
   echo "| Check | Measured | Threshold | Result |"
   echo "|---|---|---|---|"
   while IFS=$'\t' read -r name got want res; do
-    echo "| $name | \`${got:-<empty>}\` | \`$want\` | $res |"
+    echo "| $name | \`$got\` | \`$want\` | $res |"
   done < "$results"
 } > "$OUT/results.md"
 fails=$(grep -c $'\tFAIL$' "$results" || true)

@@ -1,0 +1,283 @@
+apiVersion: v1
+items:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    annotations:
+      deployment.kubernetes.io/revision: "1"
+      fastwaf.franshub.io/gateway: fwgw-smoke/smoke
+    creationTimestamp: "2026-12-19T23:32:21Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: gateway-proxy
+      app.kubernetes.io/managed-by: fastwaf-gateway
+      app.kubernetes.io/name: fastwaf-gateway-proxy
+      fastwaf.franshub.io/gateway: f0393bc0de
+      gateway.networking.k8s.io/gateway-name: smoke
+      gateway.networking.k8s.io/gateway-namespace: fwgw-smoke
+    name: fwgw-f0393bc0de
+    namespace: fastwaf-system
+    resourceVersion: "675"
+    uid: 05253133-1add-469a-98ad-a3353738b44a
+  spec:
+    progressDeadlineSeconds: 600
+    replicas: 1
+    revisionHistoryLimit: 10
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: fastwaf-gateway-proxy
+        fastwaf.franshub.io/gateway: f0393bc0de
+    strategy:
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
+      type: RollingUpdate
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/component: gateway-proxy
+          app.kubernetes.io/name: fastwaf-gateway-proxy
+          fastwaf.franshub.io/gateway: f0393bc0de
+          gateway.networking.k8s.io/gateway-name: smoke
+          gateway.networking.k8s.io/gateway-namespace: fwgw-smoke
+      spec:
+        automountServiceAccountToken: false
+        containers:
+        - args:
+          - gateway
+          - proxy
+          env:
+          - name: POD_NAME
+            valueFrom:
+              fieldRef:
+                apiVersion: v1
+                fieldPath: metadata.name
+          - name: POD_UID
+            valueFrom:
+              fieldRef:
+                apiVersion: v1
+                fieldPath: metadata.uid
+          - name: FASTWAF_CONTROLLER_SAN
+            value: fastwaf-gateway-controller.fastwaf-system.svc
+          - name: FASTWAF_LOG_FORMAT
+            value: json
+          image: fastwaf:gw-c
+          imagePullPolicy: Never
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /healthz
+              port: 9090
+              scheme: HTTP
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          name: proxy
+          ports:
+          - containerPort: 1883
+            protocol: TCP
+          - containerPort: 5683
+            protocol: UDP
+          - containerPort: 8883
+            protocol: TCP
+          - containerPort: 9443
+            protocol: TCP
+          - containerPort: 9444
+            name: snapshot
+            protocol: TCP
+          - containerPort: 9090
+            name: admin
+            protocol: TCP
+          readinessProbe:
+            failureThreshold: 1
+            httpGet:
+              path: /readyz
+              port: 9090
+              scheme: HTTP
+            periodSeconds: 2
+            successThreshold: 1
+            timeoutSeconds: 1
+          resources:
+            limits:
+              cpu: "2"
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          volumeMounts:
+          - mountPath: /etc/fastwaf/tls
+            name: snapshot-tls
+            readOnly: true
+        dnsPolicy: ClusterFirst
+        enableServiceLinks: false
+        restartPolicy: Always
+        schedulerName: default-scheduler
+        securityContext:
+          runAsGroup: 65532
+          runAsNonRoot: true
+          runAsUser: 65532
+          seccompProfile:
+            type: RuntimeDefault
+          sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+        terminationGracePeriodSeconds: 50
+        volumes:
+        - name: snapshot-tls
+          secret:
+            defaultMode: 288
+            secretName: fastwaf-gateway-proxy-tls
+  status:
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      lastUpdateTime: "2026-12-19T23:32:21Z"
+      message: Deployment does not have minimum availability.
+      reason: MinimumReplicasUnavailable
+      status: "False"
+      type: Available
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      lastUpdateTime: "2026-12-19T23:32:21Z"
+      message: ReplicaSet "fwgw-f0393bc0de-7f5bdbd7d9" is progressing.
+      reason: ReplicaSetUpdated
+      status: "True"
+      type: Progressing
+    observedGeneration: 1
+    replicas: 1
+    terminatingReplicas: 0
+    unavailableReplicas: 1
+    updatedReplicas: 1
+- apiVersion: v1
+  kind: Service
+  metadata:
+    annotations:
+      fastwaf.franshub.io/gateway: fwgw-smoke/smoke
+    creationTimestamp: "2026-12-19T23:32:21Z"
+    labels:
+      app.kubernetes.io/component: gateway-proxy
+      app.kubernetes.io/managed-by: fastwaf-gateway
+      app.kubernetes.io/name: fastwaf-gateway-proxy
+      fastwaf.franshub.io/gateway: f0393bc0de
+      gateway.networking.k8s.io/gateway-name: smoke
+      gateway.networking.k8s.io/gateway-namespace: fwgw-smoke
+    name: fwgw-f0393bc0de
+    namespace: fastwaf-system
+    resourceVersion: "660"
+    uid: cc2f558f-3f90-4bf7-b5ec-15e3b0dabf37
+  spec:
+    clusterIP: 198.51.100.10
+    clusterIPs:
+    - 198.51.100.10
+    internalTrafficPolicy: Cluster
+    ipFamilies:
+    - IPv4
+    ipFamilyPolicy: SingleStack
+    ports:
+    - name: tcp-1883
+      port: 1883
+      protocol: TCP
+      targetPort: 1883
+    - name: udp-5683
+      port: 5683
+      protocol: UDP
+      targetPort: 5683
+    - name: tcp-8883
+      port: 8883
+      protocol: TCP
+      targetPort: 8883
+    - name: tcp-9443
+      port: 9443
+      protocol: TCP
+      targetPort: 9443
+    selector:
+      app.kubernetes.io/name: fastwaf-gateway-proxy
+      fastwaf.franshub.io/gateway: f0393bc0de
+    sessionAffinity: None
+    type: ClusterIP
+  status:
+    loadBalancer: {}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    annotations:
+      fastwaf.franshub.io/gateway: fwgw-smoke/smoke
+    creationTimestamp: "2026-12-19T23:32:21Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: gateway-proxy
+      app.kubernetes.io/managed-by: fastwaf-gateway
+      app.kubernetes.io/name: fastwaf-gateway-proxy
+      fastwaf.franshub.io/gateway: f0393bc0de
+      gateway.networking.k8s.io/gateway-name: smoke
+      gateway.networking.k8s.io/gateway-namespace: fwgw-smoke
+    name: fwgw-f0393bc0de
+    namespace: fastwaf-system
+    resourceVersion: "658"
+    uid: f9b95edc-f7b5-4a8d-88ff-4e847add7399
+  spec:
+    egress:
+    - ports:
+      - port: 1883
+        protocol: TCP
+      to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: fwgw-smoke
+        podSelector:
+          matchLabels:
+            app: broker
+    - ports:
+      - port: 5683
+        protocol: UDP
+      to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: fwgw-smoke
+        podSelector:
+          matchLabels:
+            app: coap
+    ingress:
+    - ports:
+      - port: 1883
+        protocol: TCP
+      - port: 5683
+        protocol: UDP
+      - port: 8883
+        protocol: TCP
+      - port: 9443
+        protocol: TCP
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: fastwaf-system
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/component: gateway-controller
+            app.kubernetes.io/instance: fastwaf
+            app.kubernetes.io/name: fastwaf
+      ports:
+      - port: 9444
+        protocol: TCP
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: fastwaf-gateway-proxy
+        fastwaf.franshub.io/gateway: f0393bc0de
+    policyTypes:
+    - Ingress
+    - Egress
+kind: List
+metadata:
+  resourceVersion: ""
