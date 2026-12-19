@@ -16,10 +16,10 @@ transparency log), so you can check where an artifact came from before you run i
 The signing identity of every release artifact is the release workflow at the release tag:
 
 ```text
-https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.1.3
+https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.1.4
 ```
 
-with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.1.3` with the version you verify. To
+with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.1.4` with the version you verify. To
 accept any release of this repository, use `--certificate-identity-regexp` with
 `^https://github\.com/frans-hub-io/fastwaf/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`.
 
@@ -28,7 +28,7 @@ which stores image and chart signatures in the newer bundle format; cosign 2.x r
 The examples use shell variables:
 
 ```sh
-VERSION=0.1.3
+VERSION=0.1.4
 IDENTITY="https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}"
 ISSUER=https://token.actions.githubusercontent.com
 ```
@@ -198,7 +198,7 @@ other release artifact. Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and th
 verify the signature of the checksum file first, then the assets against it:
 
 ```sh
-VERSION=0.1.3
+VERSION=0.1.4
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}" \

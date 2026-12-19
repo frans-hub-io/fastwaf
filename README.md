@@ -75,7 +75,7 @@ spec:
 YAML
 
 # 4. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
-helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.3 --namespace fastwaf-system --create-namespace \
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 
 # 5. A policy for the Gateway (monitor mode first)

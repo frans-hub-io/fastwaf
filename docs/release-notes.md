@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.1.4
+
+Published as `docker.io/franshub/fastwaf:0.1.4` and `ghcr.io/frans-hub-io/fastwaf:0.1.4` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.1.4.
+
+- **MCP results match their schemas.** `explain_rule` for OpenAPI and hard rules, `validate_policy` for a policy that
+  fails the schema check, and `explain` for an audit line without `decidedBy` returned `null` where the tool's
+  `outputSchema` declared an object, so MCP clients built on the official SDKs rejected them. Every tool result is now
+  tested against its schema.
+- **Release tarballs** hold only `fastwaf`, `LICENSE` and `NOTICE`, with fixed modes; extracting one no longer changes
+  the permissions of the target directory.
+- **Documentation.** The `fastwaf explain` example reads the audit log of every data-plane pod, the home page and
+  table headers render correctly, and the exclusion example in Tuning lists every rule id the audit log reports.
+
+### Upgrading from 0.1.3
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 -n fastwaf-system --reuse-values
+```
+
 ## 0.1.3
 
 Published as `docker.io/franshub/fastwaf:0.1.3` and `ghcr.io/frans-hub-io/fastwaf:0.1.3` for `linux/amd64` and `linux/arm64`;

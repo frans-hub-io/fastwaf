@@ -6,6 +6,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-19
+
+Fixes from following 0.1.3 as a new user: MCP results that the official SDKs rejected, the permissions of the release
+tarballs, and documentation. No chart value or CRD changes: `helm upgrade` with chart 0.1.4 updates the images.
+
 ### Fixed
 
 - `fastwaf mcp`: some results did not match the tool's own `outputSchema` (`null` where the schema declared an
@@ -386,7 +391,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.4
 [0.1.3]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.3
 [0.1.2]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.2
 [0.1.1]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.1
