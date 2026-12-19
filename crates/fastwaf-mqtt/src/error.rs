@@ -56,6 +56,8 @@ pub(crate) mod rc {
     pub const KEEP_ALIVE_TIMEOUT: u8 = 0x8D;
     /// Topic Alias invalid (DISCONNECT).
     pub const TOPIC_ALIAS_INVALID: u8 = 0x94;
+    /// Packet Identifier not found (PUBREL, PUBCOMP).
+    pub const PACKET_ID_NOT_FOUND: u8 = 0x92;
     /// Packet too large.
     pub const PACKET_TOO_LARGE: u8 = 0x95;
     /// Quota exceeded.

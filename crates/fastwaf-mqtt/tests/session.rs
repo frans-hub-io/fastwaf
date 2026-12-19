@@ -128,6 +128,18 @@ fn inbound_publish_denied() {
                 Packet::PubRec(resp(8, 0x87))
             );
             assert!(h.out.to_server.is_empty() && !h.done());
+            h.client(&Packet::PubRel(resp(8, 0)), v, &mut j);
+            assert_eq!(
+                packet(&h.out.to_client[2], S2C, v),
+                Packet::PubComp(resp(8, 0x92)),
+                "a PUBREL after a refused PUBREC is answered, not forwarded"
+            );
+            assert!(h.out.to_server.is_empty());
+            h.client(
+                &Packet::Publish(publish("deny/a", QoS::ExactlyOnce, Some(8))),
+                v,
+                &mut j,
+            );
             h.client(
                 &Packet::Publish(publish("ok/a", QoS::ExactlyOnce, Some(8))),
                 v,

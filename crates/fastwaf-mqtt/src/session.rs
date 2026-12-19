@@ -1,5 +1,6 @@
 //! The per-connection session: what the host judges and what it writes.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
@@ -267,6 +268,7 @@ pub struct Session {
     aliases_out: Aliases,
     pending_subs: Vec<PendingSub>,
     denied_qos2_out: Vec<u16>,
+    denied_qos2_in: VecDeque<u16>,
 }
 
 fn rewrite(packet: &Packet, v: Version) -> Result<Bytes, MqttError> {
@@ -376,6 +378,7 @@ impl Session {
             aliases_out: Aliases::default(),
             pending_subs: Vec::new(),
             denied_qos2_out: Vec::new(),
+            denied_qos2_in: VecDeque::new(),
             limits,
         }
     }
@@ -397,10 +400,8 @@ impl Session {
         now: std::time::Instant,
         judge: &mut dyn Judge,
     ) -> Result<Actions, MqttError> {
-        if self.client.failed().is_some() || self.server.failed().is_some() {
+        if self.is_closed() {
             self.phase = Phase::Closed;
-        }
-        if self.phase == Phase::Closed {
             return Err(MqttError::Protocol("frame after the session closed"));
         }
         let result = match dir {
@@ -450,12 +451,21 @@ impl Session {
             }
             (Phase::Active, Packet::Publish(p)) => self.on_publish(p, raw, judge),
             (Phase::Active, Packet::Subscribe(s)) => self.on_subscribe(s, raw, judge),
+            (Phase::Active, Packet::PubRel(r)) => {
+                match self.denied_qos2_in.iter().position(|id| *id == r.packet_id) {
+                    Some(i) => {
+                        self.denied_qos2_in.remove(i);
+                        let comp = Packet::PubComp(pub_resp(r.packet_id, rc::PACKET_ID_NOT_FOUND));
+                        Ok(vec![Action::ToClient(rewrite(&comp, self.v())?)])
+                    }
+                    None => Ok(vec![Action::ToServer(raw)]),
+                }
+            }
             (
                 Phase::Active,
                 Packet::Unsubscribe(_)
                 | Packet::PubAck(_)
                 | Packet::PubRec(_)
-                | Packet::PubRel(_)
                 | Packet::PubComp(_)
                 | Packet::PingReq,
             ) => Ok(vec![Action::ToServer(raw)]),
@@ -618,15 +628,25 @@ impl Session {
         }
     }
 
-    /// Client PUBLISH. Denied: QoS 0 dropped; QoS 1 and 2 get PUBACK or PUBREC 0x87 in MQTT 5
-    /// (a PUBREC of 0x80 or above ends the QoS 2 exchange, v5 §4.3.3, so no PUBREL follows),
+    /// Client PUBLISH. Denied: QoS 0 dropped; QoS 1 and 2 get PUBACK or PUBREC 0x87 in MQTT 5,
     /// and close the connection in MQTT 3.1.1, which has no negative acknowledgement.
+    ///
+    /// A PUBREC of 0x80 or above ends the QoS 2 exchange (v5 §4.3.3), but some clients (Eclipse
+    /// Paho Python 2.1 among them) still send PUBREL. The session remembers the ids it refused
+    /// (at most `max_inflight`, oldest dropped first) and answers such a PUBREL with PUBCOMP
+    /// 0x92 (Packet Identifier not found) instead of passing it to the broker. A new PUBLISH
+    /// with the same id releases it.
     fn on_publish(
         &mut self,
         p: Publish,
         raw: Bytes,
         judge: &mut dyn Judge,
     ) -> Result<Actions, MqttError> {
+        if let Some(id) = p.packet_id
+            && let Some(i) = self.denied_qos2_in.iter().position(|x| *x == id)
+        {
+            self.denied_qos2_in.remove(i);
+        }
         let alias = self.aliases_in.resolve(&p)?;
         let topic = match &alias {
             AliasUse::Use { topic, .. } => topic.as_str(),
@@ -658,10 +678,16 @@ impl Session {
                         &Packet::PubAck(pub_resp(id, rc::NOT_AUTHORIZED)),
                         v,
                     )?)],
-                    (QoS::ExactlyOnce, Version::V5) => vec![Action::ToClient(rewrite(
-                        &Packet::PubRec(pub_resp(id, rc::NOT_AUTHORIZED)),
-                        v,
-                    )?)],
+                    (QoS::ExactlyOnce, Version::V5) => {
+                        if self.denied_qos2_in.len() >= usize::from(self.limits.max_inflight) {
+                            self.denied_qos2_in.pop_front();
+                        }
+                        self.denied_qos2_in.push_back(id);
+                        vec![Action::ToClient(rewrite(
+                            &Packet::PubRec(pub_resp(id, rc::NOT_AUTHORIZED)),
+                            v,
+                        )?)]
+                    }
                 })
             }
         }
@@ -825,6 +851,9 @@ impl Session {
     /// the client's last packet ([MQTT-3.1.2-24]); the Server Keep Alive of an MQTT 5 CONNACK
     /// replaces the client's value (v5 §3.2.2.3.14). A Keep Alive of 0 has no deadline.
     pub fn next_deadline(&self) -> Option<std::time::Instant> {
+        if self.is_closed() {
+            return None;
+        }
         match self.phase {
             Phase::AwaitConnect | Phase::AwaitConnAck => Some(self.deadline),
             Phase::Active if self.keep_alive > 0 => {
@@ -854,7 +883,8 @@ impl Session {
     /// Staged drain: MQTT 5 DISCONNECT 0x8B to the client, then close. MQTT 3.1.1, and any
     /// session before the CONNACK ([MQTT-3.14.0-1]), are closed without a frame.
     pub fn goodbye(&mut self) -> Actions {
-        if self.phase == Phase::Closed {
+        if self.is_closed() {
+            self.phase = Phase::Closed;
             return Vec::new();
         }
         let to_client = (self.authenticated && self.version == Some(Version::V5))
@@ -877,9 +907,12 @@ impl Session {
         }
     }
 
-    /// True once the session has closed (an error, a close action, a deadline or the drain).
+    /// True once the session has closed: an error of the session or of either decoder, a
+    /// close action, a deadline or the drain.
     pub fn is_closed(&self) -> bool {
         self.phase == Phase::Closed
+            || self.client.failed().is_some()
+            || self.server.failed().is_some()
     }
 
     /// What the session knows about its client.
