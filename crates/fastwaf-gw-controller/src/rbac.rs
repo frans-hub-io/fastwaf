@@ -160,6 +160,68 @@ mod tests {
             .unwrap_or_else(|| panic!("{kind} {name} {ns:?}"))["rules"]
     }
 
+    /// With `FASTWAF_GATEWAY_CHART_RENDER` (a `helm template` of the gateway templates with
+    /// `gateway.namespaces` from `FASTWAF_GATEWAY_CHART_NAMESPACES`, comma-separated, and the
+    /// release namespace `FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE`), checks that the chart renders
+    /// exactly the generated rules, role references and subjects. `tests/kind-gateway/chart-check.sh`
+    /// sets them.
+    #[test]
+    fn chart_renders_the_generated_rbac() {
+        let Ok(path) = std::env::var("FASTWAF_GATEWAY_CHART_RENDER") else {
+            return;
+        };
+        let ns = std::env::var("FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE")
+            .unwrap_or_else(|_| "fastwaf-system".into());
+        let namespaces: Vec<String> = std::env::var("FASTWAF_GATEWAY_CHART_NAMESPACES")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let docs: Vec<Value> = serde_saphyr::from_str_multiple(&text).unwrap();
+        let rbac_kinds = [
+            "ServiceAccount",
+            "ClusterRole",
+            "ClusterRoleBinding",
+            "Role",
+            "RoleBinding",
+        ];
+        let key = |o: &Value| {
+            (
+                o["kind"].as_str().unwrap_or_default().to_owned(),
+                o["metadata"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                o["metadata"]["namespace"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        };
+        let rendered: Vec<&Value> = docs
+            .iter()
+            .filter(|d| rbac_kinds.contains(&d["kind"].as_str().unwrap_or_default()))
+            .filter(|d| {
+                d["metadata"]["name"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("fastwaf-gateway-"))
+            })
+            .collect();
+        let want = rbac_objects(&ns, &namespaces);
+        assert_eq!(rendered.len(), want.len(), "object count");
+        for w in &want {
+            let r = rendered
+                .iter()
+                .find(|r| key(r) == key(w))
+                .unwrap_or_else(|| panic!("chart lacks {:?}", key(w)));
+            for field in ["rules", "roleRef", "subjects"] {
+                assert_eq!(r.get(field), w.get(field), "{field} of {:?}", key(w));
+            }
+        }
+    }
+
     #[test]
     fn secrets_only_in_gateway_namespaces() {
         let objs = rbac_objects(

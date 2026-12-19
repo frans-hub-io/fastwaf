@@ -1,0 +1,195 @@
+{{- if .Values.gateway.enabled }}
+{{- $g := .Values.gateway }}
+{{- $c := $g.controller }}
+{{- $ns := .Release.Namespace }}
+{{- $ctlTls := $g.tls.existingSecrets.controller | default "fastwaf-gateway-controller-tls" }}
+{{- $proxyTls := $g.tls.existingSecrets.proxy | default "fastwaf-gateway-proxy-tls" }}
+{{- $pull := list }}
+{{- range .Values.imagePullSecrets }}
+{{- $pull = append $pull .name }}
+{{- end }}
+{{- $selector := include "fastwaf.selectorLabels" (dict "root" . "component" "gateway-controller") | fromYaml }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastwaf-gateway-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 8 }}
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $c.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: fastwaf-gateway-controller
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "fastwaf.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: controller
+          image: {{ include "fastwaf.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - gateway
+            - controller
+            - --class-name={{ $g.className }}
+            - --replicas={{ $g.proxy.replicas }}
+            - --service-type={{ $g.proxy.serviceType }}
+            {{- range (uniq $g.namespaces | sortAlpha) }}
+            - --gateway-namespace={{ . }}
+            {{- end }}
+          env:
+            {{- include "fastwaf.downwardEnv" . | nindent 12 }}
+            - name: FASTWAF_GATEWAY_PROXY_IMAGE
+              value: {{ include "fastwaf.image" . | quote }}
+            - name: FASTWAF_GATEWAY_IMAGE_PULL_POLICY
+              value: {{ .Values.image.pullPolicy | quote }}
+            - name: FASTWAF_GATEWAY_IMAGE_PULL_SECRETS
+              value: {{ join "," $pull | quote }}
+            - name: FASTWAF_GATEWAY_PROXY_TLS_SECRET
+              value: {{ $proxyTls | quote }}
+            - name: FASTWAF_CONTROLLER_SAN
+              value: {{ printf "fastwaf-gateway-controller.%s.svc" $ns | quote }}
+            - name: FASTWAF_GATEWAY_PROXY_SAN
+              value: {{ printf "fastwaf-gateway-proxy.%s.svc" $ns | quote }}
+            - name: FASTWAF_GATEWAY_CONTROLLER_LABELS
+              value: {{ toJson $selector | quote }}
+            - name: FASTWAF_GATEWAY_MONITORING_SELECTORS
+              value: {{ toJson $g.networkPolicy.monitoringSelectors | quote }}
+            - name: FASTWAF_GATEWAY_PROXY_RESOURCES
+              value: {{ toJson $g.proxy.resources | quote }}
+          ports:
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          securityContext:
+            {{- include "fastwaf.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/fastwaf/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $ctlTls }}
+            defaultMode: 0440
+      {{- with $c.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if ge (int $c.replicas) 2 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fastwaf-gateway-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fastwaf-gateway-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- with $np.metricsFrom }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9090
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - ports:
+        {{- range $np.kubeApiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $np.kubeApiCIDRs }}
+      to:
+        {{- range $np.kubeApiCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fastwaf-gateway-proxy
+      ports:
+        - port: 9444
+          protocol: TCP
+    {{- with $np.otelEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

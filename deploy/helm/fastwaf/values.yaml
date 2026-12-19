@@ -380,3 +380,44 @@ console:
   affinity: {}
   topologySpreadConstraints: []
   priorityClassName: ""
+
+gateway:
+  enabled: false
+  className: fastwaf
+  namespaces: []
+  crds:
+    install: true
+  controller:
+    replicas: 2
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    podAnnotations: {}
+    podLabels: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  proxy:
+    replicas: 2
+    serviceType: LoadBalancer
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "2"
+        memory: 1Gi
+  networkPolicy:
+    monitoringSelectors: []
+  tls:
+    existingSecrets:
+      controller: ""
+      proxy: ""
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 730
+      renewBeforeDays: 180
