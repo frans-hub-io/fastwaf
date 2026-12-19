@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 fastwaf-core.workspace = true
+fastwaf-engine.workspace = true
 fastwaf-ir.workspace = true
 fastwaf-snapshot.workspace = true
 arc-swap.workspace = true
+bytes.workspace = true
 chrono.workspace = true
 ipnet = { workspace = true, features = ["serde"] }
 rustls.workspace = true

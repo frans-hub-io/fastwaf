@@ -1044,8 +1044,10 @@ name = "fastwaf-gw-model"
 version = "0.1.4"
 dependencies = [
  "arc-swap",
+ "bytes",
  "chrono",
  "fastwaf-core",
+ "fastwaf-engine",
  "fastwaf-ir",
  "fastwaf-snapshot",
  "ipnet",
