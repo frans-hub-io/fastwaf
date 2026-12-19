@@ -329,7 +329,8 @@ computes (it never reaches `programmed`, since nothing is delivered offline).
 
 Returns the card from the [rule catalog](../reference/rule-catalog.md) (`title`, `family`, `severity`, `paranoia`,
 `tags`, `owasp`, `capec`, `summary`, `danger`, `falsePositives`, `tuning`, `snippets`, `targets`, `transforms`,
-`operator`, `source`) and the rule set it belongs to. An unknown id is a tool error that lists ids starting alike.
+`operator`, `source`) and the rule set it belongs to (`ruleSet`: name, kind and version; `null` for OpenAPI violation
+classes and hard rules, which belong to no rule set). An unknown id is a tool error that lists ids starting alike.
 
 Example (`{"id": "942100"}`, shortened):
 
@@ -370,7 +371,8 @@ Two checks, nothing applied:
 
 The result has `valid` (both checks pass), `schemaOk`, `compileOk`, per policy `schemaErrors`, `state`, `diagnostics`
 and the `status` the controller would write (its `Programmed` condition stays pending offline), the snapshot digest and
-object count, and the glue objects the controller would write.
+object count (`snapshot`; `null` when the YAML could not be compiled, for example after schema errors), and the glue
+objects the controller would write.
 
 Example (the `orders-api` policy alone; `status` left out):
 

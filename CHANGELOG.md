@@ -6,6 +6,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- `fastwaf mcp`: some results did not match the tool's own `outputSchema` (`null` where the schema declared an
+  object), so MCP clients built on the official SDKs rejected them with "Structured content does not match the tool's
+  output schema": `explain_rule` for OpenAPI violation classes and hard rules (`ruleSet`), `validate_policy` for YAML
+  that fails the schema check or cannot be compiled (`snapshot`), and `explain` for an audit line without `decidedBy`
+  or `decision`. These fields are now declared as an object or `null`, and every tool result is tested against its
+  schema.
+
 ## [0.1.3] - 2026-12-19
 
 Adds a read-only MCP server for AI agents and `fastwaf explain`, and fixes the getting-started walkthrough found by

@@ -161,6 +161,11 @@ fn out_object(props: Value) -> Value {
     json!({"type": "object", "properties": props})
 }
 
+/// An object field that is `null` when there is nothing to report.
+fn object_or_null(description: &str) -> Value {
+    json!({"type": ["object", "null"], "description": description})
+}
+
 const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "list_policies",
@@ -188,7 +193,7 @@ const TOOLS: &[ToolSpec] = &[
                 "binding": {"type": "string"},
                 "policy": {"type": "object"},
                 "chain": {"type": "array", "items": {"type": "object"}},
-                "effective": {"type": "object", "description": "The effective policy (PolicyIr) as the data plane receives it"},
+                "effective": object_or_null("The effective policy (PolicyIr) as the data plane receives it; for an unmapped route the installation's baseline policy, null when there is none"),
                 "contributors": {"type": "array", "items": {"type": "object"}},
                 "mergeCodeVersion": {"type": "object"},
                 "source": {"type": "string"},
@@ -205,7 +210,7 @@ const TOOLS: &[ToolSpec] = &[
         output: || {
             out_object(json!({
                 "card": {"type": "object"},
-                "ruleSet": {"type": "object"},
+                "ruleSet": object_or_null("The rule set of the rule; null for OpenAPI violation classes and hard rules, which belong to no rule set"),
             }))
         },
         untrusted: false,
@@ -219,7 +224,7 @@ const TOOLS: &[ToolSpec] = &[
             out_object(json!({
                 "valid": {"type": "boolean"},
                 "policies": {"type": "array", "items": {"type": "object"}},
-                "snapshot": {"type": "object"},
+                "snapshot": object_or_null("Digest and object count of the snapshot; null when the policies could not be compiled"),
                 "notes": {"type": "array", "items": {"type": "string"}},
             }))
         },
@@ -233,7 +238,7 @@ const TOOLS: &[ToolSpec] = &[
         output: || {
             out_object(json!({
                 "decision": {"type": "object"},
-                "decidedBy": {"type": "object"},
+                "decidedBy": object_or_null("The pipeline step that decided; null when no step decided"),
                 "trace": {"type": "array", "items": {"type": "string"}},
                 "findings": {"type": "array", "items": {"type": "object"}},
                 "exclusionsMatched": {"type": "array", "items": {"type": "object"}},
@@ -252,8 +257,8 @@ const TOOLS: &[ToolSpec] = &[
         output: || {
             out_object(json!({
                 "summary": {"type": "string"},
-                "decision": {"type": "object"},
-                "decidedBy": {"type": "object"},
+                "decision": object_or_null("The decision of the audit line; null when the line has none"),
+                "decidedBy": object_or_null("The pipeline step that decided; null when the line names none"),
                 "findings": {"type": "array", "items": {"type": "object"}},
                 "suggestions": {"type": "array", "items": {"type": "string"}},
                 "applied": {"type": "boolean"},

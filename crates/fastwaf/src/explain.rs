@@ -414,7 +414,7 @@ pub fn explain_event(event: &Map<String, Value>, catalog: &RuleCatalog) -> Value
     json!({
         "requestId": e.get("requestId"),
         "summary": summary,
-        "decision": e.get("decision"),
+        "decision": e.get("decision").filter(|d| d.is_object()),
         "reasonText": reason_text(reason),
         "decidedBy": decided_by.map(|c| {
             let (name, what) = step_name(c).unwrap_or(("unknown", ""));
