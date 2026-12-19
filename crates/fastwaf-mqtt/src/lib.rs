@@ -12,15 +12,25 @@
 //! The crate does no I/O and depends only on `bytes` and `thiserror` (GW-6). The host (the
 //! gateway proxy) judges each [`Subject`] through its [`Judge`] and writes the [`Action`]s.
 //!
+//! References in the documentation and test names are to the OASIS standards MQTT Version
+//! 3.1.1 (2014) and MQTT Version 5.0 (2019): section numbers (`v5 §3.3.2.3.4`) and normative
+//! statement ids (`[MQTT-3.3.2-2]`).
+//!
 //! Track A of the gateway spike owns this crate; track 0 froze its public API.
 
 mod codec;
+mod decode;
+mod encode;
 mod error;
 mod packet;
+mod props;
 mod session;
+mod topic;
 mod types;
+mod wire;
 
-pub use codec::{Decoded, Decoder, encode};
+pub use codec::{Decoded, Decoder};
+pub use encode::encode;
 pub use error::MqttError;
 pub use packet::{
     Auth, ConnAck, Connect, Disconnect, Frame, Packet, Properties, PubResp, Publish, SubAck,
@@ -29,4 +39,5 @@ pub use packet::{
 pub use session::{
     Action, Actions, CloseReason, Judge, Session, SessionView, Subject, Verdict, WillView,
 };
+pub use topic::effective_filter;
 pub use types::{Direction, Limits, MAX_REMAINING_LENGTH, MqttStr, QoS, Version};
