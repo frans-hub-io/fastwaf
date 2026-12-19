@@ -852,6 +852,8 @@ dependencies = [
  "fastwaf-dataplane",
  "fastwaf-engine",
  "fastwaf-glue",
+ "fastwaf-gw-controller",
+ "fastwaf-gw-proxy",
  "fastwaf-ir",
  "fastwaf-observe",
  "fastwaf-openapi",
@@ -1026,6 +1028,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastwaf-gw-controller"
+version = "0.1.4"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "fastwaf-gw-model",
+ "fastwaf-snapshot",
+ "k8s-openapi",
+ "tokio-util",
+]
+
+[[package]]
+name = "fastwaf-gw-model"
+version = "0.1.4"
+dependencies = [
+ "arc-swap",
+ "chrono",
+ "fastwaf-core",
+ "fastwaf-ir",
+ "fastwaf-snapshot",
+ "ipnet",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fastwaf-gw-proxy"
+version = "0.1.4"
+dependencies = [
+ "anyhow",
+ "fastwaf-snapshot",
+ "tokio-util",
+]
+
+[[package]]
 name = "fastwaf-ir"
 version = "0.1.4"
 dependencies = [
@@ -1055,6 +1093,15 @@ dependencies = [
  "fastwaf-openapi",
  "fastwaf-rules",
  "mimalloc",
+]
+
+[[package]]
+name = "fastwaf-mqtt"
+version = "0.1.4"
+dependencies = [
+ "bytes",
+ "proptest",
+ "thiserror",
 ]
 
 [[package]]

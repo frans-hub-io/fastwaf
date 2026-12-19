@@ -24,6 +24,8 @@ fastwaf-snapshot.workspace = true
 fastwaf-glue.workspace = true
 fastwaf-crs.workspace = true
 fastwaf-observe.workspace = true
+fastwaf-gw-controller.workspace = true
+fastwaf-gw-proxy.workspace = true
 kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"] }
 regex-syntax.workspace = true
 k8s-openapi = { workspace = true, features = ["v1_35"] }

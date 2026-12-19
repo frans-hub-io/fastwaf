@@ -299,7 +299,7 @@ impl SnapshotPusher {
         manifest: Manifest,
         objects: &HashMap<Digest, Arc<[u8]>>,
     ) -> Result<(), PublishError> {
-        manifest.verify()?;
+        manifest.verify_any()?;
         let missing: Vec<Digest> = manifest
             .objects
             .iter()

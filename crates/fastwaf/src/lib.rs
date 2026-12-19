@@ -20,6 +20,7 @@
 //! - `fastwaf check-config`: [`check_config`].
 //! - `fastwaf explain`: [`explain`], an audit line explained (FW-R110).
 //! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
+//! - `fastwaf gateway controller|proxy|rbac`: [`gateway_cmd`], the L4 gateway.
 
 pub mod check_config;
 pub mod cli;
@@ -29,6 +30,7 @@ pub mod controller_cmd;
 pub mod devsnap;
 pub mod explain;
 pub mod gate;
+pub mod gateway_cmd;
 pub mod inspect;
 pub mod mcp;
 pub mod migrate;

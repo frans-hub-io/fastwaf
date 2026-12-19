@@ -1,0 +1,17 @@
+[package]
+name = "fastwaf-gw-proxy"
+description = "FastWAF Gateway: the L4 data plane for TLS, TCP and UDP routes with MQTT inspection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastwaf-snapshot.workspace = true
+anyhow.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

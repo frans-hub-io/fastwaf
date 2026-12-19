@@ -83,6 +83,9 @@ pub enum Command {
     /// Run the read-only MCP server for AI agents (stdio or Streamable HTTP); cluster tools use
     /// your kubeconfig and RBAC and never write.
     Mcp(crate::mcp::McpArgs),
+    /// L4 gateway for TLSRoute, TCPRoute and UDPRoute with MQTT inspection: controller, proxy
+    /// and RBAC.
+    Gateway(crate::gateway_cmd::GatewayCommand),
 }
 
 /// `fastwaf rules …`.
@@ -557,6 +560,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),
+        Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd),
         Command::Snapshot {
             command: SnapshotCommand::Inspect(args),
         } => crate::inspect::run_inspect(&args),
@@ -642,6 +646,71 @@ mod tests {
             )),
             code(ExitCode::from(2)),
             "Community has no console role"
+        );
+    }
+
+    #[test]
+    fn gateway_subcommands_parse() {
+        use crate::gateway_cmd::GatewaySubcommand;
+        let cli = Cli::try_parse_from([
+            "fastwaf",
+            "gateway",
+            "proxy",
+            "--controller-san",
+            "fastwaf-gateway-controller.fastwaf-system.svc",
+            "--pod-name",
+            "fwgw-0",
+        ])
+        .unwrap();
+        let Command::Gateway(cmd) = cli.command else {
+            panic!("not a gateway command");
+        };
+        let GatewaySubcommand::Proxy(p) = cmd.command else {
+            panic!("not proxy");
+        };
+        assert_eq!(p.snapshot_listen, "0.0.0.0:9444".parse().unwrap());
+        assert_eq!(p.admin_listen, "0.0.0.0:9090".parse().unwrap());
+        assert_eq!(p.pod_name, "fwgw-0");
+
+        let cli = Cli::try_parse_from([
+            "fastwaf",
+            "gateway",
+            "controller",
+            "--namespace",
+            "fastwaf-system",
+            "--gateway-namespace",
+            "iot",
+            "--proxy-image",
+            "example.com/fastwaf:0.1.4",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Gateway(crate::gateway_cmd::GatewayCommand {
+                command: GatewaySubcommand::Controller(_)
+            })
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "fastwaf",
+                "gateway",
+                "controller",
+                "--namespace",
+                "x",
+                "--proxy-image",
+                "i"
+            ])
+            .is_err(),
+            "--gateway-namespace is required"
+        );
+        let w = crate::Wiring::community();
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "gateway", "--help"])),
+            code(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "gateway"])),
+            code(ExitCode::from(2))
         );
     }
 
