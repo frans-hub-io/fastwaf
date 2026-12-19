@@ -92,7 +92,9 @@ jobs:
           for arch in amd64 arm64; do
             stage="$(mktemp -d)"
             cp "dist/$arch/fastwaf" LICENSE NOTICE "$stage/"
-            tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$stage" -cf - . | gzip -n -9 > "assets/fastwaf_${VERSION}_linux_${arch}.tar.gz"
+            chmod 0755 "$stage/fastwaf"
+            chmod 0644 "$stage/LICENSE" "$stage/NOTICE"
+            tar --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$stage" -cf - fastwaf LICENSE NOTICE | gzip -n -9 > "assets/fastwaf_${VERSION}_linux_${arch}.tar.gz"
             rm -rf "$stage"
           done
           ls -l assets

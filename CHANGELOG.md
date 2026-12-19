@@ -14,6 +14,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   that fails the schema check or cannot be compiled (`snapshot`), and `explain` for an audit line without `decidedBy`
   or `decision`. These fields are now declared as an object or `null`, and every tool result is tested against its
   schema.
+- Release binary tarballs `fastwaf_<version>_linux_<arch>.tar.gz` held a `./` entry with mode 0700, so extracting
+  one changed the permissions of the target directory. They now hold only `fastwaf` (0755), `LICENSE` and `NOTICE`
+  (0644), without a directory entry.
 
 ## [0.1.3] - 2026-12-19
 
