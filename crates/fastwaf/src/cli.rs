@@ -77,6 +77,12 @@ pub enum Command {
     /// Validate a role's configuration and environment as it would at start-up, without
     /// starting it. Exit 0 valid, 2 invalid.
     CheckConfig(crate::check_config::CheckConfigArgs),
+    /// Explain an audit log line: decision, deciding step, rules, fields, evidence and a
+    /// scoped exclusion to review (never applied). Exit 0 explained, 2 input error.
+    Explain(crate::explain::ExplainArgs),
+    /// Run the read-only MCP server for AI agents (stdio or Streamable HTTP); cluster tools use
+    /// your kubeconfig and RBAC and never write.
+    Mcp(crate::mcp::McpArgs),
 }
 
 /// `fastwaf rules …`.
@@ -549,6 +555,8 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         } => crate::migrate::run_ingress_nginx(&args),
         Command::Glue(args) => crate::compile_cmd::run_glue(&args),
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
+        Command::Explain(args) => crate::explain::run_explain(&args),
+        Command::Mcp(args) => crate::mcp::run_mcp(&args),
         Command::Snapshot {
             command: SnapshotCommand::Inspect(args),
         } => crate::inspect::run_inspect(&args),

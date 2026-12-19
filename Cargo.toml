@@ -109,6 +109,7 @@ arbitrary = "=1.5.0"
 libfuzzer-sys = "=0.4.13"
 rustix = { version = "=1.1.6", default-features = false }
 mimalloc = { version = "=0.1.52", default-features = false }
+rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

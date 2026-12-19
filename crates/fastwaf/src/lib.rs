@@ -18,6 +18,8 @@
 //! - `fastwaf migrate ingress-nginx`: [`migrate`].
 //! - `fastwaf snapshot inspect`: [`inspect`].
 //! - `fastwaf check-config`: [`check_config`].
+//! - `fastwaf explain`: [`explain`], an audit line explained (FW-R110).
+//! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
 
 pub mod check_config;
 pub mod cli;
@@ -25,8 +27,10 @@ pub mod compile_cmd;
 pub mod conformance;
 pub mod controller_cmd;
 pub mod devsnap;
+pub mod explain;
 pub mod gate;
 pub mod inspect;
+pub mod mcp;
 pub mod migrate;
 pub mod test_cmd;
 pub mod tooling;
