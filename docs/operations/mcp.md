@@ -15,7 +15,7 @@ The MCP server is part of the Community edition. The Enterprise console adds its
 (planned).
 
 !!! note "Release"
-    `fastwaf mcp` and `fastwaf explain` are new after 0.1.2: they ship in the next release and in builds from `main`.
+    `fastwaf mcp` and `fastwaf explain` are new in 0.1.3.
 
 ## Install
 

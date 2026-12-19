@@ -55,7 +55,7 @@ signatures or keys.
   "features": ["console", "export.siem"],
   "freeze": false,
   "clusterBinding": "matches",
-  "controllerVersion": "0.1.2",
+  "controllerVersion": "0.1.3",
   "mergeCodeVersion": "3",
   "updatedAt": "2026-12-13T10:00:00Z"
 }

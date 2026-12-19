@@ -7,8 +7,8 @@ optional Prometheus Operator and Grafana objects.
 
 | | |
 |---|---|
-| Chart version | 0.1.2 |
-| App version | 0.1.2 |
+| Chart version | 0.1.3 |
+| App version | 0.1.3 |
 | Kubernetes | 1.33 or newer (the three newest minors are tested) |
 | Gateway API | v1.7 (standard; experimental for GRPCRoute features) |
 | Gateways | Envoy Gateway 1.10, kgateway 2.5, Istio 1.32, Traefik v3 |
@@ -53,7 +53,7 @@ optional Prometheus Operator and Grafana objects.
 3. FastWAF, allowing only the Envoy Gateway proxies to call the data plane:
 
    ```sh
-   helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 --namespace fastwaf-system --create-namespace \
+   helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.3 --namespace fastwaf-system --create-namespace \
      --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
    kubectl -n fastwaf-system rollout status deployment/fastwaf-controller
    kubectl -n fastwaf-system rollout status deployment/fastwaf-dataplane
@@ -161,7 +161,7 @@ at it:
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 -n fastwaf-system --reuse-values \
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.3 -n fastwaf-system --reuse-values \
   --set edition=enterprise --set license.existingSecret=fastwaf-license
 ```
 

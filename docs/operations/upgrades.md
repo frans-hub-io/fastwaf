@@ -3,7 +3,7 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.2 -n fastwaf-system --reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.3 -n fastwaf-system --reuse-values
 ```
 
 - Rolling updates keep capacity. The controller and the data plane may differ by one minor version during an upgrade.

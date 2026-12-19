@@ -1,5 +1,28 @@
 # Release notes
 
+## 0.1.3
+
+Published as `docker.io/franshub/fastwaf:0.1.3` and `ghcr.io/frans-hub-io/fastwaf:0.1.3` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.1.3.
+
+- **MCP server for AI agents.** `fastwaf mcp` serves read-only tools to AI coding agents such as GitHub Copilot or Cursor
+  over stdio or Streamable HTTP: list policies, show the effective settings of a route, explain a rule, validate a
+  policy offline and test a request against the engine without sending it. Cluster tools use your kubeconfig and RBAC.
+  See [MCP server for AI agents](operations/mcp.md).
+- **`fastwaf explain`.** Explains an audit log line: the decision, the step that decided, each finding with its rule
+  card and evidence, and a scoped exclusion to review.
+- **Getting started.** Works as written on a fresh cluster: Envoy Gateway is installed without its bundled Gateway API
+  CRDs, the first policy creates its backend, clusters without a LoadBalancer use a port-forward, and the audit log is
+  read from every data-plane pod.
+- **`fastwaf test`** names the most specific contributing policy and leaves excluded findings out of the scored rules.
+- **Release artifacts.** Binary tarballs contain `NOTICE`; source SBOMs name the component `fastwaf`.
+
+### Upgrading from 0.1.2
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.3 -n fastwaf-system --reuse-values
+```
+
 ## 0.1.2
 
 Published as `docker.io/franshub/fastwaf:0.1.2` and `ghcr.io/frans-hub-io/fastwaf:0.1.2` for `linux/amd64` and `linux/arm64`;

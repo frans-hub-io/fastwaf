@@ -6,6 +6,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-19
+
+Adds a read-only MCP server for AI agents and `fastwaf explain`, and fixes the getting-started walkthrough found by
+following it on a fresh cluster. No chart value or CRD changes: `helm upgrade` with chart 0.1.3 updates the images.
+
 ### Added
 
 - `fastwaf mcp`: a read-only MCP server for AI agents (GitHub Copilot, Claude Code, Cursor), over stdio or Streamable
@@ -32,6 +37,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   a port-forward, and the audit log is read from every data-plane pod. Chart and image signatures need cosign 3.x.
 - Documentation of exclusions: the audit event names an exclusion as `excludedBy: exclusions/<n>` (its position in the
   effective policy), not by its comment; how to map it back, and that `counted` does not reflect exclusions.
+- `fastwaf test` names the most specific contributing policy (as the audit event does) and leaves findings removed by
+  an exclusion out of the scored rules.
 - Uninstall lists what stays after `helm uninstall` (`fastwaf-controller-state`, `fastwaf-entitlements`, the leader
   Lease).
 
@@ -363,7 +370,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.3
 [0.1.2]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.2
 [0.1.1]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.1
 [0.1.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.0
