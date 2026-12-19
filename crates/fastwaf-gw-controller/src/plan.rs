@@ -5,10 +5,15 @@
 //! GatewayClass, Gateway, listener and route status, the data-plane objects, the snapshot
 //! objects and the events. It performs no I/O.
 //!
-//! Identifiers in the snapshot are stable across reconciles: a listener id is a hash of the
-//! listener name, a route id a hash of `kind/namespace/name` (collisions move to the next free
-//! value, in spec order for listeners and age order for routes), so a session that holds a
-//! `RouteId` keeps meaning the same route after an unrelated change.
+//! Identifiers in the snapshot:
+//!
+//! - a listener id is `protocol << 16 | port` (TCP 1, TLS 2, UDP 3), so it stays the same for one
+//!   `(port, protocol)` across snapshots and renames, and the proxy does not rebind;
+//! - route ids follow age: lower id = older route (`creationTimestamp`, then namespace/name),
+//!   which the proxy uses to break ties between equal TLS routes. A route's id is the seconds
+//!   from 2020-01-01 to its creation, raised to one above the previous (older) route's id when
+//!   that is taken, so an id changes only when routes created within the same few seconds
+//!   appear or go.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -103,6 +108,9 @@ pub struct DataPlaneObservation {
     pub ready_pods: usize,
     /// Why the last snapshot could not be published, if it could not.
     pub snapshot_error: Option<String>,
+    /// Listeners a data-plane pod could not bind (`Applied.errors` with code `bind`, object
+    /// `listener/<id>`), with the pod's message.
+    pub bind_failures: BTreeMap<ListenerId, String>,
 }
 
 /// Everything the controller has observed that one plan may read.
@@ -354,17 +362,28 @@ pub fn plan_class(world: &GwWorld, name: &str) -> Option<GatewayClassStatusPatch
     })
 }
 
-fn hash_u32(text: &str) -> u32 {
-    let d = Digest::sha256(text.as_bytes()).to_hex();
-    u32::from_str_radix(&d[..8], 16).unwrap_or(0)
+/// The listener id of a `(port, protocol)` pair.
+pub fn listener_id(port: u16, protocol: Option<L4Protocol>) -> ListenerId {
+    let p: u32 = match protocol {
+        Some(L4Protocol::Tcp) => 1,
+        Some(L4Protocol::Tls) => 2,
+        Some(L4Protocol::Udp) => 3,
+        None => 0,
+    };
+    ListenerId((p << 16) | u32::from(port))
 }
 
-fn unique_id(used: &mut BTreeSet<u32>, text: &str) -> u32 {
-    let mut id = hash_u32(text);
-    while !used.insert(id) {
-        id = id.wrapping_add(1);
+/// Start of the route id clock (2020-01-01T00:00:00Z).
+const ROUTE_ID_EPOCH: i64 = 1_577_836_800;
+
+/// The age-ordered id of the next route, given the id of the previous (older) one.
+fn route_id(created: chrono::DateTime<chrono::Utc>, previous: Option<u32>) -> u32 {
+    let secs = (created.timestamp() - ROUTE_ID_EPOCH).clamp(0, i64::from(u32::MAX));
+    let base = u32::try_from(secs).unwrap_or(u32::MAX);
+    match previous {
+        Some(p) => base.max(p.saturating_add(1)),
+        None => base,
     }
-    id
 }
 
 /// Gateway API hostname intersection; `None` when they do not intersect.
@@ -430,10 +449,8 @@ fn eval_listeners<'a>(
 ) -> Vec<ListenerEval<'a>> {
     let g = gw.meta.generation;
     let ns = &gw.meta.key.namespace;
-    let mut used = BTreeSet::new();
     let mut out: Vec<ListenerEval<'a>> = Vec::with_capacity(gw.listeners.len());
     for l in &gw.listeners {
-        let id = ListenerId(unique_id(&mut used, &l.name));
         let protocol = match l.protocol.as_str() {
             "TCP" => Some(L4Protocol::Tcp),
             "TLS" => Some(L4Protocol::Tls),
@@ -441,6 +458,7 @@ fn eval_listeners<'a>(
             _ => None,
         };
         let port_ok = u16::try_from(l.port).ok().filter(|p| *p > 0);
+        let id = listener_id(port_ok.unwrap_or(0), protocol);
         let mut accepted = Condition::new(
             types::ACCEPTED,
             true,
@@ -1112,7 +1130,7 @@ pub fn plan_gateway(
         }
         listener_irs.sort_by_key(|l| l.id);
         let mut taken: BTreeSet<usize> = BTreeSet::new();
-        let mut used_ids = BTreeSet::new();
+        let mut previous_route: Option<u32> = None;
         let mut route_irs = Vec::new();
         let mut egress = Vec::new();
         for (route, att, backends) in &attachments {
@@ -1131,15 +1149,9 @@ pub fn plan_gateway(
                 continue;
             }
             ids.sort();
-            let id = RouteId(unique_id(
-                &mut used_ids,
-                &format!(
-                    "{}/{}/{}",
-                    route_kind_name(route.kind),
-                    route.meta.key.namespace,
-                    route.meta.key.name
-                ),
-            ));
+            let raw = route_id(route.meta.created, previous_route);
+            previous_route = Some(raw);
+            let id = RouteId(raw);
             let mut backend_irs = Vec::new();
             for b in backends {
                 let addresses: Vec<SocketAddr> = b
@@ -1173,9 +1185,9 @@ pub fn plan_gateway(
                 });
             }
             let passthrough = ids.iter().any(|lid| {
-                listeners
-                    .iter()
-                    .any(|l| l.id == *lid && l.tls_mode == Some(TlsMode::Passthrough))
+                listeners.iter().any(|l| {
+                    l.in_topology && l.id == *lid && l.tls_mode == Some(TlsMode::Passthrough)
+                })
             });
             let mut protocol = None;
             if route.kind != RouteKindIr::Udp && !passthrough {
@@ -1384,6 +1396,14 @@ pub fn plan_gateway(
                     false,
                     reasons::INVALID,
                     "the listener is not valid",
+                    g,
+                )
+            } else if let Some(e) = l.in_topology.then(|| obs.bind_failures.get(&l.id)).flatten() {
+                Condition::new(
+                    types::PROGRAMMED,
+                    false,
+                    reasons::INVALID,
+                    format!("a data-plane pod cannot bind the port: {e}"),
                     g,
                 )
             } else if let Some(first) = &l.shadowed_by {

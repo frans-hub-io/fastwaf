@@ -424,9 +424,9 @@ impl Ctl {
                 .collect();
             obs.ready_pods = ready.len();
             if let Some(gp) = leading.pushers.get(&key) {
-                obs.ready_applied = gp
-                    .pusher
-                    .pods()
+                let statuses = gp.pusher.pods();
+                obs.bind_failures = bind_failures(&statuses);
+                obs.ready_applied = statuses
                     .into_iter()
                     .filter(|s| ready.contains(&s.name) && s.current.is_some())
                     .map(|s| s.objects.into_iter().collect())
@@ -755,6 +755,32 @@ impl Ctl {
     }
 }
 
+/// Listener bind failures the pods reported: `Applied.errors` with code `bind` and object
+/// `listener/<id>`. The pusher keeps the errors of a failed apply only (`ok: false`); errors
+/// that come with `ok: true` need a pusher change (see the track C report).
+fn bind_failures(
+    statuses: &[fastwaf_snapshot::PodStatus],
+) -> BTreeMap<fastwaf_gw_model::ListenerId, String> {
+    let mut out = BTreeMap::new();
+    for s in statuses {
+        let Some(f) = &s.failure else { continue };
+        for e in &f.errors {
+            if e.code != "bind" {
+                continue;
+            }
+            if let Some(id) = e
+                .object
+                .strip_prefix("listener/")
+                .and_then(|i| i.parse::<u32>().ok())
+            {
+                out.entry(fastwaf_gw_model::ListenerId(id))
+                    .or_insert_with(|| format!("{}: {}", s.name, e.message));
+            }
+        }
+    }
+    out
+}
+
 async fn publish(
     pusher: &SnapshotPusher,
     input: &GatewaySnapshotInput,
@@ -1081,6 +1107,35 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_errors_are_read_from_pod_status() {
+        let status = fastwaf_snapshot::PodStatus {
+            name: "pod-a".into(),
+            failure: Some(fastwaf_snapshot::pusher::ApplyFailure {
+                manifest: None,
+                errors: vec![
+                    fastwaf_snapshot::proto::ApplyError {
+                        object: "listener/66419".into(),
+                        code: "bind".into(),
+                        message: "address in use".into(),
+                    },
+                    fastwaf_snapshot::proto::ApplyError {
+                        object: "manifest".into(),
+                        code: "compile".into(),
+                        message: "x".into(),
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        let f = bind_failures(&[status]);
+        assert_eq!(f.len(), 1);
+        assert_eq!(
+            f[&fastwaf_gw_model::ListenerId(66419)],
+            "pod-a: address in use"
+        );
+    }
 
     #[test]
     fn removed_status_keys_become_null() {

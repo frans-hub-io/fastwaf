@@ -140,6 +140,7 @@ fn applied(w: &mut GwWorld, key: &NsName, p: &GatewayPlan) {
             pods: 2,
             ready_pods: 1,
             snapshot_error: None,
+            bind_failures: BTreeMap::new(),
         },
     );
 }
@@ -669,6 +670,7 @@ fn programmed_needs_an_address_and_an_applied_snapshot() {
             pods: 2,
             ready_pods: 1,
             snapshot_error: None,
+            bind_failures: BTreeMap::new(),
         },
     );
     let p = plan_gateway(&w, &k, now());
@@ -838,4 +840,169 @@ fn versions_parse() {
     assert_eq!(parse_version("v1.6.0-rc.1"), Some((1, 6, 0)));
     assert_eq!(parse_version("1.6"), Some((1, 6, 0)));
     assert_eq!(parse_version("x"), None);
+}
+
+#[test]
+fn route_ids_follow_age_and_listener_ids_follow_port_and_protocol() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let tls = |name: &str, created: &str| {
+        route(
+            RouteKindIr::Tls,
+            NS,
+            name,
+            created,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["a.example.com"], "rules": backends("broker", 1883)}),
+        )
+    };
+    w.routes = vec![
+        tls("young", "2026-06-01T00:00:00Z"),
+        tls("b-same-second", "2026-01-01T00:00:00Z"),
+        tls("a-same-second", "2026-01-01T00:00:00Z"),
+        tls("old", "2019-01-01T00:00:00Z"),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let id = |n: &str| s.topology.routes.iter().find(|r| r.name == n).unwrap().id.0;
+    assert!(id("old") < id("a-same-second"));
+    assert!(id("a-same-second") < id("b-same-second"));
+    assert!(id("b-same-second") < id("young"));
+    let young = id("young");
+    w.routes.retain(|r| r.meta.key.name != "b-same-second");
+    let p2 = plan_gateway(&w, &k, now());
+    let s2 = p2.snapshot.as_ref().unwrap();
+    assert_eq!(
+        s2.topology
+            .routes
+            .iter()
+            .find(|r| r.name == "young")
+            .unwrap()
+            .id
+            .0,
+        young
+    );
+    sealed_valid(&p);
+
+    let before = s
+        .topology
+        .listeners
+        .iter()
+        .find(|l| l.name == "tls")
+        .unwrap()
+        .id;
+    assert_eq!(before, listener_id(8883, Some(L4Protocol::Tls)));
+    w.gateways.get_mut(&k).unwrap().listeners[1].name = "renamed".into();
+    for r in &mut w.routes {
+        r.parent_refs[0].section_name = Some("renamed".into());
+    }
+    let p3 = plan_gateway(&w, &k, now());
+    let s3 = p3.snapshot.as_ref().unwrap();
+    assert_eq!(
+        s3.topology
+            .listeners
+            .iter()
+            .find(|l| l.name == "renamed")
+            .unwrap()
+            .id,
+        before
+    );
+    assert_ne!(
+        listener_id(1883, Some(L4Protocol::Tcp)),
+        listener_id(1883, Some(L4Protocol::Udp))
+    );
+}
+
+#[test]
+fn manifests_list_only_referenced_objects() {
+    let mut w = world();
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                {"name": "mqtt", "port": 1883, "protocol": "TCP"},
+                {"name": "tls", "port": 8883, "protocol": "TLS", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "shadow", "port": 8883, "protocol": "TLS", "hostname": "b.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "bad", "port": 8884, "protocol": "TLS", "tls": {"certificateRefs": [{"name": "mismatch"}]}}
+            ]),
+        ),
+    );
+    let t0 = "2026-01-01T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "winner",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "loser",
+            "2026-02-01T00:00:00Z",
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "on-shadow",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "shadow"}], "hostnames": ["b.example.com"], "rules": backends("echo", 8080)}),
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let mut referenced = BTreeSet::from([s.settings_digest, s.topology_digest]);
+    for l in &s.topology.listeners {
+        if let Some(t) = &l.tls {
+            referenced.extend(t.certificates.iter().copied());
+            referenced.extend(t.client_ca);
+        }
+    }
+    for r in &s.topology.routes {
+        referenced.extend(r.backends.iter().map(|b| b.endpoints));
+        if let Some(ProtocolIr::Mqtt { policy, .. }) = &r.protocol {
+            referenced.insert(*policy);
+        }
+    }
+    assert_eq!(s.object_digests(), referenced);
+    let kinds: Vec<ObjectKind> = s
+        .object_digests()
+        .iter()
+        .map(|d| s.object(d).unwrap().0)
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == ObjectKind::GwEndpoints)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == ObjectKind::GwTlsCert)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn bind_failures_make_the_listener_not_programmed() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    applied(&mut w, &k, &p);
+    w.dataplanes.get_mut(&k).unwrap().bind_failures.insert(
+        listener_id(1883, Some(L4Protocol::Tcp)),
+        "pod-a: address in use".into(),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let mqtt = cond(&listener(&p, "mqtt").conditions, types::PROGRAMMED);
+    assert!(!mqtt.status);
+    assert!(mqtt.message.contains("address in use"));
+    assert!(cond(&listener(&p, "udp").conditions, types::PROGRAMMED).status);
+    assert!(cond(&p.gateway_status.conditions, types::PROGRAMMED).status);
 }
