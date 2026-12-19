@@ -6,6 +6,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `fastwaf mcp`: a read-only MCP server for AI agents (GitHub Copilot, Claude Code, Cursor), over stdio or Streamable
+  HTTP. Tools: `list_policies` (policies with mode, targets, state and conditions), `effective_settings` (the effective
+  policy of a route or route rule, computed with the controller's merge code), `explain_rule` (rule cards from the rule
+  catalog), `validate_policy` (CRD schema check and offline compile, nothing applied), `test_request` (one request
+  through the data plane's engine offline, with findings and the exclusions that matched) and `explain`. Cluster tools
+  use the caller's kubeconfig and RBAC and only read. The HTTP transport requires a bearer token
+  (`FASTWAF_MCP_TOKEN` or `--token-file`) and listens on `127.0.0.1:8790` by default. See
+  [MCP server for AI agents](docs/operations/mcp.md).
+- `fastwaf explain`: explains an audit log line: the decision, the pipeline step that decided, each finding with its
+  rule card, field and match evidence, and a scoped exclusion as `FastWafPolicy` YAML to review (never applied).
+
 ### Changed
 
 - Release artifacts: the static binary tarballs contain `NOTICE` next to `LICENSE`, and the source SBOMs name the

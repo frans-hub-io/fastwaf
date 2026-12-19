@@ -16,6 +16,8 @@ fastwaf <command>
 | `fastwaf migrate ingress-nginx` | translate ingress-nginx ModSecurity settings into `FastWafPolicy` objects |
 | `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
+| `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
+| `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
 | `fastwaf crd` | print the `FastWafPolicy` CustomResourceDefinition |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
 | `fastwaf snapshot inspect` | print a snapshot's manifest and objects and verify every digest |
@@ -316,6 +318,37 @@ the controller's spec root) and the downward-API variables `POD_NAME`, `POD_NAME
 a rendered configuration away from the pod, for example the ConfigMaps from `helm template`. `--print` prints the
 effective configuration as JSON. Exit code 0 when the role would start, 2 when it would refuse to; warnings (a
 missing spec root or snapshot directory) do not change the exit code.
+
+## fastwaf explain
+
+```sh
+fastwaf explain '<audit line>' [--json]
+kubectl -n fastwaf-system logs deploy/fastwaf-dataplane | grep '"requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab"' | fastwaf explain
+fastwaf explain --file audit.log [--json]
+```
+
+Explains one [audit](audit-log.md) decision event: the line as the data plane writes it, the `fields` object alone, or
+either behind a log prefix such as `kubectl logs --prefix`. With `--file` or standard input, the first line that holds
+a `fastwaf.decision` event is used. The explanation names the decision in plain language, the pipeline step that
+decided (`decidedBy`), each finding with its card from the [rule catalog](rule-catalog.md) (title, paranoia level,
+typical false positives, tuning advice), the field and the match evidence, and, for each finding that counted, a scoped
+exclusion as `FastWafPolicy` YAML (rule id, operation or path, field) with a comment placeholder. Nothing is applied:
+review the YAML and change the policy through your usual process. `--json` prints one document, the same as the MCP
+tool [`explain`](../operations/mcp.md#explain). The audit line holds no request values, so neither does the
+explanation. Exit code 0, 2 when the input holds no decision event.
+
+## fastwaf mcp
+
+```sh
+fastwaf mcp [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+fastwaf mcp --transport http [--listen 127.0.0.1:8790] [--token-file PATH] [--allowed-host NAME]
+```
+
+Runs the read-only MCP server for AI agents: six tools that list policies and their status, show the effective
+settings of a route, explain rules and audit lines, validate policy YAML and test a request offline. Cluster tools use
+your kubeconfig and its RBAC and never write. The HTTP transport needs a bearer token (`FASTWAF_MCP_TOKEN` or
+`--token-file`) and listens on loopback by default. See [MCP server](../operations/mcp.md). Exit code 0 after a clean
+shutdown, 1 on a runtime error, 2 for a configuration error (for example the HTTP transport without a token).
 
 ## fastwaf snapshot inspect
 

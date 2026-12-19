@@ -152,6 +152,11 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
     Read-only management console for one cluster.
 
+-   :material-robot-outline:{ .fw-card__icon } **[MCP server for AI agents](operations/mcp.md)**
+
+    `fastwaf mcp`: coding agents list policies, read effective settings, test requests and explain blocks, read-only
+    with your kubeconfig.
+
 -   :material-compare-horizontal:{ .fw-card__icon } **[Editions](editions.md)**
 
     What Community and Enterprise include.
