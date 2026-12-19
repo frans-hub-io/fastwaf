@@ -1059,8 +1059,26 @@ name = "fastwaf-gw-proxy"
 version = "0.1.4"
 dependencies = [
  "anyhow",
+ "arc-swap",
+ "axum",
+ "bytes",
+ "chrono",
+ "fastwaf-core",
+ "fastwaf-engine",
+ "fastwaf-gw-model",
+ "fastwaf-mqtt",
  "fastwaf-snapshot",
+ "ipnet",
+ "prometheus-client",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
  "tokio-util",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]

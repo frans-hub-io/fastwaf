@@ -9,9 +9,30 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+fastwaf-core.workspace = true
+fastwaf-engine.workspace = true
+fastwaf-gw-model.workspace = true
+fastwaf-mqtt.workspace = true
 fastwaf-snapshot.workspace = true
 anyhow.workspace = true
+arc-swap.workspace = true
+axum = { workspace = true, features = ["http1", "tokio"] }
+bytes.workspace = true
+ipnet.workspace = true
+prometheus-client.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio-rustls.workspace = true
+tokio-stream.workspace = true
 tokio-util.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }
 
 [lints]
 workspace = true

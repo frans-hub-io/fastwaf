@@ -1,0 +1,204 @@
+//! The per-pod memory budget and admission (GW-9, GW-10).
+//!
+//! [`Budget`] counts reserved bytes against a limit. Accepting a connection reserves
+//! `connReserveBytes`; a forwarding direction that needs a large buffer reserves the growth.
+//! A failed reservation refuses a new connection right after `accept`, or pauses reading on an
+//! existing one until bytes are free or `readStallMs` passes. Lowering the limit never evicts:
+//! reservations already held stay, only new ones see the new limit.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+
+/// Share of the cgroup memory limit used as the pod budget.
+pub const POD_BUDGET_PERCENT: u64 = 70;
+/// Pod budget when neither the snapshot nor the cgroup gives one (1 GiB).
+pub const DEFAULT_POD_BUDGET: u64 = 1 << 30;
+
+/// Reads the cgroup v2 `memory.max` (or v1 `memory.limit_in_bytes`); `None` when unlimited
+/// or unreadable.
+pub fn cgroup_memory_limit() -> Option<u64> {
+    for path in [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let t = text.trim();
+            if t == "max" {
+                return None;
+            }
+            if let Ok(n) = t.parse::<u64>()
+                && n < (1 << 62)
+            {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// The pod budget: the snapshot's `podBytes`, else 70% of the memory limit, else 1 GiB.
+pub fn pod_budget(pod_bytes: Option<u64>, memory_limit: Option<u64>) -> u64 {
+    pod_bytes
+        .or_else(|| memory_limit.map(|m| m / 100 * POD_BUDGET_PERCENT))
+        .unwrap_or(DEFAULT_POD_BUDGET)
+}
+
+/// Reserved bytes against a limit.
+#[derive(Debug)]
+pub struct Budget {
+    limit: AtomicU64,
+    used: AtomicU64,
+    freed: Notify,
+}
+
+impl Budget {
+    /// A budget of `limit` bytes.
+    pub fn new(limit: u64) -> Arc<Self> {
+        Arc::new(Budget {
+            limit: AtomicU64::new(limit),
+            used: AtomicU64::new(0),
+            freed: Notify::new(),
+        })
+    }
+
+    /// Changes the limit for new reservations.
+    pub fn set_limit(&self, limit: u64) {
+        self.limit.store(limit, Ordering::Release);
+        self.freed.notify_waiters();
+    }
+
+    /// The limit.
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Acquire)
+    }
+
+    /// Reserved bytes.
+    pub fn used(&self) -> u64 {
+        self.used.load(Ordering::Acquire)
+    }
+
+    /// Reserves `bytes` now, or `None` when that would pass the limit.
+    pub fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<Reservation> {
+        let limit = self.limit();
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            let next = used.checked_add(bytes)?;
+            if next > limit {
+                return None;
+            }
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    return Some(Reservation {
+                        budget: Arc::clone(self),
+                        bytes,
+                    });
+                }
+                Err(now) => used = now,
+            }
+        }
+    }
+
+    /// Reserves `bytes`, waiting up to `timeout` for other reservations to be released.
+    pub async fn reserve_wait(
+        self: &Arc<Self>,
+        bytes: u64,
+        timeout: Duration,
+    ) -> Option<Reservation> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.freed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(r) = self.try_reserve(bytes) {
+                return Some(r);
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.try_reserve(bytes);
+            }
+        }
+    }
+
+    fn release(&self, bytes: u64) {
+        self.used.fetch_sub(bytes, Ordering::AcqRel);
+        self.freed.notify_waiters();
+    }
+}
+
+/// Reserved bytes, released on drop.
+#[derive(Debug)]
+pub struct Reservation {
+    budget: Arc<Budget>,
+    bytes: u64,
+}
+
+impl Reservation {
+    /// Bytes held.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn n_fit_and_n_plus_one_is_refused() {
+        let b = Budget::new(10 * 32 * 1024);
+        let held: Vec<_> = (0..10).map(|_| b.try_reserve(32 * 1024).unwrap()).collect();
+        assert!(b.try_reserve(32 * 1024).is_none());
+        assert_eq!(b.used(), 10 * 32 * 1024);
+        drop(held);
+        assert_eq!(b.used(), 0);
+        assert!(b.try_reserve(32 * 1024).is_some());
+    }
+
+    #[test]
+    fn a_lower_limit_does_not_evict() {
+        let b = Budget::new(100);
+        let r = b.try_reserve(80).unwrap();
+        b.set_limit(50);
+        assert_eq!(b.used(), 80);
+        assert!(b.try_reserve(1).is_none());
+        drop(r);
+        assert!(b.try_reserve(50).is_some());
+    }
+
+    #[tokio::test]
+    async fn waiting_reservation_gets_freed_bytes() {
+        let b = Budget::new(100);
+        let r = b.try_reserve(100).unwrap();
+        let b2 = Arc::clone(&b);
+        let waiter =
+            tokio::spawn(
+                async move { b2.reserve_wait(60, Duration::from_secs(5)).await.is_some() },
+            );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(r);
+        assert!(waiter.await.unwrap());
+        assert!(
+            b.reserve_wait(200, Duration::from_millis(30))
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pod_budget_sources() {
+        assert_eq!(pod_budget(Some(5), Some(1000)), 5);
+        assert_eq!(pod_budget(None, Some(1000)), 700);
+        assert_eq!(pod_budget(None, None), DEFAULT_POD_BUDGET);
+    }
+}
