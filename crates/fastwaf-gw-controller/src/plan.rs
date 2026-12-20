@@ -744,10 +744,13 @@ fn namespace_allowed(world: &GwWorld, gw: &GatewayView, l: &ListenerSpec, route_
     }
 }
 
-/// A resolved backend: Service, port, weight.
+/// A backend reference with its weight: the Service when it resolves, `None` when it does
+/// not (it then rejects its share of the connections, contract amendment A3).
 #[derive(Clone, Debug)]
 struct ResolvedBackend<'a> {
-    service: &'a ServiceView,
+    service: Option<&'a ServiceView>,
+    namespace: String,
+    name: String,
     port: i64,
     weight: u32,
 }
@@ -761,6 +764,13 @@ fn resolve_backends<'a>(
     let mut out = Vec::new();
     for b in &route.backends {
         let shown = format!("{}/{}", b.namespace, b.name);
+        let unresolved = ResolvedBackend {
+            service: None,
+            namespace: b.namespace.clone(),
+            name: b.name.clone(),
+            port: b.port.unwrap_or(0),
+            weight: b.weight,
+        };
         if !(b.group.is_empty() && b.kind == "Service") {
             problems.push((
                 reasons::INVALID_KIND,
@@ -769,6 +779,7 @@ fn resolve_backends<'a>(
                     b.group, b.kind
                 ),
             ));
+            out.push(unresolved);
             continue;
         }
         if b.namespace != route.meta.key.namespace
@@ -790,6 +801,7 @@ fn resolve_backends<'a>(
                 reasons::REF_NOT_PERMITTED,
                 format!("{shown}: no ReferenceGrant allows this reference"),
             ));
+            out.push(unresolved);
             continue;
         }
         let Some(svc) = world
@@ -800,6 +812,7 @@ fn resolve_backends<'a>(
                 reasons::BACKEND_NOT_FOUND,
                 format!("{shown}: Service not found"),
             ));
+            out.push(unresolved);
             continue;
         };
         let Some(port) = b.port else {
@@ -807,6 +820,7 @@ fn resolve_backends<'a>(
                 reasons::BACKEND_NOT_FOUND,
                 format!("{shown}: port is required"),
             ));
+            out.push(unresolved);
             continue;
         };
         if !svc.ports.iter().any(|p| p.port == port) {
@@ -814,6 +828,7 @@ fn resolve_backends<'a>(
                 reasons::BACKEND_NOT_FOUND,
                 format!("{shown}: the Service has no port {port}"),
             ));
+            out.push(unresolved);
             continue;
         }
         if svc.headless() {
@@ -821,12 +836,12 @@ fn resolve_backends<'a>(
                 reasons::UNSUPPORTED_VALUE,
                 format!("{shown}: headless Services are not supported"),
             ));
+            out.push(unresolved);
             continue;
         }
         out.push(ResolvedBackend {
-            service: svc,
-            port,
-            weight: b.weight,
+            service: Some(svc),
+            ..unresolved
         });
     }
     let cond = match problems.first() {
@@ -1205,18 +1220,23 @@ pub fn plan_gateway(
             for b in backends {
                 let addresses: Vec<SocketAddr> = b
                     .service
-                    .cluster_ips
                     .iter()
+                    .flat_map(|svc| svc.cluster_ips.iter())
                     .filter_map(|ip| ip.parse::<IpAddr>().ok())
                     .filter_map(|ip| Some(SocketAddr::new(ip, u16::try_from(b.port).ok()?)))
                     .collect();
-                if addresses.is_empty() {
-                    continue;
+                if let Some(svc) = b.service
+                    && !addresses.is_empty()
+                {
+                    egress.push(EgressTarget {
+                        service: svc.clone(),
+                        port: b.port,
+                    });
                 }
                 let ep = EndpointsIr {
                     service: NsNameIr {
-                        namespace: b.service.key.namespace.clone(),
-                        name: b.service.key.name.clone(),
+                        namespace: b.namespace.clone(),
+                        name: b.name.clone(),
                     },
                     port: u16::try_from(b.port).unwrap_or(0),
                     addresses,
@@ -1228,10 +1248,6 @@ pub fn plan_gateway(
                     }),
                     Err(e) => problems.push(e.to_string()),
                 }
-                egress.push(EgressTarget {
-                    service: b.service.clone(),
-                    port: b.port,
-                });
             }
             let passthrough = ids.iter().any(|lid| {
                 listeners.iter().any(|l| {
@@ -1269,9 +1285,11 @@ pub fn plan_gateway(
                     None => backends
                         .iter()
                         .any(|b| {
-                            b.service.ports.iter().any(|p| {
-                                p.port == b.port
-                                    && p.app_protocol.as_deref() == Some(MQTT_APP_PROTOCOL)
+                            b.service.is_some_and(|svc| {
+                                svc.ports.iter().any(|p| {
+                                    p.port == b.port
+                                        && p.app_protocol.as_deref() == Some(MQTT_APP_PROTOCOL)
+                                })
                             })
                         })
                         .then(default_mqtt_policy),

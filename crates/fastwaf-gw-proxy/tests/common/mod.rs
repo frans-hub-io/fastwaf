@@ -119,6 +119,23 @@ impl World {
             .unwrap()
     }
 
+    /// A backend reference that did not resolve: no address.
+    pub fn unresolved(&mut self, name: &str, port: u16) -> Digest {
+        self.builder
+            .add(
+                ObjectKind::GwEndpoints,
+                &EndpointsIr {
+                    service: NsNameIr {
+                        namespace: "iot".into(),
+                        name: name.into(),
+                    },
+                    port,
+                    addresses: Vec::new(),
+                },
+            )
+            .unwrap()
+    }
+
     pub fn cert(&mut self, name: &str) -> Digest {
         let chain = read_cert(&format!("{name}.crt"));
         let key = read_cert(&format!("{name}.key"));

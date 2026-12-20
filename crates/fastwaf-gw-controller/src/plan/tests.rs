@@ -1115,3 +1115,49 @@ fn tls_listeners_share_a_port_by_hostname() {
     }
     sealed_valid(&p2);
 }
+
+#[test]
+fn unresolved_backends_keep_their_weight_with_no_address() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    w.routes = vec![route(
+        RouteKindIr::Tcp,
+        NS,
+        "split",
+        "2026-01-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": [{"backendRefs": [
+            {"name": "echo", "port": 8080, "weight": 1},
+            {"name": "missing", "port": 8080, "weight": 3},
+            {"name": "echo", "port": 9999, "weight": 2}
+        ]}]}),
+    )];
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(rr_of(&p, "split").reason, reasons::BACKEND_NOT_FOUND);
+    let s = p.snapshot.as_ref().unwrap();
+    let r = &s.topology.routes[0];
+    let seen: Vec<(String, u16, u32, usize)> = r
+        .backends
+        .iter()
+        .map(|b| {
+            let (kind, bytes) = s.object(&b.endpoints).unwrap();
+            assert_eq!(kind, ObjectKind::GwEndpoints);
+            let e: EndpointsIr = serde_json::from_slice(bytes).unwrap();
+            (e.service.name, e.port, b.weight, e.addresses.len())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("echo".to_owned(), 8080, 1, 1),
+            ("missing".to_owned(), 8080, 3, 0),
+            ("echo".to_owned(), 9999, 2, 0),
+        ],
+        "invalid references stay with their weight and no address"
+    );
+    let egress = p.provision.as_ref().unwrap().network_policy["spec"]["egress"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(egress, 1, "egress only to the resolved Service");
+    sealed_valid(&p);
+}

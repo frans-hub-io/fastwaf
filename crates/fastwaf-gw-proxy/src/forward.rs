@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastwaf_gw_model::CompiledRoute;
-use fastwaf_gw_model::ir::{NsNameIr, UpstreamIr};
+use fastwaf_gw_model::ir::{EndpointsIr, NsNameIr, UpstreamIr};
 use prometheus_client::metrics::counter::Counter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -243,17 +243,16 @@ where
     }
 }
 
-/// Picks a backend by weight among those with weight > 0 and an address, skipping `tried`.
-pub fn pick<'a>(
-    route: &'a CompiledRoute,
-    tried: &[usize],
+fn weighted(
+    route: &CompiledRoute,
+    eligible: impl Fn(usize, &EndpointsIr) -> bool,
     rng: &mut SplitMix,
-) -> Option<(usize, SocketAddr, &'a NsNameIr, u16)> {
+) -> Option<usize> {
     let candidates: Vec<(usize, u64)> = route
         .backends
         .iter()
         .enumerate()
-        .filter(|(i, (e, w))| *w > 0 && !e.addresses.is_empty() && !tried.contains(i))
+        .filter(|(i, (e, w))| *w > 0 && eligible(*i, e))
         .map(|(i, (_, w))| (i, u64::from(*w)))
         .collect();
     let total: u64 = candidates.iter().map(|(_, w)| w).sum();
@@ -261,7 +260,7 @@ pub fn pick<'a>(
         return None;
     }
     let mut x = rng.below(total);
-    let idx = candidates
+    candidates
         .iter()
         .find(|(_, w)| {
             if x < *w {
@@ -271,17 +270,66 @@ pub fn pick<'a>(
                 false
             }
         })
-        .map(|(i, _)| *i)?;
+        .map(|(i, _)| *i)
+}
+
+fn target<'a>(
+    route: &'a CompiledRoute,
+    idx: usize,
+    rng: &mut SplitMix,
+) -> (usize, SocketAddr, &'a NsNameIr, u16) {
     let (e, _) = &route.backends[idx];
     let addr = e.addresses[usize::try_from(rng.below(e.addresses.len() as u64)).unwrap_or(0)];
-    Some((idx, addr, &e.service, e.port))
+    (idx, addr, &e.service, e.port)
+}
+
+/// Picks a backend by weight among those with weight > 0 and an address, skipping `tried`
+/// (GW-20 retries).
+pub fn pick<'a>(
+    route: &'a CompiledRoute,
+    tried: &[usize],
+    rng: &mut SplitMix,
+) -> Option<(usize, SocketAddr, &'a NsNameIr, u16)> {
+    let idx = weighted(
+        route,
+        |i, e| !e.addresses.is_empty() && !tried.contains(&i),
+        rng,
+    )?;
+    Some(target(route, idx, rng))
+}
+
+/// The first pick of a connection: by weight among every backend with weight > 0, including
+/// those that did not resolve (no address). Landing on one of those rejects the connection,
+/// so an invalid backend rejects its share of the traffic (contract amendment A3).
+#[derive(Debug)]
+pub enum FirstPick<'a> {
+    /// A backend with an address: index, address, Service and port.
+    Backend(usize, SocketAddr, &'a NsNameIr, u16),
+    /// A backend reference that did not resolve.
+    Invalid,
+    /// No backend with weight > 0.
+    None,
+}
+
+/// See [`FirstPick`].
+pub fn pick_first<'a>(route: &'a CompiledRoute, rng: &mut SplitMix) -> FirstPick<'a> {
+    let Some(idx) = weighted(route, |_, _| true, rng) else {
+        return FirstPick::None;
+    };
+    if route.backends[idx].0.addresses.is_empty() {
+        return FirstPick::Invalid;
+    }
+    let (i, a, s, p) = target(route, idx, rng);
+    FirstPick::Backend(i, a, s, p)
 }
 
 /// Why no upstream connection was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialError {
-    /// The route has no backend with weight > 0 and an address.
+    /// The route has no backend with weight > 0.
     NoBackend,
+    /// The weighted pick chose a backend reference that did not resolve.
+    Invalid,
     /// Every attempt failed.
     Unavailable,
 }
@@ -291,13 +339,15 @@ impl DialError {
     pub fn label(self) -> &'static str {
         match self {
             DialError::NoBackend => "no_backend",
+            DialError::Invalid => "backend_invalid",
             DialError::Unavailable => "upstream_unavailable",
         }
     }
 }
 
-/// Connects to a backend of `route`. A connect failure tries another backend by weight, at
-/// most `retries` more times within `retryBudgetMs` (GW-20).
+/// Connects to a backend of `route`. The first pick is weighted over every backend, so an
+/// unresolved one rejects its share (no retry). A connect failure tries another backend with
+/// an address by weight, at most `retries` more times within `retryBudgetMs` (GW-20).
 pub async fn dial(
     route: &CompiledRoute,
     up: &UpstreamIr,
@@ -306,16 +356,21 @@ pub async fn dial(
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(u64::from(up.retry_budget_ms));
     let connect_timeout = Duration::from_millis(u64::from(up.connect_timeout_ms));
+    let mut next = match pick_first(route, rng) {
+        FirstPick::Backend(i, a, s, p) => Some((i, a, s, p)),
+        FirstPick::Invalid => return Err(DialError::Invalid),
+        FirstPick::None => return Err(DialError::NoBackend),
+    };
     let mut tried = Vec::new();
-    let mut any = false;
     for _ in 0..=up.retries {
-        let Some((idx, addr, service, port)) = pick(route, &tried, rng).or_else(|| {
-            tried.clear();
-            pick(route, &tried, rng)
+        let Some((idx, addr, service, port)) = next.take().or_else(|| {
+            pick(route, &tried, rng).or_else(|| {
+                tried.clear();
+                pick(route, &tried, rng)
+            })
         }) else {
             break;
         };
-        any = true;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
             break;
@@ -328,9 +383,5 @@ pub async fn dial(
             _ => tried.push(idx),
         }
     }
-    Err(if any {
-        DialError::Unavailable
-    } else {
-        DialError::NoBackend
-    })
+    Err(DialError::Unavailable)
 }

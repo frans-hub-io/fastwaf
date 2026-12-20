@@ -130,6 +130,7 @@ impl Metrics {
             "error",
             "no_route",
             "no_backend",
+            "backend_invalid",
             "upstream_unavailable",
             "tls",
             "sni",

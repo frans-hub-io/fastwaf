@@ -8,7 +8,8 @@
 //! - a new listener is bound (a failure is reported as a `bind` error and leaves the others
 //!   serving; it is retried on the next sync);
 //! - every open connection whose route is gone, no longer attaches to its listener, or no
-//!   longer has the backend Service the connection uses, goes through the staged drain;
+//!   longer has the backend Service the connection uses (or has it only as an unresolved
+//!   reference without an address), goes through the staged drain;
 //! - everything else (new routes, weights, other backends, settings) only affects new
 //!   connections.
 //!
@@ -132,7 +133,7 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
         Some((svc, port)) => route
             .backends
             .iter()
-            .any(|(e, _)| e.service == svc && e.port == port),
+            .any(|(e, _)| e.service == svc && e.port == port && !e.addresses.is_empty()),
     }
 }
 

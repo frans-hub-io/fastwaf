@@ -175,11 +175,19 @@ pub async fn serve(
                 count("no_route");
                 continue;
             };
-            let Some((_, addr, service, port)) = crate::forward::pick(route, &[], &mut ctx.rng())
-            else {
-                ctx.metrics.connection(name, "no_backend");
-                count("no_backend");
-                continue;
+            let picked = crate::forward::pick_first(route, &mut ctx.rng());
+            let (addr, service, port) = match picked {
+                crate::forward::FirstPick::Backend(_, addr, service, port) => (addr, service, port),
+                crate::forward::FirstPick::Invalid => {
+                    ctx.metrics.connection(name, "backend_invalid");
+                    count("backend_invalid");
+                    continue;
+                }
+                crate::forward::FirstPick::None => {
+                    ctx.metrics.connection(name, "no_backend");
+                    count("no_backend");
+                    continue;
+                }
             };
             let bind: SocketAddr = if addr.is_ipv4() {
                 (Ipv4Addr::UNSPECIFIED, 0).into()

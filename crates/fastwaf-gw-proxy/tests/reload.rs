@@ -414,3 +414,63 @@ async fn shutdown_spreads_closes_over_the_window() {
     assert_eq!(proxy.ctx.metrics.closed_value("l", "drain"), total_n as u64);
     let _ = Arc::clone(&proxy.ctx);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unresolved_backends_reject_their_share_of_connections() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let ok = w.endpoints("echo", be.addr);
+    let bad = w.unresolved("missing", 8080);
+    w.listener(1, "l", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(ok, 1), (bad, 3)], &[]);
+    w.apply(&proxy).await;
+    let n = 200;
+    let mut served = 0;
+    for _ in 0..n {
+        let mut s = connect(port).await;
+        if echo_roundtrip(&mut s, b"x").await {
+            served += 1;
+        }
+    }
+    let m = &proxy.ctx.metrics;
+    eventually("all closes counted", Duration::from_secs(3), || {
+        m.closed_value("l", "backend_invalid") + served == n
+    })
+    .await;
+    let rejected = m.closed_value("l", "backend_invalid");
+    eprintln!(
+        "NUMBERS unresolved backend with weight 3 of 4: {rejected} of {n} connections rejected"
+    );
+    assert!((120..=180).contains(&rejected), "{rejected} of {n}");
+    assert_eq!(be.accepted.load(Ordering::SeqCst) as u64, n - rejected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backend_that_stops_resolving_drains_its_connections() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let ok = w.endpoints("echo", be.addr);
+    w.listener(1, "l", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(ok, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut open = open_many(port, 2).await;
+    let gone = w.unresolved("echo", be.addr.port());
+    w.route(1, RouteKindIr::Tcp, &[1], &[(gone, 1)], &[]);
+    w.apply(&proxy).await;
+    assert!(all_closed(&mut open).await);
+    let mut s = connect(port).await;
+    assert!(
+        closed_within(&mut s, Duration::from_secs(2))
+            .await
+            .is_some()
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("labels", Duration::from_secs(2), || {
+        m.closed_value("l", "drain") == 2 && m.closed_value("l", "backend_invalid") == 1
+    })
+    .await;
+}
