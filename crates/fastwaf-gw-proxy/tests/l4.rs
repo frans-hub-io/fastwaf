@@ -662,3 +662,58 @@ async fn udp_sessions_limits_and_anti_amplification() {
         s.elapsed()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_unresolved_backend_rejects_its_share_of_sessions() {
+    let (proxy, _) = start_proxy();
+    let echo = udp_backend(1).await;
+    let port = free_port();
+    let mut w = World::new();
+    w.settings.udp.max_sessions_per_source = 1000;
+    let ok = w.endpoints("echo", echo);
+    let bad = w.unresolved("missing", 5353);
+    w.listener(1, "udp", port, L4Protocol::Udp);
+    w.route(1, RouteKindIr::Udp, &[1], &[(ok, 1), (bad, 3)], &[]);
+    w.apply(&proxy).await;
+    let n: u64 = 200;
+    let mut clients = Vec::new();
+    for _ in 0..n {
+        let s = UdpSocket::bind((LOCAL, 0)).await.unwrap();
+        s.connect((LOCAL, port)).await.unwrap();
+        s.send(b"q").await.unwrap();
+        clients.push(s);
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for s in clients {
+        set.spawn(async move {
+            let mut buf = [0_u8; 16];
+            matches!(
+                tokio::time::timeout(Duration::from_millis(1500), s.recv(&mut buf)).await,
+                Ok(Ok(1))
+            )
+        });
+    }
+    let mut answered = 0;
+    while let Some(r) = set.join_next().await {
+        answered += u64::from(r.unwrap());
+    }
+    let m = &proxy.ctx.metrics;
+    let rejected = m
+        .udp_datagrams
+        .get_or_create(&fastwaf_gw_proxy::metrics::l3(
+            "listener",
+            "udp",
+            "direction",
+            "in",
+            "result",
+            "backend_invalid",
+        ))
+        .get();
+    eprintln!(
+        "NUMBERS udp unresolved backend with weight 3 of 4: {rejected} of {n} sessions rejected, {answered} answered"
+    );
+    assert!((120..=180).contains(&rejected), "{rejected} of {n}");
+    assert_eq!(m.connections_value("udp", "backend_invalid"), rejected);
+    assert_eq!(m.connections_value("udp", "accepted"), n - rejected);
+    assert_eq!(answered, n - rejected);
+}
