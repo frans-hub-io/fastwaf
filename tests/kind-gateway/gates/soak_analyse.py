@@ -20,7 +20,8 @@ def row(name, got, thr, ok):
 
 
 pods = sorted({p for s in samples for p in s["pods"]})
-row("sessions open on the proxies at the start", open_at_start, ">= 2000", open_at_start >= 2000)
+want = int(os.environ.get("SOAK_MIN_SESSIONS", "2000"))
+row("sessions open on the proxies at the start", open_at_start, f">= {want}", open_at_start >= want)
 
 
 def m(p, prefix, contains=""):

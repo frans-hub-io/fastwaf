@@ -9,11 +9,19 @@ KUBECTL=${KUBECTL:-kubectl}
 HELM=${HELM:-helm}
 DOCKER=${DOCKER:-docker}
 CLUSTER=${CLUSTER:-fastwaf-gw-gates}
+CLUSTER_MODE=${CLUSTER_MODE:-kind}
 WORK=${WORK_DIR:?set WORK_DIR to a scratch directory that lives as long as the cluster}
 RES=${RESULTS_DIR:-$H/results}
-NS=fastwaf-system
-GNS=fwgw-gates
-export KUBECONFIG=$WORK/kubeconfig
+NS=${CONTROLLER_NAMESPACE:-fastwaf-system}
+GNS=${GATES_NAMESPACE:-fwgw-gates}
+CLASS=${GATEWAY_CLASS:-fastwaf}
+export FWGW_NS=$NS FWGW_GNS=$GNS
+if [ "$CLUSTER_MODE" = kind ]; then
+  export KUBECONFIG=$WORK/kubeconfig
+else
+  : "${KUBECONFIG:?set KUBECONFIG for CLUSTER_MODE=$CLUSTER_MODE}"
+  export KUBECONFIG
+fi
 mkdir -p "$WORK" "$RES"
 
 k() { "$KUBECTL" "$@"; }
@@ -44,12 +52,26 @@ judge() {
 
 note() { printf '%s\n' "$*" >> "$GOUT/notes.md"; }
 
+retry() {
+  local n=$1 i
+  shift
+  for i in $(seq 1 "$n"); do
+    "$@" && return 0
+    sleep 5
+  done
+  return 1
+}
+
 gate_end() {
   local title=$1
   {
     echo "# $title"
     echo
-    echo "Cluster \`$CLUSTER\` (kind, one node), image \`${FASTWAF_IMAGE:-unknown}\`, started $GATE_START, finished $(utc)."
+    if [ "$CLUSTER_MODE" = kind ]; then
+      echo "Cluster \`$CLUSTER\` (kind, one node), image \`${FASTWAF_IMAGE:-unknown}\`, started $GATE_START, finished $(utc)."
+    else
+      echo "Cluster \`$CLUSTER\` ($CLUSTER_MODE), image \`${FASTWAF_IMAGE:-unknown}\`, started $GATE_START, finished $(utc)."
+    fi
     echo
     echo "| Check | Measured | Threshold | Result |"
     echo "|---|---|---|---|"

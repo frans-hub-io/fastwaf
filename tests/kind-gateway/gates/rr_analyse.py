@@ -20,8 +20,15 @@ ip_pod = {ip: pod for pod, ip in old.items()}
 drains = {}
 for pod in old:
     ts = []
+    seen = set()
     path = os.path.join(work, f"rr-{pod}.log")
     for line in open(path) if os.path.exists(path) else []:
+        stamp, _, rest = line.partition(" ")
+        if stamp[:1].isdigit() and rest.startswith("{"):
+            if line in seen:
+                continue
+            seen.add(line)
+            line = rest
         if '"kind":"drain_close"' in line:
             try:
                 ts.append(int(json.loads(line)["tsMs"]))
@@ -49,6 +56,13 @@ for pod, ts in drains.items():
     row(f"pod {pod[-5:]}: sessions closed by the staged drain", n, "recorded", True)
     row(f"pod {pod[-5:]}: most sessions closed in one second", f"{mx} ({100.0 * mx / n:.1f} % of {n})", "<= 10 % of the pod's sessions", mx <= 0.10 * n)
     row(f"pod {pod[-5:]}: drain spread (first to last close)", f"{(ts[-1] - ts[0]) / 1000:.1f} s", f"<= {WINDOW_S} s window", (ts[-1] - ts[0]) / 1000 <= WINDOW_S + 1)
+
+spans = sorted((ts[0], ts[-1], pod) for pod, ts in drains.items() if ts)
+if len(spans) == 2:
+    (a0, a1, pa), (b0, b1, pb) = spans
+    overlap = max(0, min(a1, b1) - max(a0, b0)) / 1000
+    row("old pods' drains: overlap of the two drain spans", f"{overlap:.1f} s", "recorded (amendment A11: serialised)", True)
+    row("old pods' drains: second drain start minus first drain end", f"{(b0 - a1) / 1000:+.1f} s", "recorded (amendment A11: >= 0 when serialised)", True)
 
 LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d): (.*)$")
 NEW = re.compile(r"New client connected from ([0-9a-f.:]+):\d+ as (\S+) ")

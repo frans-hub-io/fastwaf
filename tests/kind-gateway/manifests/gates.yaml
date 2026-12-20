@@ -1,4 +1,11 @@
 apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gates
+  namespace: fwgw-gates
+automountServiceAccountToken: false
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
   name: broker-config
@@ -36,12 +43,41 @@ spec:
         app: broker
     spec:
       terminationGracePeriodSeconds: 5
+      serviceAccountName: gates
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1883
+        runAsGroup: 1883
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: mosquitto
           image: BROKER_IMAGE
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 1883
+          readinessProbe:
+            tcpSocket:
+              port: 1883
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 1883
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: config
               mountPath: /mosquitto/config
@@ -73,15 +109,52 @@ metadata:
     app: harness
 spec:
   terminationGracePeriodSeconds: 1
+  serviceAccountName: gates
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: harness
       image: HARNESS_IMAGE
       imagePullPolicy: IfNotPresent
       command: ["sleep", "infinity"]
+      env:
+        - name: HOME
+          value: /tmp
+      readinessProbe:
+        exec:
+          command: ["/bin/true"]
+        periodSeconds: 30
+      livenessProbe:
+        exec:
+          command: ["/bin/true"]
+        periodSeconds: 30
       resources:
         requests:
           cpu: 100m
           memory: 128Mi
+        limits:
+          cpu: "2"
+          memory: 1Gi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+      volumeMounts:
+        - name: h
+          mountPath: /h
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: h
+      emptyDir: {}
+    - name: tmp
+      emptyDir: {}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway

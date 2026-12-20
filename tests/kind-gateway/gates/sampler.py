@@ -5,11 +5,14 @@ Runs locally (kubectl on PATH, KUBECONFIG set); metrics are read through the har
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
 
 out, period, seconds, selector = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
+NS = os.environ.get("FWGW_NS", "fastwaf-system")
+GNS = os.environ.get("FWGW_GNS", "fwgw-gates")
 WANT = ("fastwaf_gw_snapshot_age_seconds", "fastwaf_gw_ready", "fastwaf_gw_listener_bound",
         "fastwaf_gw_connections_open", "fastwaf_gw_sessions_closed_total", "fastwaf_gw_process_resident_memory_bytes",
         "fastwaf_gw_snapshot_apply_total", "fastwaf_gw_buffered_bytes", "fastwaf_gw_budget_bytes",
@@ -17,7 +20,7 @@ WANT = ("fastwaf_gw_snapshot_age_seconds", "fastwaf_gw_ready", "fastwaf_gw_liste
 
 
 def kubectl(*args, timeout=20):
-    return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout).stdout
+    return subprocess.run([os.environ.get("KUBECTL", "kubectl"), *args], capture_output=True, text=True, timeout=timeout).stdout
 
 
 end = time.time() + seconds
@@ -26,7 +29,7 @@ with open(out, "a") as f:
         t = time.time()
         sample = {"ts": int(t * 1000), "pods": {}}
         try:
-            pods = json.loads(kubectl("-n", "fastwaf-system", "get", "pods", "-l", selector, "-o", "json"))["items"]
+            pods = json.loads(kubectl("-n", NS, "get", "pods", "-l", selector, "-o", "json"))["items"]
             ips = []
             for p in pods:
                 name = p["metadata"]["name"]
@@ -37,7 +40,7 @@ with open(out, "a") as f:
                 if ip:
                     ips.append(ip)
             if ips:
-                text = kubectl("-n", "fwgw-gates", "exec", "harness", "--", "python3", "/h/metrics.py", ",".join(ips), *WANT)
+                text = kubectl("-n", GNS, "exec", "harness", "--", "python3", "/h/metrics.py", ",".join(ips), *WANT)
                 by_ip = {v["ip"]: k for k, v in sample["pods"].items()}
                 for line in text.splitlines():
                     ip, rest = line.split(" ", 1)
