@@ -323,6 +323,7 @@ impl Proxy {
     /// [`Proxy::after_apply`] and reports its bind failures.
     pub fn sink(&self, pod: &PodIdentity, controller_san: &str) -> GatewaySink {
         let mut config = GatewaySinkConfig::new(pod.name.clone(), pod.uid.clone(), controller_san);
+        config.warnings = Some(self.manager.warnings());
         let me = self.clone();
         config.after_apply = Some(Arc::new(move || {
             let me = me.clone();

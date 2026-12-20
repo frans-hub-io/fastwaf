@@ -15,7 +15,12 @@
 //! - the snapshot is built with [`build_gateway_snapshot`] in `spawn_blocking`;
 //! - after a swap the listener manager rebinds (never on the apply thread), and its bind
 //!   failures are reported in `Applied.errors` with code `bind` while `ok` stays true (the
-//!   snapshot is current; the other listeners serve).
+//!   snapshot is current; the other listeners serve);
+//! - when the bind failures change without a new snapshot (a bind retry succeeded, or a stream
+//!   opened while a listener is not bound), a stream with no offer pending sends `Applied`
+//!   with `ok: true` for the current manifest and the current failures, unasked; the pusher
+//!   replaces the pod's warnings with them when the digest is the pod's current one
+//!   (contract amendment A16-P). A no-op offer answers with the current failures too.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -41,7 +46,7 @@ use fastwaf_snapshot::proto::{
 use fastwaf_snapshot::{
     Admission, MAX_EPOCH_STEP, MAX_OBJECTS, Manifest, SUPPORTED_GATEWAY_MANIFEST_FORMATS,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tonic::codegen::BoxFuture;
@@ -73,6 +78,8 @@ pub struct GatewaySinkConfig {
     pub cache_bytes: u64,
     /// Called after each successful swap (the listener manager).
     pub after_apply: Option<AfterApply>,
+    /// The current listener bind failures (the listener manager), reported in `Applied`.
+    pub warnings: Option<watch::Receiver<Vec<ApplyError>>>,
 }
 
 impl std::fmt::Debug for GatewaySinkConfig {
@@ -97,6 +104,7 @@ impl GatewaySinkConfig {
             controller_san: controller_san.into(),
             cache_bytes: DEFAULT_CACHE_BYTES,
             after_apply: None,
+            warnings: None,
         }
     }
 }
@@ -364,7 +372,13 @@ impl SnapshotSink for GatewaySink {
             bump(&shared.counters.streams);
             let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
             let _ = tx.try_send(Ok(DataPlaneMessage::new(Out::HelloAck(hello_ack(&shared)))));
+            let mut warnings = shared.config.warnings.clone();
+            if let Some(w) = warnings.as_mut() {
+                w.mark_changed();
+            }
             let stream = Stream {
+                warnings,
+                sent_warnings: Vec::new(),
                 shared: Arc::clone(&shared),
                 epoch: hello.epoch,
                 tx,
@@ -395,6 +409,23 @@ struct Stream {
     /// The stream's last offer was applied (or was a no-op) and nothing is pending.
     in_sync: bool,
     reassembler: Reassembler,
+    warnings: Option<watch::Receiver<Vec<ApplyError>>>,
+    /// The bind failures this stream last reported in an `Applied`.
+    sent_warnings: Vec<ApplyError>,
+}
+
+enum Event {
+    Message(Result<Option<ControllerMessage>, Status>),
+    Warnings,
+}
+
+async fn warnings_changed(rx: &mut Option<watch::Receiver<Vec<ApplyError>>>) {
+    if let Some(r) = rx
+        && r.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 enum Flow {
@@ -421,7 +452,7 @@ impl Stream {
         id: u64,
     ) {
         let end = loop {
-            let message = tokio::select! {
+            let event = tokio::select! {
                 () = token.cancelled() => {
                     break Some(if self.shared.root.is_cancelled() {
                         Status::unavailable("proxy shutting down")
@@ -429,7 +460,17 @@ impl Stream {
                         Status::aborted("replaced by a newer stream, or the client CA changed")
                     });
                 }
-                m = inbound.message() => m,
+                m = inbound.message() => Event::Message(m),
+                () = warnings_changed(&mut self.warnings) => Event::Warnings,
+            };
+            let message = match event {
+                Event::Warnings => {
+                    if let Flow::End(status) = self.report_warnings().await {
+                        break status;
+                    }
+                    continue;
+                }
+                Event::Message(m) => m,
             };
             let message = match message {
                 Ok(Some(m)) => m,
@@ -447,6 +488,32 @@ impl Stream {
         if streams.get(&identity).is_some_and(|(s, _)| *s == id) {
             streams.remove(&identity);
         }
+    }
+
+    /// The current bind failures.
+    fn current_warnings(&self) -> Vec<ApplyError> {
+        self.warnings
+            .as_ref()
+            .map(|r| r.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// Sends `Applied` with `ok: true` for the current manifest when the bind failures differ
+    /// from the ones this stream last reported and no offer is pending.
+    async fn report_warnings(&mut self) -> Flow {
+        if self.pending.is_some() {
+            return Flow::Continue;
+        }
+        let Some(snapshot) = self.shared.store.load() else {
+            return Flow::Continue;
+        };
+        let now = self.current_warnings();
+        if now == self.sent_warnings {
+            return Flow::Continue;
+        }
+        self.sent_warnings.clone_from(&now);
+        self.send(applied(Some(&snapshot.manifest), true, now))
+            .await
     }
 
     async fn send(&self, msg: Out) -> Flow {
@@ -616,7 +683,9 @@ impl Stream {
                 if let Flow::End(s) = self.send(Out::Need(Need::default())).await {
                     return Flow::End(s);
                 }
-                return self.send(applied(Some(&manifest), true, Vec::new())).await;
+                let warnings = self.current_warnings();
+                self.sent_warnings.clone_from(&warnings);
+                return self.send(applied(Some(&manifest), true, warnings)).await;
             }
             Admission::Stale => {
                 let (p, e) = stale(manifest, "not newer than the current snapshot".into());
@@ -689,6 +758,7 @@ impl Stream {
                     .apply
                     .get_or_create(&l1("result", "ok"))
                     .inc();
+                self.sent_warnings.clone_from(&bind_errors);
                 self.send(applied(Some(&manifest), true, bind_errors)).await
             }
             Err(errors) => {

@@ -6,7 +6,10 @@
 //! - a removed listener, or one whose port or protocol changed, stops accepting first, then
 //!   its open connections go through the staged drain; other ports are untouched;
 //! - a new listener is bound (a failure is reported as a `bind` error and leaves the others
-//!   serving; it is retried on the next sync);
+//!   serving; it is retried on the next sync and on a timer, 1 s after the failure, then with
+//!   the delay doubling up to 60 s, until it binds or a snapshot no longer wants it; the
+//!   current failures are published to the snapshot sink, which reports a change to the
+//!   controller, so the warning clears when the retry binds);
 //! - every open connection whose route is gone, no longer attaches to its listener, or no
 //!   longer has the backend Service the connection uses (or has it only as an unresolved
 //!   reference without an address), goes through the staged drain;
@@ -28,13 +31,14 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fastwaf_gw_model::ir::{L4Protocol, ListenerMode, TlsMode};
 use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId};
 use fastwaf_snapshot::proto::ApplyError;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -53,6 +57,19 @@ use crate::tls::{
 
 /// Listen backlog.
 pub const BACKLOG: u32 = 1024;
+/// Delay of the first bind retry after a failed bind.
+pub const BIND_RETRY_FIRST: Duration = Duration::from_secs(1);
+/// Longest delay between two bind retries.
+pub const BIND_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// The delay before bind retry number `attempt` (0 first): 1 s, doubled each time, at most
+/// 60 s.
+pub fn bind_retry_delay(attempt: u32) -> Duration {
+    BIND_RETRY_FIRST
+        .checked_mul(1_u32.checked_shl(attempt).unwrap_or(u32::MAX))
+        .unwrap_or(BIND_RETRY_MAX)
+        .min(BIND_RETRY_MAX)
+}
 
 struct Bound {
     names: Vec<String>,
@@ -89,6 +106,9 @@ impl BindFailure {
 pub struct ListenerManager {
     ctx: Arc<Ctx>,
     bound: tokio::sync::Mutex<HashMap<BindKey, Bound>>,
+    me: Weak<ListenerManager>,
+    retry: std::sync::Mutex<Option<CancellationToken>>,
+    warnings: watch::Sender<Vec<ApplyError>>,
 }
 
 impl std::fmt::Debug for ListenerManager {
@@ -144,10 +164,67 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
 impl ListenerManager {
     /// A manager with nothing bound.
     pub fn new(ctx: Arc<Ctx>) -> Arc<Self> {
-        Arc::new(ListenerManager {
+        Arc::new_cyclic(|me| ListenerManager {
             ctx,
             bound: tokio::sync::Mutex::new(HashMap::new()),
+            me: me.clone(),
+            retry: std::sync::Mutex::new(None),
+            warnings: watch::channel(Vec::new()).0,
         })
+    }
+
+    /// The bind failures of the current snapshot as `Applied.errors` entries (code `bind`),
+    /// updated by every sync and every bind retry.
+    pub fn warnings(&self) -> watch::Receiver<Vec<ApplyError>> {
+        self.warnings.subscribe()
+    }
+
+    /// Reconciles the bound sockets and the open connections with the current snapshot, and
+    /// retries failed binds on a timer ([`bind_retry_delay`]) until they bind, the next sync
+    /// or the drain.
+    pub async fn sync(&self) -> Vec<BindFailure> {
+        let failures = self.reconcile().await;
+        self.schedule_retry(!failures.is_empty());
+        failures
+    }
+
+    fn schedule_retry(&self, needed: bool) {
+        let mut slot = crate::conn::lock(&self.retry);
+        if let Some(old) = slot.take() {
+            old.cancel();
+        }
+        if !needed {
+            return;
+        }
+        let stop = CancellationToken::new();
+        *slot = Some(stop.clone());
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            let mut attempt = 0_u32;
+            loop {
+                let delay = bind_retry_delay(attempt);
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = tokio::time::sleep(delay) => {}
+                }
+                let Some(manager) = me.upgrade() else { return };
+                if manager.ctx.readiness.is_draining() {
+                    return;
+                }
+                let failures = manager.reconcile().await;
+                if failures.is_empty() {
+                    tracing::info!(attempt = attempt + 1, "failed listeners bound on retry");
+                    return;
+                }
+                attempt = attempt.saturating_add(1);
+                tracing::warn!(
+                    listeners = failures.len(),
+                    next_retry_ms =
+                        u64::try_from(bind_retry_delay(attempt).as_millis()).unwrap_or(u64::MAX),
+                    "listener bind retry failed"
+                );
+            }
+        });
     }
 
     /// Bound `(port, protocol)` pairs.
@@ -157,8 +234,7 @@ impl ListenerManager {
         keys
     }
 
-    /// Reconciles the bound sockets and the open connections with the current snapshot.
-    pub async fn sync(&self) -> Vec<BindFailure> {
+    async fn reconcile(&self) -> Vec<BindFailure> {
         let Some(snap) = self.ctx.store.load() else {
             return Vec::new();
         };
@@ -286,6 +362,15 @@ impl ListenerManager {
             }
         }
         self.ctx.readiness.set_listeners_ok(failures.is_empty());
+        let errors: Vec<ApplyError> = failures.iter().map(BindFailure::to_apply_error).collect();
+        self.warnings.send_if_modified(|current| {
+            if *current == errors {
+                false
+            } else {
+                *current = errors;
+                true
+            }
+        });
         if !stale.is_empty() {
             tracing::info!(
                 connections = stale.len(),
@@ -882,4 +967,17 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
         }
     };
     end.label()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_retries_back_off_from_one_second_to_a_minute() {
+        let delays: Vec<u64> = (0..9).map(|a| bind_retry_delay(a).as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(bind_retry_delay(31), BIND_RETRY_MAX);
+        assert_eq!(bind_retry_delay(u32::MAX), BIND_RETRY_MAX);
+    }
 }

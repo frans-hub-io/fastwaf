@@ -69,9 +69,12 @@ expected_pusher='+///Errorsthatcamewiththelastsuccessfulapply(gatewaypods:listen
 +pubwarnings:Vec<ApplyError>,
 -manifest.verify()?;
 +manifest.verify_any()?;
++ifa.ok&&pod_current.is_some_and(|d|a.digest==d.to_string()){
++lock(status).warnings=a.errors;
++}
 +s.warnings=a.errors;'
 if [ -n "$pusher" ] && [ "$pusher" != "$expected_pusher" ]; then
-  fail "crates/fastwaf-snapshot/src/pusher.rs may only switch publish to verify_any and keep the errors of a successful apply in PodStatus.warnings; diff is:"
+  fail "crates/fastwaf-snapshot/src/pusher.rs may only switch publish to verify_any and keep the errors of a successful apply, or of an unasked Applied for the pod's current manifest, in PodStatus.warnings; diff is:"
   echo "$pusher" >&2
 fi
 lib_lines="$(body crates/fastwaf-snapshot/src/lib.rs)"

@@ -361,6 +361,90 @@ async fn the_pusher_keeps_bind_errors_of_a_successful_apply_as_warnings() {
     server.shutdown().await;
 }
 
+fn test_pusher(addr: SocketAddr) -> fastwaf_snapshot::SnapshotPusher {
+    let d = certs_dir();
+    let tls = ClientTls::new(
+        TlsFiles::new(
+            d.join("controller.crt"),
+            d.join("controller.key"),
+            d.join("ca.crt"),
+        ),
+        "gw-proxy.example.com",
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let mut config = fastwaf_snapshot::pusher::PusherConfig::new(1);
+    config.formats = vec![2];
+    let pusher = fastwaf_snapshot::SnapshotPusher::new(config, tls);
+    pusher.set_pods([fastwaf_snapshot::pusher::PodEndpoint {
+        name: "gw-0".into(),
+        addr,
+    }]);
+    pusher
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bind_retry_clears_the_pod_warning_without_a_new_snapshot() {
+    let (proxy, _sink, server) = start().await;
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let taken = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "ok", free_port(), L4Protocol::Tcp);
+    w.listener(2, "busy", busy, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.route(2, RouteKindIr::Tcp, &[2], &[(e, 1)], &[]);
+    let (m, o) = w.seal();
+    let pusher = test_pusher(addr);
+    pusher.publish(m.clone(), &o).await.unwrap();
+    eventually("applied with a warning", Duration::from_secs(10), || {
+        pusher.pods().iter().any(|p| {
+            p.current.is_some_and(|c| c.2 == m.digest)
+                && p.warnings.iter().any(|e| e.object == "listener/2")
+        })
+    })
+    .await;
+    let offers = pusher.pods()[0].offers;
+    drop(pusher);
+
+    let restarted = test_pusher(addr);
+    restarted.publish(m.clone(), &o).await.unwrap();
+    eventually(
+        "a new controller stream learns the warning unasked",
+        Duration::from_secs(10),
+        || {
+            restarted.pods().iter().any(|p| {
+                p.current.is_some_and(|c| c.2 == m.digest)
+                    && p.warnings.iter().any(|e| e.object == "listener/2")
+            })
+        },
+    )
+    .await;
+    assert_eq!(restarted.pods()[0].offers, 0, "the pod already serves m");
+    assert!(!proxy.ctx.ready());
+
+    drop(taken);
+    eventually(
+        "the retry binds and the warning clears without a new snapshot",
+        Duration::from_secs(10),
+        || {
+            restarted
+                .pods()
+                .iter()
+                .any(|p| p.current.is_some_and(|c| c.2 == m.digest) && p.warnings.is_empty())
+        },
+    )
+    .await;
+    assert_eq!(restarted.pods()[0].offers, 0);
+    assert!(offers >= 1);
+    assert!(proxy.ctx.ready());
+    let mut s = connect(busy).await;
+    assert!(echo_roundtrip(&mut s, b"bound by the retry").await);
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_in_sync_controller_stream_keeps_the_snapshot_age_low_without_changes() {
     let (_proxy, sink, server) = start().await;

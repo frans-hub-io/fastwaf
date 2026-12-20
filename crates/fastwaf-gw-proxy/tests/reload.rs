@@ -334,6 +334,58 @@ async fn bind_failure_is_reported_and_others_serve() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_bind_is_retried_on_a_timer() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let taken = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let mut w = two_listeners(be.addr, free_port(), busy);
+    let warnings = proxy.manager.warnings();
+    let failures = w.apply(&proxy).await;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        warnings.borrow()[0].object,
+        failures[0].to_apply_error().object
+    );
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert!(!proxy.ctx.ready(), "the first retry failed too");
+    drop(taken);
+    let started = Instant::now();
+    eventually(
+        "bound by a retry, no new snapshot",
+        Duration::from_secs(5),
+        || proxy.ctx.ready(),
+    )
+    .await;
+    eprintln!(
+        "NUMBERS bind retry: port freed 1.3 s after the failed bind, bound {} ms later (retries at 1 s, then 3 s after the failure)",
+        started.elapsed().as_millis()
+    );
+    assert!(warnings.borrow().is_empty());
+    let mut s = connect(busy).await;
+    assert!(echo_roundtrip(&mut s, b"bound by the retry").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_snapshot_without_the_failed_listener_stops_the_retry() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let taken = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let free = free_port();
+    let mut w = two_listeners(be.addr, free, busy);
+    assert_eq!(w.apply(&proxy).await.len(), 1);
+    w.remove_route(2);
+    w.remove_listener(2);
+    assert!(w.apply(&proxy).await.is_empty());
+    assert!(proxy.manager.warnings().borrow().is_empty());
+    drop(taken);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(proxy.manager.bound().await.len(), 1);
+    assert!(std::net::TcpListener::bind((LOCAL, busy)).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn override_mode_audits_every_connection() {
     let (proxy, log) = start_proxy();
     let be = backend(None).await;

@@ -754,6 +754,9 @@ async fn session(
             }
             Some(In::Applied(a)) => {
                 let Some(f) = in_flight.take() else {
+                    if a.ok && pod_current.is_some_and(|d| a.digest == d.to_string()) {
+                        lock(status).warnings = a.errors;
+                    }
                     continue;
                 };
                 let digest = a.digest.parse::<Digest>().ok();
