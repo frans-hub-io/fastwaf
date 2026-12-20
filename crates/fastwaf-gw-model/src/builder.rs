@@ -205,6 +205,7 @@ mod tests {
                 burst: 20,
             }],
             audit: AuditIr::default(),
+            identity: None,
         })
     }
 

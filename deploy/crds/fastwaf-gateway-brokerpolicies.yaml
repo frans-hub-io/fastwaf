@@ -90,7 +90,7 @@ spec:
                   message: targetRefs must be unique by kind and name
               mqtt:
                 type: object
-                description: MQTT policy. Without it every topic operation is denied.
+                description: 'MQTT policy. Without it every topic operation is denied. Supported brokers: Eclipse Mosquitto and EMQX. Topics are judged as the topic a message stands for: EMQX $delayed/<seconds>/<topic> publishes are judged on <topic> and $exclusive/<filter> subscriptions on <filter>. A topic or filter whose first level starts with $ (such as $SYS) is denied unless a rule names that first level. Brokers that give other $ prefixes a meaning are not supported.'
                 properties:
                   default:
                     type: string
@@ -182,15 +182,15 @@ spec:
                           minItems: 1
                           maxItems: 64
                           x-kubernetes-list-type: set
-                          description: MQTT topic filters, at most 64 levels. '+' and '#' are whole levels, '#' only last; %c (client id) and %u (username) are whole levels. Write shared subscriptions without the $share/<group>/ or $queue/ prefix.
+                          description: MQTT topic filters, at most 64 levels. '+' and '#' are whole levels, '#' only last; %c (client id), %u (username) and %cn (certificate identity, see identity) are whole levels. Write filters without a $share/<group>/, $queue/, $delayed/<seconds>/ or $exclusive/ prefix.
                           items:
                             type: string
                             minLength: 1
                             maxLength: 1024
-                            pattern: ^(?:(?:\+|%c|%u|(?:[^/#+%]|%+[^/#+%cu])*%*)/){0,63}(?:\+|%c|%u|#|(?:[^/#+%]|%+[^/#+%cu])*%*)$
+                            pattern: ^(?:(?:\+|%cn|%c|%u|(?:[^/#+%]|%+[^/#+%cu])*%*)/){0,63}(?:\+|%cn|%c|%u|#|(?:[^/#+%]|%+[^/#+%cu])*%*)$
                             x-kubernetes-validations:
-                            - rule: '!self.startsWith(''$share/'') && !self.startsWith(''$queue/'')'
-                              message: write the filter without its $share/<group>/ or $queue/ prefix
+                            - rule: '!self.startsWith(''$share/'') && !self.startsWith(''$queue/'') && !self.startsWith(''$delayed/'') && !self.startsWith(''$exclusive/'')'
+                              message: write the filter without its $share/<group>/, $queue/, $delayed/<seconds>/ or $exclusive/ prefix
                         clients:
                           type: array
                           nullable: true
@@ -234,7 +234,7 @@ spec:
                           enum:
                           - CLIENT_ID
                           - SOURCE_IP
-                          description: Counted per client id or per source address (IPv6 per /64).
+                          description: Counted per client id or per source address (IPv6 per /64), in each proxy pod. A client chooses its client id, so CLIENT_ID limits hold only for clients that keep theirs; with identity set they count per certificate identity instead.
                         requests:
                           type: integer
                           minimum: 1
@@ -250,6 +250,43 @@ spec:
                           minimum: 1
                           maximum: 4294967295
                           description: 'Burst size (default: requests).'
+                  identity:
+                    type: object
+                    description: 'Binds the client to its verified client certificate. Needs a TLS listener that terminates TLS and verifies client certificates; a client without a value in source is refused. The identity is the value of source equal to the client id (bindClientId), else equal to the username (bindUsername), else the first one. Every message checks the binding, allow and deny, so a revoked certificate identity is closed at its next message whatever client id it uses. %cn in a topic is the identity; CLIENT_ID rate limits count per identity.'
+                    required:
+                    - source
+                    properties:
+                      source:
+                        type: string
+                        enum:
+                        - CN
+                        - DNS
+                        - URI
+                        description: The certificate field that names the client, the subject common name or a DNS or URI subject alternative name.
+                      bindClientId:
+                        type: boolean
+                        description: The CONNECT client id must equal a value of source.
+                      bindUsername:
+                        type: boolean
+                        description: The CONNECT username must equal a value of source.
+                      allow:
+                        type: array
+                        maxItems: 256
+                        description: When not empty, a value of source must match one of these (exact or a prefix ending in '*').
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 1024
+                          pattern: ^[^*]*\*?$
+                      deny:
+                        type: array
+                        maxItems: 256
+                        description: Certificate identities that are refused (exact or a prefix ending in '*'); a client with a value of source matching one is refused at CONNECT and closed at its next message.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 1024
+                          pattern: ^[^*]*\*?$
                   audit:
                     type: object
                     description: Audit of allowed operations. Denials are always audited.

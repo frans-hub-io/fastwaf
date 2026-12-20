@@ -1990,4 +1990,30 @@ fn a_name_held_by_another_gateway_is_not_provisioned() {
         d["metadata"]["annotations"][provision::GATEWAY_UID_ANNOTATION],
         "uid-gw"
     );
+#[test]
+fn broker_policy_identity_maps_to_the_policy_ir() {
+    use fastwaf_gw_model::ir::{CertField, IdentityIr};
+    let p = mqtt_policy(
+        &json!({"identity": {"source": "URI", "bindClientId": true, "deny": ["spiffe://example.com/device/7"]}}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        p.identity,
+        Some(IdentityIr {
+            source: CertField::Uri,
+            bind_client_id: true,
+            bind_username: false,
+            allow: Vec::new(),
+            deny: vec!["spiffe://example.com/device/7".into()],
+        })
+    );
+    assert_eq!(mqtt_policy(&json!({}), false).unwrap().identity, None);
+    assert!(mqtt_policy(&json!({"identity": {"source": "SERIAL"}}), false).is_err());
+    let err = mqtt_policy(
+        &json!({"identity": {"source": "CN", "deny": ["a*b"]}}),
+        false,
+    )
+    .unwrap_err();
+    assert!(err.contains("spec.mqtt/identity/deny/0"), "{err}");
 }

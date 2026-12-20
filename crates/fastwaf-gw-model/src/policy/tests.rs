@@ -27,6 +27,7 @@ fn policy(default: PolicyAction, rules: Vec<TopicRuleIr>) -> MqttPolicyIr {
         allow_retain: true,
         rate_limits: Vec::new(),
         audit: AuditIr::default(),
+        identity: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn conn<'a>(client: Option<&'a str>, user: Option<&'a str>) -> ConnCtx<'a> {
         client_id: client,
         username: user,
         authenticated: true,
+        peer_cert: None,
     }
 }
 
@@ -165,8 +167,8 @@ fn subscribe_deny_applies_to_any_overlap() {
         ("$SYS/#", "#", false),
         ("$SYS/#", "+/#", false),
         ("$SYS/#", "$SYS/broker", true),
-        ("#", "$SYS/broker", false),
-        ("+/a", "$SYS/a", false),
+        ("#", "$SYS/broker", true),
+        ("+/a", "$SYS/a", true),
         ("devices/%c/cmd", "devices/+/cmd", true),
         ("devices/%c/cmd", "devices/dev2/cmd", false),
         ("devices/%c/cmd", "devices/dev1/cmd", true),
@@ -801,9 +803,12 @@ fn subscribe_matching_agrees_with_brute_force() {
             let subset = universe
                 .iter()
                 .all(|t| !matches(sub, t) || matches(rule_filter, t));
-            let overlap = universe
-                .iter()
-                .any(|t| matches(sub, t) && matches(rule_filter, t));
+            let unnamed_dollar =
+                sub.starts_with('$') && rule_filter.split('/').next() != sub.split('/').next();
+            let overlap = unnamed_dollar
+                || universe
+                    .iter()
+                    .any(|t| matches(sub, t) && matches(rule_filter, t));
             assert_eq!(
                 allow.decide(&c, &m, 0) == Decision::Allow,
                 subset,
@@ -816,4 +821,295 @@ fn subscribe_matching_agrees_with_brute_force() {
             );
         }
     }
+}
+
+fn peer(cns: &[&str], dns: &[&str], uris: &[&str]) -> PeerCert {
+    let v = |l: &[&str]| l.iter().map(|x| (*x).to_owned()).collect();
+    PeerCert {
+        common_names: v(cns),
+        dns: v(dns),
+        uris: v(uris),
+    }
+}
+
+fn identity(source: CertField, bind_client_id: bool, bind_username: bool) -> IdentityIr {
+    IdentityIr {
+        source,
+        bind_client_id,
+        bind_username,
+        allow: Vec::new(),
+        deny: Vec::new(),
+    }
+}
+
+#[test]
+fn identity_binding_ties_the_client_id_to_the_certificate() {
+    let mut ir = policy(
+        PolicyAction::Deny,
+        vec![rule(
+            "own",
+            PolicyAction::Allow,
+            &[TopicOperation::Publish],
+            &["sensors/%cn/#"],
+        )],
+    );
+    ir.identity = Some(identity(CertField::Dns, true, false));
+    let p = compile_mqtt_policy(&ir).unwrap();
+    let cert = peer(&["Device 1"], &["dev-1", "dev-1.example.com"], &[]);
+    let connect = msg(Operation::Connect, "");
+    let mut c = conn(Some("dev-1"), None);
+    c.peer_cert = Some(&cert);
+    assert_eq!(p.decide(&c, &connect, 0), Decision::Allow);
+    assert_eq!(
+        p.decide(&c, &msg(Operation::Publish, "sensors/dev-1/t"), 0),
+        Decision::Allow
+    );
+    assert!(p.decide(&c, &msg(Operation::Publish, "sensors/dev-2/t"), 0) != Decision::Allow);
+    let mut second = conn(Some("dev-1.example.com"), None);
+    second.peer_cert = Some(&cert);
+    assert_eq!(
+        p.decide(
+            &second,
+            &msg(Operation::Publish, "sensors/dev-1.example.com/t"),
+            0
+        ),
+        Decision::Allow,
+        "any DNS name of the certificate can be the bound client id"
+    );
+    let mut other = conn(Some("dev-2"), None);
+    other.peer_cert = Some(&cert);
+    let refused = Decision::Deny {
+        rule: None,
+        reason: DenyReason::ClientNotAllowed,
+    };
+    assert_eq!(
+        p.decide(&other, &connect, 0),
+        refused,
+        "client id not in the certificate"
+    );
+    assert_eq!(
+        p.decide(&other, &msg(Operation::Publish, "sensors/dev-2/t"), 0),
+        Decision::CloseSession {
+            reason: DenyReason::ClientNotAllowed
+        }
+    );
+    let anonymous = conn(Some("dev-1"), None);
+    assert_eq!(p.decide(&anonymous, &connect, 0), refused, "no certificate");
+    let mut no_dns = conn(Some("dev-1"), None);
+    let cn_only = peer(&["dev-1"], &[], &[]);
+    no_dns.peer_cert = Some(&cn_only);
+    assert_eq!(
+        p.decide(&no_dns, &connect, 0),
+        refused,
+        "no value in the chosen field"
+    );
+
+    let mut ir = policy(PolicyAction::Allow, vec![]);
+    ir.identity = Some(identity(CertField::Cn, false, true));
+    let p = compile_mqtt_policy(&ir).unwrap();
+    let cert = peer(&["alice"], &[], &[]);
+    let mut c = conn(Some("anything"), Some("alice"));
+    c.peer_cert = Some(&cert);
+    assert_eq!(p.decide(&c, &connect, 0), Decision::Allow);
+    let mut c = conn(Some("anything"), Some("bob"));
+    c.peer_cert = Some(&cert);
+    assert_eq!(
+        p.decide(&c, &connect, 0),
+        refused,
+        "username bound to the CN"
+    );
+}
+
+#[test]
+fn revocation_by_certificate_identity_follows_the_certificate() {
+    let mut ir = policy(PolicyAction::Allow, vec![]);
+    let mut id = identity(CertField::Uri, false, false);
+    id.deny = vec!["spiffe://example.com/device/7".into()];
+    id.allow = vec!["spiffe://example.com/*".into()];
+    ir.identity = Some(id);
+    let p = compile_mqtt_policy(&ir).unwrap();
+    let revoked = peer(&[], &[], &["spiffe://example.com/device/7"]);
+    let fine = peer(&[], &[], &["spiffe://example.com/device/8"]);
+    let foreign = peer(&[], &[], &["spiffe://example.org/device/1"]);
+    let connect = msg(Operation::Connect, "");
+    for client_id in ["dev-7", "renamed", "dev-8"] {
+        let mut c = conn(Some(client_id), None);
+        c.peer_cert = Some(&revoked);
+        assert!(
+            p.decide(&c, &connect, 0) != Decision::Allow,
+            "revoked under client id {client_id}"
+        );
+        c.peer_cert = Some(&fine);
+        assert_eq!(p.decide(&c, &connect, 0), Decision::Allow);
+        c.peer_cert = Some(&foreign);
+        assert!(
+            p.decide(&c, &connect, 0) != Decision::Allow,
+            "not in the allow list"
+        );
+    }
+    let mut bad = policy(PolicyAction::Allow, vec![]);
+    let mut id = identity(CertField::Cn, false, false);
+    id.deny = vec!["a*b".into()];
+    bad.identity = Some(id);
+    assert!(compile_mqtt_policy(&bad).is_err());
+}
+
+#[test]
+fn client_id_rate_limits_count_per_certificate_identity_when_bound() {
+    let mut ir = policy(PolicyAction::Allow, vec![]);
+    ir.rate_limits = vec![MqttRateLimitIr {
+        name: "per-client".into(),
+        key: MqttRateKey::ClientId,
+        requests: 1,
+        period_ms: 60_000,
+        burst: 1,
+    }];
+    ir.identity = Some(identity(CertField::Cn, false, false));
+    let p = compile_mqtt_policy(&ir).unwrap();
+    let cert = peer(&["device-9"], &[], &[]);
+    let m = msg(Operation::Publish, "t");
+    let mut first = conn(Some("id-1"), None);
+    first.peer_cert = Some(&cert);
+    assert_eq!(p.decide(&first, &m, 0), Decision::Allow);
+    let mut renamed = conn(Some("id-2"), None);
+    renamed.peer_cert = Some(&cert);
+    assert!(
+        matches!(p.decide(&renamed, &m, 0), Decision::RateLimited { .. }),
+        "a new client id with the same certificate shares the bucket"
+    );
+    let other_cert = peer(&["device-10"], &[], &[]);
+    let mut other = conn(Some("id-1"), None);
+    other.peer_cert = Some(&other_cert);
+    assert_eq!(p.decide(&other, &m, 0), Decision::Allow);
+}
+
+#[test]
+fn dollar_topics_need_a_rule_that_names_their_first_level() {
+    let p = compile_mqtt_policy(&policy(
+        PolicyAction::Allow,
+        vec![rule("no", PolicyAction::Deny, ALL, &["secret/#"])],
+    ))
+    .unwrap();
+    for (op, topic) in [
+        (Operation::Publish, "$SYS/broker/x"),
+        (Operation::Subscribe, "$SYS/#"),
+        (Operation::Deliver, "$SYS/broker/uptime"),
+        (Operation::Will, "$events/x"),
+        (Operation::Publish, "$delayed/10/$SYS/x"),
+        (Operation::Subscribe, "$exclusive/$SYS/#"),
+    ] {
+        assert_eq!(
+            p.decide(&conn(Some("dev1"), None), &msg(op, topic), 0),
+            Decision::Deny {
+                rule: None,
+                reason: DenyReason::TopicNotAllowed
+            },
+            "{op:?} {topic}"
+        );
+    }
+    assert!(allowed(&p, Operation::Publish, "public/x"));
+    let p = compile_mqtt_policy(&policy(
+        PolicyAction::Allow,
+        vec![
+            rule("no", PolicyAction::Deny, ALL, &["secret/#"]),
+            rule(
+                "sys",
+                PolicyAction::Allow,
+                &[TopicOperation::Subscribe],
+                &["$SYS/broker/#"],
+            ),
+        ],
+    ))
+    .unwrap();
+    assert!(allowed(&p, Operation::Subscribe, "$SYS/broker/#"));
+    assert!(allowed(&p, Operation::Deliver, "$SYS/broker/uptime"));
+    assert!(
+        allowed(&p, Operation::Subscribe, "$SYS/other"),
+        "named: the default applies"
+    );
+    assert!(!allowed(&p, Operation::Publish, "$events/x"));
+}
+
+#[test]
+fn emqx_delayed_and_exclusive_prefixes_are_judged_on_their_topic() {
+    let p = compile_mqtt_policy(&policy(
+        PolicyAction::Allow,
+        vec![rule("no", PolicyAction::Deny, ALL, &["secret/#"])],
+    ))
+    .unwrap();
+    assert!(!allowed(&p, Operation::Publish, "$delayed/1/secret/x"));
+    assert!(!allowed(&p, Operation::Will, "$delayed/30/secret/x"));
+    assert!(!allowed(&p, Operation::Subscribe, "$exclusive/secret/#"));
+    assert!(!allowed(&p, Operation::Subscribe, "$exclusive/#"));
+    assert!(allowed(&p, Operation::Publish, "$delayed/1/public/x"));
+    assert!(allowed(&p, Operation::Subscribe, "$exclusive/public/#"));
+    assert!(!allowed(&p, Operation::Publish, "$delayed/1"));
+    assert!(!allowed(&p, Operation::Publish, "$delayed//x"));
+    assert_eq!(
+        effective_topic(Operation::Deliver, "$delayed/1/x"),
+        "$delayed/1/x"
+    );
+    for prefix in ["$delayed/1/secret/#", "$exclusive/secret/#"] {
+        assert!(
+            compile_mqtt_policy(&policy(
+                PolicyAction::Allow,
+                vec![rule("x", PolicyAction::Deny, ALL, &[prefix])],
+            ))
+            .is_err(),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn certificate_identity_variable_fails_closed() {
+    let mut ir = policy(
+        PolicyAction::Deny,
+        vec![
+            rule("own", PolicyAction::Allow, ALL, &["devices/%cn/#"]),
+            rule(
+                "not-others",
+                PolicyAction::Deny,
+                ALL,
+                &["inbox/%cn/private"],
+            ),
+            rule("inbox", PolicyAction::Allow, ALL, &["inbox/#"]),
+        ],
+    );
+    ir.identity = Some(identity(CertField::Uri, false, false));
+    let p = compile_mqtt_policy(&ir).unwrap();
+    let slashed = peer(&[], &[], &["spiffe://example.com/d/1"]);
+    let mut c = conn(Some("c"), None);
+    c.peer_cert = Some(&slashed);
+    assert!(p.decide(&c, &msg(Operation::Publish, "devices/x/t"), 0) != Decision::Allow);
+    assert!(matches!(
+        p.decide(&c, &msg(Operation::Publish, "inbox/anyone/private"), 0),
+        Decision::Deny { .. }
+    ));
+    let plain = peer(&[], &[], &["urn:device:1"]);
+    c.peer_cert = Some(&plain);
+    assert_eq!(
+        p.decide(&c, &msg(Operation::Publish, "devices/urn:device:1/t"), 0),
+        Decision::Allow
+    );
+    assert!(p.decide(&c, &msg(Operation::Publish, "devices/c/t"), 0) != Decision::Allow);
+    assert!(matches!(
+        p.decide(
+            &c,
+            &msg(Operation::Publish, "inbox/urn:device:1/private"),
+            0
+        ),
+        Decision::Deny { .. }
+    ));
+    assert_eq!(
+        p.decide(&c, &msg(Operation::Publish, "inbox/other/private"), 0),
+        Decision::Allow
+    );
+    assert!(
+        compile_mqtt_policy(&policy(
+            PolicyAction::Allow,
+            vec![rule("x", PolicyAction::Deny, ALL, &["a/x%cn"])],
+        ))
+        .is_err()
+    );
 }

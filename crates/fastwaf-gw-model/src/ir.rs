@@ -61,6 +61,14 @@ pub const MAX_UDP_IDLE_MS: u32 = 3_600_000;
 /// raw connection whose 64 KiB growth cannot be reserved still stays inside its reservation
 /// (contract amendment A4).
 pub const MIN_CONN_RESERVE_BYTES: u32 = 8 * 1024;
+/// Default `SO_SNDBUF` and `SO_RCVBUF` asked for on client and upstream TCP sockets: the
+/// kernel doubles it, so one socket buffer holds at most 64 KiB, the size of the proxy's own
+/// largest buffer per direction.
+pub const DEFAULT_SOCKET_BUFFER_BYTES: u32 = 32 * 1024;
+/// Smallest `budget.socketBufferBytes`.
+pub const MIN_SOCKET_BUFFER_BYTES: u32 = 4 * 1024;
+/// Largest `budget.socketBufferBytes`.
+pub const MAX_SOCKET_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 
 /// A namespaced object name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -134,6 +142,18 @@ pub struct BudgetIr {
     pub conn_reserve_bytes: u32,
     /// How long a connection may wait for budget before it closes (default 30 s).
     pub read_stall_ms: u32,
+    /// `SO_SNDBUF` and `SO_RCVBUF` asked for on every client and upstream TCP socket; absent
+    /// means [`DEFAULT_SOCKET_BUFFER_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_buffer_bytes: Option<u32>,
+}
+
+impl BudgetIr {
+    /// The socket buffer size to ask the kernel for.
+    pub fn socket_buffer(&self) -> u32 {
+        self.socket_buffer_bytes
+            .unwrap_or(DEFAULT_SOCKET_BUFFER_BYTES)
+    }
 }
 
 impl Default for BudgetIr {
@@ -142,6 +162,7 @@ impl Default for BudgetIr {
             pod_bytes: None,
             conn_reserve_bytes: 32 * 1024,
             read_stall_ms: 30_000,
+            socket_buffer_bytes: None,
         }
     }
 }
@@ -178,7 +199,7 @@ pub struct TlsTimeoutsIr {
     pub handshake_ms: u32,
     /// Concurrent handshakes per listener (1024).
     pub max_handshakes: u32,
-    /// Concurrent handshakes per source, IPv6 per /64 (128).
+    /// Concurrent handshakes per source, IPv6 per /64 (8).
     pub max_handshakes_per_source: u32,
 }
 
@@ -188,7 +209,7 @@ impl Default for TlsTimeoutsIr {
             first_byte_ms: 1_000,
             handshake_ms: 5_000,
             max_handshakes: 1_024,
-            max_handshakes_per_source: 128,
+            max_handshakes_per_source: 8,
         }
     }
 }
@@ -207,8 +228,13 @@ pub struct UdpDefaultsIr {
     pub max_datagram: u32,
     /// Anti-amplification: bytes to the client ≤ `replyRatio` × bytes from it + `replyAllowance`.
     pub reply_ratio: u32,
-    /// See `replyRatio` (4 KiB).
+    /// See `replyRatio` (4 KiB). Granted only to a confirmed session; before that the client
+    /// gets at most 3 × the bytes received from it (`replyRatio` when lower).
     pub reply_allowance: u32,
+    /// Sessions per listener that are not confirmed yet (no client datagram after the
+    /// backend's first reply); absent means a quarter of `maxSessions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_unconfirmed_sessions: Option<u32>,
 }
 
 impl UdpDefaultsIr {
@@ -236,7 +262,18 @@ impl UdpDefaultsIr {
         if self.reply_ratio == 0 {
             out.push("udp.replyRatio is 0".to_owned());
         }
+        if let Some(n) = self.max_unconfirmed_sessions
+            && (n == 0 || n > self.max_sessions)
+        {
+            out.push("udp.maxUnconfirmedSessions must be 1..=maxSessions".to_owned());
+        }
         out
+    }
+
+    /// Unconfirmed sessions allowed per listener.
+    pub fn unconfirmed_cap(&self) -> u32 {
+        self.max_unconfirmed_sessions
+            .unwrap_or((self.max_sessions / 4).max(1))
     }
 }
 
@@ -249,6 +286,7 @@ impl Default for UdpDefaultsIr {
             max_datagram: 8_192,
             reply_ratio: 3,
             reply_allowance: 4_096,
+            max_unconfirmed_sessions: None,
         }
     }
 }
@@ -371,7 +409,7 @@ pub struct ListenerLimitsIr {
     pub allow_cidrs: Vec<IpNet>,
     /// Sources refused right after `accept`, checked before `allowCidrs`.
     pub deny_cidrs: Vec<IpNet>,
-    /// A connection with no byte in either direction for this long is closed (1 h).
+    /// A connection with no byte in either direction for this long is closed (10 min).
     pub idle_timeout_ms: u32,
     /// An out-queue without write progress for this long closes the connection (30 s).
     pub write_stall_ms: u32,
@@ -418,7 +456,7 @@ impl Default for ListenerLimitsIr {
             conn_rate_per_source: None,
             allow_cidrs: Vec::new(),
             deny_cidrs: Vec::new(),
-            idle_timeout_ms: 3_600_000,
+            idle_timeout_ms: 600_000,
             write_stall_ms: 30_000,
             udp: None,
         }
@@ -725,6 +763,48 @@ pub struct MqttPolicyIr {
     pub rate_limits: Vec<MqttRateLimitIr>,
     /// Audit settings.
     pub audit: AuditIr,
+    /// Binding of the client to its verified certificate; absent means the client id and
+    /// username are taken as the client sends them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<IdentityIr>,
+}
+
+/// The field of the verified client certificate that names the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CertField {
+    /// The subject common names.
+    Cn,
+    /// The DNS subject alternative names.
+    Dns,
+    /// The URI subject alternative names.
+    Uri,
+}
+
+/// Certificate identity of an MQTT client (contract amendment on identity binding).
+///
+/// The identity is a value of `source` in the verified client certificate: the one equal to the
+/// client id when `bindClientId` is set, else the one equal to the username when
+/// `bindUsername` is set, else the first. A client whose certificate has no value in `source`
+/// is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityIr {
+    /// Which certificate field names the client.
+    pub source: CertField,
+    /// The CONNECT client id must equal a value of `source`.
+    #[serde(default)]
+    pub bind_client_id: bool,
+    /// The CONNECT username must equal a value of `source`.
+    #[serde(default)]
+    pub bind_username: bool,
+    /// When not empty, a value of `source` must match one of these (exact or trailing `*`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    /// Certificate identities that are refused: a client with a value of `source` matching
+    /// one of these is refused at CONNECT and closed at its next message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
 }
 
 /// Client identity rules. Entries are exact, or a prefix with a trailing `*`.
@@ -1065,6 +1145,12 @@ fn validate_settings(s: &GwSettingsIr, p: &mut Problems) {
         "budget.connReserveBytes below 8192",
     );
     bad(s.budget.pod_bytes == Some(0), "budget.podBytes is 0");
+    bad(
+        s.budget
+            .socket_buffer_bytes
+            .is_some_and(|b| !(MIN_SOCKET_BUFFER_BYTES..=MAX_SOCKET_BUFFER_BYTES).contains(&b)),
+        "budget.socketBufferBytes must be 4096..=4194304",
+    );
     bad(s.drain.window_ms == 0, "drain.windowMs is 0");
     bad(s.tls.first_byte_ms == 0, "tls.firstByteMs is 0");
     bad(s.tls.handshake_ms == 0, "tls.handshakeMs is 0");
@@ -1185,6 +1271,7 @@ mod tests {
             allow_retain: false,
             rate_limits: vec![],
             audit: AuditIr::default(),
+            identity: None,
         });
         let v = serde_json::to_value(&policy).unwrap();
         assert_eq!(v["protocol"], "mqtt");

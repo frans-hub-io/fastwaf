@@ -263,6 +263,7 @@ pub struct Session {
     auth_method: bool,
     auth_steps: u8,
     keep_alive: u16,
+    connect_forwarded: bool,
     deadline: Instant,
     last_client: Instant,
     aliases_in: Aliases,
@@ -375,6 +376,7 @@ impl Session {
             auth_method: false,
             auth_steps: 0,
             keep_alive: 0,
+            connect_forwarded: false,
             deadline: now + Duration::from_millis(u64::from(limits.connect_timeout_ms)),
             last_client: now,
             aliases_in: Aliases::default(),
@@ -652,6 +654,7 @@ impl Session {
         self.username = c.username.as_ref().map(|u| u.as_str().to_owned());
         self.auth_method = c.properties.authentication_method.is_some();
         self.keep_alive = c.keep_alive;
+        self.connect_forwarded = true;
         self.phase = Phase::AwaitConnAck;
         self.deadline = now + self.connect_timeout();
         if self.pipelining() {
@@ -989,6 +992,23 @@ impl Session {
             to_client,
             reason: CloseReason::Drain,
         }]
+    }
+
+    /// A DISCONNECT with reason 0x00 (Normal disconnection; MQTT 3.1.1 DISCONNECT) for the
+    /// broker, once the session has forwarded a CONNECT; `None` before. A host writes it when
+    /// it ends the connection itself (revocation, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, a
+    /// protocol error), so the broker discards the client's Will instead of publishing it.
+    /// The staged drain does not use it: there the broker applies the Will as for any network
+    /// loss.
+    pub fn server_goodbye(&self) -> Option<Bytes> {
+        self.connect_forwarded
+            .then(|| Bytes::from_static(&[0xE0, 0x00]))
+    }
+
+    /// The Keep Alive in seconds now: the client's, or the broker's Server Keep Alive after an
+    /// MQTT 5 CONNACK that sets one; 0 before the CONNECT and when keep-alive is off.
+    pub fn keep_alive(&self) -> u16 {
+        self.keep_alive
     }
 
     /// The frame to send to the client before closing for `err`: a CONNACK refusal before the

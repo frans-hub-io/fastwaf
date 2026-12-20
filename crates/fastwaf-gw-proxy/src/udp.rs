@@ -2,21 +2,44 @@
 //!
 //! A session is keyed by the client address on the listener socket (the 5-tuple, since the
 //! local address and protocol are fixed). A new session passes CIDR deny/allow, the per-source
-//! rate, `maxSessions` per listener and `maxSessionsPerSource` per source (IPv6 per /64), and
-//! the pod budget; it then gets its own connected upstream socket. Datagrams above
-//! `maxDatagram` are dropped. Replies leave from the listener socket, capped by the
-//! anti-amplification rule: bytes sent to the client never exceed
-//! `replyRatio × bytes received from it + replyAllowance`. Idle sessions (`idleMs`) and
-//! sessions whose route is gone from the current snapshot are removed by a sweep. Sessions do
-//! not survive a pod restart.
+//! rate, `maxSessionsPerSource` per source (IPv6 per /64), the listener's session caps and the
+//! pod budget; it then gets its own connected upstream socket. Datagrams above `maxDatagram`
+//! are dropped. Replies leave from the listener socket.
+//!
+//! A session is confirmed after a two-way exchange: a client datagram that arrives after the
+//! backend's first reply. Until then it is unconfirmed: at most `maxUnconfirmedSessions` of
+//! those exist per listener, and when that cap or `maxSessions` is reached the oldest
+//! unconfirmed session makes room (closed with `evicted`); confirmed sessions are never evicted
+//! for new ones. Anti-amplification: an unconfirmed session sends its client at most
+//! 3 × the bytes received from it (`replyRatio` when lower); a confirmed one at most
+//! `replyRatio × bytes received + replyAllowance`.
+//!
+//! Memory: a session holds no receive buffer of its own. Its reply task waits for the upstream
+//! socket to be readable and receives into a buffer of the worker thread (one 64 KiB buffer per
+//! thread, not per session), so the per-session heap is the session record, the task and the
+//! socket registration, at most [`UDP_SESSION_HEAP`]. [`UDP_SESSION_RESERVE`] covers that and
+//! the kernel's own record of the socket. Datagrams the kernel queues on the upstream socket
+//! are bounded by its `SO_RCVBUF`, set to `budget.socketBufferBytes` like the TCP sockets.
+//!
+//! An error the upstream socket reports (an ICMP error such as port unreachable while a backend
+//! restarts), on a receive or on the next send, is counted and the session keeps going; a send
+//! that reported such an error is tried once more, so the client's datagram is not lost. After
+//! [`REPLY_ERROR_RETRIES`] errors without a reply in between, or on any other error, the
+//! session ends and the client's next datagram opens a new one.
+//!
+//! Idle sessions (`idleMs`), sessions whose route is gone from the current snapshot and
+//! sessions whose source a new `denyCidrs` (or `allowCidrs`) refuses are removed by a sweep,
+//! which runs every 250 ms and right after a new snapshot is seen. Sessions do not survive a
+//! pod restart.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use fastwaf_gw_model::ir::NsNameIr;
+use fastwaf_gw_model::ir::{NsNameIr, UdpDefaultsIr};
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId, RouteId};
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
@@ -26,21 +49,39 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{BindKey, ListenerState, cidr_allowed, listener_for_key, source_key};
-use crate::metrics::{l1, l3};
+use crate::metrics::{Metrics, l1, l2, l3};
 
-/// Budget reserved per UDP session (socket, task, reply buffer).
-pub const UDP_SESSION_RESERVE: u64 = 16 * 1024;
+/// Heap held per session: the session record, its reply task, the upstream socket's
+/// registration with the runtime and its share of the listener's tables (measured by
+/// `tests/udp_memory.rs`).
+pub const UDP_SESSION_HEAP: u64 = 4 * 1024;
+/// Budget reserved per UDP session: [`UDP_SESSION_HEAP`] plus 4 KiB for the kernel's socket
+/// record.
+pub const UDP_SESSION_RESERVE: u64 = UDP_SESSION_HEAP + 4 * 1024;
+/// Reply bytes per received byte before a session is confirmed.
+pub const UNCONFIRMED_REPLY_RATIO: u64 = 3;
+/// Upstream errors without a reply in between that a session survives.
+pub const REPLY_ERROR_RETRIES: u32 = 16;
 /// Largest datagram the proxy can receive.
 const RECV_BUF: usize = 65_536;
+
+thread_local! {
+    static REPLY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0_u8; RECV_BUF]);
+}
 
 struct Session {
     upstream: Arc<UdpSocket>,
     source: IpAddr,
     route: RouteId,
     service: (NsNameIr, u16),
+    seq: u64,
     rx: AtomicU64,
     tx: AtomicU64,
     last: AtomicU64,
+    replied: AtomicBool,
+    confirmed: AtomicBool,
+    failed: AtomicBool,
+    errors: AtomicU32,
     task: JoinHandle<()>,
     _reservation: Reservation,
 }
@@ -48,6 +89,28 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+impl Session {
+    /// Counts an upstream error; `true` while the session survives it. A non-transient error,
+    /// or more than [`REPLY_ERROR_RETRIES`] errors without a reply, ends the session.
+    fn upstream_error(&self, kind: std::io::ErrorKind, metrics: &Metrics, listener: &str) -> bool {
+        let n = self.errors.fetch_add(1, Ordering::AcqRel) + 1;
+        let alive = transient(kind) && n <= REPLY_ERROR_RETRIES;
+        metrics
+            .udp_reply_errors
+            .get_or_create(&l2(
+                "listener",
+                listener,
+                "result",
+                if alive { "retried" } else { "closed" },
+            ))
+            .inc();
+        if !alive {
+            self.failed.store(true, Ordering::Release);
+        }
+        alive
     }
 }
 
@@ -64,6 +127,215 @@ fn route_still_valid(snap: &GatewaySnapshot, listener: ListenerId, s: &Session) 
     })
 }
 
+/// The bytes a session may have sent its client after receiving `rx` bytes from it.
+pub fn reply_allowed(confirmed: bool, rx: u64, ratio: u64, allowance: u64) -> u64 {
+    if confirmed {
+        ratio.saturating_mul(rx).saturating_add(allowance)
+    } else {
+        ratio.min(UNCONFIRMED_REPLY_RATIO).saturating_mul(rx)
+    }
+}
+
+/// The sessions of one listener.
+#[derive(Default)]
+struct Table {
+    sessions: HashMap<SocketAddr, Arc<Session>>,
+    unconfirmed: BTreeMap<u64, SocketAddr>,
+    per_source: HashMap<IpAddr, u32>,
+    next: u64,
+}
+
+impl Table {
+    fn remove(&mut self, addr: &SocketAddr) -> Option<Arc<Session>> {
+        let s = self.sessions.remove(addr)?;
+        self.unconfirmed.remove(&s.seq);
+        let sk = source_key(s.source);
+        if let Some(n) = self.per_source.get_mut(&sk) {
+            *n -= 1;
+            if *n == 0 {
+                self.per_source.remove(&sk);
+            }
+        }
+        Some(s)
+    }
+
+    fn confirm(&mut self, s: &Session) {
+        if !s.confirmed.swap(true, Ordering::AcqRel) {
+            self.unconfirmed.remove(&s.seq);
+        }
+    }
+
+    fn insert(&mut self, from: SocketAddr, s: Arc<Session>) {
+        *self.per_source.entry(source_key(s.source)).or_insert(0) += 1;
+        self.unconfirmed.insert(s.seq, from);
+        self.sessions.insert(from, s);
+    }
+
+    fn sweep(
+        &mut self,
+        now: u64,
+        why: impl Fn(u64, &Session) -> Option<&'static str>,
+    ) -> Vec<&'static str> {
+        let gone: Vec<(SocketAddr, &'static str)> = self
+            .sessions
+            .iter()
+            .filter_map(|(a, s)| why(now, s).map(|r| (*a, r)))
+            .collect();
+        gone.into_iter()
+            .filter_map(|(a, r)| self.remove(&a).map(|_| r))
+            .collect()
+    }
+
+    fn gauges(&self, ctx: &Ctx, name: &str) {
+        ctx.metrics
+            .udp_sessions
+            .get_or_create(&l1("listener", name))
+            .set(self.sessions.len() as i64);
+        ctx.metrics
+            .udp_unconfirmed
+            .get_or_create(&l1("listener", name))
+            .set(self.unconfirmed.len() as i64);
+    }
+}
+
+fn udp_settings(snap: &GatewaySnapshot, lid: ListenerId) -> &UdpDefaultsIr {
+    snap.listener(lid)
+        .and_then(|l| l.ir.limits.udp.as_ref())
+        .unwrap_or(&snap.settings.udp)
+}
+
+fn sweep(
+    table: &mut Table,
+    snap: &GatewaySnapshot,
+    lid: ListenerId,
+    now: u64,
+    ctx: &Ctx,
+) -> String {
+    let idle = u64::from(udp_settings(snap, lid).idle_ms);
+    let listener = snap.listener(lid);
+    let name = listener.map(|l| l.ir.name.clone()).unwrap_or_default();
+    let closed = table.sweep(now, |now, s| {
+        if s.failed.load(Ordering::Acquire) {
+            Some("upstream_error")
+        } else if listener.is_some_and(|l| !cidr_allowed(&l.ir.limits, s.source)) {
+            Some("denied")
+        } else if now.saturating_sub(s.last.load(Ordering::Relaxed)) >= idle {
+            Some("idle")
+        } else if !route_still_valid(snap, lid, s) {
+            Some("no_route")
+        } else {
+            None
+        }
+    });
+    for reason in closed {
+        ctx.metrics.close(&name, reason);
+    }
+    table.gauges(ctx, &name);
+    name
+}
+
+fn upstream_socket(addr: SocketAddr, rcvbuf: u32) -> std::io::Result<UdpSocket> {
+    let (domain, bind): (socket2::Domain, SocketAddr) = if addr.is_ipv4() {
+        (socket2::Domain::IPV4, (Ipv4Addr::UNSPECIFIED, 0).into())
+    } else {
+        (socket2::Domain::IPV6, (Ipv6Addr::UNSPECIFIED, 0).into())
+    };
+    let s = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    let _ = s.set_recv_buffer_size(usize::try_from(rcvbuf).unwrap_or(usize::MAX));
+    s.set_nonblocking(true)?;
+    s.bind(&bind.into())?;
+    s.connect(&addr.into())?;
+    UdpSocket::from_std(s.into())
+}
+
+fn transient(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        kind,
+        K::ConnectionRefused | K::ConnectionReset | K::HostUnreachable | K::NetworkUnreachable
+    )
+}
+
+enum Received {
+    Reply(&'static str),
+    Again,
+    Error(std::io::ErrorKind),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reply_task(
+    weak: std::sync::Weak<Session>,
+    up: Arc<UdpSocket>,
+    sock: Arc<UdpSocket>,
+    from: SocketAddr,
+    ratio: u64,
+    allowance: u64,
+    epoch: Instant,
+    ctx: &Arc<Ctx>,
+    lname: String,
+) -> JoinHandle<()> {
+    let metrics = Arc::clone(&ctx.metrics);
+    tokio::spawn(async move {
+        loop {
+            let ready = up.readable().await;
+            let Some(s) = weak.upgrade() else { return };
+            if ready.is_err() {
+                s.failed.store(true, Ordering::Release);
+                return;
+            }
+            let received = REPLY_BUF.with_borrow_mut(|buf| match up.try_recv(buf) {
+                Ok(m) => {
+                    s.replied.store(true, Ordering::Release);
+                    s.errors.store(0, Ordering::Release);
+                    let allowed = reply_allowed(
+                        s.confirmed.load(Ordering::Acquire),
+                        s.rx.load(Ordering::Acquire),
+                        ratio,
+                        allowance,
+                    );
+                    let sent = s.tx.load(Ordering::Acquire);
+                    Received::Reply(if sent.saturating_add(m as u64) > allowed {
+                        "amplification"
+                    } else {
+                        match sock.try_send_to(&buf[..m], from) {
+                            Ok(_) => {
+                                s.tx.fetch_add(m as u64, Ordering::AcqRel);
+                                s.last.store(ms_since(epoch), Ordering::Relaxed);
+                                "ok"
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => "dropped",
+                            Err(_) => "error",
+                        }
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Received::Again,
+                Err(e) => Received::Error(e.kind()),
+            });
+            match received {
+                Received::Again => {}
+                Received::Reply(result) => {
+                    metrics
+                        .udp_datagrams
+                        .get_or_create(&l3(
+                            "listener",
+                            lname.as_str(),
+                            "direction",
+                            "out",
+                            "result",
+                            result,
+                        ))
+                        .inc();
+                }
+                Received::Error(kind) => {
+                    if !s.upstream_error(kind, &metrics, lname.as_str()) {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// Serves one UDP listener until `stop`.
 pub async fn serve(
     sock: Arc<UdpSocket>,
@@ -73,46 +345,20 @@ pub async fn serve(
     stop: CancellationToken,
 ) {
     let epoch = Instant::now();
-    let mut sessions: HashMap<SocketAddr, Arc<Session>> = HashMap::new();
-    let mut per_source: HashMap<IpAddr, u32> = HashMap::new();
+    let mut table = Table::default();
     let mut buf = vec![0_u8; RECV_BUF];
-    let mut sweep = tokio::time::interval(Duration::from_millis(250));
-    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut gauge_name = String::new();
+    let mut seen = u64::MAX;
     loop {
         let received = tokio::select! {
             () = stop.cancelled() => break,
-            _ = sweep.tick() => {
+            _ = tick.tick() => {
                 let Some(snap) = ctx.store.load() else { continue };
                 let Some(lid) = listener_for_key(&snap, key) else { continue };
-                let idle = u64::from(snap.listener(lid).and_then(|l| l.ir.limits.udp.as_ref()).unwrap_or(&snap.settings.udp).idle_ms);
-                let now = ms_since(epoch);
-                let name = snap.listener(lid).map(|l| l.ir.name.clone()).unwrap_or_default();
-                sessions.retain(|_, s| {
-                    let reason = if now.saturating_sub(s.last.load(Ordering::Relaxed)) >= idle {
-                        Some("idle")
-                    } else if !route_still_valid(&snap, lid, s) {
-                        Some("no_route")
-                    } else {
-                        None
-                    };
-                    match reason {
-                        Some(r) => {
-                            ctx.metrics.close(&name, r);
-                            let sk = source_key(s.source);
-                            if let Some(n) = per_source.get_mut(&sk) {
-                                *n -= 1;
-                                if *n == 0 {
-                                    per_source.remove(&sk);
-                                }
-                            }
-                            false
-                        }
-                        None => true,
-                    }
-                });
-                ctx.metrics.udp_sessions.get_or_create(&l1("listener", name.clone())).set(sessions.len() as i64);
-                gauge_name = name;
+                seen = ctx.store.generation();
+                gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx);
                 continue;
             }
             r = sock.recv_from(&mut buf) => r,
@@ -127,13 +373,12 @@ pub async fn serve(
         let Some(listener) = snap.listener(lid) else {
             continue;
         };
+        if ctx.store.generation() != seen {
+            seen = ctx.store.generation();
+            gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx);
+        }
         let name = listener.ir.name.as_str();
-        let udp = listener
-            .ir
-            .limits
-            .udp
-            .as_ref()
-            .unwrap_or(&snap.settings.udp);
+        let udp = udp_settings(&snap, lid);
         let count = |result: &str| {
             ctx.metrics
                 .udp_datagrams
@@ -144,26 +389,50 @@ pub async fn serve(
             count("oversize");
             continue;
         }
-        let session = if let Some(s) = sessions.get(&from) {
-            Arc::clone(s)
+        let existing = match table.sessions.get(&from) {
+            Some(s) if s.failed.load(Ordering::Acquire) => {
+                table.remove(&from);
+                ctx.metrics.close(name, "upstream_error");
+                None
+            }
+            Some(s) => Some(Arc::clone(s)),
+            None => None,
+        };
+        let session = if let Some(s) = existing {
+            if !s.confirmed.load(Ordering::Acquire) && s.replied.load(Ordering::Acquire) {
+                table.confirm(&s);
+                table.gauges(&ctx, name);
+            }
+            s
         } else {
             let ip = from.ip();
             let sk = source_key(ip);
             let limits = &listener.ir.limits;
+            let max = usize::try_from(udp.max_sessions).unwrap_or(usize::MAX);
+            let unconfirmed_cap = usize::try_from(udp.unconfirmed_cap()).unwrap_or(usize::MAX);
             let refused = if !cidr_allowed(limits, ip) {
                 Some("denied")
             } else if !state.rate_allows(limits.conn_rate_per_source.as_ref(), sk) {
                 Some("limited")
-            } else if sessions.len() >= usize::try_from(udp.max_sessions).unwrap_or(usize::MAX) {
-                Some("listener_full")
-            } else if per_source.get(&sk).copied().unwrap_or(0) >= udp.max_sessions_per_source {
+            } else if table.per_source.get(&sk).copied().unwrap_or(0) >= udp.max_sessions_per_source
+            {
                 Some("source_full")
+            } else if table.unconfirmed.len() >= unconfirmed_cap || table.sessions.len() >= max {
+                match table.unconfirmed.first_key_value().map(|(_, a)| *a) {
+                    Some(oldest) => {
+                        table.remove(&oldest);
+                        ctx.metrics.close(name, "evicted");
+                        (table.sessions.len() >= max).then_some("listener_full")
+                    }
+                    None => Some("listener_full"),
+                }
             } else {
                 None
             };
             if let Some(r) = refused {
                 ctx.metrics.connection(name, r);
                 count(r);
+                ctx.audit.refused(name, ip, r);
                 continue;
             }
             let Some(reservation) = ctx.budget.try_reserve(UDP_SESSION_RESERVE) else {
@@ -173,6 +442,7 @@ pub async fn serve(
                     .inc();
                 ctx.metrics.connection(name, "admission");
                 count("admission");
+                ctx.audit.refused(name, ip, "admission");
                 continue;
             };
             let Some(route) = snap.route_for(lid, None) else {
@@ -194,18 +464,11 @@ pub async fn serve(
                     continue;
                 }
             };
-            let bind: SocketAddr = if addr.is_ipv4() {
-                (Ipv4Addr::UNSPECIFIED, 0).into()
-            } else {
-                (Ipv6Addr::UNSPECIFIED, 0).into()
-            };
-            let upstream = match UdpSocket::bind(bind).await {
-                Ok(u) if u.connect(addr).await.is_ok() => Arc::new(u),
-                _ => {
-                    ctx.metrics.connection(name, "upstream_unavailable");
-                    count("upstream_unavailable");
-                    continue;
-                }
+            let rcvbuf = snap.settings.budget.socket_buffer();
+            let Ok(upstream) = upstream_socket(addr, rcvbuf).map(Arc::new) else {
+                ctx.metrics.connection(name, "upstream_unavailable");
+                count("upstream_unavailable");
+                continue;
             };
             let mode = listener.ir.current_mode();
             if mode != fastwaf_gw_model::ir::ListenerMode::Enforce {
@@ -221,68 +484,48 @@ pub async fn serve(
             ctx.metrics.connection(name, "accepted");
             let ratio = u64::from(udp.reply_ratio);
             let allowance = u64::from(udp.reply_allowance);
-            let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| {
-                let weak = weak.clone();
-                let up = Arc::clone(&upstream);
-                let sock = Arc::clone(&sock);
-                let metrics = Arc::clone(&ctx.metrics);
-                let lname = name.to_owned();
-                let task = tokio::spawn(async move {
-                    let mut rbuf = vec![0_u8; RECV_BUF];
-                    loop {
-                        let Ok(m) = up.recv(&mut rbuf).await else {
-                            return;
-                        };
-                        let Some(s) = weak.upgrade() else { return };
-                        let allowed = ratio
-                            .saturating_mul(s.rx.load(Ordering::Acquire))
-                            .saturating_add(allowance);
-                        let sent = s.tx.load(Ordering::Acquire);
-                        let result = if sent + m as u64 > allowed {
-                            "amplification"
-                        } else if sock.send_to(&rbuf[..m], from).await.is_ok() {
-                            s.tx.fetch_add(m as u64, Ordering::AcqRel);
-                            s.last.store(ms_since(epoch), Ordering::Relaxed);
-                            "ok"
-                        } else {
-                            "error"
-                        };
-                        metrics
-                            .udp_datagrams
-                            .get_or_create(&l3(
-                                "listener",
-                                lname.as_str(),
-                                "direction",
-                                "out",
-                                "result",
-                                result,
-                            ))
-                            .inc();
-                    }
-                });
-                Session {
-                    upstream,
-                    source: ip,
-                    route: route.ir.id,
-                    service: (service.clone(), port),
-                    rx: AtomicU64::new(0),
-                    tx: AtomicU64::new(0),
-                    last: AtomicU64::new(ms_since(epoch)),
-                    task,
-                    _reservation: reservation,
-                }
+            table.next += 1;
+            let seq = table.next;
+            let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| Session {
+                task: reply_task(
+                    weak.clone(),
+                    Arc::clone(&upstream),
+                    Arc::clone(&sock),
+                    from,
+                    ratio,
+                    allowance,
+                    epoch,
+                    &ctx,
+                    name.to_owned(),
+                ),
+                upstream,
+                source: ip,
+                route: route.ir.id,
+                service: (service.clone(), port),
+                seq,
+                rx: AtomicU64::new(0),
+                tx: AtomicU64::new(0),
+                last: AtomicU64::new(ms_since(epoch)),
+                replied: AtomicBool::new(false),
+                confirmed: AtomicBool::new(false),
+                failed: AtomicBool::new(false),
+                errors: AtomicU32::new(0),
+                _reservation: reservation,
             });
-            *per_source.entry(sk).or_insert(0) += 1;
-            sessions.insert(from, Arc::clone(&session));
-            ctx.metrics
-                .udp_sessions
-                .get_or_create(&l1("listener", name))
-                .set(sessions.len() as i64);
+            table.insert(from, Arc::clone(&session));
+            table.gauges(&ctx, name);
             session
         };
         session.rx.fetch_add(n as u64, Ordering::AcqRel);
         session.last.store(ms_since(epoch), Ordering::Relaxed);
-        let sent = match session.upstream.try_send(&buf[..n]) {
+        let mut sent = session.upstream.try_send(&buf[..n]);
+        if let Err(e) = &sent
+            && e.kind() != std::io::ErrorKind::WouldBlock
+            && session.upstream_error(e.kind(), &ctx.metrics, name)
+        {
+            sent = session.upstream.try_send(&buf[..n]);
+        }
+        let sent = match sent {
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 matches!(
@@ -301,7 +544,25 @@ pub async fn serve(
     if !gauge_name.is_empty() {
         ctx.metrics
             .udp_sessions
+            .get_or_create(&l1("listener", gauge_name.clone()))
+            .set(0);
+        ctx.metrics
+            .udp_unconfirmed
             .get_or_create(&l1("listener", gauge_name))
             .set(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconfirmed_sessions_get_three_times_what_they_sent() {
+        assert_eq!(reply_allowed(false, 100, 3, 4096), 300);
+        assert_eq!(reply_allowed(false, 100, 10, 4096), 300);
+        assert_eq!(reply_allowed(false, 100, 1, 4096), 100);
+        assert_eq!(reply_allowed(true, 100, 3, 4096), 4396);
+        assert_eq!(reply_allowed(true, u64::MAX, 3, 4096), u64::MAX);
     }
 }

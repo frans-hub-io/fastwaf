@@ -8,13 +8,16 @@
 | Open connections per source (IPv6 per /64) | 256 | `gateway.proxy.limits.maxConnectionsPerSource`, `limits.maxConnectionsPerSource` |
 | New connections per source | none | `limits.connectionRatePerSource` |
 | Source allow and deny lists | none | `limits.allowCidrs`, `limits.denyCidrs` |
-| Idle TCP connection | 1 h | `limits.idleTimeoutMs` |
+| Idle TCP connection (no byte in either direction) | 10 min; an MQTT session at least 1.5 × its Keep Alive | `limits.idleTimeoutMs` |
 | No write progress | 30 s | `limits.writeStallTimeoutMs` |
 | UDP sessions per listener, per source | 10 000, 64 | `gateway.proxy.limits.udpMaxSessions`, `udpMaxSessionsPerSource`, then `udp.maxSessions`, `udp.maxSessionsPerSource` |
 | UDP idle session | 30 s | `gateway.proxy.limits.udpIdleTimeoutMs`, then `udp.idleTimeoutMs` |
-| UDP datagram size, reply ratio | 8 KiB, 3 × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
+| UDP sessions without a two-way exchange yet, per listener | a quarter of the UDP sessions | fixed |
+| UDP datagram size, reply ratio | 8 KiB; 3 × received until the client sends again after a reply, then 3 × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
 | TLS first record, handshake | 1 s, 5 s | fixed |
-| Concurrent TLS handshakes per listener, per source | 1024, 128 | fixed |
+| Concurrent TLS handshakes per listener, per source | 1024, 8 | fixed |
+| Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | fixed |
+| Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | fixed |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
 | MQTT packet size before and after CONNACK | 16 KiB, 256 KiB | fixed |
 

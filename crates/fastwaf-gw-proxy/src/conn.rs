@@ -4,8 +4,15 @@
 //! connection are copied from `fastwaf-dataplane/src/gateway_tls.rs` (contract §3.1: copied,
 //! not linked), generalised to every TCP and TLS listener and made to read their limits from
 //! the current snapshot instead of constants.
+//!
+//! A connection is silent until the first byte in either direction (a backend that speaks
+//! first, or a client that only receives, is not silent). Silent connections are kept in
+//! accept order: a full listener evicts the oldest, and a source holds at most
+//! [`MAX_SILENT_PER_SOURCE`] of them that have been silent for [`SILENT_GRACE`] (a new one
+//! evicts the source's oldest; younger ones are left alone, so a burst of new connections that
+//! are about to speak is not cut). Every step is O(log n) in the number of silent connections.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -44,6 +51,10 @@ impl BindKey {
 
 /// Most keys a per-listener connection-rate table holds.
 pub const RATE_KEYS: usize = 65_536;
+/// Silent connections one source (IPv6 per /64) may hold on a listener.
+pub const MAX_SILENT_PER_SOURCE: usize = 16;
+/// How long a connection must have been silent before the per-source cap evicts it.
+pub const SILENT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -88,6 +99,9 @@ pub struct ConnInfo {
     route: AtomicU64,
     service: Mutex<Option<(NsNameIr, u16)>>,
     silent: AtomicBool,
+    silent_in: Mutex<Option<Weak<ListenerState>>>,
+    raw_on_parsed: AtomicBool,
+    drain_scheduled: AtomicBool,
     buffered: AtomicU64,
     peak: AtomicU64,
     buf_capacity: AtomicU64,
@@ -143,14 +157,42 @@ impl ConnInfo {
         lock(&self.service).clone()
     }
 
-    /// True until the client sends its first byte.
+    /// True until the first byte in either direction.
     pub fn is_silent(&self) -> bool {
         self.silent.load(Ordering::Acquire)
     }
 
-    /// The client sent a byte.
+    /// A byte went through in either direction: the connection leaves the silent index.
     pub fn mark_spoke(&self) {
-        self.silent.store(false, Ordering::Release);
+        if !self.silent.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let owner = lock(&self.silent_in).take();
+        if let Some(state) = owner.and_then(|w| w.upgrade()) {
+            state.unregister_silent(self);
+        }
+    }
+
+    /// The connection is forwarded raw on a route that inspects its protocol (a `passthrough`
+    /// override); it is drained when the override ends.
+    pub fn set_raw_on_parsed(&self) {
+        self.raw_on_parsed.store(true, Ordering::Release);
+    }
+
+    /// See [`ConnInfo::set_raw_on_parsed`].
+    pub fn is_raw_on_parsed(&self) -> bool {
+        self.raw_on_parsed.load(Ordering::Acquire)
+    }
+
+    /// Marks the connection for a staged drain; `false` when it already was, so one
+    /// connection is scheduled once.
+    pub fn schedule_drain(&self) -> bool {
+        !self.drain_scheduled.swap(true, Ordering::AcqRel)
+    }
+
+    /// Whether the SNI selected a listener on a shared port.
+    pub fn is_selected(&self) -> bool {
+        lock(&self.selected).is_some()
     }
 
     /// Records traffic now.
@@ -272,6 +314,37 @@ impl Drop for CapacityShare<'_> {
     }
 }
 
+/// Silent connections of a listener by accept order, and by source.
+#[derive(Debug, Default)]
+struct SilentIndex {
+    order: BTreeMap<u64, (IpAddr, Weak<ConnInfo>)>,
+    by_source: HashMap<IpAddr, BTreeSet<u64>>,
+}
+
+impl SilentIndex {
+    fn remove(&mut self, id: u64) -> Option<Weak<ConnInfo>> {
+        let (source, w) = self.order.remove(&id)?;
+        if let Some(set) = self.by_source.get_mut(&source) {
+            set.remove(&id);
+            if set.is_empty() {
+                self.by_source.remove(&source);
+            }
+        }
+        Some(w)
+    }
+}
+
+fn evict(w: &Weak<ConnInfo>) -> bool {
+    match w.upgrade() {
+        Some(c) if c.is_silent() && !c.kill.is_cancelled() => {
+            *lock(&c.silent_in) = None;
+            c.kill.cancel();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Per-listener counters: open connections, per source, silent connections, handshakes and
 /// the connection-rate table.
 #[derive(Debug)]
@@ -280,7 +353,7 @@ pub struct ListenerState {
     pub key: BindKey,
     open: AtomicU32,
     per_source: Mutex<HashMap<IpAddr, u32>>,
-    silent: Mutex<VecDeque<Weak<ConnInfo>>>,
+    silent: Mutex<SilentIndex>,
     handshakes: Mutex<(usize, HashMap<IpAddr, usize>)>,
     rate: Mutex<Option<(RateLimitIr, Arc<LocalLimiter>)>>,
 }
@@ -360,7 +433,7 @@ impl ListenerState {
             key,
             open: AtomicU32::new(0),
             per_source: Mutex::new(HashMap::new()),
-            silent: Mutex::new(VecDeque::new()),
+            silent: Mutex::new(SilentIndex::default()),
             handshakes: Mutex::new((0, HashMap::new())),
             rate: Mutex::new(None),
         })
@@ -428,13 +501,54 @@ impl ListenerState {
         Ok(guard)
     }
 
-    /// Registers a connection that has not sent a byte yet.
-    pub fn register_silent(&self, conn: &Arc<ConnInfo>) {
-        let mut q = lock(&self.silent);
-        if q.len() >= 4096 {
-            q.retain(|w| w.upgrade().is_some_and(|c| c.is_silent()));
+    /// Registers a new connection as silent. When its source then holds more than
+    /// [`MAX_SILENT_PER_SOURCE`] silent connections, the source's oldest one is closed if it
+    /// has been silent for [`SILENT_GRACE`]; returns `true` when one was closed.
+    pub fn register_silent(self: &Arc<Self>, conn: &Arc<ConnInfo>) -> bool {
+        self.register_silent_after(conn, SILENT_GRACE)
+    }
+
+    /// [`ListenerState::register_silent`] with the grace `grace`.
+    pub fn register_silent_after(
+        self: &Arc<Self>,
+        conn: &Arc<ConnInfo>,
+        grace: std::time::Duration,
+    ) -> bool {
+        let source = source_key(conn.source);
+        let mut idx = lock(&self.silent);
+        *lock(&conn.silent_in) = Some(Arc::downgrade(self));
+        idx.order.insert(conn.id, (source, Arc::downgrade(conn)));
+        idx.by_source.entry(source).or_default().insert(conn.id);
+        let mut evicted = false;
+        loop {
+            let oldest = match idx.by_source.get(&source) {
+                Some(set) if set.len() > MAX_SILENT_PER_SOURCE => set.first().copied(),
+                _ => None,
+            };
+            let Some(oldest) = oldest else { break };
+            let young = idx
+                .order
+                .get(&oldest)
+                .and_then(|(_, w)| w.upgrade())
+                .is_some_and(|c| c.epoch.elapsed() < grace && !c.kill.is_cancelled());
+            if young {
+                break;
+            }
+            if let Some(w) = idx.remove(oldest) {
+                evicted |= evict(&w);
+            }
         }
-        q.push_back(Arc::downgrade(conn));
+        evicted
+    }
+
+    /// Removes a connection from the silent index (its first byte, or its close).
+    pub fn unregister_silent(&self, conn: &ConnInfo) {
+        lock(&self.silent).remove(conn.id);
+    }
+
+    /// Silent connections now.
+    pub fn silent_count(&self) -> usize {
+        lock(&self.silent).order.len()
     }
 
     /// Closes the oldest connection that has sent no byte; `true` when one was found.
@@ -444,24 +558,22 @@ impl ListenerState {
 
     /// [`ListenerState::evict_oldest_silent`], never evicting connection `keep`.
     pub fn evict_oldest_silent_except(&self, keep: u64) -> bool {
-        let mut q = lock(&self.silent);
-        let mut skipped = None;
-        let found = loop {
-            let Some(w) = q.pop_front() else { break false };
-            let Some(c) = w.upgrade() else { continue };
-            if c.id == keep {
-                skipped = Some(w);
+        let mut idx = lock(&self.silent);
+        let mut cursor = 0_u64;
+        loop {
+            let Some((&id, _)) = idx.order.range(cursor..).next() else {
+                return false;
+            };
+            cursor = id.saturating_add(1);
+            if id == keep {
                 continue;
             }
-            if c.is_silent() && !c.kill.is_cancelled() {
-                c.kill.cancel();
-                break true;
+            if let Some(w) = idx.remove(id)
+                && evict(&w)
+            {
+                return true;
             }
-        };
-        if let Some(w) = skipped {
-            q.push_front(w);
         }
-        found
     }
 
     /// A handshake slot (`maxHandshakes` per listener, `maxHandshakesPerSource` per source).
@@ -505,6 +617,10 @@ pub struct ConnGuard {
 
 impl Drop for ConnGuard {
     fn drop(&mut self) {
+        let owner = lock(&self.conn.silent_in).take();
+        if let Some(state) = owner.and_then(|w| w.upgrade()) {
+            state.unregister_silent(&self.conn);
+        }
         self.table
             .peak
             .fetch_max(self.conn.buffered_peak(), Ordering::AcqRel);
@@ -535,6 +651,9 @@ impl ConnTable {
             route: AtomicU64::new(NO_ROUTE),
             service: Mutex::new(None),
             silent: AtomicBool::new(true),
+            silent_in: Mutex::new(None),
+            raw_on_parsed: AtomicBool::new(false),
+            drain_scheduled: AtomicBool::new(false),
             buffered: AtomicU64::new(0),
             peak: AtomicU64::new(0),
             buf_capacity: AtomicU64::new(0),
@@ -660,6 +779,125 @@ mod tests {
         assert!(conn.conn.kill.is_cancelled());
         drop((g1, g3));
         assert_eq!(state.open(), 1);
+    }
+
+    fn table_and_state() -> (Arc<ConnTable>, Arc<Metrics>, Arc<ListenerState>) {
+        (
+            Arc::new(ConnTable::default()),
+            Arc::new(Metrics::default()),
+            ListenerState::new(BindKey {
+                port: 1,
+                protocol: L4Protocol::Tcp,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_source_keeps_at_most_its_cap_of_silent_connections() {
+        let (table, metrics, state) = table_and_state();
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2::7".parse().unwrap();
+        let b2: IpAddr = "2001:db8:1:2::8".parse().unwrap();
+        let now = std::time::Duration::ZERO;
+        let mut held = Vec::new();
+        for _ in 0..MAX_SILENT_PER_SOURCE {
+            let g = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+            assert!(!state.register_silent_after(&g.conn, now));
+            held.push(g);
+        }
+        let other = table.register(state.key, (ListenerId(1), "l"), b, &metrics);
+        assert!(!state.register_silent_after(&other.conn, now));
+        let young = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(
+            !state.register_silent(&young.conn),
+            "connections younger than the grace stay"
+        );
+        assert!(held.iter().all(|g| !g.conn.kill.is_cancelled()));
+        drop(young);
+        let next = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(
+            state.register_silent_after(&next.conn, now),
+            "the source's oldest goes"
+        );
+        assert!(held[0].conn.kill.is_cancelled());
+        assert!(held[1..].iter().all(|g| !g.conn.kill.is_cancelled()));
+        assert!(!other.conn.kill.is_cancelled());
+        held[1].conn.mark_spoke();
+        let again = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(
+            !state.register_silent_after(&again.conn, now),
+            "a connection that saw a byte no longer counts"
+        );
+        for _ in 0..MAX_SILENT_PER_SOURCE - 1 {
+            let g = table.register(state.key, (ListenerId(1), "l"), b2, &metrics);
+            assert!(!state.register_silent_after(&g.conn, now));
+            held.push(g);
+        }
+        let over = table.register(state.key, (ListenerId(1), "l"), b2, &metrics);
+        assert!(
+            state.register_silent_after(&over.conn, now),
+            "IPv6 counts per /64"
+        );
+        assert!(other.conn.kill.is_cancelled());
+    }
+
+    #[test]
+    fn eviction_takes_the_oldest_silent_and_skips_connections_that_saw_bytes() {
+        let (table, metrics, state) = table_and_state();
+        let mut conns = Vec::new();
+        for i in 1..=5_u8 {
+            let g = table.register(
+                state.key,
+                (ListenerId(1), "l"),
+                IpAddr::from([198, 51, 100, i]),
+                &metrics,
+            );
+            state.register_silent(&g.conn);
+            conns.push(g);
+        }
+        conns[0].conn.mark_spoke();
+        drop(conns.remove(1));
+        assert_eq!(state.silent_count(), 3);
+        assert!(state.evict_oldest_silent_except(conns[1].conn.id));
+        assert!(!conns[1].conn.kill.is_cancelled());
+        assert!(conns[2].conn.kill.is_cancelled());
+        assert!(state.evict_oldest_silent());
+        assert!(conns[1].conn.kill.is_cancelled());
+        assert!(state.evict_oldest_silent());
+        assert!(!state.evict_oldest_silent());
+        assert!(!conns[0].conn.kill.is_cancelled(), "it spoke");
+        assert_eq!(state.silent_count(), 0);
+    }
+
+    #[test]
+    fn silent_index_stays_logarithmic_with_many_connections() {
+        let (table, metrics, state) = table_and_state();
+        let n = 50_000_u32;
+        let start = std::time::Instant::now();
+        let mut conns = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let g = table.register(
+                state.key,
+                (ListenerId(1), "l"),
+                IpAddr::from(i.to_be_bytes()),
+                &metrics,
+            );
+            state.register_silent(&g.conn);
+            conns.push(g);
+        }
+        for g in conns.iter().step_by(2) {
+            g.conn.mark_spoke();
+        }
+        let mut evicted = 0;
+        while state.evict_oldest_silent() {
+            evicted += 1;
+        }
+        let took = start.elapsed();
+        eprintln!(
+            "NUMBERS silent_index: {n} connections registered, {evicted} evicted in {took:?}"
+        );
+        assert_eq!(evicted, n / 2);
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 
     #[test]

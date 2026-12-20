@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use common::*;
 use fastwaf_gw_model::ir::{
-    AuditIr, ClientAuth, ClientRulesIr, L4Protocol, ListenerMode, MqttLimitsIr, MqttPolicyIr,
-    PolicyAction, RouteKindIr, TopicOperation, TopicRuleIr,
+    AuditIr, CertField, ClientAuth, ClientRulesIr, IdentityIr, L4Protocol, ListenerMode,
+    MqttLimitsIr, MqttPolicyIr, PolicyAction, RouteKindIr, TopicOperation, TopicRuleIr,
 };
 use fastwaf_mqtt::{
     ConnAck, Connect, Decoded, Decoder, Direction, Disconnect, Limits, MqttStr, Packet, Properties,
@@ -385,6 +385,7 @@ fn allow_all() -> MqttPolicyIr {
         allow_retain: true,
         rate_limits: Vec::new(),
         audit: AuditIr::default(),
+        identity: None,
     }
 }
 
@@ -540,8 +541,8 @@ async fn observe_override_set_and_cleared_apply_at_the_next_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn passthrough_override_switches_to_raw_at_the_next_frame_and_stays_raw() {
-    let (proxy, _) = start_proxy();
+async fn passthrough_override_switches_to_raw_at_the_next_frame_and_is_drained_when_cleared() {
+    let (proxy, log) = start_proxy();
     let b = broker().await;
     let port = free_port();
     let mut w = mqtt_world(b.addr, port, deny_topic("t/a"));
@@ -563,9 +564,9 @@ async fn passthrough_override_switches_to_raw_at_the_next_frame_and_stays_raw() 
     l.override_until = None;
     w.apply(&proxy).await;
     assert_eq!(
-        c.publish_acked("t/a", 3).await,
-        0,
-        "a raw stream has no frame boundary: it stays raw"
+        c.closed_with(Duration::from_secs(3)).await,
+        Some(None),
+        "a raw stream has no frame boundary: it is drained so the client reconnects parsed"
     );
     let mut fresh = Client::tcp(port, Version::V5, "fresh").await;
     assert_eq!(
@@ -573,8 +574,21 @@ async fn passthrough_override_switches_to_raw_at_the_next_frame_and_stays_raw() 
         DISCONNECT_NOT_AUTHORIZED,
         "new connections are parsed again"
     );
-    assert_eq!(b.state.published("t/a"), 2);
-    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+    assert_eq!(b.state.published("t/a"), 1);
+    let m = &proxy.ctx.metrics;
+    eventually("drain label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "drain") == 1
+    })
+    .await;
+    assert_eq!(m.closed_total("mqtt"), 1);
+    let drained: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "drain_close")
+        .map(|e| e.reason.clone())
+        .collect();
+    assert_eq!(drained, vec![Some("override_end".to_owned())]);
 }
 
 fn override_gauge(proxy: &fastwaf_gw_proxy::Proxy, mode: &str) -> Option<i64> {
@@ -679,9 +693,14 @@ async fn a_passthrough_override_expires_on_the_proxy_clock_and_timers_follow_sna
     );
     assert_eq!(override_gauge(&proxy, "PASSTHROUGH"), Some(0));
     assert_eq!(
-        raw.publish_acked("t/a", 2).await,
-        0,
-        "a raw stream has no frame boundary: it stays raw"
+        raw.closed_with(Duration::from_secs(3)).await,
+        Some(None),
+        "the raw stream is drained when the override expires"
+    );
+    assert_eq!(
+        audit_count(&log, "drain_close"),
+        1,
+        "one drain for the raw connection"
     );
     let mut fresh = Client::tcp(port, Version::V5, "fresh").await;
     assert_eq!(
@@ -689,7 +708,7 @@ async fn a_passthrough_override_expires_on_the_proxy_clock_and_timers_follow_sna
         DISCONNECT_NOT_AUTHORIZED,
         "new connections are parsed and enforced"
     );
-    assert_eq!(b.state.published("t/a"), 2);
+    assert_eq!(b.state.published("t/a"), 1);
     let l = w.listener_mut(1);
     l.override_until = Some(fastwaf_gw_model::ir::unix_now() + 2);
     w.apply(&proxy).await;
@@ -705,7 +724,8 @@ async fn a_passthrough_override_expires_on_the_proxy_clock_and_timers_follow_sna
         1,
         "an override cleared by the controller before its end is not reported as expired"
     );
-    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+    assert_eq!(proxy.ctx.metrics.closed_value("mqtt", "drain"), 1);
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1170,7 +1190,8 @@ async fn a14_failed_dial_answers_connack_server_unavailable() {
     assert!(got.is_empty(), "no frame for a client that sent no CONNECT");
     let m = &proxy.ctx.metrics;
     eventually("upstream_unavailable label", Duration::from_secs(2), || {
-        m.closed_value("mqtt", "upstream_unavailable") == 3
+        m.closed_value("mqtt", "upstream_unavailable") == 2
+            && m.closed_value("mqtt", "timeout") == 1
     })
     .await;
     assert_eq!(m.closed_total("mqtt"), 3);
@@ -1217,4 +1238,189 @@ async fn a14_upstream_closing_before_its_connack_answers_connack_server_unavaila
         m.closed_value("mqtt", "upstream") == 1
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_broker_is_dialled_only_after_an_accepted_connect() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut policy = allow_all();
+    policy.clients.allow_ids = vec!["ok-*".into()];
+    let mut w = mqtt_world(be.addr, port, policy);
+    w.apply(&proxy).await;
+    let silent = connect(port).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        be.accepted.load(Ordering::SeqCst),
+        0,
+        "nothing dialled at accept"
+    );
+    let mut refused = Client::raw(Box::new(connect(port).await), Version::V5);
+    refused.send(&connect_packet(Version::V5, "intruder")).await;
+    match refused.recv(Duration::from_secs(3)).await {
+        Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, DISCONNECT_NOT_AUTHORIZED),
+        other => panic!("expected a CONNACK refusal, got {other:?}"),
+    }
+    assert_eq!(
+        be.accepted.load(Ordering::SeqCst),
+        0,
+        "a refused CONNECT never reaches a broker"
+    );
+    let mut ok = Client::raw(Box::new(connect(port).await), Version::V5);
+    ok.send(&connect_packet(Version::V5, "ok-1")).await;
+    eventually("one dial", Duration::from_secs(2), || {
+        be.accepted.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    drop(silent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closes_the_proxy_decides_send_disconnect_to_the_broker() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("t/denied"));
+    w.apply(&proxy).await;
+    let disconnects = || b.state.disconnects.load(Ordering::SeqCst);
+    let mut v5 = Client::tcp(port, Version::V5, "dev-1").await;
+    let mut v311 = Client::tcp(port, Version::V311, "dev-2").await;
+    let mut bad = Client::tcp(port, Version::V5, "dev-3").await;
+    let mut cfg = deny_topic("t/denied");
+    cfg.clients.deny_ids = vec!["dev-1".into()];
+    set_policy(&mut w, cfg);
+    w.apply(&proxy).await;
+    v5.publish("t/a", QoS::AtLeastOnce, 1).await;
+    assert_eq!(
+        v5.closed_with(Duration::from_secs(3)).await,
+        Some(Some(DISCONNECT_NOT_AUTHORIZED))
+    );
+    eventually("revocation", Duration::from_secs(2), || disconnects() == 1).await;
+    v311.publish("t/denied", QoS::AtLeastOnce, 1).await;
+    assert_eq!(v311.closed_with(Duration::from_secs(3)).await, Some(None));
+    eventually("refused 3.1.1 QoS 1", Duration::from_secs(2), || {
+        disconnects() == 2
+    })
+    .await;
+    bad.io
+        .write_all(&[0x30, 0x03, 0x00, 0x01, b'#'])
+        .await
+        .unwrap();
+    assert!(bad.closed_with(Duration::from_secs(3)).await.is_some());
+    eventually("protocol error", Duration::from_secs(2), || {
+        disconnects() == 3
+    })
+    .await;
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("mqtt", "revoked"), 1);
+    assert_eq!(m.closed_value("mqtt", "denied_no_nack"), 1);
+    assert_eq!(m.closed_value("mqtt", "protocol"), 1);
+}
+
+fn mtls_world(broker: SocketAddr, port: u16, policy: MqttPolicyIr) -> World {
+    let mut w = World::new();
+    let e = w.endpoints("broker", broker);
+    let cert = w.cert("a");
+    let ca = w.client_ca("client-ca3");
+    w.listener(1, "mqtts", port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(ca);
+        tls.client_auth = ClientAuth::Required;
+    }
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    let d = w.policy(policy);
+    w.inspect_mqtt(1, d, MqttLimitsIr::default());
+    w
+}
+
+async fn mtls_client(port: u16, cert: &str) -> Client {
+    let tls = tls_connect(port, "a.example.com", client_config(Some(cert)))
+        .await
+        .unwrap();
+    Client::raw(Box::new(tls), Version::V5)
+}
+
+async fn connack(c: &mut Client, id: &str) -> u8 {
+    c.send(&connect_packet(Version::V5, id)).await;
+    match c.recv(Duration::from_secs(3)).await {
+        Rx::Packet(Packet::ConnAck(a)) => {
+            c.dec.set_authenticated();
+            a.reason_code
+        }
+        other => panic!("expected a CONNACK, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identity_binding_ties_the_client_id_to_the_client_certificate() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let policy = MqttPolicyIr {
+        default: PolicyAction::Deny,
+        rules: vec![TopicRuleIr {
+            name: "own".into(),
+            action: PolicyAction::Allow,
+            operations: vec![TopicOperation::Publish],
+            topics: vec!["devices/%cn/#".into()],
+            clients: None,
+        }],
+        identity: Some(IdentityIr {
+            source: CertField::Dns,
+            bind_client_id: true,
+            bind_username: false,
+            allow: Vec::new(),
+            deny: Vec::new(),
+        }),
+        ..allow_all()
+    };
+    let mut w = mtls_world(b.addr, port, policy.clone());
+    w.apply(&proxy).await;
+    let mut dev3 = mtls_client(port, "client3").await;
+    assert_eq!(connack(&mut dev3, "device3.example.com").await, 0);
+    assert_eq!(
+        dev3.publish_acked("devices/device3.example.com/t", 1).await,
+        0
+    );
+    assert_eq!(
+        dev3.publish_acked("devices/device4.example.com/t", 2).await,
+        DISCONNECT_NOT_AUTHORIZED
+    );
+    let mut impostor = mtls_client(port, "client4").await;
+    assert_eq!(
+        connack(&mut impostor, "device3.example.com").await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "another certificate cannot take the client id"
+    );
+    assert_eq!(b.state.connects.load(Ordering::SeqCst), 1);
+
+    let mut revoke = policy.clone();
+    revoke.identity.as_mut().unwrap().source = CertField::Uri;
+    revoke.identity.as_mut().unwrap().bind_client_id = false;
+    revoke.identity.as_mut().unwrap().deny = vec!["spiffe://example.com/device/3".into()];
+    set_policy(&mut w, revoke);
+    w.apply(&proxy).await;
+    dev3.publish("devices/x/t", QoS::AtLeastOnce, 3).await;
+    assert_eq!(
+        dev3.closed_with(Duration::from_secs(3)).await,
+        Some(Some(DISCONNECT_NOT_AUTHORIZED)),
+        "revoked by certificate identity at its next message"
+    );
+    let mut again = mtls_client(port, "client3").await;
+    assert_eq!(
+        connack(&mut again, "a-new-client-id").await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "a new client id does not evade the revocation"
+    );
+    let mut dev4 = mtls_client(port, "client4").await;
+    assert_eq!(connack(&mut dev4, "anything").await, 0);
+    assert_eq!(
+        dev4.publish_acked("devices/spiffe:/x", 1).await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "a URI identity with '/' is never a %cn level"
+    );
+    assert!(audit_count(&log, "mqtt_decision") >= 3);
 }

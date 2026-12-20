@@ -1,12 +1,18 @@
 //! Audit events: one JSON line per event on stdout (or a test sink).
 //!
 //! Events: connections accepted under an override (GW-15), an override that ended on the
-//! proxy's clock, connections refused by an L4 rule, sessions closed by a staged drain
-//! (timestamped, for the rolling-restart gate) and MQTT policy decisions the policy marks for
-//! audit. Events never carry key material, payloads or certificate bytes.
+//! proxy's clock, connections and UDP sessions refused by an L4 rule (`l4_refused`), sessions
+//! closed by a staged drain (timestamped, for the rolling-restart gate) and MQTT policy
+//! decisions the policy marks for audit. Events never carry key material, payloads or
+//! certificate bytes.
+//!
+//! On stdout the events go through a bounded queue ([`AUDIT_QUEUE`] events) to a writer
+//! thread, so emitting never waits for the output: when the queue is full the event is
+//! dropped and `fastwaf_gw_audit_dropped_total` counts it.
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -60,6 +66,36 @@ pub fn now_ms() -> u64 {
 /// Where audit events go.
 pub type AuditFn = Arc<dyn Fn(&AuditEvent) + Send + Sync>;
 
+/// Events the stdout writer may have queued.
+pub const AUDIT_QUEUE: usize = 16_384;
+
+/// An output that hands events to a writer thread through a queue of `capacity` events and
+/// never blocks; a full queue drops the event and counts it in `metrics.audit_dropped`.
+pub fn queued(
+    capacity: usize,
+    metrics: Arc<Metrics>,
+    write: impl Fn(&AuditEvent) + Send + 'static,
+) -> AuditFn {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<AuditEvent>(capacity);
+    let spawned = std::thread::Builder::new()
+        .name("audit".into())
+        .spawn(move || {
+            while let Ok(e) = rx.recv() {
+                write(&e);
+            }
+        });
+    let tx: Option<SyncSender<AuditEvent>> = spawned.ok().map(|_| tx);
+    Arc::new(move |e: &AuditEvent| {
+        let full = match &tx {
+            Some(tx) => matches!(tx.try_send(e.clone()), Err(TrySendError::Full(_))),
+            None => true,
+        };
+        if full {
+            metrics.audit_dropped.inc();
+        }
+    })
+}
+
 /// The audit output.
 #[derive(Clone)]
 pub struct Audit {
@@ -74,18 +110,16 @@ impl std::fmt::Debug for Audit {
 }
 
 impl Audit {
-    /// JSON lines on stdout.
+    /// JSON lines on stdout, written by a writer thread ([`queued`]).
     pub fn stdout(metrics: Arc<Metrics>) -> Self {
-        Audit {
-            out: Arc::new(|e: &AuditEvent| {
-                if let Ok(line) = serde_json::to_string(e) {
-                    use std::io::Write;
-                    let mut out = std::io::stdout().lock();
-                    let _ = writeln!(out, "{line}");
-                }
-            }),
-            metrics,
-        }
+        let out = queued(AUDIT_QUEUE, Arc::clone(&metrics), |e: &AuditEvent| {
+            if let Ok(line) = serde_json::to_string(e) {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{line}");
+            }
+        });
+        Audit { out, metrics }
     }
 
     /// Events go to `out`.
@@ -101,5 +135,55 @@ impl Audit {
             .get_or_create(&l1("kind", event.kind))
             .inc();
         (self.out)(&event);
+    }
+
+    /// `l4_refused`: a connection or UDP session refused by an L4 rule; `result` is the
+    /// `fastwaf_gw_connections_total` result.
+    pub fn refused(&self, listener: &str, source: IpAddr, result: &str) {
+        self.emit(AuditEvent {
+            kind: "l4_refused",
+            listener: listener.to_owned(),
+            source: Some(source),
+            reason: Some(result.to_owned()),
+            ..AuditEvent::default()
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_queue_drops_and_counts_instead_of_blocking() {
+        let metrics = Arc::new(Metrics::default());
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate_rx);
+        let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = Arc::clone(&written);
+        let out = queued(4, Arc::clone(&metrics), move |_| {
+            let _ = gate.lock().unwrap().recv();
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let audit = Audit::with(out, Arc::clone(&metrics));
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            audit.refused("l", "198.51.100.1".parse().unwrap(), "denied");
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let dropped = metrics.audit_dropped.get();
+        assert!((95..=96).contains(&dropped), "dropped {dropped}");
+        for _ in 0..100 {
+            let _ = gate_tx.send(());
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while written.load(std::sync::atomic::Ordering::SeqCst) < (100 - dropped) as usize {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            metrics.audit.get_or_create(&l1("kind", "l4_refused")).get(),
+            100
+        );
     }
 }

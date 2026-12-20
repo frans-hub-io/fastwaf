@@ -162,7 +162,7 @@ spec:
                     type: integer
                     minimum: 1000
                     maximum: 86400000
-                    description: A TCP connection with no byte in either direction for this long is closed (default 1 h).
+                    description: A TCP connection with no byte in either direction for this long is closed (default 10 min).
                   writeStallTimeoutMs:
                     type: integer
                     minimum: 1000
