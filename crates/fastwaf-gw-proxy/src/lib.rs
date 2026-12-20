@@ -343,7 +343,7 @@ impl Proxy {
     }
 
     /// Updates the gauges that summarise state (before a scrape).
-    pub fn refresh_metrics(&self, last_apply_ms: Option<u64>) {
+    pub fn refresh_metrics(&self, last_confirmed_ms: Option<u64>) {
         let m = &self.ctx.metrics;
         let conns = self.ctx.conns.all();
         m.conn_buffered_max
@@ -362,7 +362,7 @@ impl Proxy {
         if let Some(rss) = metrics::resident_memory() {
             m.rss.set(i64::try_from(rss).unwrap_or(i64::MAX));
         }
-        match last_apply_ms {
+        match last_confirmed_ms {
             Some(t) if t > 0 => {
                 m.snapshot_age.set(
                     i64::try_from(audit::now_ms().saturating_sub(t) / 1000).unwrap_or(i64::MAX),
@@ -422,7 +422,7 @@ struct AdminState {
 pub fn admin_router(proxy: Proxy, sink: Option<GatewaySink>) -> Router {
     async fn metrics(State(s): State<AdminState>) -> String {
         s.proxy
-            .refresh_metrics(s.sink.as_ref().map(GatewaySink::last_apply_ms));
+            .refresh_metrics(s.sink.as_ref().map(GatewaySink::last_confirmed_ms));
         s.proxy.ctx.metrics.render()
     }
     async fn ready(State(s): State<AdminState>) -> StatusCode {

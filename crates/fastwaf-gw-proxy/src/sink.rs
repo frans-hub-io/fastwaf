@@ -150,6 +150,7 @@ struct Shared {
     next_stream: AtomicU64,
     max_epoch: Mutex<u64>,
     last_apply_ms: AtomicU64,
+    last_confirmed_ms: AtomicU64,
     root: CancellationToken,
     counters: Counters,
 }
@@ -190,6 +191,7 @@ impl GatewaySink {
                 next_stream: AtomicU64::new(1),
                 max_epoch: Mutex::new(max_epoch),
                 last_apply_ms: AtomicU64::new(0),
+                last_confirmed_ms: AtomicU64::new(0),
                 root: CancellationToken::new(),
                 counters: Counters::default(),
             }),
@@ -225,6 +227,15 @@ impl GatewaySink {
     /// Unix milliseconds of the last successful apply (0 before).
     pub fn last_apply_ms(&self) -> u64 {
         self.shared.last_apply_ms.load(Ordering::Acquire)
+    }
+
+    /// Unix milliseconds at which a controller last confirmed that the current snapshot is its
+    /// latest one (0 before the first apply): a successful apply, a no-op offer of the current
+    /// digest, or a ping on a stream whose last offer was applied. `fastwaf_gw_snapshot_age_seconds`
+    /// counts from here, so it grows only while no controller stream confirms the snapshot
+    /// (GW-22), not while the configuration simply does not change.
+    pub fn last_confirmed_ms(&self) -> u64 {
+        self.shared.last_confirmed_ms.load(Ordering::Acquire)
     }
 
     /// Ends every stream and refuses new ones (shutdown).
@@ -350,6 +361,7 @@ impl SnapshotSink for GatewaySink {
                 epoch: hello.epoch,
                 tx,
                 pending: None,
+                in_sync: false,
                 reassembler: Reassembler::new(),
             };
             tokio::spawn(stream.run(inbound, token, identity, id));
@@ -372,6 +384,8 @@ struct Stream {
     epoch: u64,
     tx: mpsc::Sender<Result<DataPlaneMessage, Status>>,
     pending: Option<Pending>,
+    /// The stream's last offer was applied (or was a no-op) and nothing is pending.
+    in_sync: bool,
     reassembler: Reassembler,
 }
 
@@ -515,13 +529,22 @@ impl Stream {
                 }
                 Flow::Continue
             }
-            Some(In::Ping(_)) => self.send(Out::Pong(Pong::default())).await,
+            Some(In::Ping(_)) => {
+                if self.in_sync
+                    && self.pending.is_none()
+                    && self.shared.last_apply_ms.load(Ordering::Acquire) > 0
+                {
+                    self.shared.confirm();
+                }
+                self.send(Out::Pong(Pong::default())).await
+            }
             Some(In::Hello(_)) => Flow::End(Some(Status::invalid_argument("Hello sent twice"))),
             None => Flow::End(Some(Status::invalid_argument("empty message"))),
         }
     }
 
     async fn fail(&mut self, errors: Vec<ApplyError>) -> Flow {
+        self.in_sync = false;
         bump(&self.shared.counters.applied_error);
         self.shared
             .metrics
@@ -542,6 +565,7 @@ impl Stream {
         bump(&self.shared.counters.offers);
         self.reassembler.clear();
         self.pending = None;
+        self.in_sync = false;
         let manifest = match Manifest::from_gateway_bytes(&offer.manifest_json) {
             Ok(m) => m,
             Err(e) => return self.fail(vec![apply_error(&e)]).await,
@@ -573,6 +597,8 @@ impl Stream {
         }
         match self.shared.store.admission(&manifest) {
             Admission::NoOp => {
+                self.in_sync = true;
+                self.shared.confirm();
                 bump(&self.shared.counters.noops);
                 self.shared
                     .metrics
@@ -648,6 +674,7 @@ impl Stream {
         let outcome = apply_pending(Arc::clone(&self.shared), pending).await;
         match outcome {
             Ok(bind_errors) => {
+                self.in_sync = true;
                 bump(&self.shared.counters.applied_ok);
                 self.shared
                     .metrics
@@ -667,6 +694,12 @@ impl Stream {
                 self.send(applied(Some(&manifest), false, errors)).await
             }
         }
+    }
+}
+
+impl Shared {
+    fn confirm(&self) {
+        self.last_confirmed_ms.store(now_ms(), Ordering::Release);
     }
 }
 
@@ -733,6 +766,7 @@ async fn apply_pending(
             );
             shared.keys.commit(&manifest);
             shared.last_apply_ms.store(now_ms(), Ordering::Release);
+            shared.confirm();
             tracing::info!(epoch = manifest.epoch, sequence = manifest.sequence, digest = %manifest.digest, "gateway snapshot applied");
             let hook = shared.config.after_apply.clone();
             drop(_guard);

@@ -45,7 +45,8 @@ pub struct Metrics {
     pub buffered_total: Gauge,
     /// `fastwaf_gw_snapshot_apply_total{result}`.
     pub apply: Family<L1, Counter>,
-    /// `fastwaf_gw_snapshot_age_seconds`: time since the last successful apply (-1 before).
+    /// `fastwaf_gw_snapshot_age_seconds`: time since a controller last confirmed the current
+    /// snapshot (apply, no-op offer, or ping on an in-sync stream); -1 before the first apply.
     pub snapshot_age: Gauge,
     /// `fastwaf_gw_snapshot_generation`.
     pub snapshot_generation: Gauge,

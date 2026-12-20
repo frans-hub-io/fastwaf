@@ -360,3 +360,53 @@ async fn the_pusher_keeps_bind_errors_of_a_successful_apply_as_warnings() {
     drop(taken);
     server.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_in_sync_controller_stream_keeps_the_snapshot_age_low_without_changes() {
+    let (_proxy, sink, server) = start().await;
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "ok", free_port(), L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    let mut raw = Raw::open(addr, "controller", 1).await.unwrap();
+    assert_eq!(sink.last_confirmed_ms(), 0, "nothing applied yet");
+    let (m, o) = w.seal();
+    let (_, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok);
+    let applied_at = sink.last_apply_ms();
+    assert_eq!(sink.last_confirmed_ms(), applied_at);
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    raw.send(C::Ping(Default::default())).await;
+    assert!(matches!(raw.next().await, D::Pong(_)));
+    let pinged = sink.last_confirmed_ms();
+    assert!(
+        pinged > applied_at,
+        "a ping on a stream whose last offer applied confirms the snapshot"
+    );
+    assert_eq!(sink.last_apply_ms(), applied_at, "nothing was applied");
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let (need, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok && need.is_empty(), "the same digest is a no-op");
+    assert!(sink.last_confirmed_ms() > pinged, "a no-op offer confirms");
+    assert_eq!(sink.last_apply_ms(), applied_at);
+
+    let mut bad = w.clone();
+    bad.route(3, RouteKindIr::Tcp, &[7], &[(e, 1)], &[]);
+    let (mb, ob) = bad.seal();
+    let (_, applied) = raw.push(&mb, &ob).await;
+    assert!(!applied.ok);
+    let failed_at = sink.last_confirmed_ms();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    raw.send(C::Ping(Default::default())).await;
+    assert!(matches!(raw.next().await, D::Pong(_)));
+    assert_eq!(
+        sink.last_confirmed_ms(),
+        failed_at,
+        "after a failed offer the pod runs an older snapshot than the controller's: pings do not confirm it"
+    );
+    server.shutdown().await;
+}
