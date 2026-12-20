@@ -9,3 +9,4 @@ GatewaySecretReferenceGrantAllInNamespace
 GatewaySecretReferenceGrantSpecific
 TLSRouteInvalidNoMatchingListener
 TCPRouteInvalidNonTCPListener
+GatewayPreserveForeignConditions

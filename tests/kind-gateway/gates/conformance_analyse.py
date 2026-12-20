@@ -12,6 +12,7 @@ EXPECTED_SKIPS = {
     "GatewayModifyListeners", "GatewayObservedGenerationBump", "GatewaySecretInvalidReferenceGrant",
     "GatewaySecretMissingReferenceGrant", "GatewaySecretReferenceGrantAllInNamespace",
     "GatewaySecretReferenceGrantSpecific", "TLSRouteInvalidNoMatchingListener", "TCPRouteInvalidNonTCPListener",
+    "GatewayPreserveForeignConditions",
 }
 rows = []
 
@@ -34,7 +35,7 @@ for line in read("run-a-gateways.tsv").splitlines():
     row(f"run A base Gateway {g} Accepted / Programmed", f"{acc} {prog}", "recorded", True)
 
 skips = {l.strip() for l in open(skip_path) if l.strip()}
-row("run B skip list equals contract section 5.4", f"{len(skips)} tests, {'equal' if skips == EXPECTED_SKIPS else 'different'}", "the 11 tests of 5.4", skips == EXPECTED_SKIPS)
+row("run B skip list equals contract section 5.4 (amendment A8)", f"{len(skips)} tests, {'equal' if skips == EXPECTED_SKIPS else 'different'}", "the 12 tests of 5.4 as amended", skips == EXPECTED_SKIPS)
 rb = yaml.safe_load(read("report-b.yaml") or "{}") or {}
 row("run B exit code", read("run-b-exit.txt").strip(), "recorded", True)
 profiles = {p["name"]: p for p in rb.get("profiles") or []}
