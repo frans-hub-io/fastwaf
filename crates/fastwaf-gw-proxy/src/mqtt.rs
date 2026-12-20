@@ -36,7 +36,9 @@
 //! leaves the connection raw. On a TLS-terminated connection, a change of the listener's
 //! client CA, `clientSans` or client authentication makes the next message re-check the
 //! stored peer chain against the new verifier; a chain that no longer passes closes the
-//! session with `Verdict::Close` (MQTT 5 DISCONNECT 0x87).
+//! session with `Verdict::Close` (MQTT 5 DISCONNECT 0x87). A connection switched to raw
+//! forwarding hands its peer chain to the connection, which is then re-checked at apply like
+//! any raw TLS connection ([`crate::listeners::hold_peer_for_recheck`]).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -218,6 +220,25 @@ pub struct PeerTls {
     pub verified: ClientAuthState,
 }
 
+impl PeerTls {
+    /// Re-checks the chain when the client authentication of `listener` changed since it was
+    /// last verified, and records the new state when it passes; `false` when it no longer
+    /// passes.
+    pub fn still_valid(&mut self, listener: &CompiledListener) -> bool {
+        let Some(tls) = &listener.ir.tls else {
+            return true;
+        };
+        if self.verified.matches(tls) {
+            return true;
+        }
+        if chain_still_verifies(&self.chain, listener) {
+            self.verified = ClientAuthState::of(tls);
+            return true;
+        }
+        false
+    }
+}
+
 /// Whether `chain` passes the client authentication of `listener` now.
 pub fn chain_still_verifies(
     chain: &[CertificateDer<'static>],
@@ -285,17 +306,7 @@ impl SnapshotJudge {
         let (Some(peer), Some(listener)) = (&mut self.peer, listener) else {
             return true;
         };
-        let Some(tls) = &listener.ir.tls else {
-            return true;
-        };
-        if peer.verified.matches(tls) {
-            return true;
-        }
-        if chain_still_verifies(&peer.chain, listener) {
-            peer.verified = ClientAuthState::of(tls);
-            return true;
-        }
-        false
+        peer.still_valid(listener)
     }
 }
 
@@ -795,6 +806,10 @@ where
     let rest_up = std::mem::take(&mut cbuf.buf);
     let rest_down = std::mem::take(&mut ubuf.buf);
     drop(session);
+    if !crate::listeners::hold_peer_for_recheck(&judge.store, &judge.audit, conn, judge.peer.take())
+    {
+        return "client_cert";
+    }
     if !rest_up.is_empty()
         && let Err(e) = write_all_stall(&mut uw, &rest_up, s.write_stall, conn).await
     {

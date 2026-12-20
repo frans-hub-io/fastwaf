@@ -14,11 +14,12 @@ use std::time::Instant;
 use fastwaf_core::{LimitKey, LimitOutcome, RateLimitIr};
 use fastwaf_engine::ratelimit::LocalLimiter;
 use fastwaf_gw_model::ir::{L4Protocol, ListenerLimitsIr, NsNameIr};
-use fastwaf_gw_model::{ListenerId, RouteId};
+use fastwaf_gw_model::{CompiledListener, ListenerId, RouteId};
 use ipnet::IpNet;
 use tokio_util::sync::CancellationToken;
 
 use crate::metrics::{Metrics, l1};
+use crate::mqtt::PeerTls;
 
 /// Keys a bound socket: the port and the listener protocol. TCP and TLS share the TCP port
 /// space; the snapshot validation lets only TLS listeners with distinct hostnames share one.
@@ -93,6 +94,8 @@ pub struct ConnInfo {
     state_bytes: AtomicU64,
     last_activity: AtomicU64,
     epoch: Instant,
+    peer_tls: Mutex<Option<PeerTls>>,
+    close_reason: Mutex<Option<&'static str>>,
     /// Staged drain: stop reading from the client, flush, close.
     pub drain: CancellationToken,
     /// Immediate close (eviction, listener gone during a handshake).
@@ -197,6 +200,36 @@ impl ConnInfo {
     /// The MQTT session state bytes last recorded (`fastwaf_gw_mqtt_session_state_bytes`).
     pub fn state_bytes(&self) -> u64 {
         self.state_bytes.load(Ordering::Acquire)
+    }
+
+    /// Keeps the verified client of a raw TLS-terminated connection, re-checked at every apply
+    /// ([`ConnInfo::peer_still_verifies`]).
+    pub fn set_peer_tls(&self, peer: Option<PeerTls>) {
+        *lock(&self.peer_tls) = peer;
+    }
+
+    /// Whether the kept client chain passes the client authentication of `listener` now. When
+    /// the listener's client CA, `clientSans` or client authentication changed since the chain
+    /// was last verified, it is verified again and the new state is kept when it passes. True
+    /// when no chain is kept or the listener is gone (the drain handles that).
+    pub fn peer_still_verifies(&self, listener: Option<&CompiledListener>) -> bool {
+        let mut slot = lock(&self.peer_tls);
+        let (Some(peer), Some(listener)) = (slot.as_mut(), listener) else {
+            return true;
+        };
+        peer.still_valid(listener)
+    }
+
+    /// Closes the connection at once and counts the close under `reason` instead of
+    /// `evicted`.
+    pub fn close_now(&self, reason: &'static str) {
+        lock(&self.close_reason).get_or_insert(reason);
+        self.kill.cancel();
+    }
+
+    /// The reason given to [`ConnInfo::close_now`].
+    pub fn close_reason(&self) -> Option<&'static str> {
+        *lock(&self.close_reason)
     }
 }
 
@@ -508,6 +541,8 @@ impl ConnTable {
             state_bytes: AtomicU64::new(0),
             last_activity: AtomicU64::new(0),
             epoch: Instant::now(),
+            peer_tls: Mutex::new(None),
+            close_reason: Mutex::new(None),
             drain: CancellationToken::new(),
             kill: CancellationToken::new(),
         });

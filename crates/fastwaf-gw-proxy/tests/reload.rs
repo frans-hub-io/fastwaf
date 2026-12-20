@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::*;
-use fastwaf_gw_model::ir::{L4Protocol, ListenerMode, RouteKindIr};
+use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, ListenerMode, RouteKindIr};
 use tokio::net::TcpStream;
 
 const DRAIN_WAIT: Duration = Duration::from_secs(4);
@@ -473,4 +473,98 @@ async fn a_backend_that_stops_resolving_drains_its_connections() {
         m.closed_value("l", "drain") == 2 && m.closed_value("l", "backend_invalid") == 1
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn row_client_ca_change_closes_raw_tls_connections_whose_chain_no_longer_verifies() {
+    let (proxy, log) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    let cert = w.cert("a");
+    let both = w.client_ca_bundle("both", &["client-ca", "client-ca2"]);
+    w.listener(1, "tls", port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(both);
+        tls.client_auth = ClientAuth::Required;
+    }
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let open = |name: &'static str| async move {
+        tls_connect(port, "a.example.com", client_config(Some(name)))
+            .await
+            .unwrap()
+    };
+    let mut one = open("client").await;
+    let mut two = open("client2").await;
+    assert!(echo_roundtrip(&mut one, b"device1").await);
+    assert!(echo_roundtrip(&mut two, b"device2").await);
+
+    w.listener_mut(1).tls.as_mut().unwrap().client_sans =
+        vec!["device1.example.com".into(), "device2.example.com".into()];
+    w.apply(&proxy).await;
+    assert!(echo_roundtrip(&mut one, b"sans still match").await);
+    assert!(echo_roundtrip(&mut two, b"sans still match").await);
+    assert_eq!(audit_count(&log, "client_cert_recheck"), 0);
+
+    let ca1 = w.client_ca("client-ca");
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(ca1);
+        tls.client_sans = Vec::new();
+    }
+    w.apply(&proxy).await;
+    assert!(
+        closed_within(&mut two, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "device2's chain no longer verifies: closed at apply, before it sends anything"
+    );
+    assert!(echo_roundtrip(&mut one, b"device1 still verifies").await);
+    let m = &proxy.ctx.metrics;
+    eventually("close counted", Duration::from_secs(2), || {
+        m.closed_value("tls", "client_cert") == 1
+    })
+    .await;
+    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    {
+        let events = log.lock().unwrap();
+        let ev = events
+            .iter()
+            .find(|e| e.kind == "client_cert_recheck")
+            .unwrap();
+        assert_eq!(ev.listener, "tls");
+        assert_eq!(ev.reason.as_deref(), Some("client_cert"));
+        assert_eq!(ev.route, Some(1));
+    }
+    let mut refused = open("client2").await;
+    assert!(
+        !echo_roundtrip(&mut refused, b"new handshake").await,
+        "a new handshake with device2's chain is refused by the new verifier"
+    );
+
+    w.listener_mut(1).tls.as_mut().unwrap().client_auth = ClientAuth::Optional;
+    w.apply(&proxy).await;
+    let mut anonymous = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut anonymous, b"no certificate").await);
+    w.listener_mut(1).tls.as_mut().unwrap().client_auth = ClientAuth::Required;
+    w.apply(&proxy).await;
+    assert!(
+        closed_within(&mut anonymous, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "no certificate under Required: closed at apply"
+    );
+    assert!(echo_roundtrip(&mut one, b"device1 still open").await);
+    eventually("second close counted", Duration::from_secs(2), || {
+        m.closed_value("tls", "client_cert") == 2
+    })
+    .await;
+    assert_eq!(audit_count(&log, "client_cert_recheck"), 2);
+    assert_eq!(m.closed_value("tls", "evicted"), 0);
 }

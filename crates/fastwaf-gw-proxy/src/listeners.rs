@@ -10,6 +10,10 @@
 //! - every open connection whose route is gone, no longer attaches to its listener, or no
 //!   longer has the backend Service the connection uses (or has it only as an unresolved
 //!   reference without an address), goes through the staged drain;
+//! - every raw TLS-terminated connection whose listener's client CA, `clientSans` or client
+//!   authentication changed has its kept client chain verified again; one that no longer
+//!   passes is closed at once (`client_cert_recheck` audit event, close reason
+//!   `client_cert`), the others stay open (MQTT connections re-check at their next message);
 //! - everything else (new routes, weights, other backends, settings) only affects new
 //!   connections.
 //!
@@ -236,12 +240,25 @@ impl ListenerManager {
             }
         }
         drop(bound);
-        let stale: Vec<Arc<ConnInfo>> = self
-            .ctx
-            .conns
-            .all()
+        let open = self.ctx.conns.all();
+        let mut rechecked = 0;
+        for c in &open {
+            if !c.kill.is_cancelled() && !c.peer_still_verifies(snap.listener(c.listener_id())) {
+                close_client_cert(&self.ctx.audit, c);
+                rechecked += 1;
+            }
+        }
+        if rechecked > 0 {
+            tracing::info!(
+                connections = rechecked,
+                "closed raw TLS connections whose client certificate no longer verifies"
+            );
+        }
+        let stale: Vec<Arc<ConnInfo>> = open
             .into_iter()
-            .filter(|c| !c.drain.is_cancelled() && !conn_still_valid(&snap, c))
+            .filter(|c| {
+                !c.drain.is_cancelled() && !c.kill.is_cancelled() && !conn_still_valid(&snap, c)
+            })
             .collect();
         for l in &snap.listeners {
             let mode = crate::mode_label(l.ir.mode);
@@ -327,6 +344,44 @@ impl ListenerManager {
             }
         }
     }
+}
+
+/// Closes a raw TLS-terminated connection whose client chain no longer verifies against its
+/// listener (`client_cert_recheck` audit event, close reason `client_cert`).
+fn close_client_cert(audit: &crate::audit::Audit, conn: &ConnInfo) {
+    audit.emit(AuditEvent {
+        kind: "client_cert_recheck",
+        listener: conn.listener_name(),
+        route: conn.route().map(|r| r.0),
+        source: Some(conn.source),
+        mode: Some("close"),
+        reason: Some("client_cert".into()),
+        enforced: Some(true),
+        ..AuditEvent::default()
+    });
+    conn.close_now("client_cert");
+}
+
+/// Keeps the verified client of a TLS-terminated connection that is forwarded raw, so every
+/// apply re-checks it (reload matrix, client CA row; contract amendment A15-P), and checks it
+/// once against the current snapshot, which may have changed during the handshake. Returns
+/// `false` when the chain no longer verifies; the connection is then closed.
+pub fn hold_peer_for_recheck(
+    store: &fastwaf_gw_model::GatewayStore,
+    audit: &crate::audit::Audit,
+    conn: &ConnInfo,
+    peer: Option<crate::mqtt::PeerTls>,
+) -> bool {
+    if peer.is_none() {
+        return true;
+    }
+    conn.set_peer_tls(peer);
+    let snap = store.load();
+    if conn.peer_still_verifies(snap.as_ref().and_then(|s| s.listener(conn.listener_id()))) {
+        return true;
+    }
+    close_client_cert(audit, conn);
+    false
 }
 
 /// An admitted connection: its slot, its budget reservation and its table entry.
@@ -447,6 +502,10 @@ async fn accept_loop(
             let label = tokio::select! {
                 l = serve_conn(&ctx, &state, &adm, stream) => l,
                 () = conn.kill.cancelled() => "evicted",
+            };
+            let label = match conn.close_reason() {
+                Some(reason) if label == "evicted" => reason,
+                _ => label,
             };
             ctx.metrics.close(&conn.listener_name(), label);
             drop(adm);
@@ -778,6 +837,9 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
                 .await
             }
         };
+    }
+    if !hold_peer_for_recheck(&ctx.store, &ctx.audit, conn, a.peer) {
+        return "client_cert";
     }
     let end = match a.client {
         Client::Plain(s, prefix) => {

@@ -173,6 +173,26 @@ impl World {
             .unwrap()
     }
 
+    pub fn client_ca_bundle(&mut self, name: &str, files: &[&str]) -> Digest {
+        let bundle_pem = files
+            .iter()
+            .map(|f| read_cert(&format!("{f}.crt")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.builder
+            .add(
+                ObjectKind::GwClientCa,
+                &ClientCaIr {
+                    source: NsNameIr {
+                        namespace: "iot".into(),
+                        name: name.into(),
+                    },
+                    bundle_pem,
+                },
+            )
+            .unwrap()
+    }
+
     pub fn listener(
         &mut self,
         id: u32,

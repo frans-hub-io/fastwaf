@@ -693,6 +693,54 @@ async fn client_ca_change_rechecks_the_session_at_its_next_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tls_session_switched_to_raw_is_rechecked_at_apply() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("broker", b.addr);
+    let cert = w.cert("a");
+    let ca1 = w.client_ca("client-ca");
+    w.listener(1, "mqtts", port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(ca1);
+        tls.client_auth = ClientAuth::Required;
+    }
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    let d = w.policy(allow_all());
+    w.inspect_mqtt(1, d, MqttLimitsIr::default());
+    w.apply(&proxy).await;
+    let tls = tls_connect(port, "a.example.com", client_config(Some("client")))
+        .await
+        .unwrap();
+    let mut c = Client::raw(Box::new(tls), Version::V5);
+    c.connect("device1").await;
+    assert_eq!(c.publish_acked("t/a", 1).await, 0);
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Passthrough;
+    l.override_until = Some(4_000_000_000);
+    w.apply(&proxy).await;
+    assert_eq!(c.publish_acked("t/a", 2).await, 0, "raw from here on");
+    let ca2 = w.client_ca("client-ca2");
+    w.listener_mut(1).tls.as_mut().unwrap().client_ca = Some(ca2);
+    w.apply(&proxy).await;
+    assert_eq!(
+        c.closed_with(Duration::from_secs(2)).await,
+        Some(None),
+        "a raw stream gets no goodbye: closed at apply"
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("close counted", Duration::from_secs(2), || {
+        m.closed_value("mqtts", "client_cert") == 1
+    })
+    .await;
+    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    assert_eq!(b.state.published("t/a"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connect_timeout_counts_from_the_transport() {
     let (proxy, _) = start_proxy();
     let b = broker().await;
