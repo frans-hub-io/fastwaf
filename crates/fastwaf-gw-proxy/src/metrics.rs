@@ -63,6 +63,9 @@ pub struct Metrics {
     pub ready: Gauge,
     /// `fastwaf_gw_process_resident_memory_bytes` (from `/proc/self/statm`).
     pub rss: Gauge,
+    /// `fastwaf_gw_process_anon_rss_bytes`: resident minus shared pages from
+    /// `/proc/self/statm`, so file-backed pages the kernel may reclaim are left out.
+    pub rss_anon: Gauge,
     /// `fastwaf_gw_audit_events_total{kind}`.
     pub audit: Family<L1, Counter>,
 }
@@ -246,6 +249,11 @@ impl Metrics {
             self.rss
         );
         reg!(
+            "fastwaf_gw_process_anon_rss_bytes",
+            "Resident memory minus shared (file-backed) pages",
+            self.rss_anon
+        );
+        reg!(
             "fastwaf_gw_audit_events",
             "Audit events by kind",
             self.audit
@@ -256,11 +264,29 @@ impl Metrics {
     }
 }
 
+const PAGE: u64 = 4096;
+
+/// Resident and anonymous resident (resident minus shared) bytes from the text of
+/// `/proc/<pid>/statm`.
+pub fn parse_statm(text: &str) -> Option<(u64, u64)> {
+    let mut fields = text.split_whitespace().skip(1);
+    let resident: u64 = fields.next()?.parse().ok()?;
+    let shared: u64 = fields.next()?.parse().ok()?;
+    Some((resident * PAGE, resident.saturating_sub(shared) * PAGE))
+}
+
+fn statm() -> Option<(u64, u64)> {
+    parse_statm(&std::fs::read_to_string("/proc/self/statm").ok()?)
+}
+
 /// Resident memory from `/proc/self/statm`, in bytes.
 pub fn resident_memory() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let pages: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages * 4096)
+    statm().map(|(resident, _)| resident)
+}
+
+/// Anonymous resident memory (resident minus shared) from `/proc/self/statm`, in bytes.
+pub fn anon_resident_memory() -> Option<u64> {
+    statm().map(|(_, anon)| anon)
 }
 
 #[cfg(test)]
@@ -280,5 +306,27 @@ mod tests {
             text.contains("fastwaf_gw_sessions_closed_total{listener=\"mqtt\",reason=\"drain\"} 1")
         );
         assert_eq!(m.closed_total("mqtt"), 1);
+        m.rss_anon.set(123);
+        assert!(m.render().contains("fastwaf_gw_process_anon_rss_bytes 123"));
+    }
+
+    #[test]
+    fn statm_resident_and_anonymous() {
+        assert_eq!(
+            parse_statm("2000 1500 400 300 0 1200 0\n"),
+            Some((1500 * 4096, 1100 * 4096))
+        );
+        assert_eq!(parse_statm("10 5 9 1 0 4 0"), Some((5 * 4096, 0)));
+        assert_eq!(parse_statm("10 5"), None);
+        assert_eq!(parse_statm("10 x 2"), None);
+        assert_eq!(parse_statm(""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statm_of_this_process() {
+        let resident = resident_memory().unwrap();
+        let anon = anon_resident_memory().unwrap();
+        assert!(resident > 0 && anon > 0 && anon <= resident);
     }
 }

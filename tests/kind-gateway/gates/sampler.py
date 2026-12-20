@@ -12,7 +12,8 @@ import time
 out, period, seconds, selector = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
 WANT = ("fastwaf_gw_snapshot_age_seconds", "fastwaf_gw_ready", "fastwaf_gw_listener_bound",
         "fastwaf_gw_connections_open", "fastwaf_gw_sessions_closed_total", "fastwaf_gw_process_resident_memory_bytes",
-        "fastwaf_gw_snapshot_apply_total", "fastwaf_gw_buffered_bytes", "fastwaf_gw_budget_bytes")
+        "fastwaf_gw_snapshot_apply_total", "fastwaf_gw_buffered_bytes", "fastwaf_gw_budget_bytes",
+        "fastwaf_gw_process_anon_rss_bytes")
 
 
 def kubectl(*args, timeout=20):

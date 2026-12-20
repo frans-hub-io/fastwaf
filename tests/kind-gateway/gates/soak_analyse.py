@@ -27,12 +27,28 @@ def m(p, prefix, contains=""):
     return sum(v for k, v in p["metrics"].items() if k.startswith(prefix) and contains in k)
 
 
+RSS = "fastwaf_gw_process_resident_memory_bytes"
+ANON = "fastwaf_gw_process_anon_rss_bytes"
+
+
+def rss_metric(pod_samples):
+    if any(ANON in p["metrics"] for _, p in pod_samples):
+        return ANON, "anonymous RSS"
+    return RSS, "RSS"
+
+
 for pod in pods:
-    ps = [(s["ts"], s["pods"][pod]) for s in samples if pod in s["pods"] and "fastwaf_gw_process_resident_memory_bytes" in s["pods"][pod]["metrics"]]
-    warm = [(t, p["metrics"]["fastwaf_gw_process_resident_memory_bytes"]) for t, p in ps if t >= t0 + 900_000]
+    every = [(s["ts"], s["pods"][pod]) for s in samples if pod in s["pods"]]
+    key, name = rss_metric(every)
+    ps = [(t, p) for t, p in every if key in p["metrics"]]
+    warm = [(t, p["metrics"][key]) for t, p in ps if t >= t0 + 900_000]
     if len(warm) < 3:
-        row(f"pod {pod[-5:]}: RSS samples after warm-up", len(warm), ">= 3", False)
+        row(f"pod {pod[-5:]}: {name} samples after warm-up", len(warm), ">= 3", False)
         continue
+    if key == ANON:
+        total = [p["metrics"][RSS] for t, p in ps if t >= t0 + 900_000 and RSS in p["metrics"]]
+        if total:
+            row(f"pod {pod[-5:]}: total RSS from minute 15 (min / max)", f"{min(total) / 1048576:.1f} / {max(total) / 1048576:.1f} MiB", "recorded", True)
     vals = [v for _, v in warm]
     mean = sum(vals) / len(vals)
     dev = max(abs(v - mean) for v in vals) / mean * 100
@@ -40,9 +56,9 @@ for pod in pods:
     xm = sum(xs) / len(xs)
     slope = sum((x - xm) * (v - mean) for x, v in zip(xs, vals)) / sum((x - xm) ** 2 for x in xs)
     rel = slope / mean * 100
-    row(f"pod {pod[-5:]}: RSS from minute 15 (min / mean / max)", f"{min(vals) / 1048576:.1f} / {mean / 1048576:.1f} / {max(vals) / 1048576:.1f} MiB", "recorded", True)
-    row(f"pod {pod[-5:]}: largest RSS deviation from the mean after warm-up", f"{dev:.2f} %", "<= 5 %", dev <= 5)
-    row(f"pod {pod[-5:]}: RSS least-squares slope after warm-up", f"{rel:+.2f} % per hour", "< 1 % per hour", rel < 1)
+    row(f"pod {pod[-5:]}: {name} from minute 15 (min / mean / max)", f"{min(vals) / 1048576:.1f} / {mean / 1048576:.1f} / {max(vals) / 1048576:.1f} MiB", "recorded", True)
+    row(f"pod {pod[-5:]}: largest {name} deviation from the mean after warm-up", f"{dev:.2f} %", "<= 5 %", dev <= 5)
+    row(f"pod {pod[-5:]}: {name} least-squares slope after warm-up", f"{rel:+.2f} % per hour", "< 1 % per hour", rel < 1)
     first, last = ps[0][1], ps[-1][1]
     closed = m(last, "fastwaf_gw_sessions_closed_total") - m(last, "fastwaf_gw_sessions_closed_total", 'reason="client"') - (
         m(first, "fastwaf_gw_sessions_closed_total") - m(first, "fastwaf_gw_sessions_closed_total", 'reason="client"'))

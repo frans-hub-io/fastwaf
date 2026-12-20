@@ -362,6 +362,9 @@ impl Proxy {
         if let Some(rss) = metrics::resident_memory() {
             m.rss.set(i64::try_from(rss).unwrap_or(i64::MAX));
         }
+        if let Some(anon) = metrics::anon_resident_memory() {
+            m.rss_anon.set(i64::try_from(anon).unwrap_or(i64::MAX));
+        }
         match last_confirmed_ms {
             Some(t) if t > 0 => {
                 m.snapshot_age.set(
