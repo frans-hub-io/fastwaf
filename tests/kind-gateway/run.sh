@@ -83,7 +83,7 @@ for n in "$NS" "${gw_namespaces[@]}"; do "$KUBECTL" create namespace "$n" --dry-
 only=()
 for t in "$chart"/templates/gateway-*.yaml; do
   case "$(basename "$t")" in
-    gateway-backend.yaml) ;;
+    gateway-backend.yaml|gateway-monitoring.yaml) ;;
     *) only+=(--show-only "templates/$(basename "$t")") ;;
   esac
 done

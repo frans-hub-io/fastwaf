@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+gate_begin soak
+
+SOAK_S=${SOAK_SECONDS:-3600}
+svc=$(k -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=gates -o jsonpath='{.items[0].spec.clusterIP}')
+label=fastwaf.franshub.io/gateway=$(gw_label gates)
+k -n "$GNS" delete pod -l app=bench --ignore-not-found --wait=true > /dev/null
+export BENCH_RUN=soak
+for i in 0 1 2 3; do
+  v=4; [ $((i % 2)) = 0 ] && v=5
+  "$G/bench.sh" "soak-sub-$i" sub -h "$svc" -p 1883 -c 150 -n $((i * 150)) -V "$v" -k 60 -R 30 -q 1 -t 'soak/%i' --prefix "soak-sub-$i" --reconnect 1000
+done
+sleep 15
+for i in 0 1 2 3; do
+  v=4; [ $((i % 2)) = 0 ] && v=5
+  "$G/bench.sh" "soak-pub-$i" pub -h "$svc" -p 1883 -c 150 -n $((i * 150)) -V "$v" -k 60 -R 30 -q 1 -I 1000 -s 256 -t 'soak/%i' --prefix "soak-pub-$i" --reconnect 1000
+done
+for i in 0 1; do
+  v=4; [ $((i % 2)) = 0 ] && v=5
+  "$G/bench.sh" "soak-conn-$i" conn -h "$svc" -p 1883 -c 200 -V "$v" -k 60 -R 30 --prefix "soak-conn-$i" --reconnect 1000
+done
+for i in 2 3; do
+  v=4; [ $((i % 2)) = 0 ] && v=5
+  HOST_ALIAS_IP=$svc "$G/bench.sh" "soak-conn-$i" conn -h mqtt.example.com -p 8883 -S -c 200 -V "$v" -k 60 -R 30 --prefix "soak-conn-$i" --reconnect 1000
+done
+k -n "$GNS" wait --for=condition=Ready pod -l run=soak --timeout=120s > /dev/null
+sleep 60
+open=$(metrics "$(proxy_pods gates | awk '{print $2}' | paste -sd,)" fastwaf_gw_connections_open | awk '{s+=$NF} END {print s+0}')
+t0=$(date -u +%FT%TZ)
+t0ms=$(now_ms)
+echo "soak_start $t0ms" > "$GOUT/timeline.txt"
+rm -f "$GOUT/samples.jsonl"
+python3 "$G/sampler.py" "$GOUT/samples.jsonl" 30 "$SOAK_S" "$label" &
+sampler=$!
+end=$(( t0ms + SOAK_S * 1000 ))
+toggles=0
+rotations=0
+next_rot=$(( t0ms + 900000 ))
+while [ "$(now_ms)" -lt "$end" ]; do
+  topic=unrelated/$((toggles % 2))
+  k -n "$GNS" patch fastwafbrokerpolicy gates --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/mqtt/rules/1/topics\",\"value\":[\"$topic\"]}]" > /dev/null 2>> "$GOUT/toggler.err" && toggles=$((toggles + 1))
+  if [ "$(now_ms)" -ge "$next_rot" ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=mqtt.example.com" \
+      -addext "subjectAltName=DNS:mqtt.example.com" -keyout "$WORK/soak.key" -out "$WORK/soak.crt" 2>/dev/null
+    k -n "$GNS" create secret tls gates-cert --cert "$WORK/soak.crt" --key "$WORK/soak.key" --dry-run=client -o yaml | k apply -f - > /dev/null
+    rotations=$((rotations + 1))
+    echo "cert_rotation $(now_ms)" >> "$GOUT/timeline.txt"
+    next_rot=$(( next_rot + 900000 ))
+  fi
+  sleep 5
+done
+echo "soak_end $(now_ms)" >> "$GOUT/timeline.txt"
+wait "$sampler" || true
+k -n "$GNS" logs deploy/broker --since-time="$t0" > "$WORK/soak-broker.log"
+for p in $(k -n "$GNS" get pods -l run=soak -o name); do k -n "$GNS" logs "$p" > "$WORK/soak-${p#pod/}.log" 2>&1 || true; done
+k -n "$GNS" get pods -l run=soak -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' > "$GOUT/bench-pods.txt"
+k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
+python3 "$G/soak_analyse.py" "$GOUT" "$WORK" "$open" "$toggles" "$rotations" >> "$GOUT/results.tsv"
+cat "$GOUT/results.tsv"
+note "- Load: emqtt-bench 0.4.25 in 12 pods: 4 x 150 subscribers (soak/%i, QoS 1), 4 x 150 publishers (1 message/s each, 256 B, QoS 1, to soak/%i, so each message has one subscriber), 2 x 200 idle sessions on the TCP listener and 2 x 200 idle sessions on the TLS Terminate listener (SNI mqtt.example.com); pods 0 and 2 of each kind use MQTT 5, 1 and 3 MQTT 3.1.1. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."
+note "- Policy toggler: every 5 s the FastWafBrokerPolicy's unrelated rule switches between unrelated/0 and unrelated/1 ($toggles patches); the listener certificate Secret was replaced every 15 min ($rotations rotations)."
+note "- Sampling every 30 s (\`samples.jsonl\`): process RSS from /proc/self/statm, closes by reason, apply results. The RSS rows use the samples from minute 15 on; the slope is a least-squares fit, relative to the mean."
+gate_end "Soak gate (laptop scale)"
