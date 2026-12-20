@@ -410,3 +410,51 @@ async fn an_in_sync_controller_stream_keeps_the_snapshot_age_low_without_changes
     );
     server.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn superseded_objects_leave_the_object_cache() {
+    let (_proxy, sink, server) = start().await;
+    let be = backend(None).await;
+    let port = free_port();
+    let (mut w, _) = tls_world(be.addr, port);
+    let mut raw = Raw::open(server.local_addr(), "controller", 1)
+        .await
+        .unwrap();
+    let (m, o) = w.seal();
+    let (_, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "{:?}", applied.errors);
+    let current = m.objects.len() - 1;
+    assert_eq!(sink.cache_usage().1, current);
+    let mut held = Vec::new();
+    for i in 0..20 {
+        w.settings.drain.window_ms = 2000 + i;
+        let (m, o) = w.seal();
+        let (need, applied) = raw.push(&m, &o).await;
+        assert!(applied.ok, "{:?}", applied.errors);
+        assert_eq!(need.len(), 1, "only the new settings object");
+        held.push(sink.cache_usage().1);
+    }
+    eprintln!("NUMBERS object cache: objects held after each of 20 applies: {held:?}");
+    assert!(
+        held.iter().all(|n| *n == current + 1),
+        "the current manifest's objects and the one superseded settings object: {held:?}"
+    );
+    w.settings.drain.window_ms = 2017;
+    let (m, o) = w.seal();
+    let (need, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert_eq!(
+        need.len(),
+        1,
+        "a settings object three manifests old was dropped and is sent again"
+    );
+    w.settings.drain.window_ms = 2019;
+    let (m, o) = w.seal();
+    let (need, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(
+        need.is_empty(),
+        "the previous manifest's objects stay cached"
+    );
+    server.shutdown().await;
+}

@@ -144,6 +144,7 @@ struct Shared {
     keys: Arc<KeyStore>,
     metrics: Arc<Metrics>,
     cache: Mutex<ObjectCache>,
+    current_objects: Mutex<HashSet<Digest>>,
     apply_lock: tokio::sync::Mutex<()>,
     streams: Mutex<HashMap<String, (u64, CancellationToken)>>,
     stream_generation: AtomicU64,
@@ -181,6 +182,7 @@ impl GatewaySink {
         GatewaySink {
             shared: Arc::new(Shared {
                 cache: Mutex::new(ObjectCache::new(config.cache_bytes)),
+                current_objects: Mutex::new(HashSet::new()),
                 config,
                 store,
                 keys,
@@ -715,6 +717,34 @@ impl Pending {
     }
 }
 
+/// Keeps only the objects of the current and the previous manifest in the object cache. The
+/// shared cache evicts only when its byte budget (512 MiB) is full, and gateway objects are
+/// superseded all the time (every certificate rotation, route or endpoint change makes new
+/// ones), so without this the superseded objects would stay for the life of the pod. A
+/// controller that offers an older object again sends it again. Objects of an offer still being
+/// transferred are safe: the pending offer holds its own copies.
+fn keep_two_manifests(
+    cache: &mut ObjectCache,
+    previous: &HashSet<Digest>,
+    current: &HashSet<Digest>,
+) {
+    let keep: Vec<(Digest, Arc<[u8]>)> = previous
+        .union(current)
+        .filter_map(|d| cache.get(d).map(|b| (*d, b)))
+        .collect();
+    if keep.len() == cache.len() {
+        return;
+    }
+    let mut fresh = ObjectCache::new(cache.budget());
+    let none = HashSet::new();
+    for (d, bytes) in keep {
+        let _ = fresh.insert(d, bytes, &none);
+    }
+    fresh.set_current(previous.iter().copied());
+    fresh.set_current(current.iter().copied());
+    *cache = fresh;
+}
+
 async fn apply_pending(
     shared: Arc<Shared>,
     pending: Pending,
@@ -763,13 +793,19 @@ async fn apply_pending(
     .await;
     match result {
         Ok((Ok(()), _)) => {
-            lock(&shared.cache).set_current(
-                manifest
-                    .objects
-                    .iter()
-                    .filter(|o| !o.kind.is_secret())
-                    .map(|o| o.digest),
-            );
+            let current: HashSet<Digest> = manifest
+                .objects
+                .iter()
+                .filter(|o| !o.kind.is_secret())
+                .map(|o| o.digest)
+                .collect();
+            {
+                let mut cache = lock(&shared.cache);
+                cache.set_current(current.iter().copied());
+                let previous =
+                    std::mem::replace(&mut *lock(&shared.current_objects), current.clone());
+                keep_two_manifests(&mut cache, &previous, &current);
+            }
             shared.keys.commit(&manifest);
             shared.last_apply_ms.store(now_ms(), Ordering::Release);
             shared.confirm();
