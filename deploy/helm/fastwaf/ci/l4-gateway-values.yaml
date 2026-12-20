@@ -8,10 +8,6 @@ gateway:
   enabled: true
   namespaces:
     - iot
-  tls:
-    existingSecrets:
-      controller: gateway-controller-mtls
-      proxy: gateway-proxy-mtls
 metrics:
   prometheusRule:
     enabled: true
