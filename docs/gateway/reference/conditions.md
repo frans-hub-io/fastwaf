@@ -21,9 +21,9 @@ controllers are kept.
 | Type | Status | Reasons |
 |---|---|---|
 | `Accepted` | True | `Accepted`, `ListenersNotValid` (some listeners are not valid) |
-| `Accepted` | False | `ListenersNotValid` (none is), `UnsupportedAddress` (`spec.addresses` is set), `Pending` (the class is not accepted) |
+| `Accepted` | False | `ListenersNotValid` (none is), `UnsupportedAddress` (`spec.addresses` is set), `Pending` (the class is not accepted), `NamespaceNotAllowed` (the namespace is not admitted for the class, see [Security model](../security-model.md)), `LimitExceeded` (the namespace already has `gateway.tenancy.maxGatewaysPerNamespace` older Gateways of FastWAF classes) |
 | `Programmed` | True | `Programmed`: the Service has an address and a Ready proxy pod has applied the current snapshot |
-| `Programmed` | False | `AddressNotAssigned` (no address yet), `Pending` (waiting for a Ready pod to apply the snapshot; the message counts the pods), `Invalid` |
+| `Programmed` | False | `AddressNotAssigned` (no address yet), `Pending` (waiting for a Ready pod to apply the snapshot, or for the proxies' certificate; the message says which), `NameInUse` (a proxy object with the Gateway's name belongs to another Gateway and is left alone), `Invalid` |
 
 ## Listener
 
@@ -41,8 +41,8 @@ controllers are kept.
 
 | Type | Status | Reasons |
 |---|---|---|
-| `Accepted` | False | `NoMatchingParent` (no listener matches `sectionName` and `port`, or the Gateway is not accepted), `NotAllowedByListeners` (kind or namespace), `NoMatchingListenerHostname` (TLSRoute) |
-| `ResolvedRefs` | False | `BackendNotFound`, `RefNotPermitted` (cross-namespace backend without a `ReferenceGrant`), `InvalidKind`, `UnsupportedValue` (headless Service) |
+| `Accepted` | False | `NoMatchingParent` (no listener matches `sectionName` and `port`, or the Gateway is not accepted), `NotAllowedByListeners` (kind or namespace), `NoMatchingListenerHostname` (TLSRoute), `LimitExceeded` (over a per-Gateway budget: routes per namespace, backendRefs per route or snapshot objects; older routes keep their place) |
+| `ResolvedRefs` | False | `BackendNotFound`, `RefNotPermitted` (cross-namespace backend without a `ReferenceGrant`), `InvalidKind`, `UnsupportedValue` (headless Service, a Service without a selector, or a Service with EndpointSlices that the EndpointSlice controller does not manage) |
 | `fastwaf.franshub.io/PolicyAttached` | True | `Attached`: a [`FastWafBrokerPolicy`](brokerpolicy.md) inspects the route's MQTT traffic |
 | `fastwaf.franshub.io/PolicyAttached` | False | `AppProtocol`: parsed only because a backend port has `appProtocol: mqtt`, every operation allowed. `Invalid`: the policy does not compile, every topic operation is denied |
 
@@ -73,5 +73,6 @@ kubectl -n iot get fastwaflistenerpolicy edge-mqtts -o jsonpath='{.status.condit
 | Gateway | Warning | `InvalidCertificateRef`, `RefNotPermitted` | a listener certificate cannot be used (the message never contains key material) |
 | Gateway | Warning | `ListenerOverride` | a listener override is in force |
 | Gateway | Warning | `SnapshotInvalid` | the Gateway's snapshot cannot be built |
+| Gateway | Warning | `NameInUse` | a proxy object with the Gateway's name belongs to another Gateway |
 | FastWafBrokerPolicy | Warning | `Invalid` | the policy does not compile |
 | FastWafListenerOverride | Warning | `OverrideExpired` | the override has expired |

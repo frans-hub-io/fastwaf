@@ -24,6 +24,30 @@ combine with the less specific levels (for example `maxConnectionsPerSource` abo
 All limits are per proxy pod. A Gateway with two replicas accepts up to twice `maxConnections`, and a source that the
 Service spreads over both replicas can hold up to twice `maxConnectionsPerSource`.
 
+## Platform maxima
+
+The platform team sets the highest value a policy may give each limit in `gateway.proxy.limitMaxima`. A policy whose
+combined limits go above any maximum reports `Accepted=False` with reason `Invalid`, names the field and the maximum,
+and is not applied; the less specific levels still are. The chart defaults (`gateway.proxy.limits`) must not exceed
+the maxima either; the chart refuses to render otherwise.
+
+| Value | Limits | Default |
+|---|---|---|
+| `maxConnections` | `limits.maxConnections` | `1000000` |
+| `maxConnectionsPerSource` | `limits.maxConnectionsPerSource` | `1000000` |
+| `idleTimeoutMs` | `limits.idleTimeoutMs` | `86400000` |
+| `writeStallTimeoutMs` | `limits.writeStallTimeoutMs` | `600000` |
+| `udpMaxSessions` | `udp.maxSessions` | `1000000` |
+| `udpMaxSessionsPerSource` | `udp.maxSessionsPerSource` | `1000000` |
+| `udpIdleTimeoutMs` | `udp.idleTimeoutMs` | `3600000` |
+| `udpMaxDatagramBytes` | `udp.maxDatagramBytes` | `65507` |
+| `udpReplyRatio` | `udp.replyRatio` | `3` |
+| `udpReplyAllowanceBytes` | `udp.replyAllowanceBytes` | `4096` |
+
+The UDP reply ratio and allowance decide how many bytes a listener may send to an address it has only received a few
+bytes from, so their maxima default to the built-in values: a Gateway owner can lower them, and only the platform team
+can allow more.
+
 ## spec
 
 | Field | Type | Required | Constraints | Description |
@@ -75,7 +99,7 @@ accepted, and its `Accepted` message names the listener whose caps apply first.
 | Reason | Status | Meaning |
 |---|---|---|
 | `Accepted` | True | the limits apply to at least one listener; the message names them, and any target they do not apply to |
-| `Invalid` | False | the combined limits are not valid; the message says which |
+| `Invalid` | False | the combined limits are not valid, or one is above the platform maximum; the message says which |
 | `Conflicted` | False | an older policy already sets the limits at the same level |
 | `TargetNotFound` | False | no target is a programmed listener of a FastWAF Gateway in this namespace |
 

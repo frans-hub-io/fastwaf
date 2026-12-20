@@ -6,6 +6,7 @@
 | Deployment | `fastwaf-gateway-controller`, created by the chart | `fwgw-<hash>`, one per Gateway, created by the controller |
 | Replicas | 2 by default, one leader (Lease `fastwaf-gateway-controller`) | `gateway.proxy.replicas` (2 by default), all serve |
 | Kubernetes API | yes (its own ServiceAccount) | no: no service account token, no RBAC |
+| Identity | client certificate `fastwaf-gateway-controller.<namespace>.svc` | one server certificate per Gateway, issued by the controller, naming the Gateway's uid |
 | Egress | API server, proxies on 9444 | only the pods behind each backend Service, on their target ports |
 | Job | watches Gateway API objects and the FastWAF gateway kinds, writes status and events, provisions the proxies, pushes snapshots | accepts connections, applies limits and policy, forwards to backends, serves metrics |
 
@@ -16,8 +17,9 @@ involved.
 
 For each accepted Gateway of its class, the controller creates in the release namespace:
 
-- a Deployment and a Service named `fwgw-<hash>` (a hash of the Gateway's namespace and name), with one Service port
-  per programmed listener;
+- a Deployment and a Service named `fwgw-<hash>` (the first 58 hex digits of the SHA-256 of the Gateway's namespace
+  and name, so the name is 63 characters), with one Service port per programmed listener;
+- a Secret `fwgw-<hash>-tls` with the proxies' snapshot server certificate, owned by the Deployment;
 - a NetworkPolicy: ingress on the listener ports, on 9444 from the controller pods and on 9090 from
   `gateway.networkPolicy.monitoringSelectors`; egress only to the pods each backend Service selects, on their target
   ports;
@@ -26,6 +28,11 @@ For each accepted Gateway of its class, the controller creates in the release na
 Each Gateway gets its own address, may reuse ports another Gateway uses, and receives only its own certificates. A
 parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, its objects are
 deleted by label; the controller sets no finalizers on your objects.
+
+Every object carries the annotations `fastwaf.franshub.io/gateway` (`namespace/name`) and
+`fastwaf.franshub.io/gateway-uid`. The controller never takes over an object whose annotation names another Gateway:
+the Gateway then gets `Programmed=False` with reason `NameInUse`. The proxy pods also carry the Gateway's uid as a
+label and in their environment, and the controller pushes to a pod only when both match the Gateway.
 
 The Gateway's `status.addresses` come from the Service: the `LoadBalancer` ingress, or the ClusterIP with
 `gateway.proxy.serviceType: ClusterIP`.
@@ -43,7 +50,13 @@ plane refuses.
 - A proxy is Ready only after it has applied a snapshot and bound every listener in it.
 - Certificate keys stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
   read-only root file system and no writable volume.
-- Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot.
+- Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot. A backend
+  Service must select its pods: Services without a selector, or with EndpointSlices that the EndpointSlice controller
+  does not manage, are refused unless `gateway.tenancy.allowUnmanagedEndpoints` is set.
+- Each snapshot names its Gateway (namespace, name, uid and generation). A proxy applies only snapshots of the
+  Gateway it was started for, and never an older generation of it than the one in force.
+- The controller verifies each proxy's server certificate against the name `<gateway uid>.gateway.<proxy SAN>`, so a
+  Gateway's snapshot, keys included, only goes to that Gateway's proxies.
 
 `Programmed=True` on a Gateway means it has an address and at least one Ready proxy pod has applied the Gateway's
 current snapshot.

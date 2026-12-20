@@ -124,6 +124,7 @@ nav:
       - Overview: gateway/index.md
       - Getting started on kind: gateway/getting-started.md
       - Architecture: gateway/architecture.md
+      - Security model: gateway/security-model.md
       - Policy freshness: gateway/policy-freshness.md
       - Fail closed: gateway/fail-closed.md
       - FastWafBrokerPolicy: gateway/reference/brokerpolicy.md

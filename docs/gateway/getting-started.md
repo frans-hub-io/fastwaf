@@ -33,12 +33,14 @@ kubectl get gatewayclass fastwaf
 
 The chart also installs the HTTP WAF, which needs `networkPolicy.gatewaySelectors`; with no HTTP gateway in this
 cluster, a selector that matches nothing is fine. `gateway.namespaces` lists the namespaces whose Gateways may use
-certificate Secrets.
+certificate Secrets. Gateways of the class are accepted only in namespaces labelled
+`fastwaf.franshub.io/gateway-class=fastwaf` (see [Security model](security-model.md)); the next step labels `iot`.
 
 ## 3. A broker
 
 ```sh
 kubectl create namespace iot
+kubectl label namespace iot fastwaf.franshub.io/gateway-class=fastwaf
 kubectl -n iot apply -f - <<'YAML'
 apiVersion: v1
 kind: ConfigMap

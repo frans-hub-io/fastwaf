@@ -41,6 +41,8 @@ for `LoadBalancer` Services.
 
 - [Getting started on kind](getting-started.md): a broker behind a TCP and a TLS listener, with a broker policy.
 - [Architecture](architecture.md): controller, one proxy Deployment per Gateway, snapshots.
+- [Security model](security-model.md): tenancy, which namespaces may own Gateways, budgets, identities, and what the
+  platform team configures.
 - [Policy freshness](policy-freshness.md): what a change does to new and open connections.
 - [Fail closed](fail-closed.md): what the proxy refuses and what happens when something is missing.
 - Reference: [FastWafBrokerPolicy](reference/brokerpolicy.md), [FastWafListenerPolicy](reference/listenerpolicy.md),

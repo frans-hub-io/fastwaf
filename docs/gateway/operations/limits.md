@@ -21,6 +21,10 @@
 Every count is per proxy pod. With N replicas behind a Service, a listener accepts up to N × `maxConnections`, and a
 source that the Service spreads over several pods can hold more than `maxConnectionsPerSource` in total.
 
+A `FastWafListenerPolicy` may not go above the platform maxima in `gateway.proxy.limitMaxima`; see
+[Platform maxima](../reference/listenerpolicy.md#platform-maxima). How many Gateways a namespace may own, and how many
+routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Security model](../security-model.md).
+
 ## Memory
 
 Each proxy pod has a memory budget of 70 % of its container memory limit (`gateway.proxy.resources.limits.memory`,
