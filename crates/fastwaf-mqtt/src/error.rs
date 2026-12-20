@@ -50,6 +50,8 @@ pub(crate) mod rc {
     pub const UNSUPPORTED_VERSION: u8 = 0x84;
     /// Not authorized.
     pub const NOT_AUTHORIZED: u8 = 0x87;
+    /// Server unavailable (CONNACK).
+    pub const SERVER_UNAVAILABLE: u8 = 0x88;
     /// Server shutting down (DISCONNECT).
     pub const SHUTTING_DOWN: u8 = 0x8B;
     /// Keep Alive timeout (DISCONNECT).
@@ -64,6 +66,8 @@ pub(crate) mod rc {
     pub const QUOTA_EXCEEDED: u8 = 0x97;
     /// MQTT 3.1.1 CONNACK: unacceptable protocol version.
     pub const V311_UNACCEPTABLE_VERSION: u8 = 0x01;
+    /// MQTT 3.1.1 CONNACK: server unavailable.
+    pub const V311_SERVER_UNAVAILABLE: u8 = 0x03;
     /// MQTT 3.1.1 CONNACK: not authorized.
     pub const V311_NOT_AUTHORIZED: u8 = 0x05;
     /// MQTT 3.1.1 SUBACK failure.

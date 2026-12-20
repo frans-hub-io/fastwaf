@@ -904,3 +904,138 @@ async fn topic_alias_tables_are_charged_to_the_pod_budget() {
     })
     .await;
 }
+
+/// A broker-shaped peer that accepts and closes: right away, or after it has read the CONNECT.
+async fn dead_broker(read_connect: bool) -> SocketAddr {
+    let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = l.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut dec = Decoder::new(Direction::ClientToServer, Limits::default());
+                let mut buf = BytesMut::new();
+                if read_connect {
+                    while let Ok(Decoded::NeedMore { .. }) = dec.decode(&mut buf) {
+                        if matches!(stream.read_buf(&mut buf).await, Ok(0) | Err(_)) {
+                            break;
+                        }
+                    }
+                }
+                drop(stream);
+            });
+        }
+    });
+    addr
+}
+
+fn connect_packet(v: Version, id: &str) -> Packet {
+    Packet::Connect(Connect {
+        version: v,
+        clean_start: true,
+        keep_alive: 60,
+        properties: Properties::default(),
+        client_id: s(id),
+        will: None,
+        username: None,
+        password: None,
+    })
+}
+
+/// Connects, waits `delay`, sends CONNECT; returns the CONNACK reason code, after checking
+/// that the proxy closes right after it.
+async fn refused_connack(port: u16, v: Version, delay: Duration) -> u8 {
+    let mut c = Client::raw(Box::new(connect(port).await), v);
+    tokio::time::sleep(delay).await;
+    c.send(&connect_packet(v, "c")).await;
+    let code = match c.recv(Duration::from_secs(5)).await {
+        Rx::Packet(Packet::ConnAck(a)) => a.reason_code,
+        other => panic!("expected a CONNACK, got {other:?}"),
+    };
+    assert!(
+        matches!(c.recv(Duration::from_secs(3)).await, Rx::Closed),
+        "closed after the CONNACK"
+    );
+    code
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a14_failed_dial_answers_connack_server_unavailable() {
+    let (proxy, _) = start_proxy();
+    let nothing = SocketAddr::new(LOCAL, free_port());
+    let port = free_port();
+    let mut w = mqtt_world(nothing, port, allow_all());
+    let limits = MqttLimitsIr {
+        connect_timeout_ms: 400,
+        ..MqttLimitsIr::default()
+    };
+    let d = w.policy(allow_all());
+    w.inspect_mqtt(1, d, limits);
+    w.apply(&proxy).await;
+    assert_eq!(
+        refused_connack(port, Version::V5, Duration::ZERO).await,
+        0x88
+    );
+    assert_eq!(
+        refused_connack(port, Version::V311, Duration::from_millis(100)).await,
+        3,
+        "MQTT 3.1.1 return code 3, Server unavailable"
+    );
+    let mut silent = connect(port).await;
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), silent.read_to_end(&mut got))
+        .await
+        .expect("closed after the connect timeout");
+    assert!(got.is_empty(), "no frame for a client that sent no CONNECT");
+    let m = &proxy.ctx.metrics;
+    eventually("upstream_unavailable label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "upstream_unavailable") == 3
+    })
+    .await;
+    assert_eq!(m.closed_total("mqtt"), 3);
+    eventually("connections released", Duration::from_secs(2), || {
+        proxy.ctx.conns.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a14_upstream_closing_before_its_connack_answers_connack_server_unavailable() {
+    let (proxy, _) = start_proxy();
+    let after_connect = dead_broker(true).await;
+    let port = free_port();
+    let mut w = mqtt_world(after_connect, port, allow_all());
+    w.apply(&proxy).await;
+    assert_eq!(
+        refused_connack(port, Version::V5, Duration::ZERO).await,
+        0x88
+    );
+    assert_eq!(
+        refused_connack(port, Version::V311, Duration::ZERO).await,
+        3
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("upstream label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "upstream") == 2
+    })
+    .await;
+    assert_eq!(m.closed_total("mqtt"), 2);
+
+    let (proxy, _) = start_proxy();
+    let at_once = dead_broker(false).await;
+    let port = free_port();
+    let mut w = mqtt_world(at_once, port, allow_all());
+    w.apply(&proxy).await;
+    assert_eq!(
+        refused_connack(port, Version::V5, Duration::from_millis(300)).await,
+        0x88,
+        "the broker closed before the client sent its CONNECT"
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("upstream label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "upstream") == 1
+    })
+    .await;
+}

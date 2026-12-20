@@ -630,3 +630,64 @@ fn gw7_connect_within_connect_timeout() {
     assert!(s.is_closed());
     assert_eq!(s.next_deadline(), None);
 }
+
+#[test]
+fn a14_server_unavailable_after_the_connect_was_forwarded() {
+    for (v, frame) in [
+        (Version::V5, vec![0x20, 0x03, 0x00, 0x88, 0x00]),
+        (Version::V311, vec![0x20, 0x02, 0x00, 0x03]),
+    ] {
+        let mut h = Host::new(Limits::default());
+        h.client(&Packet::Connect(connect(v, "c")), v, &mut AllowAll);
+        h.client(
+            &Packet::Publish(publish("t", QoS::AtMostOnce, None)),
+            v,
+            &mut AllowAll,
+        );
+        assert_eq!(h.out.to_server.len(), 1);
+        assert!(h.session.held_bytes() > 0);
+        assert_eq!(
+            h.session.server_unavailable(None),
+            Some(Bytes::from(frame)),
+            "{v:?}"
+        );
+        assert!(h.session.is_closed());
+        assert_eq!(h.session.held_bytes(), 0);
+        assert_eq!(h.session.server_unavailable(None), None, "only once");
+    }
+}
+
+#[test]
+fn a14_server_unavailable_for_a_connect_that_was_never_forwarded() {
+    for (v, code) in [(Version::V5, 0x88), (Version::V311, 0x03)] {
+        let mut s = Session::new(Limits::default(), std::time::Instant::now());
+        let mut buf = BytesMut::from(&enc(&Packet::Connect(connect(v, "c")), v)[..]);
+        let Ok(Decoded::Frame(f)) = s.decoder(C2S).decode(&mut buf) else {
+            panic!("CONNECT decodes");
+        };
+        let bye = s.server_unavailable(Some(&f)).expect("refusal");
+        assert_eq!(bye[0], 0x20);
+        assert_eq!(bye[3], code, "{v:?}");
+        assert!(s.is_closed());
+    }
+}
+
+#[test]
+fn a14_no_server_unavailable_without_a_connect_or_after_the_connack() {
+    let mut s = Session::new(Limits::default(), std::time::Instant::now());
+    assert_eq!(s.server_unavailable(None), None);
+    let mut s = Session::new(Limits::default(), std::time::Instant::now());
+    let ping = decode_one(
+        &enc(&Packet::PingReq, Version::V5),
+        C2S,
+        Some(Version::V5),
+        true,
+    )
+    .unwrap();
+    assert_eq!(s.server_unavailable(Some(&ping)), None);
+    for v in [Version::V5, Version::V311] {
+        let mut h = Host::established(v, &mut AllowAll);
+        assert_eq!(h.session.server_unavailable(None), None, "{v:?}");
+        assert!(h.session.is_closed());
+    }
+}

@@ -665,6 +665,8 @@ async fn accept_tls(
 
 /// Routes an accepted connection, dials its backend and forwards: raw, or through the MQTT
 /// host when the route inspects MQTT and the listener is not under a `passthrough` override.
+/// When no upstream connection can be made for an MQTT route, the client gets CONNACK Server
+/// unavailable for its CONNECT before the close (amendment A14).
 async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> &'static str {
     let transport_at = std::time::Instant::now();
     let Some(snap) = ctx.store.load() else {
@@ -702,7 +704,23 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     drop(snap);
     let (mut upstream, service) = match dialed {
         Ok(d) => d,
-        Err(e) => return e.label(),
+        Err(e) => {
+            if let Some(limits) = mqtt {
+                let session = fastwaf_mqtt::Session::new(limits, transport_at);
+                match a.client {
+                    Client::Plain(s, prefix) if prefix.is_empty() => {
+                        crate::mqtt::refuse_unavailable(s, session, conn, &ctx.budget, settings)
+                            .await;
+                    }
+                    Client::Plain(..) => {}
+                    Client::Tls(t) => {
+                        crate::mqtt::refuse_unavailable(*t, session, conn, &ctx.budget, settings)
+                            .await;
+                    }
+                }
+            }
+            return e.label();
+        }
     };
     conn.set_route(route_id, Some(service));
     let up_bytes = ctx

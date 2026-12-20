@@ -1002,6 +1002,34 @@ impl Session {
         }
     }
 
+    /// The broker could not be dialled, or closed before its CONNACK: a CONNACK refusal with
+    /// Server unavailable (MQTT 5 reason 0x88, MQTT 3.1.1 return code 3) for the client, so it
+    /// does not see a bare close. `unread` is a client frame the host decoded with
+    /// [`Session::decoder`] but did not pass to [`Session::process`] because there is no broker
+    /// to forward it to; it is used only when it is the client's first CONNECT. `None` when no
+    /// CONNECT is known (nothing was read, or `unread` is not a CONNECT), after the broker's
+    /// CONNACK, and once the session has closed. The session is closed afterwards and the held
+    /// packets are dropped.
+    pub fn server_unavailable(&mut self, unread: Option<&Frame>) -> Option<Bytes> {
+        let version = if self.is_closed() {
+            None
+        } else {
+            match (self.phase, unread) {
+                (Phase::AwaitConnAck, _) => self.version,
+                (
+                    Phase::AwaitConnect,
+                    Some(Frame {
+                        packet: Packet::Connect(c),
+                        ..
+                    }),
+                ) => Some(c.version),
+                _ => None,
+            }
+        };
+        self.close();
+        version.map(|v| connack_refusal(v, rc::SERVER_UNAVAILABLE, rc::V311_SERVER_UNAVAILABLE))
+    }
+
     /// Heap bytes the session state holds now: the topic alias tables of both directions, the
     /// SUBSCRIBEs waiting for their SUBACK, the refused QoS 2 packet ids, the client identity
     /// and the client packets held until the CONNACK. Frame buffers are the host's and are not

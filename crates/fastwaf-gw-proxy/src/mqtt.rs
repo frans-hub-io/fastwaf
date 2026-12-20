@@ -55,7 +55,7 @@ use fastwaf_mqtt::{
 };
 use prometheus_client::metrics::counter::Counter;
 use rustls::pki_types::{CertificateDer, UnixTime};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::audit::{Audit, AuditEvent};
 use crate::budget::{Budget, Reservation};
@@ -586,6 +586,86 @@ async fn goodbye<C: AsyncWrite + Unpin>(
     }
 }
 
+/// Answers a client whose broker could not be dialled, or closed or failed before its CONNACK
+/// (amendment A14). When the session has not seen the CONNECT yet, the client's first frame is
+/// read, within the connect timeout and with read-buffer growth reserved from the pod budget
+/// (the decoder caps it at `max_packet_pre_auth`). Then the session's CONNACK with Server
+/// unavailable (MQTT 5 0x88, MQTT 3.1.1 return code 3) is written and the write side is shut
+/// down. Nothing is written when no CONNECT arrives in time, the first frame is not a CONNECT,
+/// or the session is past its CONNACK; a drain or an eviction ends the wait.
+async fn server_unavailable<R, W>(
+    session: &mut Session,
+    cr: &mut R,
+    cw: &mut W,
+    cbuf: &mut DirBuf,
+    conn: &ConnInfo,
+    budget: &Arc<Budget>,
+    s: FwdSettings,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut unread = None;
+    if session.view().version.is_none()
+        && !session.is_closed()
+        && let Some(deadline) = session.next_deadline()
+    {
+        let read_connect = async {
+            loop {
+                match session
+                    .decoder(Direction::ClientToServer)
+                    .decode(&mut cbuf.buf)
+                {
+                    Ok(Decoded::Frame(f)) => {
+                        conn.sub_buffered(f.raw.len() as u64);
+                        return Some(f);
+                    }
+                    Ok(Decoded::NeedMore { total }) => {
+                        cbuf.ensure(total, budget, s).await.ok()?;
+                        match cr.read_buf(&mut cbuf.buf).await {
+                            Ok(n) if n > 0 => {
+                                conn.touch();
+                                conn.mark_spoke();
+                                conn.add_buffered(n as u64);
+                            }
+                            _ => return None,
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+        };
+        unread = tokio::select! {
+            () = conn.kill.cancelled() => None,
+            () = conn.drain.cancelled() => None,
+            r = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), read_connect) => r.ok().flatten(),
+        };
+    }
+    if let Some(bye) = session.server_unavailable(unread.as_ref()) {
+        conn.add_buffered(bye.len() as u64);
+        if write_all_stall(cw, &bye, s.flush, conn).await.is_ok() {
+            let _ = tokio::time::timeout(s.flush, cw.shutdown()).await;
+        }
+    }
+}
+
+/// The client of an MQTT route whose upstream dial failed (GW-20, amendment A14): reads its
+/// CONNECT within the connect timeout and answers CONNACK Server unavailable before the
+/// connection closes. The caller counts the close under the dial error's reason.
+pub async fn refuse_unavailable<C>(
+    client: C,
+    mut session: Session,
+    conn: &Arc<ConnInfo>,
+    budget: &Arc<Budget>,
+    s: FwdSettings,
+) where
+    C: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut cr, mut cw) = tokio::io::split(client);
+    let mut cbuf = DirBuf::new();
+    server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
+}
+
 /// Byte counters of a connection, for the raw handoff.
 #[derive(Clone, Copy, Debug)]
 pub struct Counters<'a> {
@@ -665,14 +745,20 @@ where
             }
             r = ur.read_buf(&mut ubuf.buf) => {
                 match r {
-                    Ok(0) => return "upstream",
+                    Ok(0) => {
+                        server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
+                        return "upstream";
+                    }
                     Ok(n) => {
                         conn.touch();
                         conn.add_buffered(n as u64);
                         counters.down.inc_by(n as u64);
                         drain_frames(Direction::ServerToClient, &mut ubuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
                     }
-                    Err(_) => return "error",
+                    Err(_) => {
+                        server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
+                        return "error";
+                    }
                 }
             }
         };
