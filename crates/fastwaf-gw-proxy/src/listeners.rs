@@ -764,11 +764,19 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     let end = match a.client {
         Client::Plain(s, prefix) => {
             if !prefix.is_empty() {
-                use tokio::io::AsyncWriteExt;
-                if upstream.write_all(&prefix).await.is_err() {
-                    return "upstream_unavailable";
+                conn.add_buffered(prefix.len() as u64);
+                if let Err(e) = crate::forward::write_all_stall(
+                    &mut upstream,
+                    &prefix,
+                    settings.write_stall,
+                    conn,
+                )
+                .await
+                {
+                    return e.label();
                 }
             }
+            drop(prefix);
             forward(
                 s,
                 upstream,

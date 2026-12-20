@@ -569,12 +569,14 @@ mod tests {
         });
         b.settings.udp.max_datagram = 70_000;
         b.settings.drain.window_ms = 0;
+        b.settings.budget.conn_reserve_bytes = 4096;
         let p = problems(&b);
         for e in [
             "route 1 (iot/mqtt): ids not unique or not sorted",
             "maxConnectionsPerSource must be 1..=maxConnections",
             "udp.maxDatagram must be 1..=65507",
             "drain.windowMs is 0",
+            "budget.connReserveBytes below 8192",
         ] {
             assert!(p.iter().any(|m| m.contains(e)), "missing {e:?} in {p:?}");
         }

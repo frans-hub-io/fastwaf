@@ -12,7 +12,11 @@
 //!
 //! Per-connection bound for raw TCP: `connReserveBytes + 2 × LARGE_BUF` (GW-9); the live
 //! accounting ([`ConnInfo::buffered`]) counts the bytes read and not yet written, so it never
-//! exceeds `2 × LARGE_BUF`.
+//! exceeds `2 × LARGE_BUF`. The two small buffers always fit the connection reserve, because
+//! the snapshot validation requires `connReserveBytes >= 2 × SMALL_BUF`; the growth to
+//! `LARGE_BUF` is optional, so raw forwarding never waits on the budget (contract amendment A4).
+//! The ClientHello bytes a Passthrough connection peeked are counted until they are written
+//! upstream, then freed.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

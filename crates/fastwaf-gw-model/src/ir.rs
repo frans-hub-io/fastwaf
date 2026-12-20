@@ -49,6 +49,10 @@ pub const MQTT_MAX_REMAINING_LENGTH: u32 = 268_435_455;
 pub const MAX_UDP_DATAGRAM: u32 = 65_507;
 /// Largest backend weight (Gateway API).
 pub const MAX_WEIGHT: u32 = 1_000_000;
+/// Smallest `connReserveBytes`: the two 4 KiB buffers a raw connection always holds, so a
+/// raw connection whose 64 KiB growth cannot be reserved still stays inside its reservation
+/// (contract amendment A4).
+pub const MIN_CONN_RESERVE_BYTES: u32 = 8 * 1024;
 
 /// A namespaced object name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -928,8 +932,8 @@ fn validate_settings(s: &GwSettingsIr, p: &mut Problems) {
         }
     };
     bad(
-        s.budget.conn_reserve_bytes == 0,
-        "budget.connReserveBytes is 0",
+        s.budget.conn_reserve_bytes < MIN_CONN_RESERVE_BYTES,
+        "budget.connReserveBytes below 8192",
     );
     bad(s.budget.pod_bytes == Some(0), "budget.podBytes is 0");
     bad(s.drain.window_ms == 0, "drain.windowMs is 0");
