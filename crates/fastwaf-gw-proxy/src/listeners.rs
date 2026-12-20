@@ -22,7 +22,9 @@
 //!
 //! Admission happens on the accept loop, before any read: CIDR deny/allow, the per-source
 //! connection rate, `maxConnectionsPerSource`, `maxConnections` (evicting the oldest silent
-//! connection when full), then the pod budget (`connReserveBytes`).
+//! connection when full), then the pod budget (`connReserveBytes`). A Terminate connection
+//! reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its handshake
+//! starts; when that fails it closes with `admission`.
 //!
 //! One socket serves each `(port, protocol)`. Several TLS listeners with distinct hostnames
 //! may share it (contract amendment A2): the ClientHello is peeked, its SNI selects the
@@ -648,6 +650,9 @@ struct Accepted {
     sni: Option<String>,
     sans: Vec<String>,
     peer: Option<crate::mqtt::PeerTls>,
+    /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]), held
+    /// until the connection closes.
+    _tls_budget: Option<Reservation>,
 }
 
 /// Handles one admitted TCP or TLS connection; returns the close label.
@@ -670,6 +675,7 @@ async fn serve_conn(
             sni: None,
             sans: Vec::new(),
             peer: None,
+            _tls_budget: None,
         }
     };
     forward_accepted(ctx, accepted, &adm.guard.conn).await
@@ -754,13 +760,14 @@ async fn accept_tls(
         } else {
             (first_listener, Vec::new(), None)
         };
-    let accepted = |client, sni, sans, peer| Accepted {
+    let accepted = |client, sni, sans, peer, tls_budget| Accepted {
         client,
         listener: listener.id,
         mode: listener.mode,
         sni,
         sans,
         peer,
+        _tls_budget: tls_budget,
     };
     if listener.tls_mode == Some(TlsMode::Passthrough) {
         handshake(HandshakeResult::Ok);
@@ -772,10 +779,18 @@ async fn accept_tls(
             Some(sni),
             Vec::new(),
             None,
+            None,
         ));
     }
     let Some(config) = listener.config.clone() else {
         return Err("tls");
+    };
+    let Some(tls_budget) = ctx.budget.try_reserve(crate::tls::TLS_CONN_RESERVE) else {
+        ctx.metrics
+            .admission_refused
+            .get_or_create(&l1("listener", conn.listener_name()))
+            .inc();
+        return Err("admission");
     };
     let timeout = Duration::from_millis(u64::from(tls_settings.handshake_ms));
     let tls = match terminate(Prefixed::new(prefix, stream), config, timeout).await {
@@ -804,7 +819,13 @@ async fn accept_tls(
                 .unwrap_or_default(),
             verified,
         });
-    Ok(accepted(Client::Tls(Box::new(tls)), sni, sans, peer))
+    Ok(accepted(
+        Client::Tls(Box::new(tls)),
+        sni,
+        sans,
+        peer,
+        Some(tls_budget),
+    ))
 }
 
 /// Routes an accepted connection, dials its backend and forwards: raw, or through the MQTT
@@ -813,6 +834,7 @@ async fn accept_tls(
 /// unavailable for its CONNECT before the close (amendment A14).
 async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> &'static str {
     let transport_at = std::time::Instant::now();
+    let _tls_budget = a._tls_budget;
     let Some(snap) = ctx.store.load() else {
         return "no_route";
     };

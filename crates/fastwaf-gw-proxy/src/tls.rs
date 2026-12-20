@@ -32,6 +32,13 @@ use tokio_rustls::server::TlsStream;
 pub const TLS_HANDSHAKE_RECORD: u8 = 0x16;
 /// Largest TLS record payload.
 pub const MAX_RECORD: usize = 16 * 1024;
+/// Bytes reserved from the pod budget for the rustls state of a Terminate connection, on top
+/// of `connReserveBytes`, from the start of its handshake until it closes (GW-9, contract
+/// amendment A17-P). Measured with the counting allocator (`tests/tls_memory.rs`): 8.4 KiB
+/// (14.2 KiB with a client certificate) while the server flight is built, 6.2 KiB established,
+/// and 34.8 KiB once a full-size record has been received, because rustls keeps its receive
+/// buffer; 40 KiB covers that and the aws-lc key state outside the Rust heap.
+pub const TLS_CONN_RESERVE: u64 = 40 * 1024;
 
 /// Outcome of a TLS accept (`fastwaf_gw_tls_handshakes_total{result}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

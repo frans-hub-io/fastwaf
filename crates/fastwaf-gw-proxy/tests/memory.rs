@@ -198,3 +198,48 @@ async fn slow_readers_are_bounded_and_closed_as_stalled() {
     assert!(took < Duration::from_secs(10));
     drop(stalled);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminate_connections_reserve_the_rustls_share() {
+    use fastwaf_gw_proxy::tls::TLS_CONN_RESERVE;
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let (tls_port, tcp_port) = (free_port(), free_port());
+    let mut w = World::new();
+    w.settings.budget.pod_bytes = Some(RESERVE + TLS_CONN_RESERVE - 1);
+    let e = w.endpoints("echo", be.addr);
+    let cert = w.cert("a");
+    w.listener(1, "tls", tls_port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    w.listener(2, "tcp", tcp_port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    w.route(2, RouteKindIr::Tcp, &[2], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let refused = tls_connect(tls_port, "a.example.com", client_config(None)).await;
+    assert!(refused.is_err(), "no budget for the rustls share");
+    let m = &proxy.ctx.metrics;
+    eventually("admission close", Duration::from_secs(2), || {
+        m.closed_value("tls", "admission") == 1
+    })
+    .await;
+    let mut plain = connect(tcp_port).await;
+    assert!(echo_roundtrip(&mut plain, b"plain fits").await);
+    drop(plain);
+    eventually("plain closed", Duration::from_secs(2), || {
+        proxy.ctx.budget.used() == 0
+    })
+    .await;
+
+    w.settings.budget.pod_bytes = Some(RESERVE + TLS_CONN_RESERVE);
+    w.apply(&proxy).await;
+    let mut tls = tls_connect(tls_port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut tls, b"fits").await);
+    assert_eq!(proxy.ctx.budget.used(), RESERVE + TLS_CONN_RESERVE);
+    drop(tls);
+    eventually("released", Duration::from_secs(2), || {
+        proxy.ctx.budget.used() == 0
+    })
+    .await;
+}

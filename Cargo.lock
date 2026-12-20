@@ -1083,6 +1083,7 @@ dependencies = [
  "fastwaf-core",
  "fastwaf-engine",
  "fastwaf-gw-model",
+ "fastwaf-heapstats",
  "fastwaf-mqtt",
  "fastwaf-snapshot",
  "ipnet",
