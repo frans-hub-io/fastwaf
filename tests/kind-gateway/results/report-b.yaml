@@ -1,0 +1,14 @@
+apiVersion: gateway.networking.k8s.io/v1
+date: "2026-12-19T23:43:38Z"
+gatewayAPIChannel: standard
+gatewayAPIVersion: v1.7.1
+implementation:
+  contact:
+  - https://github.com/frans-hub-io/fastwaf/issues
+  organization: FransHub
+  project: fastwaf-gateway
+  url: https://github.com/frans-hub-io/fastwaf
+  version: spike-1
+kind: ConformanceReport
+mode: default
+profiles: null

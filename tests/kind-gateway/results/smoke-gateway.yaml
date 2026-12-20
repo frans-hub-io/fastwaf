@@ -1,0 +1,269 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"annotations":{},"name":"smoke","namespace":"fwgw-smoke"},"spec":{"gatewayClassName":"fastwaf","listeners":[{"name":"mqtt","port":1883,"protocol":"TCP"},{"hostname":"mqtt.example.com","name":"mqtt-tls","port":8883,"protocol":"TLS","tls":{"certificateRefs":[{"name":"broker-cert"}],"mode":"Terminate"}},{"hostname":"other.example.com","name":"bad-cert","port":8884,"protocol":"TLS","tls":{"certificateRefs":[{"name":"missing-cert"}],"mode":"Terminate"}},{"hostname":"pass.example.com","name":"passthrough","port":9443,"protocol":"TLS","tls":{"mode":"Passthrough"}},{"name":"coap","port":5683,"protocol":"UDP"},{"name":"http","port":80,"protocol":"HTTP"}]}}
+  creationTimestamp: "2026-12-19T23:32:21Z"
+  generation: 1
+  name: smoke
+  namespace: fwgw-smoke
+  resourceVersion: "677"
+  uid: 2fb17388-ac3a-41c0-9e10-a5a168f06fe3
+spec:
+  gatewayClassName: fastwaf
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: mqtt
+    port: 1883
+    protocol: TCP
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    hostname: mqtt.example.com
+    name: mqtt-tls
+    port: 8883
+    protocol: TLS
+    tls:
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: broker-cert
+      mode: Terminate
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    hostname: other.example.com
+    name: bad-cert
+    port: 8884
+    protocol: TLS
+    tls:
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: missing-cert
+      mode: Terminate
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    hostname: pass.example.com
+    name: passthrough
+    port: 9443
+    protocol: TLS
+    tls:
+      mode: Passthrough
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: coap
+    port: 5683
+    protocol: UDP
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+status:
+  addresses:
+  - type: IPAddress
+    value: 198.51.100.10
+  conditions:
+  - lastTransitionTime: "2026-12-19T23:32:21Z"
+    message: some listeners are not valid
+    observedGeneration: 1
+    reason: ListenersNotValid
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-12-19T23:32:21Z"
+    message: waiting for a Ready data-plane pod to apply the current snapshot (0 of
+      1 pods Ready)
+    observedGeneration: 1
+    reason: Pending
+    status: "False"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 2
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: listener accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: all references resolved
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: waiting for a Ready data-plane pod to apply the current snapshot (0
+        of 1 pods Ready)
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    name: mqtt
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TCPRoute
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: listener accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: all references resolved
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: waiting for a Ready data-plane pod to apply the current snapshot (0
+        of 1 pods Ready)
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    name: mqtt-tls
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TLSRoute
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: listener accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: 'fwgw-smoke/missing-cert: Secret not found (or not of type kubernetes.io/tls)'
+      observedGeneration: 1
+      reason: InvalidCertificateRef
+      status: "False"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: the listener is not valid
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Programmed
+    name: bad-cert
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TLSRoute
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: listener accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: all references resolved
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: waiting for a Ready data-plane pod to apply the current snapshot (0
+        of 1 pods Ready)
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    name: passthrough
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TLSRoute
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: listener accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: all references resolved
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: waiting for a Ready data-plane pod to apply the current snapshot (0
+        of 1 pods Ready)
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    name: coap
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: 'protocol HTTP is not supported; supported: TCP, TLS, UDP'
+      observedGeneration: 1
+      reason: UnsupportedProtocol
+      status: "False"
+      type: Accepted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: all references resolved
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: ""
+      observedGeneration: 1
+      reason: NoConflicts
+      status: "False"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-19T23:32:21Z"
+      message: the listener is not valid
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Programmed
+    name: http
+    supportedKinds: []

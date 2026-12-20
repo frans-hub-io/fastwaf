@@ -1,0 +1,95 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwaflisteneroverrides.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafListenerOverride
+    listKind: FastWafListenerOverrideList
+    plural: fastwaflisteneroverrides
+    shortNames:
+    - fwlo
+    singular: fastwaflisteneroverride
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRef.name
+      name: Gateway
+      type: string
+    - jsonPath: .spec.targetRef.sectionName
+      name: Listener
+      type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: string
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - targetRef
+            - mode
+            - expiresAt
+            - reason
+            properties:
+              targetRef:
+                type: object
+                required:
+                - kind
+                - name
+                - sectionName
+                properties:
+                  group:
+                    type: string
+                    default: gateway.networking.k8s.io
+                    enum:
+                    - gateway.networking.k8s.io
+                  kind:
+                    type: string
+                    enum:
+                    - Gateway
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  sectionName:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+              mode:
+                type: string
+                enum:
+                - Observe
+                - Passthrough
+              expiresAt:
+                type: string
+                format: date-time
+              reason:
+                type: string
+                minLength: 1
+                maxLength: 1024
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true

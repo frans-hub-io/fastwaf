@@ -1,0 +1,12 @@
+{{- if and .Values.gateway.enabled .Values.gateway.crds.install }}
+{{- range $i, $f := list "fastwaf-gateway-brokerpolicies.yaml" "fastwaf-gateway-listeneroverrides.yaml" }}
+{{- $crd := $.Files.Get (printf "files/crds/%s" $f) -}}
+{{- if not $crd }}
+{{- fail (printf "files/crds/%s is missing; run scripts/sync-chart-crds.sh" $f) }}
+{{- end }}
+{{- if $.Values.crds.keep }}
+{{- $crd = replace "\nmetadata:\n" "\nmetadata:\n  annotations:\n    helm.sh/resource-policy: keep\n" $crd -}}
+{{- end }}
+{{ $crd }}
+{{- end }}
+{{- end }}

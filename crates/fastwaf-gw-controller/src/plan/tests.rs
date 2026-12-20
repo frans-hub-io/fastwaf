@@ -1,0 +1,1008 @@
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use fastwaf_gw_model::ir::{GwPolicyIr, ProtocolIr};
+use fastwaf_snapshot::ObjectKind;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::certs::tests::secret;
+use crate::model::{BrokerPolicyView, ClassView, GatewayView, GrantView, RouteView, ServiceView};
+use crate::status::Condition;
+
+const NS: &str = "app";
+
+fn now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-19T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn class(name: &str, controller: &str) -> ClassView {
+    ClassView::from_value(&json!({
+        "metadata": {"name": name, "generation": 1},
+        "spec": {"controllerName": controller}
+    }))
+    .unwrap()
+}
+
+fn gateway(name: &str, generation: i64, listeners: Value) -> GatewayView {
+    GatewayView::from_value(&json!({
+        "metadata": {"namespace": NS, "name": name, "uid": format!("uid-{name}"), "generation": generation},
+        "spec": {"gatewayClassName": "fastwaf", "listeners": listeners}
+    }))
+    .unwrap()
+}
+
+fn route(kind: RouteKindIr, ns: &str, name: &str, created: &str, spec: Value) -> RouteView {
+    RouteView::from_value(
+        kind,
+        &json!({
+            "metadata": {"namespace": ns, "name": name, "generation": 2, "creationTimestamp": created},
+            "spec": spec
+        }),
+    )
+    .unwrap()
+}
+
+fn service(ns: &str, name: &str, ip: &str, port: i64, app_protocol: Option<&str>) -> ServiceView {
+    let mut p = json!({"name": "p", "port": port, "targetPort": port + 1000});
+    if let Some(a) = app_protocol {
+        p["appProtocol"] = json!(a);
+    }
+    ServiceView::from_value(&json!({
+        "metadata": {"namespace": ns, "name": name},
+        "spec": {"clusterIP": ip, "ports": [p], "selector": {"app": name}}
+    }))
+    .unwrap()
+}
+
+fn world() -> GwWorld {
+    let mut w = GwWorld {
+        controller_name: CONTROLLER_NAME.into(),
+        controller_namespace: "fastwaf-system".into(),
+        gateway_namespaces: vec![NS.into()],
+        dataplane: DataPlaneTemplate {
+            image: "example.com/fastwaf:dev".into(),
+            replicas: 2,
+            service_type: "LoadBalancer".into(),
+            tls_secret: "fastwaf-gateway-proxy-tls".into(),
+            controller_san: "fastwaf-gateway-controller.fastwaf-system.svc".into(),
+            ..DataPlaneTemplate::default()
+        },
+        bundle_version: Some("v1.7.1".into()),
+        salt_key: b"salt".to_vec(),
+        ..GwWorld::default()
+    };
+    w.classes
+        .insert("fastwaf".into(), class("fastwaf", CONTROLLER_NAME));
+    w.namespaces.insert(NS.into(), BTreeMap::new());
+    w.namespaces.insert(
+        "other".into(),
+        BTreeMap::from([("team".into(), "iot".into())]),
+    );
+    w.services.insert(
+        NsName::new(NS, "broker"),
+        service(NS, "broker", "198.51.100.10", 1883, Some("mqtt")),
+    );
+    w.services.insert(
+        NsName::new(NS, "echo"),
+        service(NS, "echo", "198.51.100.11", 8080, None),
+    );
+    w.services.insert(
+        NsName::new("other", "remote"),
+        service("other", "remote", "198.51.100.12", 9000, None),
+    );
+    w.secrets.insert(
+        NsName::new(NS, "cert"),
+        secret(NS, "cert", "server.crt", "server.key"),
+    );
+    w.secrets.insert(
+        NsName::new(NS, "mismatch"),
+        secret(NS, "mismatch", "server.crt", "controller.key"),
+    );
+    w
+}
+
+fn add_gateway(w: &mut GwWorld, g: GatewayView) -> NsName {
+    let k = g.meta.key.clone();
+    w.gateways.insert(k.clone(), g);
+    k
+}
+
+fn cond<'a>(cs: &'a [Condition], t: &str) -> &'a Condition {
+    find(cs, t).unwrap_or_else(|| panic!("no {t} in {cs:?}"))
+}
+
+fn listener<'a>(p: &'a GatewayPlan, name: &str) -> &'a ListenerStatusPatch {
+    p.gateway_status
+        .listeners
+        .iter()
+        .find(|l| l.name == name)
+        .unwrap()
+}
+
+fn parents<'a>(p: &'a GatewayPlan, name: &str) -> &'a [RouteParentStatusPatch] {
+    &p.route_status
+        .iter()
+        .find(|(k, _)| k.name.name == name)
+        .unwrap_or_else(|| panic!("no status for {name}"))
+        .1
+}
+
+fn applied(w: &mut GwWorld, key: &NsName, p: &GatewayPlan) {
+    let s = p.snapshot.as_ref().unwrap();
+    w.dataplanes.insert(
+        key.clone(),
+        DataPlaneObservation {
+            addresses: vec![("IPAddress".into(), "203.0.113.5".into())],
+            ready_applied: vec![s.object_digests()],
+            pods: 2,
+            ready_pods: 1,
+            snapshot_error: None,
+            bind_failures: BTreeMap::new(),
+        },
+    );
+}
+
+fn sealed_valid(p: &GatewayPlan) {
+    let s = p.snapshot.as_ref().unwrap();
+    let (manifest, objects) = s.seal_at(1, 1, "test", now()).unwrap();
+    manifest.verify_gateway().unwrap();
+    assert_eq!(objects.len(), manifest.objects.len());
+    fastwaf_gw_model::ir::validate(&manifest, &s.settings, &s.topology).unwrap();
+}
+
+#[test]
+fn class_status_reports_features_and_version() {
+    let mut w = world();
+    let c = plan_class(&w, "fastwaf").unwrap();
+    assert!(cond(&c.conditions, types::ACCEPTED).status);
+    assert!(cond(&c.conditions, types::SUPPORTED_VERSION).status);
+    assert_eq!(c.supported_features, SUPPORTED_FEATURES);
+    assert!(SUPPORTED_FEATURES.windows(2).all(|w| w[0] < w[1]));
+    w.bundle_version = Some("v1.5.1".into());
+    let c = plan_class(&w, "fastwaf").unwrap();
+    assert_eq!(
+        cond(&c.conditions, types::ACCEPTED).reason,
+        reasons::UNSUPPORTED_VERSION
+    );
+    w.bundle_version = Some("v1.6.0".into());
+    assert!(
+        cond(
+            &plan_class(&w, "fastwaf").unwrap().conditions,
+            types::ACCEPTED
+        )
+        .status
+    );
+    w.classes.insert(
+        "params".into(),
+        ClassView::from_value(&json!({
+            "metadata": {"name": "params", "generation": 4},
+            "spec": {"controllerName": CONTROLLER_NAME, "parametersRef": {"group": "", "kind": "ConfigMap", "name": "x"}}
+        }))
+        .unwrap(),
+    );
+    let c = plan_class(&w, "params").unwrap();
+    let a = cond(&c.conditions, types::ACCEPTED);
+    assert_eq!(
+        (a.status, a.reason.as_str(), a.observed_generation),
+        (false, reasons::INVALID_PARAMETERS, 4)
+    );
+    w.classes
+        .insert("other".into(), class("other", "example.com/other"));
+    assert!(plan_class(&w, "other").is_none());
+    assert_eq!(w.our_classes(), ["fastwaf", "params"]);
+}
+
+#[test]
+fn listener_protocols_and_ports() {
+    let mut w = world();
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            3,
+            json!([
+                {"name": "tcp", "port": 1883, "protocol": "TCP"},
+                {"name": "udp", "port": 5683, "protocol": "UDP"},
+                {"name": "http", "port": 80, "protocol": "HTTP"},
+                {"name": "admin", "port": 9090, "protocol": "TCP"},
+                {"name": "tls", "port": 8883, "protocol": "TLS", "tls": {"mode": "Passthrough"}}
+            ]),
+        ),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let gs = &p.gateway_status;
+    let acc = cond(&gs.conditions, types::ACCEPTED);
+    assert!(acc.status);
+    assert_eq!(acc.reason, reasons::LISTENERS_NOT_VALID);
+    let http = listener(&p, "http");
+    assert_eq!(
+        cond(&http.conditions, types::ACCEPTED).reason,
+        reasons::UNSUPPORTED_PROTOCOL
+    );
+    assert!(http.supported_kinds.is_empty());
+    assert_eq!(
+        cond(&http.conditions, types::PROGRAMMED).reason,
+        reasons::INVALID
+    );
+    assert_eq!(
+        cond(&listener(&p, "admin").conditions, types::ACCEPTED).reason,
+        reasons::PORT_UNAVAILABLE
+    );
+    assert_eq!(listener(&p, "tcp").supported_kinds, ["TCPRoute"]);
+    assert_eq!(listener(&p, "udp").supported_kinds, ["UDPRoute"]);
+    assert_eq!(listener(&p, "tls").supported_kinds, ["TLSRoute"]);
+    for l in &gs.listeners {
+        for c in &l.conditions {
+            assert_eq!(c.observed_generation, 3, "{c:?}");
+        }
+    }
+    let s = p.snapshot.as_ref().unwrap();
+    assert_eq!(s.topology.listeners.len(), 3);
+    assert_eq!(s.settings.gateway.generation, 3);
+    let prov = p.provision.as_ref().unwrap();
+    assert_eq!(prov.service["spec"]["ports"].as_array().unwrap().len(), 3);
+    sealed_valid(&p);
+
+    let k2 = add_gateway(
+        &mut w,
+        gateway(
+            "http-only",
+            1,
+            json!([{"name": "http", "port": 80, "protocol": "HTTP"}]),
+        ),
+    );
+    let p2 = plan_gateway(&w, &k2, now());
+    let acc = cond(&p2.gateway_status.conditions, types::ACCEPTED);
+    assert_eq!(
+        (acc.status, acc.reason.as_str()),
+        (false, reasons::LISTENERS_NOT_VALID)
+    );
+    assert!(p2.snapshot.is_none());
+    assert!(p2.provision.is_none());
+    assert_eq!(
+        cond(&p2.gateway_status.conditions, types::PROGRAMMED).reason,
+        reasons::INVALID
+    );
+}
+
+#[test]
+fn static_addresses_and_unaccepted_classes_are_refused() {
+    let mut w = world();
+    let mut g = gateway(
+        "gw",
+        1,
+        json!([{"name": "tcp", "port": 1883, "protocol": "TCP"}]),
+    );
+    g.has_addresses = true;
+    let k = add_gateway(&mut w, g);
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(
+        cond(&p.gateway_status.conditions, types::ACCEPTED).reason,
+        reasons::UNSUPPORTED_ADDRESS
+    );
+    assert!(p.snapshot.is_none());
+    w.gateways.get_mut(&k).unwrap().has_addresses = false;
+    w.bundle_version = Some("v1.0.0".into());
+    let p = plan_gateway(&w, &k, now());
+    let a = cond(&p.gateway_status.conditions, types::ACCEPTED);
+    assert_eq!((a.status, a.reason.as_str()), (false, reasons::PENDING));
+    w.classes
+        .insert("fastwaf".into(), class("fastwaf", "example.com/other"));
+    assert!(w.our_gateways().is_empty());
+    let p = plan_gateway(&w, &k, now());
+    assert!(p.class_status.is_none() && p.gateway_status.conditions.is_empty());
+}
+
+#[test]
+fn certificates_come_only_from_the_gateway_namespace() {
+    let mut w = world();
+    w.grants.push(
+        GrantView::from_value(&json!({
+            "metadata": {"namespace": "other", "name": "g"},
+            "spec": {"from": [{"group": GATEWAY_GROUP, "kind": "Gateway", "namespace": NS}], "to": [{"group": "", "kind": "Secret"}]}
+        }))
+        .unwrap(),
+    );
+    let tls = |name: &str, refs: Value| json!({"name": name, "port": 8000 + name.len(), "protocol": "TLS", "hostname": format!("{name}.example.com"), "tls": {"mode": "Terminate", "certificateRefs": refs}});
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                tls("ok", json!([{"name": "cert"}])),
+                tls("crossns", json!([{"name": "cert", "namespace": "other"}])),
+                tls("missing", json!([{"name": "nope"}])),
+                tls("badkey", json!([{"name": "mismatch"}])),
+                tls(
+                    "kind",
+                    json!([{"group": "example.com", "kind": "Cert", "name": "cert"}])
+                )
+            ]),
+        ),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let rr = |n: &str| cond(&listener(&p, n).conditions, types::RESOLVED_REFS).clone();
+    assert!(rr("ok").status);
+    assert_eq!(rr("crossns").reason, reasons::REF_NOT_PERMITTED);
+    assert_eq!(rr("missing").reason, reasons::INVALID_CERTIFICATE_REF);
+    assert_eq!(rr("badkey").reason, reasons::INVALID_CERTIFICATE_REF);
+    assert_eq!(rr("kind").reason, reasons::INVALID_CERTIFICATE_REF);
+    assert!(cond(&listener(&p, "badkey").conditions, types::ACCEPTED).status);
+    assert_eq!(
+        cond(&listener(&p, "badkey").conditions, types::PROGRAMMED).reason,
+        reasons::INVALID
+    );
+    assert_eq!(p.events.iter().filter(|e| e.warning).count(), 4);
+    assert!(p.events.iter().all(|e| !e.note.contains("PRIVATE")));
+    let s = p.snapshot.as_ref().unwrap();
+    assert_eq!(s.topology.listeners.len(), 1);
+    let l = &s.topology.listeners[0];
+    let certs = &l.tls.as_ref().unwrap().certificates;
+    assert_eq!(certs.len(), 1);
+    assert_eq!(s.object(&certs[0]).unwrap().0, ObjectKind::GwTlsCert);
+    assert!(!format!("{p:?}").contains("PRIVATE KEY"));
+    sealed_valid(&p);
+
+    w.gateway_namespaces = vec!["elsewhere".into()];
+    let p = plan_gateway(&w, &k, now());
+    let c = cond(&listener(&p, "ok").conditions, types::RESOLVED_REFS);
+    assert_eq!(c.reason, reasons::INVALID_CERTIFICATE_REF);
+    assert!(c.message.contains("gateway.namespaces"));
+}
+
+#[test]
+fn route_kinds_and_conflicts() {
+    let mut w = world();
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                {"name": "kinds", "port": 1000, "protocol": "TCP", "allowedRoutes": {"kinds": [{"kind": "TCPRoute"}, {"kind": "HTTPRoute"}]}},
+                {"name": "a", "port": 2000, "protocol": "TCP"},
+                {"name": "b", "port": 2000, "protocol": "TLS", "tls": {"mode": "Passthrough"}},
+                {"name": "c", "port": 3000, "protocol": "TCP"},
+                {"name": "d", "port": 3000, "protocol": "TCP"},
+                {"name": "e", "port": 4000, "protocol": "TCP"},
+                {"name": "f", "port": 4000, "protocol": "UDP"},
+                {"name": "t1", "port": 443, "protocol": "TLS", "hostname": "a.example.com", "tls": {"mode": "Passthrough"}},
+                {"name": "t2", "port": 443, "protocol": "TLS", "hostname": "b.example.com", "tls": {"mode": "Passthrough"}}
+            ]),
+        ),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let kinds = listener(&p, "kinds");
+    assert_eq!(kinds.supported_kinds, ["TCPRoute"]);
+    assert_eq!(
+        cond(&kinds.conditions, types::RESOLVED_REFS).reason,
+        reasons::INVALID_ROUTE_KINDS
+    );
+    for n in ["a", "b"] {
+        let c = cond(&listener(&p, n).conditions, types::CONFLICTED);
+        assert_eq!(
+            (c.status, c.reason.as_str()),
+            (true, reasons::PROTOCOL_CONFLICT)
+        );
+    }
+    for n in ["c", "d"] {
+        assert_eq!(
+            cond(&listener(&p, n).conditions, types::CONFLICTED).reason,
+            reasons::HOSTNAME_CONFLICT
+        );
+    }
+    for n in ["e", "f", "t1", "t2"] {
+        assert!(
+            !cond(&listener(&p, n).conditions, types::CONFLICTED).status,
+            "{n}"
+        );
+    }
+    let t2 = cond(&listener(&p, "t2").conditions, types::PROGRAMMED);
+    assert_eq!(t2.reason, reasons::PENDING);
+    assert!(t2.message.contains("one listener per port"));
+    let names: Vec<&str> = p
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .topology
+        .listeners
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["e", "f", "t1"]);
+    sealed_valid(&p);
+}
+
+fn tcp_gateway(w: &mut GwWorld) -> NsName {
+    add_gateway(
+        w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                {"name": "mqtt", "port": 1883, "protocol": "TCP"},
+                {"name": "tls", "port": 8883, "protocol": "TLS", "hostname": "*.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "pass", "port": 9443, "protocol": "TLS", "hostname": "pass.example.com", "tls": {"mode": "Passthrough"}},
+                {"name": "udp", "port": 5683, "protocol": "UDP", "allowedRoutes": {"namespaces": {"from": "Selector", "selector": {"matchLabels": {"team": "iot"}}}}}
+            ]),
+        ),
+    )
+}
+
+fn backends(name: &str, port: i64) -> Value {
+    json!([{"backendRefs": [{"name": name, "port": port}]}])
+}
+
+#[test]
+fn routes_attach_by_section_kind_namespace_and_hostname() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-01-01T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "old",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "young",
+            "2026-02-01T00:00:00Z",
+            json!({"parentRefs": [{"name": "gw", "port": 1883}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "nosection",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "nope"}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "wrongkind",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Udp,
+            NS,
+            "samens",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "udp"}], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Udp,
+            "other",
+            "selected",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "namespace": NS}], "rules": backends("remote", 9000)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "host",
+            t0,
+            json!({"parentRefs": [{"name": "gw"}], "hostnames": ["a.example.com", "x.example.org"], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "nohost",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["x.example.org"], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "elsewhere",
+            t0,
+            json!({"parentRefs": [{"name": "other-gw"}], "rules": backends("broker", 1883)}),
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let accepted = |n: &str| cond(&parents(&p, n)[0].conditions, types::ACCEPTED).clone();
+    assert!(accepted("old").status);
+    assert!(accepted("young").status);
+    assert_eq!(accepted("nosection").reason, reasons::NO_MATCHING_PARENT);
+    assert_eq!(
+        accepted("wrongkind").reason,
+        reasons::NOT_ALLOWED_BY_LISTENERS
+    );
+    assert_eq!(accepted("samens").reason, reasons::NOT_ALLOWED_BY_LISTENERS);
+    assert!(accepted("selected").status);
+    assert!(accepted("host").status);
+    assert_eq!(
+        accepted("nohost").reason,
+        reasons::NO_MATCHING_LISTENER_HOSTNAME
+    );
+    assert!(
+        p.route_status
+            .iter()
+            .all(|(k, _)| k.name.name != "elsewhere")
+    );
+    assert_eq!(accepted("old").observed_generation, 2);
+    assert_eq!(
+        parents(&p, "selected")[0].parent_ref,
+        json!({"name": "gw", "namespace": NS})
+    );
+    assert_eq!(listener(&p, "mqtt").attached_routes, 2);
+    assert_eq!(listener(&p, "udp").attached_routes, 1);
+    assert_eq!(listener(&p, "tls").attached_routes, 1);
+    assert_eq!(listener(&p, "pass").attached_routes, 0);
+    let s = p.snapshot.as_ref().unwrap();
+    let names: Vec<&str> = s.topology.routes.iter().map(|r| r.name.as_str()).collect();
+    assert!(
+        names.contains(&"old") && !names.contains(&"young"),
+        "{names:?}"
+    );
+    let host = s.topology.routes.iter().find(|r| r.name == "host").unwrap();
+    assert_eq!(host.hostnames, ["a.example.com"]);
+    let old = s.topology.routes.iter().find(|r| r.name == "old").unwrap();
+    assert!(matches!(old.protocol, Some(ProtocolIr::Mqtt { .. })));
+    assert!(host.protocol.is_some());
+    sealed_valid(&p);
+}
+
+#[test]
+fn backend_references_are_resolved() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-01-01T00:00:00Z";
+    let r = |name: &str, refs: Value| {
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            name,
+            t0,
+            json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": refs}]}),
+        )
+    };
+    w.services.insert(
+        NsName::new(NS, "headless"),
+        service(NS, "headless", "None", 1883, None),
+    );
+    w.routes = vec![
+        r("missing", json!([{"name": "nope", "port": 1}])),
+        r(
+            "cross",
+            json!([{"name": "remote", "namespace": "other", "port": 9000}]),
+        ),
+        r(
+            "kind",
+            json!([{"group": "example.com", "kind": "Thing", "name": "x"}]),
+        ),
+        r("headless", json!([{"name": "headless", "port": 1883}])),
+        r("badport", json!([{"name": "broker", "port": 1}])),
+        r(
+            "ok",
+            json!([{"name": "broker", "port": 1883}, {"name": "echo", "port": 8080, "weight": 0}]),
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let rr = |n: &str| cond(&parents(&p, n)[0].conditions, types::RESOLVED_REFS).clone();
+    assert_eq!(rr("missing").reason, reasons::BACKEND_NOT_FOUND);
+    assert_eq!(rr("cross").reason, reasons::REF_NOT_PERMITTED);
+    assert_eq!(rr("kind").reason, reasons::INVALID_KIND);
+    assert_eq!(rr("headless").reason, reasons::UNSUPPORTED_VALUE);
+    assert_eq!(rr("badport").reason, reasons::BACKEND_NOT_FOUND);
+    assert!(rr("ok").status);
+    assert!(cond(&parents(&p, "missing")[0].conditions, types::ACCEPTED).status);
+    w.grants.push(
+        GrantView::from_value(&json!({
+            "metadata": {"namespace": "other", "name": "g"},
+            "spec": {"from": [{"group": GATEWAY_GROUP, "kind": "TCPRoute", "namespace": NS}], "to": [{"group": "", "kind": "Service", "name": "remote"}]}
+        }))
+        .unwrap(),
+    );
+    w.routes
+        .retain(|r| r.meta.key.name == "cross" || r.meta.key.name == "ok");
+    w.routes[0].meta.created = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let p = plan_gateway(&w, &k, now());
+    assert!(rr_of(&p, "cross").status);
+    let s = p.snapshot.as_ref().unwrap();
+    let cross = s
+        .topology
+        .routes
+        .iter()
+        .find(|r| r.name == "cross")
+        .unwrap();
+    assert_eq!(cross.backends.len(), 1);
+    let (kind, bytes) = s.object(&cross.backends[0].endpoints).unwrap();
+    assert_eq!(kind, ObjectKind::GwEndpoints);
+    let ep: EndpointsIr = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(ep.addresses, ["198.51.100.12:9000".parse().unwrap()]);
+    let np = &p.provision.as_ref().unwrap().network_policy["spec"]["egress"];
+    let egress_ns: Vec<&str> = np
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            e["to"][0]["namespaceSelector"]["matchLabels"][crate::model::NAMESPACE_NAME_LABEL]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    assert!(egress_ns.contains(&"other"));
+    assert!(
+        np.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ports"][0]["port"] != json!(1883))
+    );
+    sealed_valid(&p);
+}
+
+fn rr_of(p: &GatewayPlan, n: &str) -> Condition {
+    cond(&parents(p, n)[0].conditions, types::RESOLVED_REFS).clone()
+}
+
+#[test]
+fn programmed_needs_an_address_and_an_applied_snapshot() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    let pr = cond(&p.gateway_status.conditions, types::PROGRAMMED);
+    assert_eq!(
+        (pr.status, pr.reason.as_str()),
+        (false, reasons::ADDRESS_NOT_ASSIGNED)
+    );
+    assert_eq!(
+        cond(&listener(&p, "mqtt").conditions, types::PROGRAMMED).reason,
+        reasons::ADDRESS_NOT_ASSIGNED
+    );
+    w.dataplanes.insert(
+        k.clone(),
+        DataPlaneObservation {
+            addresses: vec![("IPAddress".into(), "203.0.113.5".into())],
+            ready_applied: vec![BTreeSet::new()],
+            pods: 2,
+            ready_pods: 1,
+            snapshot_error: None,
+            bind_failures: BTreeMap::new(),
+        },
+    );
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(
+        cond(&p.gateway_status.conditions, types::PROGRAMMED).reason,
+        reasons::PENDING
+    );
+    assert_eq!(
+        p.gateway_status.addresses,
+        [("IPAddress".to_owned(), "203.0.113.5".to_owned())]
+    );
+    applied(&mut w, &k, &p);
+    let p = plan_gateway(&w, &k, now());
+    assert!(cond(&p.gateway_status.conditions, types::PROGRAMMED).status);
+    assert!(cond(&listener(&p, "mqtt").conditions, types::PROGRAMMED).status);
+    w.gateways.get_mut(&k).unwrap().meta.generation = 2;
+    let p2 = plan_gateway(&w, &k, now());
+    let pr = cond(&p2.gateway_status.conditions, types::PROGRAMMED);
+    assert_eq!((pr.status, pr.observed_generation), (false, 2));
+}
+
+#[test]
+fn ids_are_stable_across_unrelated_changes() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    w.routes = vec![route(
+        RouteKindIr::Tls,
+        NS,
+        "a",
+        "2026-03-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["a.example.com"], "rules": backends("broker", 1883)}),
+    )];
+    let before = plan_gateway(&w, &k, now());
+    let id_of = |p: &GatewayPlan, n: &str| {
+        p.snapshot
+            .as_ref()
+            .unwrap()
+            .topology
+            .routes
+            .iter()
+            .find(|r| r.name == n)
+            .unwrap()
+            .id
+    };
+    let lid = |p: &GatewayPlan, n: &str| {
+        p.snapshot
+            .as_ref()
+            .unwrap()
+            .topology
+            .listeners
+            .iter()
+            .find(|l| l.name == n)
+            .unwrap()
+            .id
+    };
+    w.routes.push(route(
+        RouteKindIr::Tls,
+        NS,
+        "older",
+        "2025-01-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["b.example.com"], "rules": backends("broker", 1883)}),
+    ));
+    let g = w.gateways.get_mut(&k).unwrap();
+    g.listeners.insert(0, g.listeners[0].clone());
+    g.listeners[0].name = "first".into();
+    g.listeners[0].port = 1;
+    let after = plan_gateway(&w, &k, now());
+    assert_eq!(id_of(&before, "a"), id_of(&after, "a"));
+    assert_eq!(lid(&before, "tls"), lid(&after, "tls"));
+    assert_eq!(after.snapshot.as_ref().unwrap().topology.listeners.len(), 5);
+    let plan_again = plan_gateway(&w, &k, now());
+    assert_eq!(plan_again.snapshot, after.snapshot);
+    sealed_valid(&after);
+}
+
+#[test]
+fn broker_policies_and_passthrough() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-01-01T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "echo",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "pass",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "pass"}], "hostnames": ["pass.example.com"], "rules": backends("broker", 1883)}),
+        ),
+    ];
+    let policy = |name: &str, kind: &str, target: &str, mqtt: Value| {
+        BrokerPolicyView::from_value(&json!({
+            "metadata": {"namespace": NS, "name": name, "creationTimestamp": t0},
+            "spec": {"targetRefs": [{"group": GATEWAY_GROUP, "kind": kind, "name": target}], "mqtt": mqtt}
+        }))
+        .unwrap()
+    };
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    assert!(
+        s.topology.routes.iter().all(|r| r.protocol.is_none()),
+        "no appProtocol, no policy"
+    );
+    w.policies = vec![
+        policy(
+            "p",
+            "TCPRoute",
+            "echo",
+            json!({"rules": [{"name": "t", "action": "ALLOW", "operations": ["PUBLISH"], "topics": ["t/#"], "clients": null}], "clients": {"denyIds": ["bad"]}}),
+        ),
+        policy("q", "TLSRoute", "pass", json!({})),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let echo = s.topology.routes.iter().find(|r| r.name == "echo").unwrap();
+    let Some(ProtocolIr::Mqtt { policy: digest, .. }) = &echo.protocol else {
+        panic!("no mqtt on echo");
+    };
+    let (kind, bytes) = s.object(digest).unwrap();
+    assert_eq!(kind, ObjectKind::GwPolicy);
+    let GwPolicyIr::Mqtt(ir) = serde_json::from_slice::<GwPolicyIr>(bytes).unwrap();
+    assert_eq!(ir.default, PolicyAction::Deny);
+    assert_eq!(ir.clients.deny_ids, ["bad"]);
+    assert_eq!(ir.rules.len(), 1);
+    let pass = s.topology.routes.iter().find(|r| r.name == "pass").unwrap();
+    assert!(pass.protocol.is_none());
+    sealed_valid(&p);
+    w.policies = vec![policy("p", "TCPRoute", "echo", json!({"maxQos": 7}))];
+    let p = plan_gateway(&w, &k, now());
+    assert!(p.events.iter().any(|e| e.kind == "FastWafBrokerPolicy"));
+}
+
+#[test]
+fn hostname_intersection() {
+    let i = |l: Option<&str>, r: &str| intersect_hostname(l, r);
+    assert_eq!(i(None, "a.example.com").as_deref(), Some("a.example.com"));
+    assert_eq!(
+        i(Some("*.example.com"), "a.b.example.com").as_deref(),
+        Some("a.b.example.com")
+    );
+    assert_eq!(i(Some("*.example.com"), "example.com"), None);
+    assert_eq!(
+        i(Some("a.example.com"), "*.example.com").as_deref(),
+        Some("a.example.com")
+    );
+    assert_eq!(
+        i(Some("*.example.com"), "*.com").as_deref(),
+        Some("*.example.com")
+    );
+    assert_eq!(
+        i(Some("*.example.com"), "*.example.com").as_deref(),
+        Some("*.example.com")
+    );
+    assert_eq!(i(Some("a.example.com"), "b.example.com"), None);
+    assert_eq!(i(Some("*.example.org"), "a.example.com"), None);
+}
+
+#[test]
+fn versions_parse() {
+    assert_eq!(parse_version("v1.7.1"), Some((1, 7, 1)));
+    assert_eq!(parse_version("v1.6.0-rc.1"), Some((1, 6, 0)));
+    assert_eq!(parse_version("1.6"), Some((1, 6, 0)));
+    assert_eq!(parse_version("x"), None);
+}
+
+#[test]
+fn route_ids_follow_age_and_listener_ids_follow_port_and_protocol() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let tls = |name: &str, created: &str| {
+        route(
+            RouteKindIr::Tls,
+            NS,
+            name,
+            created,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["a.example.com"], "rules": backends("broker", 1883)}),
+        )
+    };
+    w.routes = vec![
+        tls("young", "2026-06-01T00:00:00Z"),
+        tls("b-same-second", "2026-01-01T00:00:00Z"),
+        tls("a-same-second", "2026-01-01T00:00:00Z"),
+        tls("old", "2019-01-01T00:00:00Z"),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let id = |n: &str| s.topology.routes.iter().find(|r| r.name == n).unwrap().id.0;
+    assert!(id("old") < id("a-same-second"));
+    assert!(id("a-same-second") < id("b-same-second"));
+    assert!(id("b-same-second") < id("young"));
+    let young = id("young");
+    w.routes.retain(|r| r.meta.key.name != "b-same-second");
+    let p2 = plan_gateway(&w, &k, now());
+    let s2 = p2.snapshot.as_ref().unwrap();
+    assert_eq!(
+        s2.topology
+            .routes
+            .iter()
+            .find(|r| r.name == "young")
+            .unwrap()
+            .id
+            .0,
+        young
+    );
+    sealed_valid(&p);
+
+    let before = s
+        .topology
+        .listeners
+        .iter()
+        .find(|l| l.name == "tls")
+        .unwrap()
+        .id;
+    assert_eq!(before, listener_id(8883, Some(L4Protocol::Tls)));
+    w.gateways.get_mut(&k).unwrap().listeners[1].name = "renamed".into();
+    for r in &mut w.routes {
+        r.parent_refs[0].section_name = Some("renamed".into());
+    }
+    let p3 = plan_gateway(&w, &k, now());
+    let s3 = p3.snapshot.as_ref().unwrap();
+    assert_eq!(
+        s3.topology
+            .listeners
+            .iter()
+            .find(|l| l.name == "renamed")
+            .unwrap()
+            .id,
+        before
+    );
+    assert_ne!(
+        listener_id(1883, Some(L4Protocol::Tcp)),
+        listener_id(1883, Some(L4Protocol::Udp))
+    );
+}
+
+#[test]
+fn manifests_list_only_referenced_objects() {
+    let mut w = world();
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                {"name": "mqtt", "port": 1883, "protocol": "TCP"},
+                {"name": "tls", "port": 8883, "protocol": "TLS", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "shadow", "port": 8883, "protocol": "TLS", "hostname": "b.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "bad", "port": 8884, "protocol": "TLS", "tls": {"certificateRefs": [{"name": "mismatch"}]}}
+            ]),
+        ),
+    );
+    let t0 = "2026-01-01T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "winner",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "loser",
+            "2026-02-01T00:00:00Z",
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "on-shadow",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "shadow"}], "hostnames": ["b.example.com"], "rules": backends("echo", 8080)}),
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let mut referenced = BTreeSet::from([s.settings_digest, s.topology_digest]);
+    for l in &s.topology.listeners {
+        if let Some(t) = &l.tls {
+            referenced.extend(t.certificates.iter().copied());
+            referenced.extend(t.client_ca);
+        }
+    }
+    for r in &s.topology.routes {
+        referenced.extend(r.backends.iter().map(|b| b.endpoints));
+        if let Some(ProtocolIr::Mqtt { policy, .. }) = &r.protocol {
+            referenced.insert(*policy);
+        }
+    }
+    assert_eq!(s.object_digests(), referenced);
+    let kinds: Vec<ObjectKind> = s
+        .object_digests()
+        .iter()
+        .map(|d| s.object(d).unwrap().0)
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == ObjectKind::GwEndpoints)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == ObjectKind::GwTlsCert)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn bind_failures_make_the_listener_not_programmed() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    applied(&mut w, &k, &p);
+    w.dataplanes.get_mut(&k).unwrap().bind_failures.insert(
+        listener_id(1883, Some(L4Protocol::Tcp)),
+        "pod-a: address in use".into(),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let mqtt = cond(&listener(&p, "mqtt").conditions, types::PROGRAMMED);
+    assert!(!mqtt.status);
+    assert!(mqtt.message.contains("address in use"));
+    assert!(cond(&listener(&p, "udp").conditions, types::PROGRAMMED).status);
+    assert!(cond(&p.gateway_status.conditions, types::PROGRAMMED).status);
+}

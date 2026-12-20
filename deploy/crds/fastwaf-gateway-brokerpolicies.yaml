@@ -1,0 +1,205 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    gateway.networking.k8s.io/policy: direct
+  name: fastwafbrokerpolicies.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - gateway-api
+    - fastwaf
+    kind: FastWafBrokerPolicy
+    listKind: FastWafBrokerPolicyList
+    plural: fastwafbrokerpolicies
+    shortNames:
+    - fwbp
+    singular: fastwafbrokerpolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.mqtt.default
+      name: Default
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - targetRefs
+            properties:
+              targetRefs:
+                type: array
+                minItems: 1
+                maxItems: 16
+                items:
+                  type: object
+                  required:
+                  - kind
+                  - name
+                  properties:
+                    group:
+                      type: string
+                      default: gateway.networking.k8s.io
+                      enum:
+                      - gateway.networking.k8s.io
+                    kind:
+                      type: string
+                      enum:
+                      - TCPRoute
+                      - TLSRoute
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+              mqtt:
+                type: object
+                properties:
+                  default:
+                    type: string
+                    enum:
+                    - ALLOW
+                    - DENY
+                  clients:
+                    type: object
+                    properties:
+                      allowIds:
+                        type: array
+                        maxItems: 256
+                        items:
+                          type: string
+                          maxLength: 256
+                      denyIds:
+                        type: array
+                        maxItems: 256
+                        items:
+                          type: string
+                          maxLength: 256
+                      allowUsernames:
+                        type: array
+                        maxItems: 256
+                        items:
+                          type: string
+                          maxLength: 256
+                      denyUsernames:
+                        type: array
+                        maxItems: 256
+                        items:
+                          type: string
+                          maxLength: 256
+                  rules:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - action
+                      - operations
+                      - topics
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        action:
+                          type: string
+                          enum:
+                          - ALLOW
+                          - DENY
+                        operations:
+                          type: array
+                          minItems: 1
+                          maxItems: 4
+                          items:
+                            type: string
+                            enum:
+                            - PUBLISH
+                            - SUBSCRIBE
+                            - DELIVER
+                            - WILL
+                        topics:
+                          type: array
+                          minItems: 1
+                          maxItems: 64
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 1024
+                        clients:
+                          type: array
+                          nullable: true
+                          maxItems: 256
+                          items:
+                            type: string
+                            maxLength: 256
+                  maxQos:
+                    type: integer
+                    minimum: 0
+                    maximum: 2
+                  allowRetain:
+                    type: boolean
+                  rateLimits:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - key
+                      - requests
+                      - periodMs
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        key:
+                          type: string
+                          enum:
+                          - CLIENT_ID
+                          - SOURCE_IP
+                        requests:
+                          type: integer
+                          minimum: 1
+                          maximum: 4294967295
+                        periodMs:
+                          type: integer
+                          minimum: 1
+                        burst:
+                          type: integer
+                          minimum: 0
+                          maximum: 4294967295
+                          default: 0
+                  audit:
+                    type: object
+                    properties:
+                      allows:
+                        type: boolean
+                      samplePermille:
+                        type: integer
+                        minimum: 0
+                        maximum: 1000
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true

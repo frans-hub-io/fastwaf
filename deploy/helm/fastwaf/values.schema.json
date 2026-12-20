@@ -1026,6 +1026,69 @@
         "priorityClassName": {"type": "string"}
       }
     },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string", "minLength": 1, "maxLength": 253},
+        "namespaces": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 63}},
+        "crds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"install": {"type": "boolean"}}
+        },
+        "controller": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {"type": "integer", "minimum": 1},
+            "resources": {"$ref": "#/definitions/resources"},
+            "podAnnotations": {"$ref": "#/definitions/stringMap"},
+            "podLabels": {"$ref": "#/definitions/stringMap"},
+            "nodeSelector": {"$ref": "#/definitions/stringMap"},
+            "tolerations": {"type": "array", "items": {"type": "object"}},
+            "affinity": {"type": "object"}
+          }
+        },
+        "proxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {"type": "integer", "minimum": 1},
+            "serviceType": {"type": "string", "enum": ["LoadBalancer", "ClusterIP"]},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "monitoringSelectors": {"type": "array", "items": {"$ref": "#/definitions/peer"}}
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecrets": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"controller": {"type": "string"}, "proxy": {"type": "string"}}
+            },
+            "helm": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "caValidityDays": {"type": "integer", "minimum": 1},
+                "certValidityDays": {"type": "integer", "minimum": 1},
+                "renewBeforeDays": {"type": "integer", "minimum": 0}
+              }
+            }
+          }
+        }
+      }
+    },
     "global": {"type": "object"}
   }
 }

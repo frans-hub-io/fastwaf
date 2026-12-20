@@ -1,0 +1,715 @@
+//! Typed views of the watched objects, read from their JSON form (only the fields the
+//! controller reads). Kubernetes-free: the runtime converts watched objects to JSON, tests
+//! write them as JSON.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use fastwaf_gw_model::ir::RouteKindIr;
+use serde_json::Value;
+
+use crate::plan::NsName;
+
+/// Gateway API group.
+pub const GATEWAY_GROUP: &str = "gateway.networking.k8s.io";
+/// FastWAF API group.
+pub const FASTWAF_GROUP: &str = "fastwaf.franshub.io";
+/// The label the API server sets on every Namespace to its name.
+pub const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
+
+fn str_at<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
+    v.pointer(pointer).and_then(Value::as_str)
+}
+
+fn string_at(v: &Value, pointer: &str) -> Option<String> {
+    str_at(v, pointer).map(str::to_owned)
+}
+
+fn time_at(v: &Value, pointer: &str) -> DateTime<Utc> {
+    str_at(v, pointer)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&Utc))
+        .unwrap_or_default()
+}
+
+fn array_at<'a>(v: &'a Value, pointer: &str) -> &'a [Value] {
+    v.pointer(pointer)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn labels_at(v: &Value, pointer: &str) -> BTreeMap<String, String> {
+    v.pointer(pointer)
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Common metadata of a namespaced object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    /// Namespace and name.
+    pub key: NsName,
+    /// `metadata.uid`.
+    pub uid: String,
+    /// `metadata.generation`.
+    pub generation: i64,
+    /// `metadata.creationTimestamp`.
+    pub created: DateTime<Utc>,
+}
+
+impl Meta {
+    fn from_value(v: &Value) -> Option<Meta> {
+        if v.pointer("/metadata/deletionTimestamp")
+            .is_some_and(|d| !d.is_null())
+        {
+            return None;
+        }
+        Some(Meta {
+            key: NsName {
+                namespace: string_at(v, "/metadata/namespace").unwrap_or_default(),
+                name: string_at(v, "/metadata/name")?,
+            },
+            uid: string_at(v, "/metadata/uid").unwrap_or_default(),
+            generation: v
+                .pointer("/metadata/generation")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            created: time_at(v, "/metadata/creationTimestamp"),
+        })
+    }
+
+    /// The conflict order of Gateway API: oldest first, ties by namespace/name.
+    pub fn age_key(&self) -> (DateTime<Utc>, &str, &str) {
+        (self.created, &self.key.namespace, &self.key.name)
+    }
+}
+
+/// A GatewayClass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassView {
+    /// Name.
+    pub name: String,
+    /// `metadata.generation`.
+    pub generation: i64,
+    /// `spec.controllerName`.
+    pub controller_name: String,
+    /// `spec.parametersRef` is set.
+    pub has_parameters: bool,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl ClassView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<ClassView> {
+        let meta = Meta::from_value(v)?;
+        Some(ClassView {
+            name: meta.key.name,
+            generation: meta.generation,
+            controller_name: string_at(v, "/spec/controllerName")?,
+            has_parameters: v
+                .pointer("/spec/parametersRef")
+                .is_some_and(|p| !p.is_null()),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
+/// A `group`/`kind` pair.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GroupKind {
+    /// Group (`""` is core).
+    pub group: String,
+    /// Kind.
+    pub kind: String,
+}
+
+/// A label selector (`matchLabels`, `matchExpressions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LabelSelector {
+    /// `matchLabels`.
+    pub match_labels: BTreeMap<String, String>,
+    /// `matchExpressions`: key, operator, values.
+    pub match_expressions: Vec<(String, String, Vec<String>)>,
+}
+
+impl LabelSelector {
+    fn from_value(v: &Value) -> LabelSelector {
+        LabelSelector {
+            match_labels: labels_at(v, "/matchLabels"),
+            match_expressions: array_at(v, "/matchExpressions")
+                .iter()
+                .filter_map(|e| {
+                    Some((
+                        string_at(e, "/key")?,
+                        string_at(e, "/operator")?,
+                        array_at(e, "/values")
+                            .iter()
+                            .filter_map(|s| s.as_str().map(str::to_owned))
+                            .collect(),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// True when `labels` match. An unknown operator never matches.
+    pub fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.match_labels
+            .iter()
+            .all(|(k, v)| labels.get(k) == Some(v))
+            && self.match_expressions.iter().all(|(k, op, values)| {
+                let have = labels.get(k);
+                match op.as_str() {
+                    "In" => have.is_some_and(|h| values.contains(h)),
+                    "NotIn" => have.is_none_or(|h| !values.contains(h)),
+                    "Exists" => have.is_some(),
+                    "DoesNotExist" => have.is_none(),
+                    _ => false,
+                }
+            })
+    }
+}
+
+/// `allowedRoutes.namespaces.from`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FromNamespaces {
+    /// The Gateway's namespace (default).
+    #[default]
+    Same,
+    /// Every namespace.
+    All,
+    /// Namespaces matching the selector.
+    Selector(LabelSelector),
+    /// Anything else: matches nothing.
+    Unknown(String),
+}
+
+/// A `SecretObjectReference`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertRef {
+    /// Group.
+    pub group: String,
+    /// Kind.
+    pub kind: String,
+    /// Namespace (defaulted to the Gateway's).
+    pub namespace: String,
+    /// Name.
+    pub name: String,
+}
+
+/// `listeners[].tls`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenerTlsSpec {
+    /// `mode` (default `Terminate`).
+    pub mode: String,
+    /// `certificateRefs`.
+    pub certificate_refs: Vec<CertRef>,
+}
+
+/// One `spec.listeners[]` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenerSpec {
+    /// Name.
+    pub name: String,
+    /// Port.
+    pub port: i64,
+    /// Protocol as written.
+    pub protocol: String,
+    /// Hostname.
+    pub hostname: Option<String>,
+    /// TLS.
+    pub tls: Option<ListenerTlsSpec>,
+    /// `allowedRoutes.namespaces`.
+    pub from: FromNamespaces,
+    /// `allowedRoutes.kinds`, when set.
+    pub kinds: Option<Vec<GroupKind>>,
+}
+
+/// A Gateway.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GatewayView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.gatewayClassName`.
+    pub class: String,
+    /// Listeners in spec order.
+    pub listeners: Vec<ListenerSpec>,
+    /// `spec.addresses` is non-empty.
+    pub has_addresses: bool,
+    /// `spec.infrastructure` is set.
+    pub has_infrastructure: bool,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl GatewayView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<GatewayView> {
+        let meta = Meta::from_value(v)?;
+        let ns = meta.key.namespace.clone();
+        let listeners = array_at(v, "/spec/listeners")
+            .iter()
+            .filter_map(|l| {
+                let from = match str_at(l, "/allowedRoutes/namespaces/from").unwrap_or("Same") {
+                    "Same" => FromNamespaces::Same,
+                    "All" => FromNamespaces::All,
+                    "Selector" => FromNamespaces::Selector(
+                        l.pointer("/allowedRoutes/namespaces/selector")
+                            .map(LabelSelector::from_value)
+                            .unwrap_or_default(),
+                    ),
+                    other => FromNamespaces::Unknown(other.to_owned()),
+                };
+                let kinds = l
+                    .pointer("/allowedRoutes/kinds")
+                    .and_then(Value::as_array)
+                    .map(|ks| {
+                        ks.iter()
+                            .filter_map(|k| {
+                                Some(GroupKind {
+                                    group: string_at(k, "/group")
+                                        .unwrap_or_else(|| GATEWAY_GROUP.to_owned()),
+                                    kind: string_at(k, "/kind")?,
+                                })
+                            })
+                            .collect()
+                    });
+                let tls = l
+                    .get("tls")
+                    .filter(|t| !t.is_null())
+                    .map(|t| ListenerTlsSpec {
+                        mode: string_at(t, "/mode").unwrap_or_else(|| "Terminate".to_owned()),
+                        certificate_refs: array_at(t, "/certificateRefs")
+                            .iter()
+                            .filter_map(|r| {
+                                Some(CertRef {
+                                    group: string_at(r, "/group").unwrap_or_default(),
+                                    kind: string_at(r, "/kind").unwrap_or_else(|| "Secret".into()),
+                                    namespace: string_at(r, "/namespace")
+                                        .unwrap_or_else(|| ns.clone()),
+                                    name: string_at(r, "/name")?,
+                                })
+                            })
+                            .collect(),
+                    });
+                Some(ListenerSpec {
+                    name: string_at(l, "/name")?,
+                    port: l.get("port").and_then(Value::as_i64).unwrap_or(0),
+                    protocol: string_at(l, "/protocol").unwrap_or_default(),
+                    hostname: string_at(l, "/hostname"),
+                    tls,
+                    from,
+                    kinds,
+                })
+            })
+            .collect();
+        Some(GatewayView {
+            class: string_at(v, "/spec/gatewayClassName")?,
+            listeners,
+            has_addresses: !array_at(v, "/spec/addresses").is_empty(),
+            has_infrastructure: v
+                .pointer("/spec/infrastructure")
+                .is_some_and(|i| !i.is_null()),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
+}
+
+/// A route `parentRef`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParentRef {
+    /// Group (default Gateway API).
+    pub group: String,
+    /// Kind (default `Gateway`).
+    pub kind: String,
+    /// Namespace (default: the route's).
+    pub namespace: String,
+    /// Name.
+    pub name: String,
+    /// `sectionName`.
+    pub section_name: Option<String>,
+    /// `port`.
+    pub port: Option<i64>,
+    /// The parentRef as written (echoed into `status.parents[].parentRef`).
+    pub raw: Value,
+}
+
+/// A route `backendRef`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendRef {
+    /// Group (default core).
+    pub group: String,
+    /// Kind (default `Service`).
+    pub kind: String,
+    /// Namespace (default: the route's).
+    pub namespace: String,
+    /// Name.
+    pub name: String,
+    /// Port.
+    pub port: Option<i64>,
+    /// Weight (default 1).
+    pub weight: u32,
+}
+
+/// A TLSRoute, TCPRoute or UDPRoute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteView {
+    /// Kind.
+    pub kind: RouteKindIr,
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.parentRefs`.
+    pub parent_refs: Vec<ParentRef>,
+    /// `spec.hostnames` (TLSRoute).
+    pub hostnames: Vec<String>,
+    /// Every `rules[].backendRefs[]`.
+    pub backends: Vec<BackendRef>,
+    /// Current `status`.
+    pub status: Value,
+}
+
+/// The Gateway API kind name of a route kind.
+pub fn route_kind_name(kind: RouteKindIr) -> &'static str {
+    match kind {
+        RouteKindIr::Tls => "TLSRoute",
+        RouteKindIr::Tcp => "TCPRoute",
+        RouteKindIr::Udp => "UDPRoute",
+    }
+}
+
+/// The route kind of a Gateway API kind name.
+pub fn route_kind_of(name: &str) -> Option<RouteKindIr> {
+    match name {
+        "TLSRoute" => Some(RouteKindIr::Tls),
+        "TCPRoute" => Some(RouteKindIr::Tcp),
+        "UDPRoute" => Some(RouteKindIr::Udp),
+        _ => None,
+    }
+}
+
+impl RouteView {
+    /// From the object's JSON.
+    pub fn from_value(kind: RouteKindIr, v: &Value) -> Option<RouteView> {
+        let meta = Meta::from_value(v)?;
+        let ns = meta.key.namespace.clone();
+        let parent_refs = array_at(v, "/spec/parentRefs")
+            .iter()
+            .filter_map(|p| {
+                Some(ParentRef {
+                    group: string_at(p, "/group").unwrap_or_else(|| GATEWAY_GROUP.to_owned()),
+                    kind: string_at(p, "/kind").unwrap_or_else(|| "Gateway".to_owned()),
+                    namespace: string_at(p, "/namespace").unwrap_or_else(|| ns.clone()),
+                    name: string_at(p, "/name")?,
+                    section_name: string_at(p, "/sectionName"),
+                    port: p.get("port").and_then(Value::as_i64),
+                    raw: p.clone(),
+                })
+            })
+            .collect();
+        let backends = array_at(v, "/spec/rules")
+            .iter()
+            .flat_map(|r| array_at(r, "/backendRefs"))
+            .filter_map(|b| {
+                Some(BackendRef {
+                    group: string_at(b, "/group").unwrap_or_default(),
+                    kind: string_at(b, "/kind").unwrap_or_else(|| "Service".into()),
+                    namespace: string_at(b, "/namespace").unwrap_or_else(|| ns.clone()),
+                    name: string_at(b, "/name")?,
+                    port: b.get("port").and_then(Value::as_i64),
+                    weight: b
+                        .get("weight")
+                        .and_then(Value::as_u64)
+                        .map(|w| u32::try_from(w).unwrap_or(u32::MAX))
+                        .unwrap_or(1),
+                })
+            })
+            .collect();
+        Some(RouteView {
+            kind,
+            hostnames: array_at(v, "/spec/hostnames")
+                .iter()
+                .filter_map(|h| h.as_str().map(str::to_ascii_lowercase))
+                .collect(),
+            parent_refs,
+            backends,
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
+}
+
+/// A ReferenceGrant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantView {
+    /// Namespace (the target namespace).
+    pub namespace: String,
+    /// `spec.from`: group, kind, namespace.
+    pub from: Vec<(String, String, String)>,
+    /// `spec.to`: group, kind, optional name.
+    pub to: Vec<(String, String, Option<String>)>,
+}
+
+impl GrantView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<GrantView> {
+        let meta = Meta::from_value(v)?;
+        Some(GrantView {
+            namespace: meta.key.namespace,
+            from: array_at(v, "/spec/from")
+                .iter()
+                .filter_map(|f| {
+                    Some((
+                        string_at(f, "/group").unwrap_or_default(),
+                        string_at(f, "/kind")?,
+                        string_at(f, "/namespace")?,
+                    ))
+                })
+                .collect(),
+            to: array_at(v, "/spec/to")
+                .iter()
+                .filter_map(|t| {
+                    Some((
+                        string_at(t, "/group").unwrap_or_default(),
+                        string_at(t, "/kind")?,
+                        string_at(t, "/name"),
+                    ))
+                })
+                .collect(),
+        })
+    }
+
+    /// True when this grant lets `(from_group, from_kind)` objects in `from_ns` reference the
+    /// `(to_group, to_kind)` object `to_name` in this grant's namespace.
+    pub fn permits(
+        &self,
+        from: (&str, &str, &str),
+        to_group: &str,
+        to_kind: &str,
+        to_name: &str,
+    ) -> bool {
+        self.from
+            .iter()
+            .any(|(g, k, n)| g == from.0 && k == from.1 && n == from.2)
+            && self.to.iter().any(|(g, k, n)| {
+                g == to_group && k == to_kind && n.as_deref().is_none_or(|n| n == to_name)
+            })
+    }
+}
+
+/// One Service port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServicePortView {
+    /// Name.
+    pub name: Option<String>,
+    /// Port.
+    pub port: i64,
+    /// Protocol (`TCP` default).
+    pub protocol: String,
+    /// `targetPort` (number or name; defaults to `port`).
+    pub target_port: Value,
+    /// `appProtocol`.
+    pub app_protocol: Option<String>,
+}
+
+/// A Service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceView {
+    /// Namespace and name.
+    pub key: NsName,
+    /// `spec.type`.
+    pub type_: String,
+    /// `spec.clusterIPs` (or `spec.clusterIP`); `["None"]` for a headless Service.
+    pub cluster_ips: Vec<String>,
+    /// Ports.
+    pub ports: Vec<ServicePortView>,
+    /// `spec.selector`.
+    pub selector: BTreeMap<String, String>,
+    /// `status.loadBalancer.ingress[]`: `(IPAddress | Hostname, value)`.
+    pub ingress: Vec<(String, String)>,
+}
+
+impl ServiceView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<ServiceView> {
+        let meta = Meta::from_value(v)?;
+        let mut cluster_ips: Vec<String> = array_at(v, "/spec/clusterIPs")
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect();
+        if cluster_ips.is_empty()
+            && let Some(ip) = string_at(v, "/spec/clusterIP")
+        {
+            cluster_ips.push(ip);
+        }
+        Some(ServiceView {
+            key: meta.key,
+            type_: string_at(v, "/spec/type").unwrap_or_else(|| "ClusterIP".into()),
+            cluster_ips,
+            ports: array_at(v, "/spec/ports")
+                .iter()
+                .filter_map(|p| {
+                    let port = p.get("port").and_then(Value::as_i64)?;
+                    Some(ServicePortView {
+                        name: string_at(p, "/name"),
+                        port,
+                        protocol: string_at(p, "/protocol").unwrap_or_else(|| "TCP".into()),
+                        target_port: p
+                            .get("targetPort")
+                            .cloned()
+                            .unwrap_or_else(|| Value::from(port)),
+                        app_protocol: string_at(p, "/appProtocol"),
+                    })
+                })
+                .collect(),
+            selector: labels_at(v, "/spec/selector"),
+            ingress: array_at(v, "/status/loadBalancer/ingress")
+                .iter()
+                .filter_map(|i| {
+                    if let Some(ip) = string_at(i, "/ip") {
+                        Some(("IPAddress".to_owned(), ip))
+                    } else {
+                        string_at(i, "/hostname").map(|h| ("Hostname".to_owned(), h))
+                    }
+                })
+                .collect(),
+        })
+    }
+
+    /// True for a headless Service.
+    pub fn headless(&self) -> bool {
+        self.cluster_ips.is_empty() || self.cluster_ips.iter().any(|ip| ip == "None")
+    }
+}
+
+/// A `kubernetes.io/tls` Secret. The key stays in memory only (GW-18).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretView {
+    /// Namespace and name.
+    pub key: NsName,
+    /// `metadata.uid`.
+    pub uid: String,
+    /// `metadata.resourceVersion`.
+    pub resource_version: String,
+    /// `type`.
+    pub type_: String,
+    /// `data["tls.crt"]`, decoded.
+    pub cert_pem: Vec<u8>,
+    /// `data["tls.key"]`, decoded.
+    pub key_pem: Vec<u8>,
+}
+
+impl std::fmt::Debug for SecretView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretView")
+            .field("key", &self.key)
+            .field("type", &self.type_)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A `FastWafBrokerPolicy` (spike name, `fastwaf.franshub.io/v1alpha1`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrokerPolicyView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRefs`: group, kind, name.
+    pub target_refs: Vec<(String, String, String)>,
+    /// `spec.mqtt`.
+    pub mqtt: Value,
+}
+
+impl BrokerPolicyView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<BrokerPolicyView> {
+        let meta = Meta::from_value(v)?;
+        Some(BrokerPolicyView {
+            target_refs: array_at(v, "/spec/targetRefs")
+                .iter()
+                .filter_map(|t| {
+                    Some((
+                        string_at(t, "/group").unwrap_or_else(|| GATEWAY_GROUP.to_owned()),
+                        string_at(t, "/kind")?,
+                        string_at(t, "/name")?,
+                    ))
+                })
+                .collect(),
+            mqtt: v.pointer("/spec/mqtt").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selectors_match_labels_and_expressions() {
+        let s = LabelSelector::from_value(&json!({
+            "matchLabels": {"a": "1"},
+            "matchExpressions": [
+                {"key": "b", "operator": "In", "values": ["x", "y"]},
+                {"key": "c", "operator": "DoesNotExist"}
+            ]
+        }));
+        let l = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert!(s.matches(&l(&[("a", "1"), ("b", "y")])));
+        assert!(!s.matches(&l(&[("a", "1"), ("b", "z")])));
+        assert!(!s.matches(&l(&[("a", "1"), ("b", "x"), ("c", "")])));
+        assert!(!s.matches(&l(&[("b", "x")])));
+    }
+
+    #[test]
+    fn defaults_are_applied_to_refs() {
+        let r = RouteView::from_value(
+            RouteKindIr::Tcp,
+            &json!({
+                "metadata": {"namespace": "app", "name": "r", "generation": 3},
+                "spec": {
+                    "parentRefs": [{"name": "gw"}],
+                    "rules": [{"backendRefs": [{"name": "svc", "port": 80}, {"name": "b", "port": 81, "weight": 0}]}]
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(r.parent_refs[0].namespace, "app");
+        assert_eq!(r.parent_refs[0].kind, "Gateway");
+        assert_eq!(r.parent_refs[0].group, GATEWAY_GROUP);
+        assert_eq!(r.backends[0].kind, "Service");
+        assert_eq!(r.backends[0].weight, 1);
+        assert_eq!(r.backends[1].weight, 0);
+        assert_eq!(r.meta.generation, 3);
+        let deleting = json!({"metadata": {"namespace": "a", "name": "b", "deletionTimestamp": "2026-01-01T00:00:00Z"}, "spec": {}});
+        assert!(RouteView::from_value(RouteKindIr::Tcp, &deleting).is_none());
+    }
+
+    #[test]
+    fn grants_need_matching_from_and_to() {
+        let g = GrantView::from_value(&json!({
+            "metadata": {"namespace": "backend", "name": "g"},
+            "spec": {
+                "from": [{"group": GATEWAY_GROUP, "kind": "TCPRoute", "namespace": "app"}],
+                "to": [{"group": "", "kind": "Service", "name": "svc"}]
+            }
+        }))
+        .unwrap();
+        assert!(g.permits((GATEWAY_GROUP, "TCPRoute", "app"), "", "Service", "svc"));
+        assert!(!g.permits((GATEWAY_GROUP, "TCPRoute", "app"), "", "Service", "other"));
+        assert!(!g.permits((GATEWAY_GROUP, "UDPRoute", "app"), "", "Service", "svc"));
+        assert!(!g.permits((GATEWAY_GROUP, "TCPRoute", "other"), "", "Service", "svc"));
+    }
+}

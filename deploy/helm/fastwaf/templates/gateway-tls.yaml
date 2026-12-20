@@ -1,0 +1,60 @@
+{{- if .Values.gateway.enabled }}
+{{- $t := .Values.gateway.tls }}
+{{- if or (and $t.existingSecrets.controller (not $t.existingSecrets.proxy)) (and $t.existingSecrets.proxy (not $t.existingSecrets.controller)) }}
+{{- fail "gateway.tls.existingSecrets: set both controller and proxy, or neither" }}
+{{- end }}
+{{- if not $t.existingSecrets.controller }}
+{{- $ns := .Release.Namespace }}
+{{- $ctlSan := printf "fastwaf-gateway-controller.%s.svc" $ns }}
+{{- $proxySan := printf "fastwaf-gateway-proxy.%s.svc" $ns }}
+{{- $h := $t.helm }}
+{{- $now := now | unixEpoch | int64 }}
+{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) }}
+{{- $c := lookup "v1" "Secret" $ns "fastwaf-gateway-controller-tls" | default dict }}
+{{- $p := lookup "v1" "Secret" $ns "fastwaf-gateway-proxy-tls" | default dict }}
+{{- $cd := $c.data | default dict }}
+{{- $pd := $p.data | default dict }}
+{{- $ann := ($c.metadata | default dict).annotations | default dict }}
+{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 }}
+{{- $m := dict }}
+{{- if and (index $cd "tls.crt") (index $cd "tls.key") (index $pd "tls.crt") (index $pd "tls.key") (index $cd "ca.crt") (eq (index $cd "ca.crt") (index $pd "ca.crt" | default "")) (gt $notAfter $renewAt) }}
+{{- $m = dict "ctlCrt" (index $cd "tls.crt") "ctlKey" (index $cd "tls.key") "proxyCrt" (index $pd "tls.crt") "proxyKey" (index $pd "tls.key") "ca" (index $cd "ca.crt") "notAfter" (toString $notAfter) }}
+{{- else }}
+{{- $ca := genCAWithKey "fastwaf-gateway-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") }}
+{{- $ctl := genSignedCertWithKey $ctlSan nil (list $ctlSan) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") }}
+{{- $prx := genSignedCertWithKey $proxySan nil (list $proxySan) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") }}
+{{- $m = dict "ctlCrt" ($ctl.Cert | b64enc) "ctlKey" ($ctl.Key | b64enc) "proxyCrt" ($prx.Cert | b64enc) "proxyKey" ($prx.Key | b64enc) "ca" ($ca.Cert | b64enc) "notAfter" (toString (add $now (mul (int $h.certValidityDays) 86400))) }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-gateway-controller-tls
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $m.notAfter | quote }}
+    fastwaf.franshub.io/dns-names: {{ $ctlSan | quote }}
+data:
+  tls.crt: {{ $m.ctlCrt }}
+  tls.key: {{ $m.ctlKey }}
+  ca.crt: {{ $m.ca }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-gateway-proxy-tls
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-proxy") | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $m.notAfter | quote }}
+    fastwaf.franshub.io/dns-names: {{ $proxySan | quote }}
+data:
+  tls.crt: {{ $m.proxyCrt }}
+  tls.key: {{ $m.proxyKey }}
+  ca.crt: {{ $m.ca }}
+{{- end }}
+{{- end }}
