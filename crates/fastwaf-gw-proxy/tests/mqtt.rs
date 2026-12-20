@@ -577,6 +577,137 @@ async fn passthrough_override_switches_to_raw_at_the_next_frame_and_stays_raw() 
     assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
 }
 
+fn override_gauge(proxy: &fastwaf_gw_proxy::Proxy, mode: &str) -> Option<i64> {
+    let needle = format!("fastwaf_gw_override_active{{listener=\"mqtt\",mode=\"{mode}\"}} ");
+    proxy
+        .ctx
+        .metrics
+        .render()
+        .lines()
+        .find_map(|l| l.strip_prefix(needle.as_str()).and_then(|v| v.parse().ok()))
+}
+
+fn expired_events(log: &AuditLog) -> Vec<(String, Option<&'static str>)> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "override_expired")
+        .map(|e| (e.listener.clone(), e.mode))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_observe_override_expires_on_the_proxy_clock_without_a_controller() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("t/a"));
+    let until = fastwaf_gw_model::ir::unix_now() + 2;
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Observe;
+    l.override_until = Some(until);
+    w.apply(&proxy).await;
+    let mut c = Client::tcp(port, Version::V5, "c").await;
+    assert_eq!(c.publish_acked("t/a", 1).await, 0, "observe: logged only");
+    assert_eq!(audit_count(&log, "override_connection"), 1);
+    assert_eq!(override_gauge(&proxy, "OBSERVE"), Some(1));
+    assert!(expired_events(&log).is_empty());
+    eventually("override_expired", Duration::from_secs(5), || {
+        !expired_events(&log).is_empty()
+    })
+    .await;
+    assert!(fastwaf_gw_model::ir::unix_now() >= until);
+    assert_eq!(
+        expired_events(&log),
+        vec![("mqtt".to_owned(), Some("OBSERVE"))]
+    );
+    assert_eq!(override_gauge(&proxy, "OBSERVE"), Some(0));
+    assert_eq!(
+        c.publish_acked("t/a", 2).await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "the open session enforces at its next message"
+    );
+    let mut fresh = Client::tcp(port, Version::V5, "fresh").await;
+    assert_eq!(
+        fresh.publish_acked("t/a", 1).await,
+        DISCONNECT_NOT_AUTHORIZED
+    );
+    assert_eq!(
+        audit_count(&log, "override_connection"),
+        1,
+        "no override audit for a connection accepted after the expiry"
+    );
+    assert_eq!(b.state.published("t/a"), 1);
+    w.apply(&proxy).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        expired_events(&log).len(),
+        1,
+        "the same expired override in a later snapshot is not reported again"
+    );
+    assert_eq!(override_gauge(&proxy, "OBSERVE"), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passthrough_override_expires_on_the_proxy_clock_and_timers_follow_snapshots() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("t/a"));
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Passthrough;
+    l.override_until = Some(fastwaf_gw_model::ir::unix_now() + 30);
+    w.apply(&proxy).await;
+    let l = w.listener_mut(1);
+    l.override_until = Some(fastwaf_gw_model::ir::unix_now() + 2);
+    w.apply(&proxy).await;
+    let mut raw = Client::tcp(port, Version::V5, "raw").await;
+    assert_eq!(
+        raw.publish_acked("t/a", 1).await,
+        0,
+        "raw: the broker answers"
+    );
+    assert_eq!(override_gauge(&proxy, "PASSTHROUGH"), Some(1));
+    eventually("override_expired", Duration::from_secs(5), || {
+        !expired_events(&log).is_empty()
+    })
+    .await;
+    assert_eq!(
+        expired_events(&log),
+        vec![("mqtt".to_owned(), Some("PASSTHROUGH"))],
+        "the replaced timer of the first snapshot never fires"
+    );
+    assert_eq!(override_gauge(&proxy, "PASSTHROUGH"), Some(0));
+    assert_eq!(
+        raw.publish_acked("t/a", 2).await,
+        0,
+        "a raw stream has no frame boundary: it stays raw"
+    );
+    let mut fresh = Client::tcp(port, Version::V5, "fresh").await;
+    assert_eq!(
+        fresh.publish_acked("t/a", 1).await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "new connections are parsed and enforced"
+    );
+    assert_eq!(b.state.published("t/a"), 2);
+    let l = w.listener_mut(1);
+    l.override_until = Some(fastwaf_gw_model::ir::unix_now() + 2);
+    w.apply(&proxy).await;
+    assert_eq!(override_gauge(&proxy, "PASSTHROUGH"), Some(1));
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Enforce;
+    l.override_until = None;
+    w.apply(&proxy).await;
+    assert_eq!(override_gauge(&proxy, "PASSTHROUGH"), Some(0));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        expired_events(&log).len(),
+        1,
+        "an override cleared by the controller before its end is not reported as expired"
+    );
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drain_sends_disconnect_0x8b_to_v5_and_closes_v311() {
     let (proxy, log) = start_proxy();

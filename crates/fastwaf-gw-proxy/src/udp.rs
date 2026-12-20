@@ -207,13 +207,14 @@ pub async fn serve(
                     continue;
                 }
             };
-            if listener.ir.mode != fastwaf_gw_model::ir::ListenerMode::Enforce {
+            let mode = listener.ir.current_mode();
+            if mode != fastwaf_gw_model::ir::ListenerMode::Enforce {
                 ctx.audit.emit(AuditEvent {
                     kind: "override_connection",
                     listener: name.to_owned(),
                     route: Some(route.ir.id.0),
                     source: Some(ip),
-                    mode: Some(crate::mode_label(listener.ir.mode)),
+                    mode: Some(crate::mode_label(mode)),
                     ..AuditEvent::default()
                 });
             }

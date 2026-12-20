@@ -293,11 +293,12 @@ pub struct SnapshotJudge {
 }
 
 impl SnapshotJudge {
-    /// The connection's listener mode in the current snapshot.
+    /// The connection's listener mode in the current snapshot, on the system clock (an
+    /// override past its `overrideUntil` is `ENFORCE`).
     pub fn mode(&self) -> Option<ListenerMode> {
         self.store
             .load()
-            .and_then(|s| s.listener(self.listener).map(|l| l.ir.mode))
+            .and_then(|s| s.listener(self.listener).map(|l| l.ir.current_mode()))
     }
 
     /// Re-checks the stored peer chain when the listener's client authentication changed

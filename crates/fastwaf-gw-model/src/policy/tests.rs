@@ -639,6 +639,16 @@ fn snapshot_decide_route_gone_and_modes() {
         observed.decide(&gone, &m, 0).enforced,
         "RouteGone is enforced in every mode"
     );
+    let mut expired = snapshot(&deny_all, ListenerMode::Observe);
+    expired.listeners[0].ir.override_until = Some(crate::ir::unix_now() - 1);
+    let out = expired.decide(&conn(Some("c"), None), &m, 0);
+    assert!(
+        out.enforced,
+        "an observe override past its overrideUntil is enforced"
+    );
+    let mut running = snapshot(&deny_all, ListenerMode::Observe);
+    running.listeners[0].ir.override_until = Some(crate::ir::unix_now() + 3600);
+    assert!(!running.decide(&conn(Some("c"), None), &m, 0).enforced);
 
     let allow_all = policy(PolicyAction::Allow, vec![]);
     let out = snapshot(&allow_all, ListenerMode::Enforce).decide(&conn(Some("c"), None), &m, 0);

@@ -76,6 +76,7 @@ Each proxy writes audit events as JSON lines to its standard output, next to its
 | `mqtt_decision` | an MQTT operation was denied, rate limited or closed, or allowed with `audit.allows`; with `op`, `topic`, `clientId`, `reason` and `enforced` (`false` under an `Observe` override) |
 | `l4_refused` | a connection was refused by a CIDR list, cap or rate |
 | `override_connection` | a connection was accepted on a listener under an override |
+| `override_expired` | an override reached its `expiresAt` on the proxy's clock; the listener enforces again; with `mode` and `reason` (`overrideUntil <unix seconds>`) |
 | `drain_close` | a session was closed by a staged drain |
 | `client_cert_recheck` | an open connection was closed because its client certificate no longer verifies after a client CA change |
 

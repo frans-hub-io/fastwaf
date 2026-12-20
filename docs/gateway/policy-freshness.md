@@ -28,8 +28,11 @@ A change takes one controller reconcile (watch events, at least every 2 seconds)
 message is judged by the new policy. Client identities that are no longer allowed are closed at their next message
 (MQTT 5: DISCONNECT 0x87 Not authorized).
 
-Overrides expire on the controller's clock: the controller re-plans every Gateway at least every 2 seconds and pushes
-a snapshot without the override once `expiresAt` has passed.
+Overrides expire on each proxy's clock: when `expiresAt` passes, the proxy enforces on that listener without waiting
+for a new snapshot, and writes an `override_expired` audit event. The controller re-plans every Gateway at least every
+2 seconds and then pushes a snapshot without the override. An open session under an expired `Observe` override is
+enforced at its next message; a session forwarded raw under `Passthrough` stays raw until it ends, as when the
+override is deleted.
 
 ## Example: deny a topic while a client publishes
 

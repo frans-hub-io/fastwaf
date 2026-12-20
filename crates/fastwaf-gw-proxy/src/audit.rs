@@ -1,9 +1,9 @@
 //! Audit events: one JSON line per event on stdout (or a test sink).
 //!
-//! Events: connections accepted under an override (GW-15), connections refused by an L4
-//! rule, sessions closed by a staged drain (timestamped, for the rolling-restart gate) and
-//! MQTT policy decisions the policy marks for audit. Events never carry key material,
-//! payloads or certificate bytes.
+//! Events: connections accepted under an override (GW-15), an override that ended on the
+//! proxy's clock, connections refused by an L4 rule, sessions closed by a staged drain
+//! (timestamped, for the rolling-restart gate) and MQTT policy decisions the policy marks for
+//! audit. Events never carry key material, payloads or certificate bytes.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -19,8 +19,8 @@ use crate::metrics::{Metrics, l1};
 pub struct AuditEvent {
     /// Unix time in milliseconds.
     pub ts_ms: u64,
-    /// Event kind: `override_connection`, `l4_refused`, `drain_close`, `mqtt_decision`,
-    /// `client_cert_recheck`.
+    /// Event kind: `override_connection`, `override_expired`, `l4_refused`, `drain_close`,
+    /// `mqtt_decision`, `client_cert_recheck`.
     pub kind: &'static str,
     /// Listener name.
     pub listener: String,

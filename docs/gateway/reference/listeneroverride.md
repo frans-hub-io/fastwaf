@@ -53,10 +53,11 @@ reason; an override whose `expiresAt` is moved further than that reports `Invali
 - The proxy writes an audit event `override_connection` for every connection it accepts on the listener, with the
   mode.
 
-When `expiresAt` passes, the controller pushes a snapshot without the override within a few seconds; the condition
-goes away, the override reports `Expired`, and an `OverrideExpired` Warning event is written on the override. Delete
-the override to end it earlier. Overrides, including their expiry, are applied by the controller; see
-[Controller loss](../operations/controller-loss.md).
+When `expiresAt` passes, every proxy enforces on the listener again on its own clock, sets its
+`fastwaf_gw_override_active` series to 0 and writes an `override_expired` audit event, also while no controller is
+running. The controller then pushes a snapshot without the override within a few seconds; the condition goes away, the
+override reports `Expired`, and an `OverrideExpired` Warning event is written on the override. Delete the override to
+end it earlier. See also [Controller loss](../operations/controller-loss.md).
 
 What a mode change does to open connections is in [Policy freshness](../policy-freshness.md).
 

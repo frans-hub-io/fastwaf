@@ -17,6 +17,9 @@
 //!   authentication changed has its kept client chain verified again; one that no longer
 //!   passes is closed at once (`client_cert_recheck` audit event, close reason
 //!   `client_cert`), the others stay open (MQTT connections re-check at their next message);
+//! - a listener under an `observe` or `passthrough` override gets a timer for its
+//!   `overrideUntil`: from then on the proxy enforces on its own clock, with no new snapshot
+//!   (`override_expired` audit event, `fastwaf_gw_override_active` back to 0; amendment A20);
 //! - everything else (new routes, weights, other backends, settings) only affects new
 //!   connections.
 //!
@@ -31,7 +34,7 @@
 //! listener ([`fastwaf_gw_model::GatewaySnapshot::listener_for`]), and the connection is
 //! passed through or terminated with that listener's configuration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -63,6 +66,8 @@ pub const BACKLOG: u32 = 1024;
 pub const BIND_RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Longest delay between two bind retries.
 pub const BIND_RETRY_MAX: Duration = Duration::from_secs(60);
+/// Longest sleep of an override expiry timer before it reads the system clock again.
+pub const OVERRIDE_CLOCK_STEP: Duration = Duration::from_secs(60);
 
 /// The delay before bind retry number `attempt` (0 first): 1 s, doubled each time, at most
 /// 60 s.
@@ -111,6 +116,15 @@ pub struct ListenerManager {
     me: Weak<ListenerManager>,
     retry: std::sync::Mutex<Option<CancellationToken>>,
     warnings: watch::Sender<Vec<ApplyError>>,
+    overrides: std::sync::Mutex<OverrideTimers>,
+}
+
+type OverrideKey = (String, ListenerMode, i64);
+
+#[derive(Default)]
+struct OverrideTimers {
+    armed: HashMap<OverrideKey, CancellationToken>,
+    expired: HashSet<OverrideKey>,
 }
 
 impl std::fmt::Debug for ListenerManager {
@@ -172,6 +186,7 @@ impl ListenerManager {
             me: me.clone(),
             retry: std::sync::Mutex::new(None),
             warnings: watch::channel(Vec::new()).0,
+            overrides: std::sync::Mutex::new(OverrideTimers::default()),
         })
     }
 
@@ -338,15 +353,8 @@ impl ListenerManager {
                 !c.drain.is_cancelled() && !c.kill.is_cancelled() && !conn_still_valid(&snap, c)
             })
             .collect();
+        self.sync_overrides(&snap);
         for l in &snap.listeners {
-            let mode = crate::mode_label(l.ir.mode);
-            for m in ["OBSERVE", "PASSTHROUGH"] {
-                self.ctx
-                    .metrics
-                    .override_active
-                    .get_or_create(&l2("listener", l.ir.name.clone(), "mode", m))
-                    .set(i64::from(mode == m));
-            }
             if let Some(tls) = &l.ir.tls {
                 let earliest = tls
                     .certificates
@@ -393,6 +401,83 @@ impl ListenerManager {
             });
         }
         failures
+    }
+
+    fn sync_overrides(&self, snap: &GatewaySnapshot) {
+        let mut timers = crate::conn::lock(&self.overrides);
+        let mut wanted = HashSet::new();
+        for l in &snap.listeners {
+            let mode = crate::mode_label(l.ir.current_mode());
+            for m in ["OBSERVE", "PASSTHROUGH"] {
+                self.ctx
+                    .metrics
+                    .override_active
+                    .get_or_create(&l2("listener", l.ir.name.clone(), "mode", m))
+                    .set(i64::from(mode == m));
+            }
+            if let (ListenerMode::Observe | ListenerMode::Passthrough, Some(until)) =
+                (l.ir.mode, l.ir.override_until)
+            {
+                wanted.insert((l.ir.name.clone(), l.ir.mode, until));
+            }
+        }
+        timers.armed.retain(|key, stop| {
+            let keep = wanted.contains(key);
+            if !keep {
+                stop.cancel();
+            }
+            keep
+        });
+        timers.expired.retain(|key| wanted.contains(key));
+        for key in wanted {
+            if timers.armed.contains_key(&key) || timers.expired.contains(&key) {
+                continue;
+            }
+            let stop = CancellationToken::new();
+            timers.armed.insert(key.clone(), stop.clone());
+            let me = self.me.clone();
+            tokio::spawn(async move {
+                let until_ms = u64::try_from(key.2.saturating_mul(1000)).unwrap_or(0);
+                loop {
+                    let left = until_ms.saturating_sub(crate::audit::now_ms());
+                    if left == 0 {
+                        break;
+                    }
+                    let step = Duration::from_millis(left).min(OVERRIDE_CLOCK_STEP);
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        () = tokio::time::sleep(step) => {}
+                    }
+                }
+                if let Some(manager) = me.upgrade() {
+                    manager.override_expired(&key);
+                }
+            });
+        }
+    }
+
+    fn override_expired(&self, key: &OverrideKey) {
+        let mut timers = crate::conn::lock(&self.overrides);
+        if timers.armed.remove(key).is_none() {
+            return;
+        }
+        timers.expired.insert(key.clone());
+        let (name, mode, until) = key;
+        let mode = crate::mode_label(*mode);
+        self.ctx
+            .metrics
+            .override_active
+            .get_or_create(&l2("listener", name.clone(), "mode", mode))
+            .set(0);
+        drop(timers);
+        self.ctx.audit.emit(AuditEvent {
+            kind: "override_expired",
+            listener: name.clone(),
+            mode: Some(mode),
+            reason: Some(format!("overrideUntil {until}")),
+            ..AuditEvent::default()
+        });
+        tracing::info!(listener = %name, mode, until, "listener override expired, enforcing");
     }
 
     fn spawn_listener(&self, key: BindKey) -> std::io::Result<Bound> {
@@ -543,14 +628,15 @@ fn admit(
     };
     let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
     state.register_silent(&guard.conn);
+    let mode = l.ir.current_mode();
     if !shared {
-        override_audit(ctx, &name, l.ir.mode, ip);
+        override_audit(ctx, &name, mode, ip);
     }
     ctx.metrics.connection(&name, "accepted");
     Some(Admitted {
         listener: lid,
         name,
-        mode: l.ir.mode,
+        mode,
         shared,
         _slot: slot,
         _reservation: reservation,
@@ -628,7 +714,7 @@ impl TlsListener {
         let tls = l.ir.tls.as_ref();
         TlsListener {
             id: l.ir.id,
-            mode: l.ir.mode,
+            mode: l.ir.current_mode(),
             tls_mode: tls.map(|t| t.mode),
             client_sans: tls.map(|t| t.client_sans.clone()).unwrap_or_default(),
             client_auth: tls.map(crate::mqtt::ClientAuthState::of),
@@ -751,7 +837,7 @@ async fn accept_tls(
                     return Err("denied");
                 }
                 conn.set_listener(l.ir.id, &l.ir.name);
-                override_audit(ctx, &l.ir.name, l.ir.mode, conn.source);
+                override_audit(ctx, &l.ir.name, l.ir.current_mode(), conn.source);
                 TlsListener::of(l)
             } else {
                 first_listener

@@ -597,7 +597,7 @@ impl GatewaySnapshot {
         };
         Outcome {
             decision,
-            enforced: listener.ir.mode == ListenerMode::Enforce,
+            enforced: listener.ir.current_mode() == ListenerMode::Enforce,
             audit,
         }
     }

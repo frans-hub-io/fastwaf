@@ -8,7 +8,7 @@ The proxies need the controller for changes, not for traffic. With every control
 | Backend pods restarting or scaling | absorbed: proxies dial the Service ClusterIP, and the cluster's Service proxy follows the pods |
 | A backend Service deleted or recreated with a new ClusterIP | waits for the controller |
 | New or changed Gateways, routes, policies, certificates, listener policies and overrides | wait for the controller |
-| Override expiry | applied by the controller: a proxy keeps the listener modes of its last snapshot until a controller pushes a new one |
+| Override expiry | applied by every proxy on its own clock: when `expiresAt` passes the listener enforces again, without a new snapshot |
 | A proxy pod that starts (rollout, eviction, crash) | binds no listener and stays not Ready until a controller pushes its first snapshot |
 | Certificates that expire | keep being served |
 

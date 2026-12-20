@@ -334,6 +334,29 @@ pub struct ListenerIr {
     pub limits: ListenerLimitsIr,
 }
 
+impl ListenerIr {
+    /// The mode at `now_unix` (unix seconds): an override ends when `overrideUntil` is
+    /// reached, so the listener enforces from then on even without a new snapshot.
+    pub fn mode_at(&self, now_unix: i64) -> ListenerMode {
+        match self.override_until {
+            Some(until) if now_unix >= until => ListenerMode::Enforce,
+            _ => self.mode,
+        }
+    }
+
+    /// [`ListenerIr::mode_at`] on the system clock.
+    pub fn current_mode(&self) -> ListenerMode {
+        self.mode_at(unix_now())
+    }
+}
+
+/// The system clock in unix seconds.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// L4 limits of one listener.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1241,6 +1264,34 @@ mod tests {
             ..UdpDefaultsIr::default()
         };
         assert_eq!(u.problems().len(), 2, "{:?}", u.problems());
+    }
+
+    #[test]
+    fn an_override_ends_at_its_override_until() {
+        let mut l = ListenerIr {
+            id: ListenerId(1),
+            name: "l".into(),
+            port: 1883,
+            protocol: L4Protocol::Tcp,
+            hostname: None,
+            tls: None,
+            mode: ListenerMode::Observe,
+            override_until: Some(1_000),
+            limits: ListenerLimitsIr::default(),
+        };
+        assert_eq!(l.mode_at(999), ListenerMode::Observe);
+        assert_eq!(l.mode_at(1_000), ListenerMode::Enforce);
+        assert_eq!(l.mode_at(5_000), ListenerMode::Enforce);
+        l.mode = ListenerMode::Passthrough;
+        assert_eq!(l.mode_at(999), ListenerMode::Passthrough);
+        assert_eq!(l.mode_at(1_001), ListenerMode::Enforce);
+        l.override_until = Some(i64::MAX);
+        assert_eq!(l.current_mode(), ListenerMode::Passthrough);
+        l.override_until = Some(unix_now() - 1);
+        assert_eq!(l.current_mode(), ListenerMode::Enforce);
+        l.mode = ListenerMode::Enforce;
+        l.override_until = None;
+        assert_eq!(l.mode_at(i64::MAX), ListenerMode::Enforce);
     }
 
     #[test]
