@@ -373,6 +373,45 @@ fn verdict_close_revokes_the_session() {
     }
 }
 
+#[test]
+fn server_goodbye_once_a_connect_was_forwarded() {
+    for v in [V5, V311] {
+        let mut h = Host::new(Limits::default());
+        assert_eq!(h.session.server_goodbye(), None);
+        assert_eq!(h.session.keep_alive(), 0);
+        h.client(
+            &Packet::Connect(connect(v, "denied")),
+            v,
+            &mut Rules::default(),
+        );
+        assert_eq!(
+            h.session.server_goodbye(),
+            None,
+            "a refused CONNECT never reached the broker"
+        );
+        let mut h = Host::established(v, &mut AllowAll);
+        assert!(h.session.keep_alive() > 0);
+        h.client(
+            &Packet::Publish(publish("close/now", QoS::AtLeastOnce, Some(1))),
+            v,
+            &mut Rules::default(),
+        );
+        assert_eq!(
+            h.out.closed.as_ref().map(|c| c.1),
+            Some(CloseReason::Revoked)
+        );
+        let bye = h
+            .session
+            .server_goodbye()
+            .expect("after a forwarded CONNECT");
+        assert_eq!(&bye[..], &[0xE0, 0x00]);
+        match packet(&bye, C2S, v) {
+            Packet::Disconnect(d) => assert_eq!(d.reason_code, 0),
+            p => panic!("{p:?}"),
+        }
+    }
+}
+
 fn with_alias(topic: &str, alias: u16, qos: QoS, id: Option<u16>) -> Packet {
     let mut p = publish(topic, qos, id);
     p.properties.topic_alias = Some(alias);
