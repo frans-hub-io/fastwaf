@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "deploy/helm/fastwaf/README.md"
 OUT = ROOT / "docs/reference/helm-values.md"
 SECTIONS = ["Values", "CVE rule packs", "Edition", "Console (Enterprise)", "Internal mTLS (controller to data plane, port 9444)", "NetworkPolicy",
-            "Security defaults", "Monitoring", "CRDs and upgrades"]
+            "Security defaults", "Monitoring", "CRDs and upgrades", "Gateway (L4 and MQTT)"]
 
 
 def split_sections(text):

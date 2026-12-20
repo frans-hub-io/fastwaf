@@ -85,7 +85,7 @@ pub async fn serve(
             _ = sweep.tick() => {
                 let Some(snap) = ctx.store.load() else { continue };
                 let Some(lid) = listener_for_key(&snap, key) else { continue };
-                let idle = u64::from(snap.settings.udp.idle_ms);
+                let idle = u64::from(snap.listener(lid).and_then(|l| l.ir.limits.udp.as_ref()).unwrap_or(&snap.settings.udp).idle_ms);
                 let now = ms_since(epoch);
                 let name = snap.listener(lid).map(|l| l.ir.name.clone()).unwrap_or_default();
                 sessions.retain(|_, s| {
@@ -128,7 +128,12 @@ pub async fn serve(
             continue;
         };
         let name = listener.ir.name.as_str();
-        let udp = &snap.settings.udp;
+        let udp = listener
+            .ir
+            .limits
+            .udp
+            .as_ref()
+            .unwrap_or(&snap.settings.udp);
         let count = |result: &str| {
             ctx.metrics
                 .udp_datagrams

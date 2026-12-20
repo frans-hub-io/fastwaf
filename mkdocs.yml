@@ -120,6 +120,22 @@ nav:
       - Istio: gateways/istio.md
       - Traefik: gateways/traefik.md
       - Gateway API ExternalAuth: gateways/external-auth.md
+  - L4 and MQTT gateway:
+      - Overview: gateway/index.md
+      - Getting started on kind: gateway/getting-started.md
+      - Architecture: gateway/architecture.md
+      - Policy freshness: gateway/policy-freshness.md
+      - Fail closed: gateway/fail-closed.md
+      - FastWafBrokerPolicy: gateway/reference/brokerpolicy.md
+      - FastWafListenerPolicy: gateway/reference/listenerpolicy.md
+      - FastWafListenerOverride: gateway/reference/listeneroverride.md
+      - Conditions and reasons: gateway/reference/conditions.md
+      - Metrics and alerts: gateway/reference/metrics.md
+      - Rollout and drain: gateway/operations/rollout.md
+      - Controller loss: gateway/operations/controller-loss.md
+      - Certificates: gateway/operations/certificates.md
+      - Limits and sizing: gateway/operations/limits.md
+      - Conformance: gateway/conformance.md
   - Reference:
       - FastWafPolicy: reference/fastwafpolicy.md
       - OpenAPI extensions: reference/openapi-extensions.md

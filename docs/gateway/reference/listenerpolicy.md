@@ -1,0 +1,122 @@
+# FastWafListenerPolicy reference
+
+| Property | Value |
+|---|---|
+| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| Kind | `FastWafListenerPolicy` (plural `fastwaflistenerpolicies`, short name `fwlp`) |
+| Scope | Namespaced |
+| Categories | `gateway-api`, `fastwaf` |
+| CRD label | `gateway.networking.k8s.io/policy: direct` |
+| `kubectl get` columns | Gateway, Listener, Accepted, Reason, Age |
+
+`FastWafListenerPolicy` sets the L4 limits of the listeners of a Gateway in its own namespace: of every listener
+(`targetRefs[]` without `sectionName`), or of one listener (`sectionName`). Fields it does not set keep the value
+from the less specific level:
+
+1. the chart defaults `gateway.proxy.limits` (every listener of every Gateway);
+2. the oldest policy that targets the whole Gateway;
+3. the oldest policy that targets the listener.
+
+A younger policy at the same level reports `Accepted=False` with reason `Conflicted`. A policy whose values do not
+combine with the less specific levels (for example `maxConnectionsPerSource` above the Gateway policy's
+`maxConnections`) reports `Invalid` and is not applied; the less specific levels still are.
+
+All limits are per proxy pod. A Gateway with two replicas accepts up to twice `maxConnections`, and a source that the
+Service spreads over both replicas can hold up to twice `maxConnectionsPerSource`.
+
+## spec
+
+| Field | Type | Required | Constraints | Description |
+|---|---|---|---|---|
+| `targetRefs` | []object | yes | minItems 1; maxItems 16; unique by name and sectionName | Gateways in the policy's namespace. |
+| `targetRefs[].group` | string | | `gateway.networking.k8s.io` (default) | |
+| `targetRefs[].kind` | string | yes | `Gateway` | |
+| `targetRefs[].name` | string | yes | DNS subdomain, maxLength 253 | Gateway name. |
+| `targetRefs[].sectionName` | string | | DNS subdomain, maxLength 253 | Listener name; without it, every listener. |
+| `limits` | object | one of `limits`, `udp` | at least one field | Connection limits. |
+| `udp` | object | one of `limits`, `udp` | at least one field | UDP session limits; applied to `UDP` listeners only. |
+
+## spec.limits
+
+| Field | Type | Chart default | Constraints | Description |
+|---|---|---|---|---|
+| `maxConnections` | integer | `10000` | 1 to 1 000 000 | Open connections per listener. When the listener is full, the oldest connection that has not sent a byte is evicted; otherwise the new one is refused (`listener_full`). |
+| `maxConnectionsPerSource` | integer | `256` | 1 to 1 000 000, at most `maxConnections` | Open connections per source address, IPv6 per /64 (`source_full`). |
+| `connectionRatePerSource.requests` | integer | none | required in the object; at least 1 | New connections (UDP: new sessions) per period and source address (`limited`). |
+| `connectionRatePerSource.periodMs` | integer | | required; 1 to 86 400 000 | |
+| `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
+| `allowCidrs` | []string | `[]` | maxItems 64; CIDRs | When not empty, only these sources are accepted. Checked right after accept, before the TLS handshake. |
+| `denyCidrs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCidrs`. |
+| `idleTimeoutMs` | integer | `3600000` (1 h) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). |
+| `writeStallTimeoutMs` | integer | `30000` | 1000 to 600 000 | A connection whose queued bytes make no write progress for this long is closed (`stalled`). |
+
+`allowCidrs`, `denyCidrs` and `connectionRatePerSource` also apply to UDP listeners (per new session).
+
+## spec.udp
+
+| Field | Type | Chart default | Constraints | Description |
+|---|---|---|---|---|
+| `maxSessions` | integer | `10000` | 1 to 1 000 000 | Sessions per listener. |
+| `maxSessionsPerSource` | integer | `64` | 1 to 1 000 000, at most `maxSessions` | Sessions per source address. |
+| `idleTimeoutMs` | integer | `30000` | 1000 to 3 600 000 | A session without a datagram for this long ends. |
+| `maxDatagramBytes` | integer | `8192` | 1 to 65 507 | Larger datagrams are dropped. |
+| `replyRatio` | integer | `3` | 1 to 100 | Bytes sent to a client are at most `replyRatio` times the bytes received from it, plus `replyAllowanceBytes`. |
+| `replyAllowanceBytes` | integer | `4096` | 0 to 1 048 576 | |
+
+## Several TLS listeners on one port
+
+TLS listeners with different hostnames may share a port. The proxy checks the CIDR lists of the listener the SNI
+selects, but the connection caps, the per-source rate and the TLS handshake slots of the port are those of its first
+listener, because they apply before the client hello is read. A policy on another listener of such a port is
+accepted, and its `Accepted` message names the listener whose caps apply first.
+
+## status
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `Accepted` | True | the limits apply to at least one listener; the message names them, and any target they do not apply to |
+| `Invalid` | False | the combined limits are not valid; the message says which |
+| `Conflicted` | False | an older policy already sets the limits at the same level |
+| `TargetNotFound` | False | no target is a programmed listener of a FastWAF Gateway in this namespace |
+
+## Example
+
+Tighter caps for an internet-facing MQTT listener, and smaller UDP sessions for every UDP listener of the Gateway:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafListenerPolicy
+metadata:
+  name: edge-defaults
+  namespace: iot
+spec:
+  targetRefs:
+    - kind: Gateway
+      name: edge
+  limits:
+    denyCidrs: ["203.0.113.0/24"]
+  udp:
+    maxSessionsPerSource: 16
+    idleTimeoutMs: 10000
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafListenerPolicy
+metadata:
+  name: edge-mqtts
+  namespace: iot
+spec:
+  targetRefs:
+    - kind: Gateway
+      name: edge
+      sectionName: mqtts
+  limits:
+    maxConnections: 50000
+    maxConnectionsPerSource: 20
+    connectionRatePerSource:
+      requests: 5
+      periodMs: 1000
+      burst: 10
+    idleTimeoutMs: 600000
+```
+
+The `mqtts` listener gets the caps of `edge-mqtts` and the deny list of `edge-defaults`.

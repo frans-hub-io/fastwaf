@@ -18,6 +18,7 @@ use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
 
 pub mod certs;
+pub mod metrics;
 pub mod model;
 pub mod plan;
 pub mod provision;
@@ -105,5 +106,16 @@ pub struct GatewayControllerConfig {
 /// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
 /// `nodeSelector`, `affinity`, `tolerations`) and `POD_NAME`.
 pub async fn run(cfg: GatewayControllerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
-    runtime::run(runtime::with_env_defaults(cfg), shutdown).await
+    fastwaf_snapshot::tls::ensure_crypto_provider();
+    let client = kube::Client::try_default().await?;
+    runtime::run(runtime::with_env_defaults(cfg), client, shutdown).await
+}
+
+/// [`run`] with a given API client (tests run the controller against a local API server).
+pub async fn run_with_client(
+    cfg: GatewayControllerConfig,
+    client: kube::Client,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    runtime::run(runtime::with_env_defaults(cfg), client, shutdown).await
 }

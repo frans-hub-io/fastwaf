@@ -352,6 +352,10 @@ pub struct ListenerLimitsIr {
     pub idle_timeout_ms: u32,
     /// An out-queue without write progress for this long closes the connection (30 s).
     pub write_stall_ms: u32,
+    /// UDP session settings of this listener, replacing `GwSettingsIr.udp` (only on `UDP`
+    /// listeners; absent keeps the Gateway's settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp: Option<UdpDefaultsIr>,
 }
 
 impl ListenerLimitsIr {
@@ -376,6 +380,9 @@ impl ListenerLimitsIr {
         {
             out.push("connRatePerSource with zero requests or period".to_owned());
         }
+        if let Some(udp) = &self.udp {
+            out.extend(udp.problems());
+        }
         out
     }
 }
@@ -390,6 +397,7 @@ impl Default for ListenerLimitsIr {
             deny_cidrs: Vec::new(),
             idle_timeout_ms: 3_600_000,
             write_stall_ms: 30_000,
+            udp: None,
         }
     }
 }
@@ -1233,6 +1241,25 @@ mod tests {
             ..UdpDefaultsIr::default()
         };
         assert_eq!(u.problems().len(), 2, "{:?}", u.problems());
+    }
+
+    #[test]
+    fn listener_udp_settings_are_optional_and_checked() {
+        let plain = serde_json::to_value(ListenerLimitsIr::default()).unwrap();
+        assert!(plain.get("udp").is_none(), "absent udp keeps the encoding");
+        let back: ListenerLimitsIr = serde_json::from_value(plain).unwrap();
+        assert_eq!(back, ListenerLimitsIr::default());
+        let l = ListenerLimitsIr {
+            udp: Some(UdpDefaultsIr {
+                max_sessions: 10,
+                max_sessions_per_source: 11,
+                ..UdpDefaultsIr::default()
+            }),
+            ..ListenerLimitsIr::default()
+        };
+        assert_eq!(l.problems().len(), 1, "{:?}", l.problems());
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!(v["udp"]["maxSessions"], 10);
     }
 
     #[test]

@@ -40,7 +40,10 @@ echo "lint: ok"
 for kind in Deployment PodDisruptionBudget NetworkPolicy GatewayClass ServiceAccount ClusterRole ClusterRoleBinding Role RoleBinding Secret CustomResourceDefinition; do
   grep -q "^kind: $kind\$" "$work/on.yaml" || fail "no $kind rendered"
 done
-[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 2 ] || fail "expected 2 gateway CRDs"
+[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 3 ] || fail "expected 3 gateway CRDs"
+for crd in fastwafbrokerpolicies fastwaflistenerpolicies fastwaflisteneroverrides; do
+  grep -q "name: $crd.fastwaf.franshub.io\$" "$work/on.yaml" || fail "CRD $crd not rendered"
+done
 grep -q 'controllerName: fastwaf.franshub.io/gateway' "$work/on.yaml" || fail "GatewayClass controllerName"
 echo "on: $(grep -c '^kind:' "$work/on.yaml") objects"
 
@@ -54,11 +57,12 @@ fi
 echo "min: $(grep -c '^kind:' "$work/min.yaml") objects"
 
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' --set metrics.prometheusRule.enabled=true \
-  --set gateway.alerts.snapshotStaleSeconds=900 --show-only templates/gateway-monitoring.yaml > "$work/alerts.yaml"
-for alert in FastWafGatewaySnapshotStale FastWafGatewayCertificateExpiring; do
+  --set gateway.alerts.snapshotStaleSeconds=900 --set gateway.alerts.overrideActiveFor=2h --show-only templates/gateway-monitoring.yaml > "$work/alerts.yaml"
+for alert in FastWafGatewaySnapshotStale FastWafGatewayCertificateExpiring FastWafGatewayListenerOverride; do
   grep -q "alert: $alert\$" "$work/alerts.yaml" || fail "no $alert alert rendered"
 done
 grep -q 'fastwaf_gw_snapshot_age_seconds{namespace="'"$ns"'"}) > 900$' "$work/alerts.yaml" || fail "gateway.alerts.snapshotStaleSeconds is not used"
+grep -A1 'fastwaf_gw_override_active{namespace="'"$ns"'", gateway!=""}) > 0$' "$work/alerts.yaml" | grep -q 'for: 2h$' || fail "gateway.alerts.overrideActiveFor is not used"
 if "$HELM" template fastwaf "$chart" "${common[@]}" --set metrics.prometheusRule.enabled=true | grep -q 'FastWafGatewaySnapshotStale'; then
   fail "gateway alerts rendered with gateway.enabled=false"
 fi
@@ -90,6 +94,9 @@ reject_limits "udpMaxSessionsPerSource above udpMaxSessions" --set gateway.proxy
 reject_limits "udpIdleTimeoutMs below 1000" --set gateway.proxy.limits.udpIdleTimeoutMs=999
 reject_limits "udpIdleTimeoutMs above 3600000" --set gateway.proxy.limits.udpIdleTimeoutMs=3600001
 reject_limits "unknown limit" --set gateway.proxy.limits.maxStreams=1
+reject_limits "class name with upper case" --set gateway.className=FastWAF
+reject_limits "namespace that is not a DNS label" --set 'gateway.namespaces={App}'
+reject_limits "override alert duration" --set gateway.alerts.overrideActiveFor=soon
 echo "limits: flags rendered, out-of-bounds values refused"
 
 grep -A6 '^kind: ServiceAccount$' "$work/on.yaml" | grep -q 'name: fastwaf-gateway-proxy$' || fail "no proxy ServiceAccount rendered"
@@ -101,6 +108,21 @@ grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/on.yaml" | grep -qF 'v
 grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/scheduling.yaml" | grep -qF '\"nodeSelector\":{\"pool\":\"edge\"},\"tolerations\":[{\"key\":\"edge\",\"operator\":\"Exists\"}]' || fail "proxy scheduling values not passed to the controller"
 reject_limits "proxy nodeSelector with a non-string value" --set-json 'gateway.proxy.nodeSelector={"pool":1}'
 echo "proxy: ServiceAccount and scheduling passed to the controller"
+
+notes=$work/notes-chart
+rm -rf "$notes"
+cp -r "$chart" "$notes"
+cp "$notes/templates/NOTES.txt" "$notes/files/notes.txt"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\ndata:\n  notes: {{ tpl (.Files.Get "files/notes.txt") . | quote }}\n' > "$notes/templates/notes-render.yaml"
+"$HELM" template fastwaf "$notes" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={iot,app}' --show-only templates/notes-render.yaml > "$work/notes-on.yaml"
+for text in 'FastWAF Gateway' 'GatewayClass: fastwaf' 'only in: app, iot' 'fastwaf-gateway-override-editor' 'FastWafListenerPolicy'; do
+  grep -qF "$text" "$work/notes-on.yaml" || fail "NOTES.txt in gateway mode lacks: $text"
+done
+"$HELM" template fastwaf "$notes" "${common[@]}" --show-only templates/notes-render.yaml > "$work/notes-off.yaml"
+if grep -q 'FastWAF Gateway' "$work/notes-off.yaml"; then
+  fail "NOTES.txt mentions the gateway with gateway.enabled=false"
+fi
+echo "notes: gateway section rendered only when enabled"
 
 (cd "$repo" && FASTWAF_GATEWAY_CHART_RENDER="$work/on.yaml" FASTWAF_GATEWAY_CHART_NAMESPACES=app,iot FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE="$ns" \
   "${cargo[@]}" test -q -p fastwaf-gw-controller --lib rbac::tests::chart_renders_the_generated_rbac > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC differs from the generator"; }

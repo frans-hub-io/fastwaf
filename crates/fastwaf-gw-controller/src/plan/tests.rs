@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::certs::tests::secret;
-use crate::model::{BrokerPolicyView, ClassView, GatewayView, GrantView, RouteView, ServiceView};
+use crate::model::{
+    BrokerPolicyView, ClassView, GatewayView, GrantView, ListenerOverrideView, ListenerPolicyView,
+    RouteView, ServiceView,
+};
 use crate::status::Condition;
 
 const NS: &str = "app";
@@ -1215,5 +1218,463 @@ fn proxy_limits_out_of_bounds_are_reported() {
         t.limit_problems()
             .iter()
             .any(|m| m.contains("maxConnections above"))
+    );
+}
+
+fn at(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+}
+
+fn listener_override(
+    name: &str,
+    section: &str,
+    mode: &str,
+    created: &str,
+    expires: &str,
+    reason: &str,
+) -> ListenerOverrideView {
+    ListenerOverrideView::from_value(&json!({
+        "metadata": {"namespace": NS, "name": name, "generation": 1, "creationTimestamp": created},
+        "spec": {
+            "targetRef": {"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": section},
+            "mode": mode,
+            "expiresAt": expires,
+            "reason": reason
+        }
+    }))
+    .unwrap()
+}
+
+fn listener_policy(
+    name: &str,
+    created: &str,
+    targets: Value,
+    limits: Value,
+    udp: Value,
+) -> ListenerPolicyView {
+    let mut spec = json!({"targetRefs": targets});
+    if !limits.is_null() {
+        spec["limits"] = limits;
+    }
+    if !udp.is_null() {
+        spec["udp"] = udp;
+    }
+    ListenerPolicyView::from_value(&json!({
+        "metadata": {"namespace": NS, "name": name, "generation": 3, "creationTimestamp": created},
+        "spec": spec
+    }))
+    .unwrap()
+}
+
+fn policy_condition(
+    w: &GwWorld,
+    plans: &[&GatewayPlan],
+    now: DateTime<Utc>,
+    kind: PolicyKind,
+    name: &str,
+) -> Condition {
+    let all = plan_policy_statuses(w, plans.iter().copied(), now);
+    let (_, _, patch) = all
+        .iter()
+        .find(|(k, n, _)| *k == kind && n.name == name)
+        .unwrap_or_else(|| panic!("no status for {name}"));
+    cond(&patch.conditions, types::ACCEPTED).clone()
+}
+
+fn topo_listener<'a>(p: &'a GatewayPlan, name: &str) -> &'a ListenerIr {
+    p.snapshot
+        .as_ref()
+        .unwrap()
+        .topology
+        .listeners
+        .iter()
+        .find(|l| l.name == name)
+        .unwrap()
+}
+
+#[test]
+fn overrides_set_the_listener_mode_until_they_expire() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let created = "2026-12-18T00:00:00Z";
+    w.overrides = vec![listener_override(
+        "obs",
+        "mqtt",
+        "Observe",
+        created,
+        "2026-12-20T00:00:00Z",
+        "broker migration",
+    )];
+    let p = plan_gateway(&w, &k, now());
+    let l = topo_listener(&p, "mqtt");
+    assert_eq!(l.mode, ListenerMode::Observe);
+    assert_eq!(
+        l.override_until,
+        Some(at("2026-12-20T00:00:00Z").timestamp())
+    );
+    assert_eq!(topo_listener(&p, "tls").mode, ListenerMode::Enforce);
+    let o = cond(&listener(&p, "mqtt").conditions, types::OVERRIDE);
+    assert!(o.status);
+    assert_eq!(o.reason, reasons::OVERRIDE_ACTIVE);
+    assert!(
+        o.message
+            .contains("Observe mode until 2026-12-20T00:00:00Z")
+    );
+    assert!(find(&listener(&p, "tls").conditions, types::OVERRIDE).is_none());
+    assert!(p.events.iter().any(|e| e.warning
+        && e.kind == "Gateway"
+        && e.reason == "ListenerOverride"
+        && e.note.contains("broker migration")));
+    sealed_valid(&p);
+    assert_eq!(
+        crate::metrics::override_series([(&k, &p)]),
+        [("app/gw".to_owned(), "mqtt".to_owned(), "OBSERVE")]
+    );
+    let c = policy_condition(&w, &[&p], now(), PolicyKind::Override, "obs");
+    assert!(c.status, "{c:?}");
+    assert_eq!(c.observed_generation, 1);
+
+    let later = at("2026-12-21T00:00:00Z");
+    let p = plan_gateway(&w, &k, later);
+    assert_eq!(topo_listener(&p, "mqtt").mode, ListenerMode::Enforce);
+    assert_eq!(topo_listener(&p, "mqtt").override_until, None);
+    assert!(find(&listener(&p, "mqtt").conditions, types::OVERRIDE).is_none());
+    assert!(
+        p.events
+            .iter()
+            .any(|e| e.kind == "FastWafListenerOverride" && e.reason == "OverrideExpired")
+    );
+    let c = policy_condition(&w, &[&p], later, PolicyKind::Override, "obs");
+    assert_eq!((c.status, c.reason.as_str()), (false, reasons::EXPIRED));
+    assert!(crate::metrics::override_series([(&k, &p)]).is_empty());
+}
+
+#[test]
+fn overrides_are_checked_and_the_oldest_wins() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-12-18T00:00:00Z";
+    let t1 = "2026-12-18T01:00:00Z";
+    let soon = "2026-12-20T00:00:00Z";
+    w.overrides = vec![
+        listener_override("late", "mqtt", "Passthrough", t1, soon, "second"),
+        listener_override("first", "mqtt", "Observe", t0, soon, "first"),
+        listener_override(
+            "far",
+            "tls",
+            "Observe",
+            t0,
+            "2026-12-25T00:00:01Z",
+            "too long",
+        ),
+        listener_override("blank", "tls", "Observe", t0, soon, "   "),
+        listener_override("missing", "nope", "Observe", t0, soon, "x"),
+        listener_override("udp", "udp", "Passthrough", t0, soon, "udp bypass"),
+        listener_override("mode", "pass", "Enforce", t0, soon, "x"),
+    ];
+    let mut other = listener_override("elsewhere", "mqtt", "Observe", t0, soon, "x");
+    other.meta.key.namespace = "other".into();
+    w.overrides.push(other);
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(topo_listener(&p, "mqtt").mode, ListenerMode::Observe);
+    assert_eq!(topo_listener(&p, "tls").mode, ListenerMode::Enforce);
+    assert_eq!(topo_listener(&p, "udp").mode, ListenerMode::Passthrough);
+    assert_eq!(topo_listener(&p, "pass").mode, ListenerMode::Enforce);
+    sealed_valid(&p);
+    let c = |name: &str| policy_condition(&w, &[&p], now(), PolicyKind::Override, name);
+    assert!(c("first").status);
+    assert!(c("udp").status);
+    let late = c("late");
+    assert_eq!(
+        (late.status, late.reason.as_str()),
+        (false, reasons::CONFLICTED)
+    );
+    assert!(late.message.contains("app/first"), "{late:?}");
+    let far = c("far");
+    assert_eq!((far.status, far.reason.as_str()), (false, reasons::INVALID));
+    assert!(far.message.contains("more than 7 days"), "{far:?}");
+    assert_eq!(c("blank").reason, reasons::INVALID);
+    assert_eq!(c("mode").reason, reasons::INVALID);
+    assert_eq!(c("missing").reason, reasons::TARGET_NOT_FOUND);
+    assert_eq!(c("elsewhere").reason, reasons::TARGET_NOT_FOUND);
+    let exactly_seven = listener_override(
+        "seven",
+        "tls",
+        "Observe",
+        t0,
+        "2026-12-25T00:00:00Z",
+        "edge",
+    );
+    assert!(override_window(&exactly_seven, now()).is_ok());
+}
+
+#[test]
+fn listener_policies_set_limits_per_gateway_and_listener() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-12-01T00:00:00Z";
+    let t1 = "2026-12-02T00:00:00Z";
+    let gw_ref = json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw"}]);
+    let section = |s: &str| json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": s}]);
+    w.listener_policies = vec![
+        listener_policy(
+            "all",
+            t0,
+            gw_ref.clone(),
+            json!({"maxConnections": 5000, "denyCidrs": ["203.0.113.0/24"]}),
+            json!({"maxSessions": 100, "maxSessionsPerSource": 10}),
+        ),
+        listener_policy(
+            "mqtt",
+            t0,
+            section("mqtt"),
+            json!({"maxConnectionsPerSource": 20, "connectionRatePerSource": {"requests": 10, "periodMs": 1000}, "idleTimeoutMs": 60000}),
+            Value::Null,
+        ),
+        listener_policy(
+            "udp",
+            t0,
+            section("udp"),
+            Value::Null,
+            json!({"idleTimeoutMs": 5000, "replyRatio": 2}),
+        ),
+        listener_policy(
+            "later",
+            t1,
+            gw_ref.clone(),
+            json!({"maxConnections": 1}),
+            Value::Null,
+        ),
+        listener_policy(
+            "missing",
+            t0,
+            section("nope"),
+            json!({"maxConnections": 1}),
+            Value::Null,
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let mqtt = &topo_listener(&p, "mqtt").limits;
+    assert_eq!(mqtt.max_connections, 5000);
+    assert_eq!(mqtt.max_connections_per_source, 20);
+    assert_eq!(mqtt.idle_timeout_ms, 60_000);
+    assert_eq!(
+        mqtt.deny_cidrs,
+        ["203.0.113.0/24".parse::<ipnet::IpNet>().unwrap()]
+    );
+    let rate = mqtt.conn_rate_per_source.as_ref().unwrap();
+    assert_eq!((rate.requests, rate.period_ms, rate.burst), (10, 1000, 10));
+    assert_eq!(mqtt.udp, None, "udp settings only on UDP listeners");
+    let tls = &topo_listener(&p, "tls").limits;
+    assert_eq!(
+        (tls.max_connections, tls.max_connections_per_source),
+        (5000, 256)
+    );
+    let udp = topo_listener(&p, "udp").limits.udp.as_ref().unwrap();
+    assert_eq!(
+        (
+            udp.max_sessions,
+            udp.max_sessions_per_source,
+            udp.idle_ms,
+            udp.reply_ratio
+        ),
+        (100, 10, 5000, 2)
+    );
+    assert_eq!(udp.max_datagram, w.dataplane.udp.max_datagram);
+    sealed_valid(&p);
+    let c = |name: &str| policy_condition(&w, &[&p], now(), PolicyKind::Listener, name);
+    assert!(c("all").status);
+    assert!(c("mqtt").status);
+    assert!(c("udp").status);
+    assert_eq!(c("all").observed_generation, 3);
+    assert_eq!(c("later").reason, reasons::CONFLICTED);
+    assert_eq!(c("missing").reason, reasons::TARGET_NOT_FOUND);
+
+    w.listener_policies[1] = listener_policy(
+        "mqtt",
+        t0,
+        section("mqtt"),
+        json!({"maxConnectionsPerSource": 6000}),
+        Value::Null,
+    );
+    let p = plan_gateway(&w, &k, now());
+    let mqtt = &topo_listener(&p, "mqtt").limits;
+    assert_eq!(
+        (mqtt.max_connections, mqtt.max_connections_per_source),
+        (5000, 256),
+        "an invalid listener policy is not applied; the Gateway policy still is"
+    );
+    let bad = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "mqtt");
+    assert_eq!((bad.status, bad.reason.as_str()), (false, reasons::INVALID));
+    assert!(bad.message.contains("maxConnectionsPerSource"), "{bad:?}");
+    sealed_valid(&p);
+
+    let none = plan_policy_statuses(&w, std::iter::empty(), now());
+    assert!(
+        none.iter()
+            .all(|(_, _, s)| s.conditions[0].reason == reasons::TARGET_NOT_FOUND)
+    );
+}
+
+#[test]
+fn listener_policies_on_a_shared_tls_port_name_the_first_listener() {
+    let mut w = world();
+    let k = add_gateway(
+        &mut w,
+        gateway(
+            "gw",
+            1,
+            json!([
+                {"name": "a", "port": 8883, "protocol": "TLS", "hostname": "a.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}},
+                {"name": "b", "port": 8883, "protocol": "TLS", "hostname": "b.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}}
+            ]),
+        ),
+    );
+    let p0 = plan_gateway(&w, &k, now());
+    let ids: Vec<(String, u32)> = p0
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .topology
+        .listeners
+        .iter()
+        .map(|l| (l.name.clone(), l.id.0))
+        .collect();
+    let first = ids.iter().min_by_key(|(_, id)| *id).unwrap().0.clone();
+    let second = ids.iter().find(|(n, _)| *n != first).unwrap().0.clone();
+    w.listener_policies = vec![listener_policy(
+        "lp",
+        "2026-12-01T00:00:00Z",
+        json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": second}]),
+        json!({"allowCidrs": ["198.51.100.0/24"]}),
+        Value::Null,
+    )];
+    let p = plan_gateway(&w, &k, now());
+    let c = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "lp");
+    assert!(c.status);
+    assert!(
+        c.message.contains(&format!("shared with listener {first}")),
+        "{c:?}"
+    );
+    sealed_valid(&p);
+}
+
+#[test]
+fn broker_policies_report_status_and_fail_closed() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let t0 = "2026-01-01T00:00:00Z";
+    let t1 = "2026-01-02T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "echo",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "mqtt"}], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "pass",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "pass"}], "hostnames": ["pass.example.com"], "rules": backends("broker", 1883)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "tls",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tls"}], "hostnames": ["m.example.com"], "rules": backends("broker", 1883)}),
+        ),
+    ];
+    let policy = |name: &str, created: &str, kind: &str, target: &str, mqtt: Value| {
+        BrokerPolicyView::from_value(&json!({
+            "metadata": {"namespace": NS, "name": name, "generation": 2, "creationTimestamp": created},
+            "spec": {"targetRefs": [{"group": GATEWAY_GROUP, "kind": kind, "name": target}], "mqtt": mqtt}
+        }))
+        .unwrap()
+    };
+    let rate = json!({"rateLimits": [
+        {"name": "a", "key": "CLIENT_ID", "requests": 5, "periodMs": 1000},
+        {"name": "b", "key": "SOURCE_IP", "requests": 7, "periodMs": 1000, "burst": 0}
+    ]});
+    w.policies = vec![
+        policy("p1", t0, "TCPRoute", "echo", rate),
+        policy("p2", t1, "TCPRoute", "echo", json!({})),
+        policy("q", t0, "TLSRoute", "pass", json!({})),
+        policy("r", t0, "TCPRoute", "gone", json!({})),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let mqtt_policy_of = |s: &GatewaySnapshotInput, name: &str| {
+        let r = s.topology.routes.iter().find(|r| r.name == name).unwrap();
+        let Some(ProtocolIr::Mqtt { policy: d, .. }) = &r.protocol else {
+            return None;
+        };
+        let (_, bytes) = s.object(d).unwrap();
+        let GwPolicyIr::Mqtt(ir) = serde_json::from_slice::<GwPolicyIr>(bytes).unwrap();
+        Some(ir)
+    };
+    let ir = mqtt_policy_of(s, "echo").unwrap();
+    assert_eq!(
+        ir.rate_limits.iter().map(|r| r.burst).collect::<Vec<_>>(),
+        [5, 7],
+        "a missing or zero burst takes the request count"
+    );
+    let tls = mqtt_policy_of(s, "tls").unwrap();
+    assert_eq!(
+        tls.default,
+        PolicyAction::Allow,
+        "appProtocol mqtt without a policy"
+    );
+    sealed_valid(&p);
+    let attached = cond(&parents(&p, "echo")[0].conditions, types::POLICY_ATTACHED);
+    assert_eq!(
+        (attached.status, attached.reason.as_str()),
+        (true, reasons::ATTACHED)
+    );
+    let by_app = cond(&parents(&p, "tls")[0].conditions, types::POLICY_ATTACHED);
+    assert_eq!(
+        (by_app.status, by_app.reason.as_str()),
+        (false, reasons::APP_PROTOCOL)
+    );
+    assert!(find(&parents(&p, "pass")[0].conditions, types::POLICY_ATTACHED).is_none());
+    let c = |w: &GwWorld, p: &GatewayPlan, name: &str| {
+        policy_condition(w, &[p], now(), PolicyKind::Broker, name)
+    };
+    assert!(c(&w, &p, "p1").status);
+    assert_eq!(c(&w, &p, "p2").reason, reasons::CONFLICTED);
+    assert_eq!(c(&w, &p, "q").reason, reasons::NOT_INSPECTABLE);
+    assert_eq!(c(&w, &p, "r").reason, reasons::TARGET_NOT_FOUND);
+
+    w.policies[0] = policy(
+        "p1",
+        t0,
+        "TCPRoute",
+        "echo",
+        json!({"default": "ALLOW", "rules": [{"name": "x", "action": "ALLOW", "operations": ["PUBLISH"], "topics": ["a/#/b"]}]}),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let ir = mqtt_policy_of(p.snapshot.as_ref().unwrap(), "echo").unwrap();
+    assert_eq!(
+        ir.default,
+        PolicyAction::Deny,
+        "an invalid policy fails closed"
+    );
+    assert!(ir.rules.is_empty());
+    sealed_valid(&p);
+    let bad = c(&w, &p, "p1");
+    assert_eq!((bad.status, bad.reason.as_str()), (false, reasons::INVALID));
+    assert!(bad.message.contains("/rules/0/topics/0"), "{bad:?}");
+    let attached = cond(&parents(&p, "echo")[0].conditions, types::POLICY_ATTACHED);
+    assert_eq!(
+        (attached.status, attached.reason.as_str()),
+        (false, reasons::INVALID)
+    );
+    assert!(
+        p.events
+            .iter()
+            .any(|e| e.kind == "FastWafBrokerPolicy" && e.reason == "Invalid")
     );
 }

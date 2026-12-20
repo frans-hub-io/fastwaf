@@ -21,6 +21,7 @@ hex.workspace = true
 ipnet.workspace = true
 k8s-openapi.workspace = true
 kube = { workspace = true, default-features = false, features = ["client", "runtime", "rustls-tls", "aws-lc-rs"] }
+prometheus-client.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,6 +32,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 k8s-openapi = { workspace = true, features = ["v1_35"] }
+regex.workspace = true
+http.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "test-util"] }
 
