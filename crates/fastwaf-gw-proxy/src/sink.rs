@@ -20,7 +20,10 @@
 //!   opened while a listener is not bound), a stream with no offer pending sends `Applied`
 //!   with `ok: true` for the current manifest and the current failures, unasked; the pusher
 //!   replaces the pod's warnings with them when the digest is the pod's current one
-//!   (contract amendment A16-P). A no-op offer answers with the current failures too.
+//!   (contract amendment A16-P). A no-op offer answers with the current failures too;
+//! - with a configured [`GatewayIdentity`], a snapshot whose `GW_SETTINGS.gateway` names another
+//!   Gateway (namespace, name or uid), or an older generation of this one, is refused with code
+//!   `gateway` and the listener keys it brought are dropped (contract amendment A23-C).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -32,6 +35,7 @@ use std::time::Duration;
 use fastwaf_core::Digest;
 use fastwaf_gw_model::GatewayStore;
 use fastwaf_gw_model::apply::{ObjectBytes, build_gateway_snapshot};
+use fastwaf_gw_model::ir::GwSettingsIr;
 use fastwaf_snapshot::apply::{MAX_APPLY_ERRORS, apply_error, apply_error_code};
 use fastwaf_snapshot::cache::ObjectCache;
 use fastwaf_snapshot::codec::{
@@ -65,6 +69,54 @@ const OUTBOUND_QUEUE: usize = 32;
 pub type AfterApply =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<ApplyError>> + Send>> + Send + Sync>;
 
+/// The Gateway a proxy serves (`FASTWAF_GATEWAY_NAMESPACE`, `FASTWAF_GATEWAY_NAME`,
+/// `FASTWAF_GATEWAY_UID`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GatewayIdentity {
+    /// Namespace.
+    pub namespace: String,
+    /// Name.
+    pub name: String,
+    /// `metadata.uid`.
+    pub uid: String,
+}
+
+impl GatewayIdentity {
+    /// Refuses `settings` when it names another Gateway, or an older generation than the
+    /// snapshot in force.
+    pub fn check(
+        &self,
+        settings: &GwSettingsIr,
+        current: Option<&GwSettingsIr>,
+    ) -> Result<(), ApplyError> {
+        let g = &settings.gateway;
+        if g.namespace != self.namespace || g.name != self.name || g.uid != self.uid {
+            return Err(apply_error_code(
+                "manifest",
+                "gateway",
+                format!(
+                    "the snapshot is for Gateway {}/{} (uid {}); this proxy serves Gateway {}/{} (uid {})",
+                    g.namespace, g.name, g.uid, self.namespace, self.name, self.uid
+                ),
+            ));
+        }
+        if let Some(c) = current
+            && c.gateway.uid == g.uid
+            && g.generation < c.gateway.generation
+        {
+            return Err(apply_error_code(
+                "manifest",
+                "gateway",
+                format!(
+                    "the snapshot is for generation {} of the Gateway; generation {} is in force",
+                    g.generation, c.gateway.generation
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Sink settings.
 #[derive(Clone)]
 pub struct GatewaySinkConfig {
@@ -80,6 +132,9 @@ pub struct GatewaySinkConfig {
     pub after_apply: Option<AfterApply>,
     /// The current listener bind failures (the listener manager), reported in `Applied`.
     pub warnings: Option<watch::Receiver<Vec<ApplyError>>>,
+    /// The Gateway this proxy serves; snapshots of any other Gateway are refused. `None` only in
+    /// tests.
+    pub gateway: Option<GatewayIdentity>,
 }
 
 impl std::fmt::Debug for GatewaySinkConfig {
@@ -87,6 +142,7 @@ impl std::fmt::Debug for GatewaySinkConfig {
         f.debug_struct("GatewaySinkConfig")
             .field("pod_name", &self.pod_name)
             .field("controller_san", &self.controller_san)
+            .field("gateway", &self.gateway)
             .finish_non_exhaustive()
     }
 }
@@ -105,6 +161,7 @@ impl GatewaySinkConfig {
             cache_bytes: DEFAULT_CACHE_BYTES,
             after_apply: None,
             warnings: None,
+            gateway: None,
         }
     }
 }
@@ -549,6 +606,14 @@ impl Stream {
                             if let Err(e) = inserted {
                                 return self.fail(vec![apply_error(&e)]).await;
                             }
+                            if digest == pending.manifest.settings
+                                && let Err(e) = self
+                                    .shared
+                                    .check_gateway(&pending.manifest, &pending.objects)
+                            {
+                                self.shared.keys.discard_uncommitted();
+                                return self.fail(vec![e]).await;
+                            }
                         }
                         if self.reassembler.is_done() {
                             self.apply().await
@@ -725,6 +790,16 @@ impl Stream {
             .filter(|o| !o.kind.is_secret())
             .map(|o| o.digest)
             .collect();
+        if let Err(e) = self.shared.check_gateway(&manifest, &objects) {
+            self.reassembler.clear();
+            self.pending = Some(Pending {
+                manifest,
+                objects: HashMap::new(),
+                secrets: HashSet::new(),
+                pinned: HashSet::new(),
+            });
+            return self.fail(vec![e]).await;
+        }
         self.pending = Some(Pending {
             manifest,
             objects,
@@ -778,6 +853,26 @@ impl Stream {
 impl Shared {
     fn confirm(&self) {
         self.last_confirmed_ms.store(now_ms(), Ordering::Release);
+    }
+
+    /// Checks the Gateway identity of a pending snapshot once its `GW_SETTINGS` object is
+    /// present. `Ok` when no identity is configured or the object has not arrived yet.
+    fn check_gateway(&self, manifest: &Manifest, objects: &ObjectBytes) -> Result<(), ApplyError> {
+        let Some(expected) = &self.config.gateway else {
+            return Ok(());
+        };
+        let Some(bytes) = objects.get(&manifest.settings) else {
+            return Ok(());
+        };
+        let settings: GwSettingsIr = serde_json::from_slice(bytes).map_err(|e| {
+            apply_error_code(
+                manifest.settings.to_string(),
+                "decode",
+                format!("GW_SETTINGS does not decode: {e}"),
+            )
+        })?;
+        let current = self.store.load();
+        expected.check(&settings, current.as_deref().map(|s| &*s.settings))
     }
 }
 
@@ -838,6 +933,10 @@ async fn apply_pending(
                 "a newer snapshot was applied",
             )]);
         }
+    }
+    if let Err(e) = shared.check_gateway(&manifest, &pending.objects) {
+        shared.keys.discard_uncommitted();
+        return Err(vec![e]);
     }
     let certs = shared.keys.certs_for(&manifest);
     let store = Arc::clone(&shared.store);

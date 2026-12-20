@@ -61,6 +61,7 @@ use crate::drain::SplitMix;
 use crate::keystore::KeyStore;
 use crate::listeners::{BindFailure, ListenerManager};
 use crate::metrics::{Metrics, l1};
+pub use crate::sink::GatewayIdentity;
 use crate::sink::{GatewaySink, GatewaySinkConfig};
 
 /// The pod this proxy runs as (downward API).
@@ -87,6 +88,9 @@ pub struct GatewayProxyConfig {
     pub pod: PodIdentity,
     /// Memory limit; `None` reads the cgroup `memory.max`.
     pub memory_limit_bytes: Option<u64>,
+    /// The Gateway this proxy serves; required by [`run`], which refuses snapshots of any other
+    /// Gateway (contract amendment A23-C).
+    pub gateway: Option<GatewayIdentity>,
 }
 
 /// Listener mode as a label.
@@ -322,7 +326,18 @@ impl Proxy {
     /// The gateway sink over this proxy's store and key store; every successful swap runs
     /// [`Proxy::after_apply`] and reports its bind failures.
     pub fn sink(&self, pod: &PodIdentity, controller_san: &str) -> GatewaySink {
+        self.sink_for(pod, controller_san, None)
+    }
+
+    /// [`Proxy::sink`] that refuses snapshots of any Gateway but `gateway`.
+    pub fn sink_for(
+        &self,
+        pod: &PodIdentity,
+        controller_san: &str,
+        gateway: Option<GatewayIdentity>,
+    ) -> GatewaySink {
         let mut config = GatewaySinkConfig::new(pod.name.clone(), pod.uid.clone(), controller_san);
+        config.gateway = gateway;
         config.warnings = Some(self.manager.warnings());
         let me = self.clone();
         config.after_apply = Some(Arc::new(move || {
@@ -476,7 +491,20 @@ pub async fn serve_snapshot_sink(
     tls: TlsFiles,
     controller_san: &str,
 ) -> anyhow::Result<(GatewaySink, SinkServer)> {
-    let sink = proxy.sink(pod, controller_san);
+    serve_gateway_sink(proxy, pod, None, listener, tls, controller_san).await
+}
+
+/// [`serve_snapshot_sink`] for the proxy of `gateway`: snapshots of any other Gateway are
+/// refused.
+pub async fn serve_gateway_sink(
+    proxy: &Proxy,
+    pod: &PodIdentity,
+    gateway: Option<GatewayIdentity>,
+    listener: tokio::net::TcpListener,
+    tls: TlsFiles,
+    controller_san: &str,
+) -> anyhow::Result<(GatewaySink, SinkServer)> {
+    let sink = proxy.sink_for(pod, controller_san, gateway);
     let routes_sink = sink.clone();
     let trust_sink = sink.clone();
     let extra = PeerExtra {
@@ -509,6 +537,11 @@ pub async fn serve_snapshot_sink(
 /// Runs the proxy until `shutdown` is cancelled, then drains. Transparent huge pages are turned
 /// off for the process first ([`budget::disable_transparent_huge_pages`]).
 pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
+    let gateway = cfg
+        .gateway
+        .clone()
+        .filter(|g| !g.namespace.is_empty() && !g.name.is_empty() && !g.uid.is_empty())
+        .context("the Gateway identity is required: FASTWAF_GATEWAY_NAMESPACE, FASTWAF_GATEWAY_NAME and FASTWAF_GATEWAY_UID")?;
     let thp_off = budget::disable_transparent_huge_pages();
     tracing::info!(
         transparent_huge_pages_off = thp_off,
@@ -522,9 +555,11 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
     let listener = tokio::net::TcpListener::bind(cfg.snapshot_listen)
         .await
         .with_context(|| format!("snapshot listen {}", cfg.snapshot_listen))?;
-    let (sink, server) = serve_snapshot_sink(
+    tracing::info!(gateway = %format!("{}/{}", gateway.namespace, gateway.name), uid = %gateway.uid, "serving one Gateway");
+    let (sink, server) = serve_gateway_sink(
         &proxy,
         &cfg.pod,
+        Some(gateway),
         listener,
         cfg.snapshot_tls,
         &cfg.controller_san,

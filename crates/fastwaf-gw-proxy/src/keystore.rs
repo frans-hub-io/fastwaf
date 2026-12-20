@@ -86,6 +86,18 @@ impl KeyStore {
             .collect()
     }
 
+    /// Drops every certificate that is neither in the current nor in the previous manifest:
+    /// the keys of an offer that was refused.
+    pub fn discard_uncommitted(&self) {
+        let mut inner = lock(&self.inner);
+        let Inner {
+            certs,
+            current,
+            previous,
+        } = &mut *inner;
+        certs.retain(|d, _| current.contains(d) || previous.contains(d));
+    }
+
     /// `manifest` is now current: keep its certificates and the previous manifest's, drop the
     /// rest.
     pub fn commit(&self, manifest: &Manifest) {

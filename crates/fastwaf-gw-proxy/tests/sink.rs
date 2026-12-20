@@ -282,6 +282,83 @@ async fn bind_failures_come_back_in_applied_and_bad_offers_keep_last_good() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshots_of_another_gateway_are_refused_and_their_keys_dropped() {
+    let (proxy, _) = start_proxy();
+    let d = certs_dir();
+    let listener = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let (sink, server) = fastwaf_gw_proxy::serve_gateway_sink(
+        &proxy,
+        &PodIdentity {
+            name: "gw-0".into(),
+            uid: "uid-0".into(),
+        },
+        Some(fastwaf_gw_proxy::GatewayIdentity {
+            namespace: "iot".into(),
+            name: "edge".into(),
+            uid: "00000000-0000-0000-0000-000000000001".into(),
+        }),
+        listener,
+        TlsFiles::new(d.join("sink.crt"), d.join("sink.key"), d.join("ca.crt")),
+        SAN,
+    )
+    .await
+    .unwrap();
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut raw = Raw::open(addr, "controller", 1).await.unwrap();
+
+    for (ns, name, uid) in [
+        ("iot", "other", "00000000-0000-0000-0000-000000000001"),
+        ("app", "edge", "00000000-0000-0000-0000-000000000001"),
+        ("iot", "edge", "00000000-0000-0000-0000-000000000002"),
+    ] {
+        let (mut w, cert) = tls_world(be.addr, port);
+        w.settings.gateway.namespace = ns.into();
+        w.settings.gateway.name = name.into();
+        w.settings.gateway.uid = uid.into();
+        let (m, o) = w.seal();
+        let (_, applied) = raw.push(&m, &o).await;
+        assert!(!applied.ok, "{ns}/{name} {uid} applied");
+        assert_eq!(applied.errors[0].code, "gateway", "{:?}", applied.errors);
+        assert!(proxy.ctx.store.load().is_none());
+        assert!(
+            !proxy.ctx.keys.contains(&cert),
+            "the refused offer's key is dropped"
+        );
+        assert!(proxy.ctx.keys.is_empty());
+    }
+
+    let (mut w, cert) = tls_world(be.addr, port);
+    w.settings.gateway.generation = 5;
+    w.sequence = 10;
+    let (m, o) = w.seal();
+    let (_, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(proxy.ctx.keys.contains(&cert));
+    let mut t = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut t, b"own gateway").await);
+
+    w.settings.gateway.generation = 4;
+    w.settings.drain.window_ms = 3000;
+    let (m2, o2) = w.seal();
+    let (_, applied) = raw.push(&m2, &o2).await;
+    assert!(!applied.ok);
+    assert_eq!(applied.errors[0].code, "gateway");
+    assert!(
+        applied.errors[0].message.contains("generation 4"),
+        "{:?}",
+        applied.errors
+    );
+    assert_eq!(proxy.ctx.store.load().unwrap().manifest.digest, m.digest);
+    assert!(echo_roundtrip(&mut t, b"last good serves").await);
+    assert!(sink.stats().applied_error >= 4);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_the_controller_identity_may_sync() {
     let (_proxy, sink, server) = start().await;
     let addr = server.local_addr();

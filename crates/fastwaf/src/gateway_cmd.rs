@@ -66,7 +66,7 @@ pub struct GatewayControllerArgs {
     /// Release namespace: data-plane objects live here.
     #[arg(long, env = "POD_NAMESPACE")]
     pub namespace: String,
-    /// Namespace whose Gateways may reference Secrets and ConfigMaps (repeatable, required).
+    /// Namespace whose Gateways may reference certificate Secrets (repeatable, required).
     #[arg(long = "gateway-namespace", required = true)]
     pub gateway_namespaces: Vec<String>,
     /// GatewayClass name.
@@ -131,6 +131,23 @@ pub struct GatewayProxyArgs {
     /// Memory limit in bytes (default: the cgroup memory.max).
     #[arg(long)]
     pub memory_limit_bytes: Option<u64>,
+    /// Namespace of the Gateway this proxy serves; snapshots of other Gateways are refused.
+    #[arg(
+        long = "gateway-namespace",
+        env = "FASTWAF_GATEWAY_NAMESPACE",
+        default_value = ""
+    )]
+    pub gateway_namespace: String,
+    /// Name of the Gateway this proxy serves.
+    #[arg(
+        long = "gateway-name",
+        env = "FASTWAF_GATEWAY_NAME",
+        default_value = ""
+    )]
+    pub gateway_name: String,
+    /// `metadata.uid` of the Gateway this proxy serves.
+    #[arg(long = "gateway-uid", env = "FASTWAF_GATEWAY_UID", default_value = "")]
+    pub gateway_uid: String,
     /// Log format: json or text (`FASTWAF_LOG_FORMAT`).
     #[arg(long, env = "FASTWAF_LOG_FORMAT", default_value = "json")]
     pub log_format: String,
@@ -142,7 +159,7 @@ pub struct GatewayRbacArgs {
     /// Release namespace.
     #[arg(long, default_value = "fastwaf-system")]
     pub namespace: String,
-    /// Namespace whose Gateways may reference Secrets and ConfigMaps (repeatable).
+    /// Namespace whose Gateways may reference certificate Secrets (repeatable).
     #[arg(long = "gateway-namespace")]
     pub gateway_namespaces: Vec<String>,
 }
@@ -228,6 +245,11 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
                     uid: args.pod_uid,
                 },
                 memory_limit_bytes: args.memory_limit_bytes,
+                gateway: Some(fastwaf_gw_proxy::GatewayIdentity {
+                    namespace: args.gateway_namespace,
+                    name: args.gateway_name,
+                    uid: args.gateway_uid,
+                }),
             };
             run_async(
                 log_format(&args.log_format),
@@ -270,6 +292,37 @@ mod tests {
         ];
         argv.extend_from_slice(extra);
         Controller::try_parse_from(argv).map(|c| c.args)
+    }
+
+    #[derive(Debug, Parser)]
+    struct ProxyCli {
+        #[command(flatten)]
+        args: GatewayProxyArgs,
+    }
+
+    #[test]
+    fn proxy_identity_flags_name_the_gateway() {
+        let p = ProxyCli::try_parse_from([
+            "proxy",
+            "--controller-san",
+            "c.example.com",
+            "--gateway-namespace",
+            "app",
+            "--gateway-name",
+            "gw",
+            "--gateway-uid",
+            "u-1",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(
+            (
+                p.gateway_namespace.as_str(),
+                p.gateway_name.as_str(),
+                p.gateway_uid.as_str()
+            ),
+            ("app", "gw", "u-1")
+        );
     }
 
     #[test]
