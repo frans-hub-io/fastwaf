@@ -1,0 +1,55 @@
+# Architecture
+
+| | Gateway controller | Proxy |
+|---|---|---|
+| Command | `fastwaf gateway controller` | `fastwaf gateway proxy` |
+| Deployment | `fastwaf-gateway-controller`, created by the chart | `fwgw-<hash>`, one per Gateway, created by the controller |
+| Replicas | 2 by default, one leader (Lease `fastwaf-gateway-controller`) | `gateway.proxy.replicas` (2 by default), all serve |
+| Kubernetes API | yes (its own ServiceAccount) | no: no service account token, no RBAC |
+| Egress | API server, proxies on 9444 | only the pods behind each backend Service, on their target ports |
+| Job | watches Gateway API objects and the FastWAF gateway kinds, writes status and events, provisions the proxies, pushes snapshots | accepts connections, applies limits and policy, forwards to backends, serves metrics |
+
+Both run from the `fastwaf` image. The HTTP WAF controller and data plane are separate Deployments and are not
+involved.
+
+## One proxy Deployment per Gateway
+
+For each accepted Gateway of its class, the controller creates in the release namespace:
+
+- a Deployment and a Service named `fwgw-<hash>` (a hash of the Gateway's namespace and name), with one Service port
+  per programmed listener;
+- a NetworkPolicy: ingress on the listener ports, on 9444 from the controller pods and on 9090 from
+  `gateway.networkPolicy.monitoringSelectors`; egress only to the pods each backend Service selects, on their target
+  ports;
+- a PodDisruptionBudget with `minAvailable: 1` when the Gateway has two or more replicas.
+
+Each Gateway gets its own address, may reuse ports another Gateway uses, and receives only its own certificates. A
+parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, its objects are
+deleted by label; the controller sets no finalizers on your objects.
+
+The Gateway's `status.addresses` come from the Service: the `LoadBalancer` ingress, or the ClusterIP with
+`gateway.proxy.serviceType: ClusterIP`.
+
+## Snapshots
+
+The controller compiles everything one Gateway needs into a snapshot: settings (budgets, drain, TLS and UDP
+defaults), the topology (listeners with their mode and limits, routes), one endpoints object per backend Service
+(its ClusterIP and port), the MQTT policies and the listener certificates. Snapshots are content-addressed and pushed
+over mutual TLS on port 9444, the same delivery the HTTP WAF uses, with a separate manifest format that a WAF data
+plane refuses.
+
+- A proxy validates and builds a snapshot off the connection path and swaps it in atomically. A snapshot that fails
+  is rejected; the last good one keeps serving.
+- A proxy is Ready only after it has applied a snapshot and bound every listener in it.
+- Certificate keys stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
+  read-only root file system and no writable volume.
+- Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot.
+
+`Programmed=True` on a Gateway means it has an address and at least one Ready proxy pod has applied the Gateway's
+current snapshot.
+
+## Identifiers
+
+Listener ids follow `(port, protocol)` and, for TLS listeners with a hostname, the hostname, so renaming a listener
+does not rebind its port. Route ids follow the route's age: when two TLS routes match a client hello equally, the
+older route wins, as Gateway API requires.
