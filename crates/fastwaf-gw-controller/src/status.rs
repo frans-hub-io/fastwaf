@@ -90,6 +90,14 @@ pub mod reasons {
     /// `AppProtocol` (route `fastwaf.franshub.io/PolicyAttached=False`: parsed because of the
     /// backend's `appProtocol: mqtt`, with the default allow policy).
     pub const APP_PROTOCOL: &str = "AppProtocol";
+    /// `NamespaceNotAllowed` (Gateway `Accepted=False`: the controller's settings do not admit
+    /// Gateways of the class in this namespace).
+    pub const NAMESPACE_NOT_ALLOWED: &str = "NamespaceNotAllowed";
+    /// `LimitExceeded` (Gateway or route `Accepted=False`: over a platform budget).
+    pub const LIMIT_EXCEEDED: &str = "LimitExceeded";
+    /// `NameInUse` (Gateway `Programmed=False`: a data-plane object with the Gateway's name
+    /// belongs to another Gateway).
+    pub const NAME_IN_USE: &str = "NameInUse";
 }
 
 /// One condition, without its transition time.

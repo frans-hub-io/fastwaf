@@ -6,6 +6,7 @@ use fastwaf_core::Digest;
 use fastwaf_gw_model::ir::{NsNameIr, TlsCertIr};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use zeroize::Zeroize;
 
 use crate::model::SecretView;
 
@@ -14,6 +15,9 @@ pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 
 /// The certificate of a Secret, or why it is not usable.
 pub fn certificate(secret: &SecretView, salt_key: &[u8]) -> Result<TlsCertIr, String> {
+    if let Some(p) = &secret.problem {
+        return Err(p.clone());
+    }
     if secret.type_ != "kubernetes.io/tls" {
         return Err(format!(
             "Secret type is {:?}, not kubernetes.io/tls",
@@ -29,10 +33,11 @@ pub fn certificate(secret: &SecretView, salt_key: &[u8]) -> Result<TlsCertIr, St
     let Some(leaf) = chain.first() else {
         return Err("tls.crt holds no certificate".into());
     };
-    let key = PrivateKeyDer::from_pem_slice(&secret.key_pem)
+    let mut key = PrivateKeyDer::from_pem_slice(&secret.key_pem)
         .map_err(|_| "tls.key is not a PEM private key".to_owned())?;
-    let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)
-        .map_err(|_| "tls.key is not a supported private key".to_owned())?;
+    let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key);
+    key.zeroize();
+    let signer = signer.map_err(|_| "tls.key is not a supported private key".to_owned())?;
     let certified = rustls::sign::CertifiedKey::new(chain.clone(), signer);
     match certified.keys_match() {
         Ok(()) => {}
@@ -95,6 +100,7 @@ pub(crate) mod tests {
             type_: "kubernetes.io/tls".into(),
             cert_pem: test_pem(crt),
             key_pem: test_pem(key),
+            problem: None,
         }
     }
 
@@ -124,6 +130,9 @@ pub(crate) mod tests {
         let mut opaque = secret("app", "c", "server.crt", "server.key");
         opaque.type_ = "Opaque".into();
         assert!(certificate(&opaque, b"k").is_err());
+        let mut dropped = secret("app", "c", "server.crt", "server.key");
+        dropped.problem = Some("Secret is larger than 65536 bytes".into());
+        assert!(certificate(&dropped, b"k").unwrap_err().contains("larger"));
         let e = certificate(&wrong, b"k").unwrap_err();
         assert!(!e.contains("PRIVATE"));
     }

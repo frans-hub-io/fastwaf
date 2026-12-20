@@ -121,6 +121,11 @@ pub struct DataPlaneObservation {
     /// Listeners a data-plane pod could not bind (`Applied.errors` with code `bind`, object
     /// `listener/<id>`), with the pod's message.
     pub bind_failures: BTreeMap<ListenerId, String>,
+    /// A data-plane object with this Gateway's name belongs to another Gateway; it is never
+    /// adopted (contract amendment A23-C).
+    pub name_conflict: Option<String>,
+    /// Why the Gateway's proxy certificate cannot be issued (contract amendment A24-C).
+    pub identity_error: Option<String>,
 }
 
 /// Everything the controller has observed that one plan may read.
@@ -158,6 +163,9 @@ pub struct GwWorld {
     pub listener_policies: Vec<ListenerPolicyView>,
     /// `FastWafListenerOverride` objects.
     pub overrides: Vec<ListenerOverrideView>,
+    /// Services with at least one EndpointSlice that the EndpointSlice controller does not
+    /// manage (contract amendment A26-C).
+    pub unmanaged_endpoints: BTreeSet<NsName>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -209,6 +217,12 @@ impl std::fmt::Debug for GatewaySnapshotInput {
             .field("topology", &self.topology_digest)
             .field("objects", &self.builder.len())
             .finish()
+    }
+}
+
+impl Drop for GatewaySnapshotInput {
+    fn drop(&mut self) {
+        self.builder.zero_secrets();
     }
 }
 
@@ -518,6 +532,19 @@ struct ListenerEval<'a> {
     shadowed_by: Option<String>,
 }
 
+impl Drop for ListenerEval<'_> {
+    fn drop(&mut self) {
+        zero_certs(&mut self.certs);
+    }
+}
+
+fn zero_certs(certs: &mut Vec<TlsCertIr>) {
+    for c in certs.iter_mut() {
+        zeroize::Zeroize::zeroize(&mut c.key_pem);
+    }
+    certs.clear();
+}
+
 impl ListenerEval<'_> {
     fn programmable(&self) -> bool {
         self.accepted.status && self.resolved.status && self.conflict.is_none()
@@ -709,7 +736,7 @@ fn eval_listeners<'a>(
                     reason: (*reason).to_owned(),
                     note: format!("listener {}: {message}", l.name),
                 });
-                certs.clear();
+                zero_certs(&mut certs);
             }
         }
         out.push(ListenerEval {
@@ -904,6 +931,25 @@ fn resolve_backends<'a>(
             ));
             out.push(unresolved);
             continue;
+        }
+        if !world.dataplane.tenancy.allow_unmanaged_endpoints {
+            let why = if svc.selector.is_empty() {
+                Some("the Service has no selector")
+            } else if world.unmanaged_endpoints.contains(&svc.key) {
+                Some(
+                    "the Service has EndpointSlices that the EndpointSlice controller does not manage",
+                )
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                problems.push((
+                    reasons::UNSUPPORTED_VALUE,
+                    format!("{shown}: {why}; backends must be the pods the Service selects"),
+                ));
+                out.push(unresolved);
+                continue;
+            }
         }
         out.push(ResolvedBackend {
             service: Some(svc),
@@ -1227,10 +1273,12 @@ fn cidrs(list: &[String], field: &str) -> Result<Vec<ipnet::IpNet>, String> {
         .collect()
 }
 
-/// `base` with the fields `p` sets. `spec.udp` applies to UDP listeners only.
+/// `base` with the fields `p` sets. `spec.udp` applies to UDP listeners only. A result above
+/// the platform maxima is refused (contract amendment A28-C).
 fn apply_limit_policy(
     base: &ListenerLimitsIr,
     udp_base: &UdpDefaultsIr,
+    maxima: &crate::tenancy::LimitMaxima,
     p: &ListenerPolicyView,
     protocol: Option<L4Protocol>,
 ) -> Result<ListenerLimitsIr, String> {
@@ -1297,6 +1345,10 @@ fn apply_limit_policy(
             "the merged limits are not valid: {}",
             problems.join("; ")
         ));
+    }
+    let over = maxima.exceeded(&out, udp_base);
+    if !over.is_empty() {
+        return Err(over.join("; "));
     }
     Ok(out)
 }
@@ -1383,6 +1435,7 @@ fn plan_listener_limits(
         }
     }
     let udp_base = &world.dataplane.udp;
+    let maxima = &world.dataplane.limit_maxima;
     if let Some(p) = gateway_level {
         let targets: Vec<usize> = (0..listeners.len()).filter(|i| programmed(*i)).collect();
         if targets.is_empty() {
@@ -1397,7 +1450,7 @@ fn plan_listener_limits(
             let merged: Result<Vec<(usize, ListenerLimitsIr)>, String> = targets
                 .iter()
                 .map(|i| {
-                    apply_limit_policy(&out[*i], udp_base, p, listeners[*i].protocol)
+                    apply_limit_policy(&out[*i], udp_base, maxima, p, listeners[*i].protocol)
                         .map(|l| (*i, l))
                         .map_err(|e| format!("listener {}: {e}", listeners[*i].spec.name))
                 })
@@ -1421,7 +1474,7 @@ fn plan_listener_limits(
     }
     for (i, p) in listener_level {
         let l = &listeners[i];
-        match apply_limit_policy(&out[i], udp_base, p, l.protocol) {
+        match apply_limit_policy(&out[i], udp_base, maxima, p, l.protocol) {
             Ok(limits) => {
                 out[i] = limits;
                 let first = (l.protocol == Some(L4Protocol::Tls))
@@ -1659,6 +1712,8 @@ pub fn plan_gateway(
             format!("GatewayClass {} is not accepted", gw.class),
             g,
         )
+    } else if let Some((reason, message)) = gateway_admission(world, gw) {
+        Condition::new(types::ACCEPTED, false, reason, message, g)
     } else if gw.has_addresses {
         Condition::new(
             types::ACCEPTED,
@@ -1714,6 +1769,7 @@ pub fn plan_gateway(
     let mut route_status = Vec::new();
     let mut attachments: Vec<(&RouteView, Attachment, Vec<ResolvedBackend<'_>>)> = Vec::new();
     let mut attached_count = vec![0i32; listeners.len()];
+    let mut budget = RouteBudget::new(world, &listeners);
     for route in &routes {
         let refs: Vec<_> = route
             .parent_refs
@@ -1829,6 +1885,24 @@ pub fn plan_gateway(
                 parent_ref: p.raw.clone(),
                 conditions: vec![cond, resolved.clone()],
             });
+        }
+        if !attachment.listeners.is_empty()
+            && let Some(message) = budget.admit(route, gateway)
+        {
+            for p in parents.iter_mut() {
+                for c in p.conditions.iter_mut() {
+                    if c.type_ == types::ACCEPTED && c.status {
+                        *c = Condition::new(
+                            types::ACCEPTED,
+                            false,
+                            reasons::LIMIT_EXCEEDED,
+                            message.clone(),
+                            rg,
+                        );
+                    }
+                }
+            }
+            attachment.listeners.clear();
         }
         for i in &attachment.listeners {
             attached_count[*i] += 1;
@@ -2138,6 +2212,7 @@ pub fn plan_gateway(
                 if !serving.is_empty() {
                     provision = Some(provision::render(
                         gateway,
+                        &gw.meta.uid,
                         &world.controller_namespace,
                         &world.dataplane,
                         &serving,
@@ -2149,8 +2224,8 @@ pub fn plan_gateway(
                     topology,
                     settings_digest: s,
                     topology_digest: t,
-                    builder: builder.builder,
-                    digests: builder.digests,
+                    builder: std::mem::take(&mut builder.builder),
+                    digests: std::mem::take(&mut builder.digests),
                 });
             }
             (s, t) => {
@@ -2167,6 +2242,17 @@ pub fn plan_gateway(
         }
     }
 
+    if let Some(owner) = &obs.name_conflict {
+        provision = None;
+        snapshot = None;
+        events.push(EventSpec {
+            warning: true,
+            kind: "Gateway".into(),
+            object: gateway.clone(),
+            reason: reasons::NAME_IN_USE.into(),
+            note: owner.clone(),
+        });
+    }
     let applied = snapshot.as_ref().is_some_and(|s| {
         obs.ready_applied
             .iter()
@@ -2178,6 +2264,14 @@ pub fn plan_gateway(
             false,
             reasons::INVALID,
             "the Gateway is not accepted",
+            g,
+        )
+    } else if let Some(owner) = &obs.name_conflict {
+        Condition::new(
+            types::PROGRAMMED,
+            false,
+            reasons::NAME_IN_USE,
+            owner.clone(),
             g,
         )
     } else if snapshot.is_none() {
@@ -2204,6 +2298,8 @@ pub fn plan_gateway(
             "the Gateway's Service has no address yet",
             g,
         )
+    } else if let Some(e) = &obs.identity_error {
+        Condition::new(types::PROGRAMMED, false, reasons::PENDING, e.clone(), g)
     } else if let Some(e) = &obs.snapshot_error {
         Condition::new(types::PROGRAMMED, false, reasons::PENDING, e.clone(), g)
     } else if !applied {
@@ -2319,6 +2415,95 @@ pub fn plan_gateway(
         snapshot,
         events,
         policy_notes,
+    }
+}
+
+/// Whether the controller's settings admit `gw`: its namespace is allowed for the class, and
+/// it is among the oldest `maxGatewaysPerNamespace` Gateways of our classes there (contract
+/// amendment A25-C).
+fn gateway_admission(world: &GwWorld, gw: &GatewayView) -> Option<Problem> {
+    let t = &world.dataplane.tenancy;
+    let ns = &gw.meta.key.namespace;
+    if !t.namespace_allowed(ns, world.namespaces.get(ns), &gw.class) {
+        return Some((
+            reasons::NAMESPACE_NOT_ALLOWED,
+            format!(
+                "Gateways of class {} are accepted only in {}",
+                gw.class,
+                t.describe(&gw.class)
+            ),
+        ));
+    }
+    let mut same: Vec<&GatewayView> = world
+        .gateways
+        .values()
+        .filter(|o| {
+            o.meta.key.namespace == *ns
+                && world
+                    .classes
+                    .get(&o.class)
+                    .is_some_and(|c| c.controller_name == world.controller_name)
+        })
+        .collect();
+    same.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    let rank = same.iter().position(|o| o.meta.key == gw.meta.key)?;
+    let max = t.max_gateways_per_namespace;
+    (rank >= usize::try_from(max).unwrap_or(usize::MAX)).then(|| {
+        (
+            reasons::LIMIT_EXCEEDED,
+            format!(
+                "namespace {ns} already has {max} older Gateways of FastWAF classes; at most {max} per namespace are accepted"
+            ),
+        )
+    })
+}
+
+/// The per-Gateway route budgets (contract amendment A25-C): routes per namespace, backendRefs
+/// per route, and snapshot objects. Routes are admitted oldest first, so a new route that does
+/// not fit never displaces an older one.
+struct RouteBudget<'w> {
+    tenancy: &'w crate::tenancy::TenancyConfig,
+    per_namespace: BTreeMap<String, u32>,
+    objects: usize,
+}
+
+impl<'w> RouteBudget<'w> {
+    fn new(world: &'w GwWorld, listeners: &[ListenerEval<'_>]) -> Self {
+        RouteBudget {
+            tenancy: &world.dataplane.tenancy,
+            per_namespace: BTreeMap::new(),
+            objects: 2 + listeners.iter().map(|l| l.certs.len()).sum::<usize>(),
+        }
+    }
+
+    /// `None` admits the route and counts it; otherwise why it is over budget.
+    fn admit(&mut self, route: &RouteView, gateway: &NsName) -> Option<String> {
+        let t = self.tenancy;
+        let ns = &route.meta.key.namespace;
+        let refs = route.backends.len();
+        if refs > usize::try_from(t.max_backend_refs_per_route).unwrap_or(usize::MAX) {
+            return Some(format!(
+                "the route has {refs} backendRefs; at most {} per route are accepted",
+                t.max_backend_refs_per_route
+            ));
+        }
+        let used = self.per_namespace.get(ns).copied().unwrap_or(0);
+        if used >= t.max_routes_per_namespace {
+            return Some(format!(
+                "namespace {ns} already has {used} older routes on Gateway {gateway}; at most {} per namespace are accepted",
+                t.max_routes_per_namespace
+            ));
+        }
+        let cost = refs + 1;
+        let max = usize::try_from(t.max_snapshot_objects).unwrap_or(usize::MAX);
+        if self.objects + cost > max {
+            return Some(format!(
+                "Gateway {gateway} would hold more than {max} snapshot objects; older routes keep their place"
+            ));
+        }
+        self.objects += cost;
+        self.per_namespace.insert(ns.clone(), used + 1);
+        None
     }
 }
 

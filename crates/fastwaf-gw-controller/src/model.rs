@@ -140,6 +140,11 @@ pub struct LabelSelector {
 }
 
 impl LabelSelector {
+    /// From a `metav1.LabelSelector` in JSON.
+    pub fn from_json(v: &Value) -> LabelSelector {
+        Self::from_value(v)
+    }
+
     fn from_value(v: &Value) -> LabelSelector {
         LabelSelector {
             match_labels: labels_at(v, "/matchLabels"),
@@ -589,7 +594,8 @@ impl ServiceView {
     }
 }
 
-/// A `kubernetes.io/tls` Secret. The key stays in memory only (GW-18).
+/// A `kubernetes.io/tls` Secret, read by name (contract amendment A27-C). The key stays in
+/// memory only and is zeroed when the view is dropped (GW-18).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretView {
     /// Namespace and name.
@@ -604,6 +610,15 @@ pub struct SecretView {
     pub cert_pem: Vec<u8>,
     /// `data["tls.key"]`, decoded.
     pub key_pem: Vec<u8>,
+    /// Why the Secret's data was not kept (too large, over the controller's budget); the data
+    /// fields are then empty.
+    pub problem: Option<String>,
+}
+
+impl Drop for SecretView {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key_pem);
+    }
 }
 
 impl std::fmt::Debug for SecretView {

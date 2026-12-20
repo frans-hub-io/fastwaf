@@ -18,6 +18,7 @@ use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
 
 pub mod certs;
+pub mod identity;
 pub mod metrics;
 pub mod model;
 pub mod plan;
@@ -25,6 +26,7 @@ pub mod provision;
 pub mod rbac;
 mod runtime;
 pub mod status;
+pub mod tenancy;
 
 pub use plan::CONTROLLER_NAME;
 
@@ -47,13 +49,17 @@ pub struct DataPlaneTemplate {
     pub image_pull_policy: String,
     /// `imagePullSecrets` names.
     pub image_pull_secrets: Vec<String>,
-    /// Secret with the proxies' snapshot server certificate (`tls.crt`, `tls.key`, `ca.crt`),
-    /// in the controller namespace.
-    pub tls_secret: String,
     /// SAN the controller's client certificate carries; the proxies require it.
     pub controller_san: String,
-    /// DNS name the proxies' server certificate carries; the controller verifies it.
+    /// Base of the DNS name each Gateway's proxy certificate carries
+    /// (`<gateway uid>.gateway.<proxy_san>`); the controller verifies it per Gateway.
     pub proxy_san: String,
+    /// The CA that signs each Gateway's proxy certificate.
+    pub issuer: identity::IssuerFiles,
+    /// Who may own Gateways and what one Gateway may hold.
+    pub tenancy: tenancy::TenancyConfig,
+    /// Maxima of the limits a `FastWafListenerPolicy` may set.
+    pub limit_maxima: tenancy::LimitMaxima,
     /// Labels of the controller pods (NetworkPolicy ingress to 9444).
     pub controller_pod_labels: BTreeMap<String, String>,
     /// NetworkPolicy peers allowed to scrape 9090 (`networkPolicy.monitoringSelectors`).
@@ -74,6 +80,13 @@ impl DataPlaneTemplate {
     pub fn limit_problems(&self) -> Vec<String> {
         let mut out = self.listener_limits.problems();
         out.extend(self.udp.problems());
+        out.extend(
+            self.limit_maxima
+                .exceeded(&self.listener_limits, &self.udp)
+                .into_iter()
+                .map(|e| format!("chart default {e}")),
+        );
+        out.extend(self.tenancy.problems());
         out
     }
 }
@@ -83,7 +96,8 @@ impl DataPlaneTemplate {
 pub struct GatewayControllerConfig {
     /// Release namespace: data-plane objects live here.
     pub namespace: String,
-    /// Namespaces with Roles for Secret and ConfigMap reads; required, non-empty.
+    /// Namespaces with Roles for reading listener certificate Secrets by name; required,
+    /// non-empty.
     pub gateway_namespaces: Vec<String>,
     /// GatewayClass name (`fastwaf`).
     pub class_name: String,
@@ -98,17 +112,22 @@ pub struct GatewayControllerConfig {
 /// Runs the controller until `shutdown` is cancelled.
 ///
 /// Settings that `fastwaf gateway controller` has no flag for yet are read from the
-/// environment when the template leaves them empty (the chart sets them):
-/// `FASTWAF_GATEWAY_PROXY_TLS_SECRET`, `FASTWAF_CONTROLLER_SAN`, `FASTWAF_GATEWAY_PROXY_SAN`,
+/// environment when the template leaves them at their defaults (the chart sets them):
+/// `FASTWAF_CONTROLLER_SAN`, `FASTWAF_GATEWAY_PROXY_SAN`,
 /// `FASTWAF_GATEWAY_CONTROLLER_LABELS` (JSON object), `FASTWAF_GATEWAY_MONITORING_SELECTORS`
 /// (JSON array), `FASTWAF_GATEWAY_IMAGE_PULL_POLICY`, `FASTWAF_GATEWAY_IMAGE_PULL_SECRETS`
 /// (comma-separated), `FASTWAF_GATEWAY_PROXY_RESOURCES` (JSON),
 /// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
-/// `nodeSelector`, `affinity`, `tolerations`) and `POD_NAME`.
+/// `nodeSelector`, `affinity`, `tolerations`), `FASTWAF_GATEWAY_TENANCY` and
+/// `FASTWAF_GATEWAY_LIMIT_MAXIMA` (JSON objects, [`tenancy::TenancyConfig`] and
+/// [`tenancy::LimitMaxima`]), `FASTWAF_GATEWAY_CA_CERT`, `FASTWAF_GATEWAY_CA_KEY`,
+/// `FASTWAF_GATEWAY_PROXY_CERT_DAYS`, `FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS` and `POD_NAME`. A
+/// tenancy or maxima variable that does not parse stops the controller.
 pub async fn run(cfg: GatewayControllerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     fastwaf_snapshot::tls::ensure_crypto_provider();
+    let cfg = runtime::with_env_defaults(cfg)?;
     let client = kube::Client::try_default().await?;
-    runtime::run(runtime::with_env_defaults(cfg), client, shutdown).await
+    runtime::run(cfg, client, shutdown).await
 }
 
 /// [`run`] with a given API client (tests run the controller against a local API server).
@@ -117,5 +136,5 @@ pub async fn run_with_client(
     client: kube::Client,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    runtime::run(runtime::with_env_defaults(cfg), client, shutdown).await
+    runtime::run(runtime::with_env_defaults(cfg)?, client, shutdown).await
 }

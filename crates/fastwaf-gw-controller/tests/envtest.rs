@@ -1,6 +1,9 @@
 //! envtest: the gateway controller against a local etcd and kube-apiserver, with exactly the
 //! RBAC of `rbac::rbac_objects`. Covers the CRD validation of the FastWAF gateway kinds, listener
-//! overrides (GW-15), listener policies and broker policy status.
+//! overrides (GW-15), listener policies and broker policy status, and the tenancy rules of
+//! amendments A23-C to A28-C: per-Gateway proxy certificates, data-plane names held by another
+//! Gateway, namespace admission, backends from managed EndpointSlices, platform maxima, and
+//! listener certificates read by name without list or watch.
 //!
 //! Gated: runs only when `FASTWAF_ENVTEST_DIR` (etcd, kube-apiserver) and
 //! `FASTWAF_GATEWAY_API_CRDS` (the Gateway API standard-install YAML) are set. The PIDs of etcd
@@ -13,14 +16,20 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use fastwaf_gw_controller::{DataPlaneTemplate, GatewayControllerConfig, rbac};
+use fastwaf_gw_controller::identity::IssuerFiles;
+use fastwaf_gw_controller::plan::NsName;
+use fastwaf_gw_controller::{DataPlaneTemplate, GatewayControllerConfig, provision, rbac};
 use fastwaf_snapshot::TlsFiles;
+use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::Namespace;
+use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{Api, ApiResource, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::{DynamicObject, GroupVersionKind};
 use kube::{Client, Config};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -459,6 +468,304 @@ async fn rejected(client: &Client, what: &str, obj: Value, needle: &str) {
     }
 }
 
+fn gateway_named(ns: &str, name: &str, listeners: Value) -> Value {
+    json!({
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "Gateway",
+        "metadata": {"namespace": ns, "name": name},
+        "spec": {"gatewayClassName": "fastwaf", "listeners": listeners}
+    })
+}
+
+async fn gateway_condition(
+    client: &Client,
+    gw: &Value,
+    type_: &str,
+) -> Option<(String, String, String)> {
+    let g = get(client, gw).await?;
+    let c = condition(&g["status"]["conditions"], type_)?;
+    Some((
+        c["status"].as_str()?.to_owned(),
+        c["reason"].as_str()?.to_owned(),
+        c["message"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
+async fn route_resolved(client: &Client, name: &str) -> Option<(String, String, String)> {
+    let r = get(
+        client,
+        &json!({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "TCPRoute", "metadata": {"namespace": APP, "name": name}}),
+    )
+    .await?;
+    let parent = r["status"]["parents"].as_array()?.first()?.clone();
+    let c = condition(&parent["conditions"], "ResolvedRefs")?;
+    Some((
+        c["status"].as_str()?.to_owned(),
+        c["reason"].as_str()?.to_owned(),
+        c["message"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
+fn tcp_route(name: &str, backend: &str) -> Value {
+    json!({
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "TCPRoute",
+        "metadata": {"namespace": APP, "name": name},
+        "spec": {
+            "parentRefs": [{"name": "gw", "sectionName": "mqtt"}],
+            "rules": [{"backendRefs": [{"name": backend, "port": 1883}]}]
+        }
+    })
+}
+
+async fn tenancy_checks(admin: &Client, controller: &Client, certs: &Path) {
+    let gw = get(admin, &gateway()).await.unwrap();
+    let uid = gw["metadata"]["uid"].as_str().unwrap().to_owned();
+    let name = provision::object_name(&NsName::new(APP, "gw"));
+    assert_eq!(name.len(), 63);
+    let deployments: Api<Deployment> = Api::namespaced(admin.clone(), CONTROLLER_NS);
+    let deployment = eventually("proxy Deployment", || async {
+        deployments.get_opt(&name).await.ok().flatten()
+    })
+    .await;
+    let env = &deployment
+        .spec
+        .as_ref()
+        .unwrap()
+        .template
+        .spec
+        .as_ref()
+        .unwrap()
+        .containers[0]
+        .env
+        .clone()
+        .unwrap();
+    let env_of = |k: &str| {
+        env.iter()
+            .find(|e| e.name == k)
+            .and_then(|e| e.value.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(env_of("FASTWAF_GATEWAY_NAMESPACE"), APP);
+    assert_eq!(env_of("FASTWAF_GATEWAY_NAME"), "gw");
+    assert_eq!(env_of("FASTWAF_GATEWAY_UID"), uid);
+    let secrets: Api<Secret> = Api::namespaced(admin.clone(), CONTROLLER_NS);
+    let secret = eventually("per-Gateway proxy certificate Secret", || async {
+        secrets.get_opt(&format!("{name}-tls")).await.ok().flatten()
+    })
+    .await;
+    let owner = &secret.metadata.owner_references.as_ref().unwrap()[0];
+    assert_eq!(owner.kind, "Deployment");
+    assert_eq!(Some(&owner.uid), deployment.metadata.uid.as_ref());
+    let data = secret.data.as_ref().unwrap();
+    let crt = &data["tls.crt"].0;
+    let leaf = CertificateDer::pem_slice_iter(crt).next().unwrap().unwrap();
+    assert_eq!(
+        fastwaf_snapshot::tls::dns_sans(&leaf),
+        vec![format!(
+            "{uid}.gateway.fastwaf-gateway-proxy.{CONTROLLER_NS}.svc"
+        )]
+    );
+    assert!(data.contains_key("tls.key") && data.contains_key("ca.crt"));
+
+    let tenant_secrets: Api<Secret> = Api::namespaced(controller.clone(), APP);
+    assert!(
+        tenant_secrets.list(&ListParams::default()).await.is_err(),
+        "the controller cannot list tenant Secrets"
+    );
+    let tenant_cms: Api<ConfigMap> = Api::namespaced(controller.clone(), APP);
+    assert!(
+        tenant_cms.list(&ListParams::default()).await.is_err(),
+        "the controller has no ConfigMap access in tenant namespaces"
+    );
+
+    let outside = gateway_named(
+        "plain",
+        "outside",
+        json!([{"name": "mqtt", "port": 1883, "protocol": "TCP"}]),
+    );
+    apply(admin, outside.clone()).await;
+    let (status, reason, message) =
+        eventually("Gateway in an unlabelled namespace refused", || async {
+            gateway_condition(admin, &outside, "Accepted")
+                .await
+                .filter(|c| c.0 == "False")
+        })
+        .await;
+    assert_eq!(
+        (status.as_str(), reason.as_str()),
+        ("False", "NamespaceNotAllowed")
+    );
+    assert!(
+        message.contains("fastwaf.franshub.io/gateway-class=fastwaf"),
+        "{message}"
+    );
+    delete(admin, &outside).await;
+
+    let gw2 = NsName::new(APP, "gw2");
+    let taken = provision::object_name(&gw2);
+    apply(
+        admin,
+        json!({
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"namespace": CONTROLLER_NS, "name": taken, "annotations": {"fastwaf.franshub.io/gateway": "other/x"}},
+            "spec": {
+                "selector": {"matchLabels": {"app": "x"}},
+                "template": {"metadata": {"labels": {"app": "x"}}, "spec": {"containers": [{"name": "x", "image": "example.com/x:1"}]}}
+            }
+        }),
+    )
+    .await;
+    let second = gateway_named(
+        APP,
+        "gw2",
+        json!([{"name": "mqtt", "port": 1883, "protocol": "TCP"}]),
+    );
+    apply(admin, second.clone()).await;
+    let (_, reason, message) = eventually("Gateway whose data-plane name is taken", || async {
+        gateway_condition(admin, &second, "Programmed")
+            .await
+            .filter(|c| c.1 == "NameInUse")
+    })
+    .await;
+    assert_eq!(reason, "NameInUse");
+    assert!(message.contains("belongs to Gateway other/x"), "{message}");
+    let kept = deployments.get(&taken).await.unwrap();
+    assert_eq!(
+        kept.metadata.annotations.unwrap()["fastwaf.franshub.io/gateway"],
+        "other/x",
+        "the object of another Gateway is not adopted"
+    );
+    assert!(
+        secrets
+            .get_opt(&format!("{taken}-tls"))
+            .await
+            .unwrap()
+            .is_none(),
+        "no certificate is issued for a Gateway whose name is taken"
+    );
+    delete(admin, &second).await;
+
+    apply(
+        admin,
+        json!({
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {"namespace": APP, "name": "bare"},
+            "spec": {"ports": [{"name": "mqtt", "port": 1883, "targetPort": 1883}]}
+        }),
+    )
+    .await;
+    apply(
+        admin,
+        json!({
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {"namespace": APP, "name": "sel"},
+            "spec": {"ports": [{"name": "mqtt", "port": 1883, "targetPort": 1883}], "selector": {"app": "sel"}}
+        }),
+    )
+    .await;
+    apply(
+        admin,
+        json!({
+            "apiVersion": "discovery.k8s.io/v1",
+            "kind": "EndpointSlice",
+            "metadata": {"namespace": APP, "name": "sel-manual", "labels": {"kubernetes.io/service-name": "sel"}},
+            "addressType": "IPv4",
+            "endpoints": [{"addresses": ["198.51.100.7"]}],
+            "ports": [{"name": "mqtt", "port": 1883, "protocol": "TCP"}]
+        }),
+    )
+    .await;
+    apply(admin, tcp_route("bare", "bare")).await;
+    apply(admin, tcp_route("sel", "sel")).await;
+    let (_, reason, message) = eventually("Service without a selector refused", || async {
+        route_resolved(admin, "bare")
+            .await
+            .filter(|c| c.0 == "False")
+    })
+    .await;
+    assert_eq!(reason, "UnsupportedValue");
+    assert!(message.contains("no selector"), "{message}");
+    let (_, reason, message) = eventually(
+        "Service with an unmanaged EndpointSlice refused",
+        || async {
+            route_resolved(admin, "sel")
+                .await
+                .filter(|c| c.0 == "False")
+        },
+    )
+    .await;
+    assert_eq!(reason, "UnsupportedValue");
+    assert!(message.contains("does not manage"), "{message}");
+    for r in ["bare", "sel"] {
+        delete(admin, &tcp_route(r, r)).await;
+    }
+
+    let secret_api: Api<Secret> = Api::namespaced(admin.clone(), APP);
+    let pem = |f: &str| std::fs::read(certs.join(f)).unwrap();
+    secret_api
+        .create(
+            &PostParams::default(),
+            &Secret {
+                metadata: kube::core::ObjectMeta {
+                    name: Some("cert".into()),
+                    namespace: Some(APP.into()),
+                    ..Default::default()
+                },
+                type_: Some("kubernetes.io/tls".into()),
+                data: Some(std::collections::BTreeMap::from([
+                    (
+                        "tls.crt".to_owned(),
+                        k8s_openapi::ByteString(pem("server.crt")),
+                    ),
+                    (
+                        "tls.key".to_owned(),
+                        k8s_openapi::ByteString(pem("server.key")),
+                    ),
+                ])),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let tls_gw = gateway_named(
+        APP,
+        "tlsgw",
+        json!([
+            {"name": "good", "port": 8883, "protocol": "TLS", "hostname": "a.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}},
+            {"name": "missing", "port": 8883, "protocol": "TLS", "hostname": "b.example.com", "tls": {"certificateRefs": [{"name": "nope"}]}}
+        ]),
+    );
+    apply(admin, tls_gw.clone()).await;
+    let listener_rr = |l: &'static str| {
+        let tls_gw = tls_gw.clone();
+        async move {
+            let g = get(admin, &tls_gw).await?;
+            let ls = g["status"]["listeners"].as_array()?;
+            let me = ls.iter().find(|x| x["name"] == l)?;
+            let c = condition(&me["conditions"], "ResolvedRefs")?;
+            Some((
+                c["status"].as_str()?.to_owned(),
+                c["reason"].as_str()?.to_owned(),
+            ))
+        }
+    };
+    let good = eventually("certificate Secret read by name", || async {
+        listener_rr("good").await.filter(|c| c.0 == "True")
+    })
+    .await;
+    assert_eq!(good.1, "ResolvedRefs");
+    let missing = eventually("missing certificate Secret reported", || async {
+        listener_rr("missing").await.filter(|c| c.0 == "False")
+    })
+    .await;
+    assert_eq!(missing.1, "InvalidCertificateRef");
+    delete(admin, &tls_gw).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn envtest_suite() {
     let (Some(bin), Some(gateway_api)) = (
@@ -490,12 +797,12 @@ async fn envtest_suite() {
         ],
     )
     .await;
-    for ns in [CONTROLLER_NS, APP] {
-        apply(
-            &admin,
-            json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ns}}),
-        )
-        .await;
+    for ns in [CONTROLLER_NS, APP, "plain"] {
+        let mut obj = json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ns}});
+        if ns == APP {
+            obj["metadata"]["labels"] = json!({"fastwaf.franshub.io/gateway-class": "fastwaf"});
+        }
+        apply(&admin, obj).await;
     }
     for obj in rbac::rbac_objects(CONTROLLER_NS, &[APP.to_owned()]) {
         apply(&admin, obj).await;
@@ -536,6 +843,38 @@ async fn envtest_suite() {
     .await;
 
     let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fastwaf-snapshot/tests/certs");
+    openssl(
+        &[
+            "ecparam",
+            "-name",
+            "prime256v1",
+            "-genkey",
+            "-noout",
+            "-out",
+            "gwca.key",
+        ],
+        &cluster.dir,
+    );
+    openssl(
+        &[
+            "req",
+            "-x509",
+            "-new",
+            "-key",
+            "gwca.key",
+            "-subj",
+            "/CN=envtest gateway CA",
+            "-days",
+            "2",
+            "-out",
+            "gwca.crt",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+        &cluster.dir,
+    );
     let admin_addr: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
     let cfg = GatewayControllerConfig {
         namespace: CONTROLLER_NS.into(),
@@ -545,6 +884,12 @@ async fn envtest_suite() {
             image: "example.com/fastwaf:envtest".into(),
             replicas: 1,
             service_type: "ClusterIP".into(),
+            issuer: IssuerFiles {
+                cert: cluster.dir.join("gwca.crt"),
+                key: cluster.dir.join("gwca.key"),
+                validity_days: 30,
+                renew_before_days: 5,
+            },
             ..DataPlaneTemplate::default()
         },
         snapshot_tls: TlsFiles::new(
@@ -566,6 +911,8 @@ async fn envtest_suite() {
         (condition(&gw["status"]["conditions"], "Accepted")?["status"] == "True").then_some(())
     })
     .await;
+
+    tenancy_checks(&admin, &cluster.controller, &certs).await;
 
     let soon = at(chrono::Duration::hours(1));
     rejected(
@@ -897,6 +1244,17 @@ async fn envtest_suite() {
     delete(&admin, &one).await;
     let m = wait_accepted(&admin, &too_many, "False", "Invalid").await;
     assert!(m.contains("maxConnectionsPerSource"), "{m}");
+
+    let loud = listener_policy(
+        "loud",
+        section("coap"),
+        None,
+        Some(json!({"replyRatio": 50})),
+    );
+    create(&admin, &loud).await.unwrap();
+    let m = wait_accepted(&admin, &loud, "False", "Invalid").await;
+    assert!(m.contains("above the platform maximum 3"), "{m}");
+    delete(&admin, &loud).await;
 
     let bp = broker_policy(
         "telemetry",

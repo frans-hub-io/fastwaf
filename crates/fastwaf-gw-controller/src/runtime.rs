@@ -22,6 +22,7 @@ use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::{
     ConfigMap, Namespace, ObjectReference, Pod, ResourceRequirements, Secret, Service,
 };
+use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
@@ -38,6 +39,7 @@ use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use crate::identity::{self, IssuingCa};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
     BrokerPolicyView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView, GrantView,
@@ -47,9 +49,10 @@ use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
     PolicyKind, RouteKey, plan_class, plan_gateway, plan_policy_statuses,
 };
-use crate::provision::{self, GATEWAY_HASH_LABEL, MANAGED_BY, PROXY_NAME};
+use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
 use crate::status::{RouteParentStatusPatch, render_route_status};
+use crate::tenancy::{ENDPOINTSLICE_CONTROLLER, MANAGED_BY_LABEL, SERVICE_NAME_LABEL};
 use crate::{GatewayControllerConfig, rbac};
 
 /// Field manager of every write.
@@ -60,20 +63,66 @@ const BUNDLE_ANNOTATION: &str = "gateway.networking.k8s.io/bundle-version";
 const TICK: Duration = Duration::from_secs(2);
 /// Provisioned objects are re-applied at least this often.
 const REAPPLY: Duration = Duration::from_secs(300);
+/// A data-plane name held by another Gateway's object is checked again after this long.
+const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
+/// A listener certificate Secret that was read is read again after this long.
+const SECRET_REFRESH: Duration = Duration::from_secs(30);
+/// A listener certificate Secret that was missing or unreadable is read again after this long.
+const SECRET_RETRY: Duration = Duration::from_secs(5);
+/// Listener certificate Secrets read per reconcile at most; the rest wait for the next one.
+const SECRET_READS_PER_PASS: usize = 64;
+/// Bytes of listener certificate data the controller keeps at most (contract amendment A27-C).
+pub(crate) const SECRET_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// The issuing CA files are read again after this long.
+const ISSUER_RELOAD: Duration = Duration::from_secs(60);
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 /// Fills template settings that `fastwaf gateway controller` has no flag for from the
-/// environment, then from defaults.
-pub(crate) fn with_env_defaults(mut cfg: GatewayControllerConfig) -> GatewayControllerConfig {
+/// environment, then from defaults. A tenancy or maxima variable that does not parse is an
+/// error.
+pub(crate) fn with_env_defaults(
+    mut cfg: GatewayControllerConfig,
+) -> anyhow::Result<GatewayControllerConfig> {
     let ns = cfg.namespace.clone();
     let t = &mut cfg.dataplane;
-    if t.tls_secret.is_empty() {
-        t.tls_secret = env("FASTWAF_GATEWAY_PROXY_TLS_SECRET")
-            .unwrap_or_else(|| "fastwaf-gateway-proxy-tls".into());
+    if let Some(v) = env("FASTWAF_GATEWAY_TENANCY") {
+        t.tenancy = serde_json::from_str(&v)
+            .map_err(|e| anyhow::anyhow!("FASTWAF_GATEWAY_TENANCY: {e}"))?;
     }
+    if let Some(v) = env("FASTWAF_GATEWAY_LIMIT_MAXIMA") {
+        t.limit_maxima = serde_json::from_str(&v)
+            .map_err(|e| anyhow::anyhow!("FASTWAF_GATEWAY_LIMIT_MAXIMA: {e}"))?;
+    }
+    if let Some(v) = env("FASTWAF_GATEWAY_CA_CERT") {
+        t.issuer.cert = v.into();
+    }
+    if let Some(v) = env("FASTWAF_GATEWAY_CA_KEY") {
+        t.issuer.key = v.into();
+    }
+    for (name, field) in [
+        (
+            "FASTWAF_GATEWAY_PROXY_CERT_DAYS",
+            &mut t.issuer.validity_days,
+        ),
+        (
+            "FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS",
+            &mut t.issuer.renew_before_days,
+        ),
+    ] {
+        if let Some(v) = env(name) {
+            *field = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+        }
+    }
+    anyhow::ensure!(
+        t.issuer.validity_days > t.issuer.renew_before_days.saturating_add(1),
+        "the proxy certificate validity must be longer than its renewal window plus one day"
+    );
     if t.controller_san.is_empty() {
         t.controller_san =
             env("FASTWAF_CONTROLLER_SAN").unwrap_or_else(|| format!("{}.{ns}.svc", rbac::NAME));
@@ -130,7 +179,7 @@ pub(crate) fn with_env_defaults(mut cfg: GatewayControllerConfig) -> GatewayCont
     if t.service_type.is_empty() {
         t.service_type = "LoadBalancer".into();
     }
-    cfg
+    Ok(cfg)
 }
 
 fn spawn_watch<K>(
@@ -232,7 +281,7 @@ struct Watches {
     overrides: Option<Store<DynamicObject>>,
     services: Store<Service>,
     namespaces: Store<PartialObjectMeta<Namespace>>,
-    secrets: Vec<Store<Secret>>,
+    endpoint_slices: Store<PartialObjectMeta<EndpointSlice>>,
     pods: Store<Pod>,
     deployments: Store<Deployment>,
     network_policies: Store<NetworkPolicy>,
@@ -257,9 +306,7 @@ impl Watches {
         }
         let _ = self.services.wait_until_ready().await;
         let _ = self.namespaces.wait_until_ready().await;
-        for s in &self.secrets {
-            let _ = s.wait_until_ready().await;
-        }
+        let _ = self.endpoint_slices.wait_until_ready().await;
         let _ = self.pods.wait_until_ready().await;
         let _ = self.deployments.wait_until_ready().await;
         let _ = self.network_policies.wait_until_ready().await;
@@ -271,16 +318,174 @@ fn to_value<T: serde::Serialize>(o: &T) -> Value {
     serde_json::to_value(o).unwrap_or(Value::Null)
 }
 
-fn secret_view(s: &Secret) -> Option<SecretView> {
-    let data = s.data.as_ref()?;
-    Some(SecretView {
-        key: NsName::new(s.namespace()?, s.name_any()),
+/// The view of a Secret read by name, keeping its data only when it is at most
+/// `MAX_SECRET_BYTES` and fits in `budget` bytes. The Secret's own data is zeroed.
+pub(crate) fn secret_view(key: &NsName, mut s: Secret, budget: usize) -> SecretView {
+    let mut data = s.data.take().unwrap_or_default();
+    let size: usize = data.values().map(|b| b.0.len()).sum();
+    let type_ = s.type_.clone().unwrap_or_default();
+    let mut view = SecretView {
+        key: key.clone(),
         uid: s.uid().unwrap_or_default(),
         resource_version: s.resource_version().unwrap_or_default(),
-        type_: s.type_.clone().unwrap_or_default(),
-        cert_pem: data.get("tls.crt").map(|b| b.0.clone()).unwrap_or_default(),
-        key_pem: data.get("tls.key").map(|b| b.0.clone()).unwrap_or_default(),
-    })
+        type_,
+        cert_pem: Vec::new(),
+        key_pem: Vec::new(),
+        problem: None,
+    };
+    if size > crate::certs::MAX_SECRET_BYTES {
+        view.problem = Some(format!(
+            "Secret is larger than {} bytes",
+            crate::certs::MAX_SECRET_BYTES
+        ));
+    } else if size > budget {
+        view.problem = Some(
+            "the controller's budget for certificate data is used up; reduce the number of distinct certificate Secrets"
+                .into(),
+        );
+    } else if view.type_ == "kubernetes.io/tls" {
+        view.cert_pem = data.get("tls.crt").map(|b| b.0.clone()).unwrap_or_default();
+        view.key_pem = data.get("tls.key").map(|b| b.0.clone()).unwrap_or_default();
+    }
+    for v in data.values_mut() {
+        zeroize::Zeroize::zeroize(&mut v.0);
+    }
+    view
+}
+
+struct CachedSecret {
+    view: Option<SecretView>,
+    fetched: Instant,
+    retry: bool,
+}
+
+impl CachedSecret {
+    fn bytes(&self) -> usize {
+        self.view
+            .as_ref()
+            .map_or(0, |v| v.cert_pem.len() + v.key_pem.len())
+    }
+}
+
+/// Listener certificate Secrets read by name (contract amendment A27-C): only Secrets that a
+/// Gateway of our classes references are read, none is listed or watched, and at most
+/// [`SECRET_CACHE_BYTES`] of their data is kept.
+#[derive(Default)]
+pub(crate) struct SecretCache {
+    entries: BTreeMap<NsName, CachedSecret>,
+}
+
+impl SecretCache {
+    /// Bytes of certificate data held.
+    pub(crate) fn bytes(&self) -> usize {
+        self.entries.values().map(CachedSecret::bytes).sum()
+    }
+
+    /// Forgets Secrets no longer referenced.
+    pub(crate) fn retain(&mut self, wanted: &BTreeSet<NsName>) {
+        self.entries.retain(|k, _| wanted.contains(k));
+    }
+
+    /// Records what a read returned: the Secret, or `None` when it does not exist or cannot be
+    /// read.
+    pub(crate) fn store(&mut self, key: NsName, secret: Option<Secret>, at: Instant) {
+        let others = self.bytes() - self.entries.get(&key).map_or(0, CachedSecret::bytes);
+        let budget = SECRET_CACHE_BYTES.saturating_sub(others);
+        let view = secret.map(|s| secret_view(&key, s, budget));
+        self.entries.insert(
+            key,
+            CachedSecret {
+                view,
+                fetched: at,
+                retry: false,
+            },
+        );
+    }
+
+    /// A read failed: a Secret read before keeps its view and is read again soon.
+    fn failed(&mut self, key: NsName, at: Instant) {
+        match self.entries.get_mut(&key) {
+            Some(c) => {
+                c.fetched = at;
+                c.retry = true;
+            }
+            None => self.store(key, None, at),
+        }
+    }
+
+    /// Keys due for a read: every key never read, then the oldest of the rest, at most
+    /// [`SECRET_READS_PER_PASS`] of those.
+    fn due(&self, wanted: &BTreeSet<NsName>) -> Vec<NsName> {
+        let mut fresh = Vec::new();
+        let mut stale: Vec<(Instant, &NsName)> = Vec::new();
+        for k in wanted {
+            match self.entries.get(k) {
+                None => fresh.push(k.clone()),
+                Some(c) => {
+                    let every = if c.view.is_some() && !c.retry {
+                        SECRET_REFRESH
+                    } else {
+                        SECRET_RETRY
+                    };
+                    if c.fetched.elapsed() >= every {
+                        stale.push((c.fetched, k));
+                    }
+                }
+            }
+        }
+        stale.sort();
+        fresh.extend(
+            stale
+                .into_iter()
+                .take(SECRET_READS_PER_PASS)
+                .map(|(_, k)| k.clone()),
+        );
+        fresh
+    }
+
+    async fn refresh(&mut self, client: &Client, wanted: &BTreeSet<NsName>) {
+        self.retain(wanted);
+        for key in self.due(wanted) {
+            let api: Api<Secret> = Api::namespaced(client.clone(), &key.namespace);
+            match api.get_opt(&key.name).await {
+                Ok(got) => self.store(key, got, Instant::now()),
+                Err(e) => {
+                    tracing::debug!(secret = %key, error = %e, "cannot read a certificate Secret");
+                    self.failed(key, Instant::now());
+                }
+            }
+        }
+    }
+
+    /// The views held.
+    pub(crate) fn views(&self) -> BTreeMap<NsName, SecretView> {
+        self.entries
+            .iter()
+            .filter_map(|(k, c)| Some((k.clone(), c.view.clone()?)))
+            .collect()
+    }
+}
+
+/// The certificate Secrets the Gateways of `world` reference in namespaces whose Secrets the
+/// controller may read.
+fn referenced_secrets(world: &GwWorld) -> BTreeSet<NsName> {
+    let mut out = BTreeSet::new();
+    for key in world.our_gateways() {
+        let Some(gw) = world.gateways.get(&key) else {
+            continue;
+        };
+        if !world.gateway_namespaces.contains(&key.namespace) {
+            continue;
+        }
+        for l in &gw.listeners {
+            for r in l.tls.iter().flat_map(|t| t.certificate_refs.iter()) {
+                if r.group.is_empty() && r.kind == "Secret" && r.namespace == key.namespace {
+                    out.insert(NsName::new(r.namespace.clone(), r.name.clone()));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn pod_ready(p: &Pod) -> bool {
@@ -292,9 +497,19 @@ fn pod_ready(p: &Pod) -> bool {
 
 struct GwPusher {
     pusher: SnapshotPusher,
+    uid: String,
     sequence: u64,
     published: Option<BTreeSet<Digest>>,
     error: Option<String>,
+}
+
+/// The proxy certificate the controller last wrote or confirmed for one Gateway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IdentityRecord {
+    uid: String,
+    deployment_uid: String,
+    ca: String,
+    not_after: i64,
 }
 
 struct Leading {
@@ -303,6 +518,32 @@ struct Leading {
     pushers: HashMap<NsName, GwPusher>,
     applied: HashMap<(String, String), (Value, Instant)>,
     events: HashSet<(String, String, String, String)>,
+    identities: HashMap<NsName, IdentityRecord>,
+    identity_errors: HashMap<NsName, String>,
+    conflicts: HashMap<NsName, Conflict>,
+}
+
+/// A data-plane object, not in the caches, that belongs to another Gateway.
+struct Conflict {
+    kind: String,
+    api_version: String,
+    message: String,
+    checked: Instant,
+}
+
+impl Leading {
+    fn new(epoch: u64, salt_key: Vec<u8>) -> Leading {
+        Leading {
+            epoch,
+            salt_key,
+            pushers: HashMap::new(),
+            applied: HashMap::new(),
+            events: HashSet::new(),
+            identities: HashMap::new(),
+            identity_errors: HashMap::new(),
+            conflicts: HashMap::new(),
+        }
+    }
 }
 
 struct Ctl {
@@ -310,29 +551,48 @@ struct Ctl {
     cfg: GatewayControllerConfig,
     watches: Watches,
     identity: String,
-    tls: Option<Result<ClientTls, String>>,
+    issuer: (Option<Result<Arc<IssuingCa>, String>>, Option<Instant>),
+    secrets: SecretCache,
     bundle: (Option<String>, Option<Instant>),
     leading: Option<Leading>,
     recorder: Recorder,
     metrics: Arc<ControllerMetrics>,
 }
 
+/// Which provisioned object named like `gateway`'s data plane belongs to another Gateway, from
+/// the annotations of the cached objects.
+fn foreign_owner<'a>(
+    objects: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, String>)>,
+    name: &str,
+    namespace: &str,
+    gateway: &NsName,
+) -> Option<String> {
+    objects.into_iter().find_map(|(kind, ann)| {
+        (!provision::owned_by(ann, gateway)).then(|| {
+            let owner = ann
+                .get(provision::GATEWAY_ANNOTATION)
+                .map_or_else(|| "something other than a Gateway".to_owned(), |o| format!("Gateway {o}"));
+            format!(
+                "the data-plane {kind} {namespace}/{name} belongs to {owner}, so it is not used for Gateway {gateway}"
+            )
+        })
+    })
+}
+
 impl Ctl {
-    fn tls(&mut self) -> Result<ClientTls, String> {
-        if self.tls.is_none() {
-            self.tls = Some(
-                ClientTls::new(
-                    self.cfg.snapshot_tls.clone(),
-                    self.cfg.dataplane.proxy_san.clone(),
-                    fastwaf_snapshot::tls::DEFAULT_RELOAD_INTERVAL,
-                )
-                .map_err(|e| format!("snapshot client TLS: {e}")),
-            );
+    /// The issuing CA, read again every [`ISSUER_RELOAD`].
+    fn issuer(&mut self) -> Result<Arc<IssuingCa>, String> {
+        if self.issuer.0.is_none() || self.issuer.1.is_none_or(|t| t.elapsed() >= ISSUER_RELOAD) {
+            let loaded = IssuingCa::load(&self.cfg.dataplane.issuer).map(Arc::new);
+            if let Err(e) = &loaded {
+                tracing::warn!(error = %e, "cannot load the gateway CA; proxies get no certificate");
+            }
+            self.issuer = (Some(loaded), Some(Instant::now()));
         }
-        match self.tls.as_ref() {
-            Some(Ok(t)) => Ok(t.clone()),
+        match &self.issuer.0 {
+            Some(Ok(ca)) => Ok(Arc::clone(ca)),
             Some(Err(e)) => Err(e.clone()),
-            None => Err("snapshot client TLS not loaded".into()),
+            None => Err("the gateway CA is not loaded".into()),
         }
     }
 
@@ -423,18 +683,56 @@ impl Ctl {
                 .namespaces
                 .insert(n.name_any(), n.labels().clone().into_iter().collect());
         }
-        for store in &w.secrets {
-            for s in store.state() {
-                if let Some(v) = secret_view(&s) {
-                    world.secrets.insert(v.key.clone(), v);
-                }
+        for e in w.endpoint_slices.state() {
+            let labels = e.labels();
+            if let (Some(ns), Some(svc)) = (e.namespace(), labels.get(SERVICE_NAME_LABEL))
+                && labels.get(MANAGED_BY_LABEL).map(String::as_str)
+                    != Some(ENDPOINTSLICE_CONTROLLER)
+            {
+                world
+                    .unmanaged_endpoints
+                    .insert(NsName::new(ns, svc.clone()));
             }
         }
         let pods = w.pods.state();
+        let ns = &self.cfg.namespace;
+        let deployments = w.deployments.state();
+        let services = w.services.state();
+        let network_policies = w.network_policies.state();
+        let pdbs = w.pdbs.state();
         for key in world.our_gateways() {
-            let hash = provision::hash10(&key);
+            let hash = provision::gateway_hash(&key);
             let name = provision::object_name(&key);
+            let uid = world
+                .gateways
+                .get(&key)
+                .map(|g| g.meta.uid.clone())
+                .unwrap_or_default();
             let mut obs = DataPlaneObservation::default();
+            let cached = deployments
+                .iter()
+                .filter(|o| o.name_any() == name)
+                .map(|o| ("Deployment", o.annotations()))
+                .chain(
+                    services
+                        .iter()
+                        .filter(|o| o.name_any() == name && o.namespace().as_deref() == Some(ns))
+                        .map(|o| ("Service", o.annotations())),
+                )
+                .chain(
+                    network_policies
+                        .iter()
+                        .filter(|o| o.name_any() == name)
+                        .map(|o| ("NetworkPolicy", o.annotations())),
+                )
+                .chain(
+                    pdbs.iter()
+                        .filter(|o| o.name_any() == name)
+                        .map(|o| ("PodDisruptionBudget", o.annotations())),
+                );
+            obs.name_conflict = foreign_owner(cached, &name, ns, &key)
+                .or_else(|| leading.conflicts.get(&key).map(|c| c.message.clone()));
+            obs.identity_error = leading.identity_errors.get(&key).cloned();
             if let Some(svc) = world
                 .services
                 .get(&NsName::new(self.cfg.namespace.clone(), name))
@@ -452,6 +750,7 @@ impl Ctl {
             let mine: Vec<&Arc<Pod>> = pods
                 .iter()
                 .filter(|p| p.labels().get(GATEWAY_HASH_LABEL) == Some(&hash))
+                .filter(|p| p.labels().get(GATEWAY_UID_LABEL) == Some(&uid))
                 .filter(|p| p.metadata.deletion_timestamp.is_none())
                 .collect();
             obs.pods = mine.len();
@@ -476,13 +775,14 @@ impl Ctl {
         world
     }
 
-    fn pod_endpoints(&self, key: &NsName) -> Vec<PodEndpoint> {
-        let hash = provision::hash10(key);
+    fn pod_endpoints(&self, key: &NsName, uid: &str) -> Vec<PodEndpoint> {
+        let hash = provision::gateway_hash(key);
         self.watches
             .pods
             .state()
             .iter()
             .filter(|p| p.labels().get(GATEWAY_HASH_LABEL) == Some(&hash))
+            .filter(|p| p.labels().get(GATEWAY_UID_LABEL).map(String::as_str) == Some(uid))
             .filter(|p| p.metadata.deletion_timestamp.is_none())
             .filter_map(|p| {
                 let ip = p.status.as_ref()?.pod_ip.as_ref()?.parse().ok()?;
@@ -499,7 +799,17 @@ impl Ctl {
             return;
         };
         let bundle = self.bundle_version().await;
-        let world = self.world(&leading, bundle);
+        let mut world = self.world(&leading, bundle);
+        let wanted = referenced_secrets(&world);
+        self.secrets.refresh(&self.client, &wanted).await;
+        world.secrets = self.secrets.views();
+        if let Err(e) = self.issuer() {
+            for obs in world.dataplanes.values_mut() {
+                obs.identity_error.get_or_insert_with(|| {
+                    format!("the proxies' certificate cannot be issued: {e}")
+                });
+            }
+        }
         let now = DateTime::<Utc>::from(std::time::SystemTime::now());
         let mut plans: Vec<(NsName, GatewayPlan)> = world
             .our_gateways()
@@ -621,53 +931,248 @@ impl Ctl {
         }
     }
 
-    async fn provision(&self, leading: &mut Leading, plans: &[(NsName, GatewayPlan)]) {
+    /// Whether an object that is not in the caches exists under `name` and belongs to another
+    /// Gateway (objects without the managed-by label are not watched).
+    async fn foreign_object(&self, kind: &str, obj: &Value, gateway: &NsName) -> Option<String> {
         let ns = &self.cfg.namespace;
+        let name = obj["metadata"]["name"].as_str().unwrap_or_default();
+        let api_version = obj["apiVersion"].as_str().unwrap_or_default();
+        let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+        let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
+        let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), ns, &ar);
+        match api.get_metadata_opt(name).await {
+            Ok(Some(m)) => foreign_owner([(kind, m.annotations())], name, ns, gateway),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::debug!(kind, name, error = %e, "cannot check a data-plane object");
+                None
+            }
+        }
+    }
+
+    /// The uid of a provisioned object in the caches.
+    fn cached_uid(&self, kind: &str, name: &str) -> Option<String> {
+        let ns = &self.cfg.namespace;
+        let w = &self.watches;
+        let uid = |m: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta| {
+            m.uid.clone().unwrap_or_default()
+        };
+        match kind {
+            "Deployment" => w
+                .deployments
+                .state()
+                .iter()
+                .find(|o| o.name_any() == name)
+                .map(|o| uid(&o.metadata)),
+            "Service" => w
+                .services
+                .state()
+                .iter()
+                .find(|o| o.name_any() == name && o.namespace().as_deref() == Some(ns))
+                .map(|o| uid(&o.metadata)),
+            "NetworkPolicy" => w
+                .network_policies
+                .state()
+                .iter()
+                .find(|o| o.name_any() == name)
+                .map(|o| uid(&o.metadata)),
+            "PodDisruptionBudget" => w
+                .pdbs
+                .state()
+                .iter()
+                .find(|o| o.name_any() == name)
+                .map(|o| uid(&o.metadata)),
+            _ => None,
+        }
+    }
+
+    /// Makes sure the Gateway's proxy certificate Secret exists, names the Gateway's uid, is
+    /// signed by the current CA, is owned by the Deployment and is outside its renewal window;
+    /// issues and writes a new one otherwise. Reads only the Secret's metadata.
+    async fn ensure_identity(
+        &mut self,
+        leading: &mut Leading,
+        key: &NsName,
+        object_name: &str,
+        gw_uid: &str,
+        deployment_uid: &str,
+    ) -> Result<(), String> {
+        let ca = self.issuer()?;
+        let files = self.cfg.dataplane.issuer.clone();
+        let server_name = identity::server_name(gw_uid, &self.cfg.dataplane.proxy_san)
+            .ok_or_else(|| format!("the Gateway uid {gw_uid:?} cannot be used in a DNS name"))?;
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        let renew = i64::from(files.renew_before_days) * 86_400;
+        let want = |r: &IdentityRecord| {
+            r.uid == gw_uid
+                && r.deployment_uid == deployment_uid
+                && r.ca == ca.digest()
+                && r.not_after - renew > now.timestamp()
+        };
+        if leading.identities.get(key).is_some_and(want) {
+            return Ok(());
+        }
+        let ns = self.cfg.namespace.clone();
+        let api: Api<Secret> = Api::namespaced(self.client.clone(), &ns);
+        let name = identity::secret_name(object_name);
+        if !leading.identities.contains_key(key)
+            && let Ok(Some(existing)) = api.get_metadata_opt(&name).await
+            && identity::secret_current(
+                &existing.metadata,
+                key,
+                gw_uid,
+                deployment_uid,
+                ca.digest(),
+                now,
+                files.renew_before_days,
+            )
+        {
+            let not_after = existing
+                .annotations()
+                .get(identity::NOT_AFTER_ANNOTATION)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            leading.identities.insert(
+                key.clone(),
+                IdentityRecord {
+                    uid: gw_uid.to_owned(),
+                    deployment_uid: deployment_uid.to_owned(),
+                    ca: ca.digest().to_owned(),
+                    not_after,
+                },
+            );
+            return Ok(());
+        }
+        let cert = ca.issue(object_name, &server_name, now, files.validity_days)?;
+        let secret =
+            identity::secret_object(&ns, object_name, key, gw_uid, deployment_uid, &ca, &cert);
+        api.patch(
+            &name,
+            &PatchParams::apply(FIELD_MANAGER).force(),
+            &Patch::Apply(&secret.0),
+        )
+        .await
+        .map_err(|e| format!("writing Secret {ns}/{name}: {e}"))?;
+        tracing::info!(gateway = %key, secret = %name, not_after = cert.not_after, "issued the proxy certificate");
+        leading.identities.insert(
+            key.clone(),
+            IdentityRecord {
+                uid: gw_uid.to_owned(),
+                deployment_uid: deployment_uid.to_owned(),
+                ca: ca.digest().to_owned(),
+                not_after: cert.not_after,
+            },
+        );
+        Ok(())
+    }
+
+    async fn provision(&mut self, leading: &mut Leading, plans: &[(NsName, GatewayPlan)]) {
+        let ns = self.cfg.namespace.clone();
+        let ns = &ns;
         let mut wanted: HashSet<(String, String)> = HashSet::new();
-        for (_, plan) in plans {
+        let live: HashSet<&NsName> = plans.iter().map(|(k, _)| k).collect();
+        leading.conflicts.retain(|k, _| live.contains(k));
+        leading.identities.retain(|k, _| live.contains(k));
+        leading.identity_errors.retain(|k, _| live.contains(k));
+        let due: Vec<(NsName, String, String)> = leading
+            .conflicts
+            .iter()
+            .filter(|(_, c)| c.checked.elapsed() >= CONFLICT_RECHECK)
+            .map(|(k, c)| (k.clone(), c.kind.clone(), c.api_version.clone()))
+            .collect();
+        for (key, kind, api_version) in due {
+            let probe = json!({"apiVersion": api_version, "metadata": {"name": provision::object_name(&key)}});
+            match self.foreign_object(&kind, &probe, &key).await {
+                Some(message) => {
+                    if let Some(c) = leading.conflicts.get_mut(&key) {
+                        c.message = message;
+                        c.checked = Instant::now();
+                    }
+                }
+                None => {
+                    leading.conflicts.remove(&key);
+                }
+            }
+        }
+        for (key, plan) in plans {
             let Some(p) = &plan.provision else { continue };
+            let mut present: Vec<Option<String>> = Vec::new();
+            let mut conflict = None;
             for obj in p.objects() {
+                let kind = obj["kind"].as_str().unwrap_or_default();
+                let uid = self.cached_uid(kind, &p.name);
+                if uid.is_none()
+                    && conflict.is_none()
+                    && let Some(message) = self.foreign_object(kind, obj, key).await
+                {
+                    conflict = Some(Conflict {
+                        kind: kind.to_owned(),
+                        api_version: obj["apiVersion"].as_str().unwrap_or_default().to_owned(),
+                        message,
+                        checked: Instant::now(),
+                    });
+                }
+                present.push(uid);
+            }
+            let mut deployment_uid = None;
+            for (obj, present) in p.objects().into_iter().zip(present) {
                 let kind = obj["kind"].as_str().unwrap_or_default().to_owned();
-                let key = (kind.clone(), p.name.clone());
-                wanted.insert(key.clone());
-                let present =
-                    match kind.as_str() {
-                        "Deployment" => self
-                            .watches
-                            .deployments
-                            .state()
-                            .iter()
-                            .any(|o| o.name_any() == p.name),
-                        "Service" => self.watches.services.state().iter().any(|o| {
-                            o.name_any() == p.name && o.namespace().as_deref() == Some(ns)
-                        }),
-                        "NetworkPolicy" => self
-                            .watches
-                            .network_policies
-                            .state()
-                            .iter()
-                            .any(|o| o.name_any() == p.name),
-                        "PodDisruptionBudget" => self
-                            .watches
-                            .pdbs
-                            .state()
-                            .iter()
-                            .any(|o| o.name_any() == p.name),
-                        _ => false,
-                    };
-                let fresh = leading
-                    .applied
-                    .get(&key)
-                    .is_some_and(|(v, t)| v == obj && t.elapsed() < REAPPLY);
-                if present && fresh {
+                let okey = (kind.clone(), p.name.clone());
+                wanted.insert(okey.clone());
+                if conflict.is_some() {
                     continue;
                 }
-                match apply(&self.client, ns, obj).await {
+                let fresh = leading
+                    .applied
+                    .get(&okey)
+                    .is_some_and(|(v, t)| v == obj && t.elapsed() < REAPPLY);
+                let uid = if present.is_some() && fresh {
+                    present
+                } else {
+                    match apply(&self.client, ns, obj).await {
+                        Ok(uid) => {
+                            leading.applied.insert(okey, (obj.clone(), Instant::now()));
+                            Some(uid)
+                        }
+                        Err(e) => {
+                            tracing::warn!(kind = %kind, name = %p.name, error = %e, "apply failed");
+                            present
+                        }
+                    }
+                };
+                if kind == "Deployment" {
+                    deployment_uid = uid.filter(|u| !u.is_empty());
+                }
+            }
+            match conflict {
+                Some(c) => {
+                    tracing::warn!(gateway = %key, conflict = %c.message, "data-plane name in use");
+                    leading.conflicts.insert(key.clone(), c);
+                    continue;
+                }
+                None => {
+                    leading.conflicts.remove(key);
+                }
+            }
+            if let Some(dep) = deployment_uid {
+                let gw_uid = p.deployment["metadata"]["annotations"]
+                    [provision::GATEWAY_UID_ANNOTATION]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                match self
+                    .ensure_identity(leading, key, &p.name, &gw_uid, &dep)
+                    .await
+                {
                     Ok(()) => {
-                        leading.applied.insert(key, (obj.clone(), Instant::now()));
+                        leading.identity_errors.remove(key);
                     }
                     Err(e) => {
-                        tracing::warn!(kind = %kind, name = %p.name, error = %e, "apply failed")
+                        tracing::warn!(gateway = %key, error = %e, "cannot issue the proxy certificate");
+                        leading.identity_errors.insert(
+                            key.clone(),
+                            format!("the proxies' certificate cannot be issued: {e}"),
+                        );
                     }
                 }
             }
@@ -740,30 +1245,50 @@ impl Ctl {
             .map(|(k, _)| k.clone())
             .collect();
         leading.pushers.retain(|k, _| live.contains(k));
-        let tls = self.tls();
         for (key, plan) in plans.iter() {
             let Some(input) = &plan.snapshot else {
                 continue;
             };
-            let tls = match &tls {
-                Ok(t) => t.clone(),
-                Err(e) => {
-                    tracing::warn!(error = %e, "cannot push snapshots");
+            let uid = input.settings.gateway.uid.clone();
+            if leading.pushers.get(key).is_some_and(|gp| gp.uid != uid) {
+                leading.pushers.remove(key);
+            }
+            if !leading.pushers.contains_key(key) {
+                let Some(server_name) = identity::server_name(&uid, &self.cfg.dataplane.proxy_san)
+                else {
+                    tracing::warn!(gateway = %key, "the Gateway uid cannot be used in a DNS name; no snapshot is pushed");
                     continue;
-                }
-            };
-            let epoch = leading.epoch;
-            let gp = leading.pushers.entry(key.clone()).or_insert_with(|| {
-                let mut pc = PusherConfig::new(epoch);
+                };
+                let tls = match ClientTls::new(
+                    self.cfg.snapshot_tls.clone(),
+                    server_name,
+                    fastwaf_snapshot::tls::DEFAULT_RELOAD_INTERVAL,
+                ) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "cannot push snapshots: snapshot client TLS");
+                        continue;
+                    }
+                };
+                let mut pc = PusherConfig::new(leading.epoch);
                 pc.formats = vec![fastwaf_snapshot::manifest::GATEWAY_MANIFEST_FORMAT];
-                GwPusher {
-                    pusher: SnapshotPusher::new(pc, tls),
-                    sequence: 0,
-                    published: None,
-                    error: None,
-                }
-            });
-            gp.pusher.set_pods(self.pod_endpoints(key));
+                leading.pushers.insert(
+                    key.clone(),
+                    GwPusher {
+                        pusher: SnapshotPusher::new(pc, tls),
+                        uid: uid.clone(),
+                        sequence: 0,
+                        published: None,
+                        error: None,
+                    },
+                );
+            }
+            let epoch = leading.epoch;
+            let endpoints = self.pod_endpoints(key, &uid);
+            let Some(gp) = leading.pushers.get_mut(key) else {
+                continue;
+            };
+            gp.pusher.set_pods(endpoints);
             let digests = input.object_digests();
             if gp.published.as_ref() == Some(&digests) {
                 continue;
@@ -898,7 +1423,7 @@ async fn write_status(
     }
 }
 
-async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<()> {
+async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<String> {
     let api_version = obj["apiVersion"].as_str().unwrap_or_default();
     let kind = obj["kind"].as_str().unwrap_or_default();
     let name = obj["metadata"]["name"].as_str().unwrap_or_default();
@@ -908,13 +1433,14 @@ async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<
     };
     let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
     let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &ar);
-    api.patch(
-        name,
-        &PatchParams::apply(FIELD_MANAGER).force(),
-        &Patch::Apply(obj),
-    )
-    .await?;
-    Ok(())
+    let applied = api
+        .patch(
+            name,
+            &PatchParams::apply(FIELD_MANAGER).force(),
+            &Patch::Apply(obj),
+        )
+        .await?;
+    Ok(applied.uid().unwrap_or_default())
 }
 
 async fn serve_admin(
@@ -1071,21 +1597,13 @@ pub(crate) async fn run(
             s(),
             "namespaces",
         ),
-        secrets: cfg
-            .gateway_namespaces
-            .iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|gns| {
-                spawn_watch(
-                    Api::<Secret>::namespaced(client.clone(), gns),
-                    watcher::Config::default().fields("type=kubernetes.io/tls"),
-                    n(),
-                    s(),
-                    "secrets",
-                )
-            })
-            .collect(),
+        endpoint_slices: spawn_watch(
+            Api::<PartialObjectMeta<EndpointSlice>>::all(client.clone()),
+            watcher::Config::default().labels(SERVICE_NAME_LABEL),
+            n(),
+            s(),
+            "endpointslices",
+        ),
         pods: spawn_watch(
             Api::<Pod>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&format!("app.kubernetes.io/name={PROXY_NAME}")),
@@ -1169,7 +1687,8 @@ pub(crate) async fn run(
         cfg,
         watches,
         identity,
-        tls: None,
+        issuer: (None, None),
+        secrets: SecretCache::default(),
         bundle: (None, None),
         leading: None,
         recorder,
@@ -1183,13 +1702,7 @@ pub(crate) async fn run(
                 let mut salt_key = vec![0u8; 32];
                 getrandom::fill(&mut salt_key)
                     .map_err(|e| anyhow::anyhow!("random salt key: {e}"))?;
-                ctl.leading = Some(Leading {
-                    epoch: st.epoch,
-                    salt_key,
-                    pushers: HashMap::new(),
-                    applied: HashMap::new(),
-                    events: HashSet::new(),
-                });
+                ctl.leading = Some(Leading::new(st.epoch, salt_key));
                 tracing::info!(epoch = st.epoch, "became leader");
             }
             (Some(_), false) => {
@@ -1279,10 +1792,135 @@ mod tests {
             dataplane: crate::DataPlaneTemplate::default(),
             snapshot_tls: fastwaf_snapshot::TlsFiles::new("a", "b", "c"),
             admin: "127.0.0.1:0".parse().unwrap(),
-        });
+        })
+        .unwrap();
         assert_eq!(cfg.dataplane.replicas, 2);
         assert_eq!(cfg.dataplane.service_type, "LoadBalancer");
         assert!(cfg.dataplane.proxy_san.ends_with(".fastwaf-system.svc"));
         assert!(!cfg.dataplane.controller_pod_labels.is_empty());
+    }
+
+    fn tls_secret(name: &str, bytes: usize) -> Secret {
+        let half = bytes / 2;
+        Secret {
+            metadata: kube::core::ObjectMeta {
+                name: Some(name.into()),
+                namespace: Some("app".into()),
+                uid: Some(format!("uid-{name}")),
+                resource_version: Some("1".into()),
+                ..Default::default()
+            },
+            type_: Some("kubernetes.io/tls".into()),
+            data: Some(BTreeMap::from([
+                (
+                    "tls.crt".to_owned(),
+                    k8s_openapi::ByteString(vec![b'c'; half]),
+                ),
+                (
+                    "tls.key".to_owned(),
+                    k8s_openapi::ByteString(vec![b'k'; bytes - half]),
+                ),
+            ])),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn certificate_data_held_is_bounded_with_many_large_secrets() {
+        let mut cache = SecretCache::default();
+        let at = Instant::now();
+        let big = 1024 * 1024;
+        for i in 0..200 {
+            cache.store(
+                NsName::new("app", format!("big-{i}")),
+                Some(tls_secret(&format!("big-{i}"), big)),
+                at,
+            );
+        }
+        assert_eq!(cache.bytes(), 0, "Secrets above 64 KiB keep no data");
+        let views = cache.views();
+        assert_eq!(views.len(), 200);
+        assert!(
+            views
+                .values()
+                .all(|v| v.problem.as_deref().is_some_and(|p| p.contains("larger")))
+        );
+        let each = 60 * 1024;
+        let n = SECRET_CACHE_BYTES / each + 100;
+        for i in 0..n {
+            cache.store(
+                NsName::new("app", format!("s-{i}")),
+                Some(tls_secret(&format!("s-{i}"), each)),
+                at,
+            );
+        }
+        assert!(cache.bytes() <= SECRET_CACHE_BYTES, "{}", cache.bytes());
+        let over = cache
+            .views()
+            .values()
+            .filter(|v| v.problem.as_deref().is_some_and(|p| p.contains("budget")))
+            .count();
+        assert!(over >= 100, "{over} Secrets refused over the budget");
+        let wanted: BTreeSet<NsName> = (0..10)
+            .map(|i| NsName::new("app", format!("s-{i}")))
+            .collect();
+        cache.retain(&wanted);
+        assert_eq!(cache.views().len(), 10);
+        assert_eq!(cache.bytes(), 10 * each);
+        cache.failed(NsName::new("app", "s-1"), at);
+        assert_eq!(
+            cache.views().len(),
+            10,
+            "a failed read keeps what was read before"
+        );
+        let many: BTreeSet<NsName> = (0..200)
+            .map(|i| NsName::new("new", format!("n-{i}")))
+            .collect();
+        assert_eq!(
+            cache.due(&many).len(),
+            200,
+            "Secrets never read are all read in the first pass"
+        );
+        cache.store(NsName::new("app", "s-0"), None, at);
+        assert_eq!(
+            cache.views().len(),
+            9,
+            "a Secret that is gone drops its data"
+        );
+        let mut opaque = tls_secret("o", 100);
+        opaque.type_ = Some("Opaque".into());
+        let v = secret_view(&NsName::new("app", "o"), opaque, usize::MAX);
+        assert!(v.cert_pem.is_empty() && v.key_pem.is_empty());
+    }
+
+    #[test]
+    fn objects_of_another_gateway_are_never_adopted() {
+        let gw = NsName::new("app", "a");
+        let mine = BTreeMap::from([(provision::GATEWAY_ANNOTATION.to_owned(), "app/a".to_owned())]);
+        let theirs = BTreeMap::from([(
+            provision::GATEWAY_ANNOTATION.to_owned(),
+            "other/b".to_owned(),
+        )]);
+        let none = BTreeMap::new();
+        assert_eq!(
+            foreign_owner([("Service", &mine)], "fwgw-x", "ns", &gw),
+            None
+        );
+        let c = foreign_owner(
+            [("Service", &mine), ("Deployment", &theirs)],
+            "fwgw-x",
+            "ns",
+            &gw,
+        )
+        .unwrap();
+        assert!(
+            c.contains("Deployment ns/fwgw-x belongs to Gateway other/b"),
+            "{c}"
+        );
+        assert!(
+            foreign_owner([("NetworkPolicy", &none)], "fwgw-x", "ns", &gw)
+                .unwrap()
+                .contains("something other than a Gateway")
+        );
     }
 }

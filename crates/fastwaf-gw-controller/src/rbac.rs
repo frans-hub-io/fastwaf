@@ -3,9 +3,9 @@
 //!
 //! | Object | Scope | What |
 //! |---|---|---|
-//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services and Namespaces (read), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
-//! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), the Lease and the state ConfigMap by name (create unrestricted) |
-//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (read) |
+//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces and EndpointSlices as metadata only), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
+//! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch), the Lease and the state ConfigMap by name (create unrestricted) |
+//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets (`get` only: referenced listener certificates are read by name, never listed or watched) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
 //! | ServiceAccount `fastwaf-gateway-proxy` | release namespace | identity of the data-plane pods, no token, no bindings |
 //!
@@ -81,6 +81,7 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
                 {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses", "gateways", "tlsroutes", "tcproutes", "udproutes", "referencegrants"], "verbs": READ},
                 {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses/status", "gateways/status", "tlsroutes/status", "tcproutes/status", "udproutes/status"], "verbs": STATUS_WRITE},
                 {"apiGroups": [""], "resources": ["services", "namespaces"], "verbs": READ},
+                {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": READ},
                 {"apiGroups": ["apiextensions.k8s.io"], "resources": ["customresourcedefinitions"], "resourceNames": GATEWAY_API_CRDS, "verbs": ["get"]},
                 {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafbrokerpolicies", "fastwaflistenerpolicies", "fastwaflisteneroverrides"], "verbs": READ},
                 {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafbrokerpolicies/status", "fastwaflistenerpolicies/status", "fastwaflisteneroverrides/status"], "verbs": STATUS_WRITE},
@@ -112,6 +113,7 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
                 {"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies"], "verbs": FULL},
                 {"apiGroups": ["policy"], "resources": ["poddisruptionbudgets"], "verbs": FULL},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": READ},
+                {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create", "get", "patch"]},
                 {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["create"]},
                 {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "resourceNames": [LEASE], "verbs": ["get", "update", "patch"]},
                 {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]},
@@ -135,7 +137,7 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
             "kind": "Role",
             "metadata": {"name": SECRETS_ROLE, "namespace": ns, "labels": labels()},
             "rules": [
-                {"apiGroups": [""], "resources": ["secrets", "configmaps"], "verbs": READ},
+                {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]},
             ],
         }));
         out.push(json!({
@@ -253,13 +255,39 @@ mod tests {
         let cluster = serde_json::to_string(rules_of(&objs, "ClusterRole", NAME, None)).unwrap();
         assert!(!cluster.contains("secrets"));
         assert!(!cluster.contains("\"*\""));
-        let own =
-            serde_json::to_string(rules_of(&objs, "Role", NAME, Some("fastwaf-system"))).unwrap();
-        assert!(!own.contains("secrets"));
+        let own = rules_of(&objs, "Role", NAME, Some("fastwaf-system"));
+        let own_secrets: Vec<&Value> = own
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["resources"].to_string().contains("secrets"))
+            .collect();
+        assert_eq!(own_secrets.len(), 1);
+        assert_eq!(own_secrets[0]["verbs"], json!(["create", "get", "patch"]));
+        assert!(own_secrets[0].get("resourceNames").is_none());
         for ns in ["app", "iot"] {
             let r = rules_of(&objs, "Role", SECRETS_ROLE, Some(ns));
-            assert_eq!(r[0]["resources"], json!(["secrets", "configmaps"]));
-            assert_eq!(r[0]["verbs"], json!(["get", "list", "watch"]));
+            assert_eq!(r.as_array().unwrap().len(), 1);
+            assert_eq!(r[0]["resources"], json!(["secrets"]));
+            assert_eq!(
+                r[0]["verbs"],
+                json!(["get"]),
+                "no list or watch of tenant Secrets"
+            );
+        }
+        for o in &objs {
+            for r in o["rules"].as_array().into_iter().flatten() {
+                let res = r["resources"].to_string();
+                if res.contains("secrets") || res.contains("configmaps") {
+                    let verbs = r["verbs"].to_string();
+                    assert!(
+                        !verbs.contains("list") && !verbs.contains("watch"),
+                        "{} {}: {r}",
+                        o["kind"],
+                        o["metadata"]["name"]
+                    );
+                }
+            }
         }
         assert_eq!(
             objs.iter()

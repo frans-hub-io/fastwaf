@@ -69,7 +69,6 @@ fn world() -> GwWorld {
             image: "example.com/fastwaf:dev".into(),
             replicas: 2,
             service_type: "LoadBalancer".into(),
-            tls_secret: "fastwaf-gateway-proxy-tls".into(),
             controller_san: "fastwaf-gateway-controller.fastwaf-system.svc".into(),
             ..DataPlaneTemplate::default()
         },
@@ -79,7 +78,10 @@ fn world() -> GwWorld {
     };
     w.classes
         .insert("fastwaf".into(), class("fastwaf", CONTROLLER_NAME));
-    w.namespaces.insert(NS.into(), BTreeMap::new());
+    w.namespaces.insert(
+        NS.into(),
+        BTreeMap::from([(crate::tenancy::CLASS_LABEL.to_owned(), "fastwaf".to_owned())]),
+    );
     w.namespaces.insert(
         "other".into(),
         BTreeMap::from([("team".into(), "iot".into())]),
@@ -144,6 +146,7 @@ fn applied(w: &mut GwWorld, key: &NsName, p: &GatewayPlan) {
             ready_pods: 1,
             snapshot_error: None,
             bind_failures: BTreeMap::new(),
+            ..DataPlaneObservation::default()
         },
     );
 }
@@ -686,6 +689,7 @@ fn programmed_needs_an_address_and_an_applied_snapshot() {
             ready_pods: 1,
             snapshot_error: None,
             bind_failures: BTreeMap::new(),
+            ..DataPlaneObservation::default()
         },
     );
     let p = plan_gateway(&w, &k, now());
@@ -1676,5 +1680,314 @@ fn broker_policies_report_status_and_fail_closed() {
         p.events
             .iter()
             .any(|e| e.kind == "FastWafBrokerPolicy" && e.reason == "Invalid")
+    );
+}
+
+fn tcp_only(w: &mut GwWorld, name: &str) -> NsName {
+    add_gateway(
+        w,
+        gateway(
+            name,
+            1,
+            json!([{"name": "mqtt", "port": 1883, "protocol": "TCP", "allowedRoutes": {"namespaces": {"from": "All"}}}]),
+        ),
+    )
+}
+
+#[test]
+fn gateways_are_accepted_only_in_admitted_namespaces_and_up_to_the_cap() {
+    let mut w = world();
+    w.namespaces.insert("plain".into(), BTreeMap::new());
+    let outside = add_gateway(
+        &mut w,
+        GatewayView::from_value(&json!({
+            "metadata": {"namespace": "plain", "name": "gw", "uid": "uid-p", "generation": 1},
+            "spec": {"gatewayClassName": "fastwaf", "listeners": [{"name": "mqtt", "port": 1883, "protocol": "TCP"}]}
+        }))
+        .unwrap(),
+    );
+    let p = plan_gateway(&w, &outside, now());
+    let a = cond(&p.gateway_status.conditions, types::ACCEPTED);
+    assert!(!a.status);
+    assert_eq!(a.reason, reasons::NAMESPACE_NOT_ALLOWED);
+    assert!(
+        a.message
+            .contains("fastwaf.franshub.io/gateway-class=fastwaf"),
+        "{}",
+        a.message
+    );
+    assert!(p.provision.is_none() && p.snapshot.is_none());
+    w.dataplane.tenancy.namespaces = vec!["plain".into()];
+    assert!(
+        cond(
+            &plan_gateway(&w, &outside, now()).gateway_status.conditions,
+            types::ACCEPTED
+        )
+        .status
+    );
+
+    let mut w = world();
+    w.dataplane.tenancy.max_gateways_per_namespace = 2;
+    let keys: Vec<NsName> = ["a", "b", "c"]
+        .iter()
+        .map(|n| tcp_only(&mut w, n))
+        .collect();
+    let accepted: Vec<(bool, String)> = keys
+        .iter()
+        .map(|k| {
+            let p = plan_gateway(&w, k, now());
+            let c = cond(&p.gateway_status.conditions, types::ACCEPTED).clone();
+            (c.status, c.reason)
+        })
+        .collect();
+    assert_eq!(
+        accepted,
+        vec![
+            (true, reasons::ACCEPTED.to_owned()),
+            (true, reasons::ACCEPTED.to_owned()),
+            (false, reasons::LIMIT_EXCEEDED.to_owned())
+        ]
+    );
+}
+
+fn many_routes(w: &mut GwWorld, ns: &str, n: usize, refs: usize) {
+    for i in 0..n {
+        let backend_refs: Vec<Value> = (0..refs)
+            .map(|j| json!({"name": format!("missing-{i}-{j}"), "port": 1883}))
+            .collect();
+        w.routes.push(route(
+            RouteKindIr::Tcp,
+            ns,
+            &format!("r-{i:03}"),
+            &format!("2026-01-01T00:{:02}:{:02}Z", i / 60, i % 60),
+            json!({"parentRefs": [{"name": "gw", "namespace": NS}], "rules": [{"backendRefs": backend_refs}]}),
+        ));
+    }
+}
+
+#[test]
+fn route_budgets_reject_the_youngest_routes_and_the_rest_still_builds() {
+    let mut w = world();
+    w.dataplane.tenancy.max_routes_per_namespace = 3;
+    w.dataplane.tenancy.max_backend_refs_per_route = 4;
+    let k = tcp_only(&mut w, "gw");
+    many_routes(&mut w, "other", 5, 1);
+    w.routes.push(route(
+        RouteKindIr::Tcp,
+        NS,
+        "wide",
+        "2025-12-31T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": (0..5).map(|j| json!({"name": format!("b{j}"), "port": 1})).collect::<Vec<_>>()}]}),
+    ));
+    w.routes.push(route(
+        RouteKindIr::Tcp,
+        NS,
+        "own",
+        "2026-02-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "broker", "port": 1883}]}]}),
+    ));
+    let p = plan_gateway(&w, &k, now());
+    let accepted = |n: &str| cond(&parents(&p, n)[0].conditions, types::ACCEPTED).clone();
+    for i in 0..3 {
+        assert!(accepted(&format!("r-{i:03}")).status, "r-{i:03}");
+    }
+    for i in 3..5 {
+        let c = accepted(&format!("r-{i:03}"));
+        assert!(!c.status);
+        assert_eq!(c.reason, reasons::LIMIT_EXCEEDED);
+        assert!(
+            c.message.contains("namespace other already has 3"),
+            "{}",
+            c.message
+        );
+    }
+    let wide = accepted("wide");
+    assert_eq!(wide.reason, reasons::LIMIT_EXCEEDED);
+    assert!(wide.message.contains("5 backendRefs"), "{}", wide.message);
+    assert!(accepted("own").status, "another namespace keeps its budget");
+    assert_eq!(listener(&p, "mqtt").attached_routes, 4);
+    let s = p
+        .snapshot
+        .as_ref()
+        .expect("the rest of the snapshot builds");
+    assert_eq!(
+        s.topology.routes.len(),
+        1,
+        "a TCP listener carries the oldest route"
+    );
+    sealed_valid(&p);
+
+    let mut w = world();
+    w.dataplane.tenancy.max_routes_per_namespace = 10_000;
+    w.dataplane.tenancy.max_snapshot_objects = 40;
+    let k = tcp_only(&mut w, "gw");
+    many_routes(&mut w, "other", 30, 3);
+    let p = plan_gateway(&w, &k, now());
+    let admitted = (0..30)
+        .filter(|i| {
+            cond(
+                &parents(&p, &format!("r-{i:03}"))[0].conditions,
+                types::ACCEPTED,
+            )
+            .status
+        })
+        .count();
+    assert_eq!(admitted, 9, "(40 - 2) / (3 + 1) routes fit");
+    let last = cond(&parents(&p, "r-029")[0].conditions, types::ACCEPTED);
+    assert!(
+        last.message.contains("more than 40 snapshot objects"),
+        "{}",
+        last.message
+    );
+    assert!(p.snapshot.as_ref().unwrap().object_digests().len() <= 40);
+    assert!(
+        cond(&p.gateway_status.conditions, types::ACCEPTED).status,
+        "the Gateway itself stays accepted"
+    );
+}
+
+#[test]
+fn backends_must_be_pods_the_service_selects() {
+    let mut w = world();
+    let k = tcp_only(&mut w, "gw");
+    let mut bare = service(NS, "bare", "198.51.100.20", 1883, None);
+    bare.selector.clear();
+    w.services.insert(NsName::new(NS, "bare"), bare);
+    w.unmanaged_endpoints.insert(NsName::new(NS, "echo"));
+    for (name, port) in [("bare", 1883), ("echo", 8080), ("broker", 1883)] {
+        w.routes.push(route(
+            RouteKindIr::Tcp,
+            NS,
+            name,
+            "2026-01-01T00:00:00Z",
+            json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": name, "port": port}]}]}),
+        ));
+    }
+    let p = plan_gateway(&w, &k, now());
+    let rr = |n: &str| cond(&parents(&p, n)[0].conditions, types::RESOLVED_REFS).clone();
+    assert_eq!(rr("bare").reason, reasons::UNSUPPORTED_VALUE);
+    assert!(rr("bare").message.contains("no selector"));
+    assert_eq!(rr("echo").reason, reasons::UNSUPPORTED_VALUE);
+    assert!(rr("echo").message.contains("does not manage"));
+    assert!(rr("broker").status);
+    let s = p.snapshot.as_ref().unwrap();
+    let refused: Vec<EndpointsIr> = s
+        .object_digests()
+        .iter()
+        .filter_map(|d| {
+            let (kind, bytes) = s.object(d)?;
+            (kind == ObjectKind::GwEndpoints).then(|| serde_json::from_slice(bytes).unwrap())
+        })
+        .filter(|e: &EndpointsIr| e.service.name != "broker")
+        .collect();
+    assert!(
+        refused.iter().all(|e| e.addresses.is_empty()),
+        "{refused:?}"
+    );
+    w.dataplane.tenancy.allow_unmanaged_endpoints = true;
+    let p = plan_gateway(&w, &k, now());
+    assert!(cond(&parents(&p, "echo")[0].conditions, types::RESOLVED_REFS).status);
+}
+
+#[test]
+fn listener_policies_above_the_platform_maxima_are_invalid() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let section = |s: &str| json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": s}]);
+    w.listener_policies = vec![
+        listener_policy(
+            "loud",
+            "2026-12-01T00:00:00Z",
+            section("udp"),
+            Value::Null,
+            json!({"replyRatio": 50, "replyAllowanceBytes": 1048576}),
+        ),
+        listener_policy(
+            "quiet",
+            "2026-12-01T00:00:00Z",
+            section("mqtt"),
+            json!({"maxConnections": 200000}),
+            Value::Null,
+        ),
+    ];
+    w.dataplane.limit_maxima.max_connections = 50_000;
+    let p = plan_gateway(&w, &k, now());
+    let c = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "loud");
+    assert!(!c.status);
+    assert_eq!(c.reason, reasons::INVALID);
+    assert!(
+        c.message
+            .contains("udp.replyRatio 50 is above the platform maximum 3"),
+        "{}",
+        c.message
+    );
+    let udp = topo_listener(&p, "udp");
+    assert!(udp.limits.udp.as_ref().is_none_or(|u| u.reply_ratio <= 3));
+    let q = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "quiet");
+    assert!(!q.status);
+    assert!(
+        q.message
+            .contains("maxConnections 200000 is above the platform maximum 50000"),
+        "{}",
+        q.message
+    );
+    w.dataplane.limit_maxima.udp_reply_ratio = 100;
+    w.dataplane.limit_maxima.udp_reply_allowance_bytes = 1 << 20;
+    let p = plan_gateway(&w, &k, now());
+    assert!(policy_condition(&w, &[&p], now(), PolicyKind::Listener, "loud").status);
+    assert_eq!(
+        topo_listener(&p, "udp")
+            .limits
+            .udp
+            .as_ref()
+            .unwrap()
+            .reply_ratio,
+        50
+    );
+}
+
+#[test]
+fn a_name_held_by_another_gateway_is_not_provisioned() {
+    let mut w = world();
+    let k = tcp_only(&mut w, "gw");
+    w.routes.push(route(
+        RouteKindIr::Tcp,
+        NS,
+        "r",
+        "2026-01-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "broker", "port": 1883}]}]}),
+    ));
+    let ok = plan_gateway(&w, &k, now());
+    applied(&mut w, &k, &ok);
+    let owner =
+        "the data-plane Deployment fastwaf-system/fwgw-x belongs to Gateway other/b".to_owned();
+    w.dataplanes.get_mut(&k).unwrap().name_conflict = Some(owner.clone());
+    let p = plan_gateway(&w, &k, now());
+    assert!(p.provision.is_none());
+    assert!(p.snapshot.is_none());
+    let c = cond(&p.gateway_status.conditions, types::PROGRAMMED);
+    assert!(!c.status);
+    assert_eq!(c.reason, reasons::NAME_IN_USE);
+    assert_eq!(c.message, owner);
+    assert!(
+        p.events
+            .iter()
+            .any(|e| e.reason == reasons::NAME_IN_USE && e.warning)
+    );
+    w.dataplanes.get_mut(&k).unwrap().name_conflict = None;
+    w.dataplanes.get_mut(&k).unwrap().identity_error =
+        Some("the proxies' certificate cannot be issued: no CA".into());
+    let p = plan_gateway(&w, &k, now());
+    let c = cond(&p.gateway_status.conditions, types::PROGRAMMED);
+    assert_eq!(c.reason, reasons::PENDING);
+    assert!(c.message.contains("cannot be issued"));
+    assert!(
+        p.provision.is_some(),
+        "the Deployment waits for its certificate Secret"
+    );
+    let d = &p.provision.as_ref().unwrap().deployment;
+    assert_eq!(
+        d["metadata"]["annotations"][provision::GATEWAY_UID_ANNOTATION],
+        "uid-gw"
     );
 }

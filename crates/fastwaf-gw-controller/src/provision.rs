@@ -18,6 +18,12 @@ pub const PROXY_NAME: &str = "fastwaf-gateway-proxy";
 pub const GATEWAY_HASH_LABEL: &str = "fastwaf.franshub.io/gateway";
 /// Annotation carrying `namespace/name` of the Gateway.
 pub const GATEWAY_ANNOTATION: &str = "fastwaf.franshub.io/gateway";
+/// Annotation carrying the Gateway's `metadata.uid`.
+pub const GATEWAY_UID_ANNOTATION: &str = "fastwaf.franshub.io/gateway-uid";
+/// Pod label carrying the Gateway's `metadata.uid` (not in the selector, which is immutable).
+pub const GATEWAY_UID_LABEL: &str = "fastwaf.franshub.io/gateway-uid";
+/// Hex digits of the Gateway hash: the most that keep `fwgw-<hash>` within 63 characters.
+pub const HASH_HEX_DIGITS: usize = 58;
 /// Gateway API label: Gateway name.
 pub const GATEWAY_NAME_LABEL: &str = "gateway.networking.k8s.io/gateway-name";
 /// Gateway API label: Gateway namespace.
@@ -29,15 +35,22 @@ pub const ADMIN_PORT: u16 = 9090;
 /// Mount path of the snapshot server certificate.
 pub const TLS_MOUNT: &str = "/etc/fastwaf/tls";
 
-/// The first 10 hex digits of `sha256("namespace/name")`.
-pub fn hash10(gateway: &NsName) -> String {
-    Digest::sha256(format!("{}/{}", gateway.namespace, gateway.name).as_bytes()).to_hex()[..10]
+/// The first [`HASH_HEX_DIGITS`] hex digits (232 bits) of `sha256("namespace/name")`.
+pub fn gateway_hash(gateway: &NsName) -> String {
+    Digest::sha256(format!("{}/{}", gateway.namespace, gateway.name).as_bytes()).to_hex()
+        [..HASH_HEX_DIGITS]
         .to_owned()
 }
 
-/// `fwgw-<hash10>`.
+/// `fwgw-<hash>`, 63 characters.
 pub fn object_name(gateway: &NsName) -> String {
-    format!("fwgw-{}", hash10(gateway))
+    format!("fwgw-{}", gateway_hash(gateway))
+}
+
+/// Whether a provisioned object with these annotations belongs to `gateway`: its
+/// [`GATEWAY_ANNOTATION`] names the Gateway. An object of another Gateway is never adopted.
+pub fn owned_by(annotations: &BTreeMap<String, String>, gateway: &NsName) -> bool {
+    annotations.get(GATEWAY_ANNOTATION) == Some(&gateway.to_string())
 }
 
 fn label_value_ok(v: &str) -> bool {
@@ -52,7 +65,7 @@ fn label_value_ok(v: &str) -> bool {
 pub fn selector(gateway: &NsName) -> BTreeMap<String, String> {
     BTreeMap::from([
         ("app.kubernetes.io/name".to_owned(), PROXY_NAME.to_owned()),
-        (GATEWAY_HASH_LABEL.to_owned(), hash10(gateway)),
+        (GATEWAY_HASH_LABEL.to_owned(), gateway_hash(gateway)),
     ])
 }
 
@@ -92,7 +105,7 @@ pub struct EgressTarget {
 /// The rendered data-plane objects: Deployment, Service, NetworkPolicy, PDB.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProvisionSpec {
-    /// Object name (`fwgw-<hash10>`).
+    /// Object name (`fwgw-<hash>`).
     pub name: String,
     /// Namespace (the controller's).
     pub namespace: String,
@@ -117,12 +130,15 @@ impl ProvisionSpec {
     }
 }
 
-fn metadata(name: &str, namespace: &str, gateway: &NsName) -> Value {
+fn metadata(name: &str, namespace: &str, gateway: &NsName, uid: &str) -> Value {
     json!({
         "name": name,
         "namespace": namespace,
         "labels": labels(gateway),
-        "annotations": {GATEWAY_ANNOTATION: format!("{}/{}", gateway.namespace, gateway.name)},
+        "annotations": {
+            GATEWAY_ANNOTATION: gateway.to_string(),
+            GATEWAY_UID_ANNOTATION: uid,
+        },
     })
 }
 
@@ -158,12 +174,16 @@ pub fn min_ready_seconds(t: &DataPlaneTemplate) -> u64 {
     (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000)
 }
 
-/// Renders the data plane of `gateway` serving `ports`, allowed to reach `egress`. The proxy
-/// container gets `MIMALLOC_ALLOW_THP=0`, so the allocator turns transparent huge pages off when
-/// the process starts; the proxy turns them off again itself before it builds its working set,
-/// which covers a proxy started some other way.
+/// Renders the data plane of `gateway` (with `metadata.uid` `uid`) serving `ports`, allowed to
+/// reach `egress`. The proxy container gets the Gateway identity (`FASTWAF_GATEWAY_NAMESPACE`,
+/// `FASTWAF_GATEWAY_NAME`, `FASTWAF_GATEWAY_UID`; it refuses snapshots of any other Gateway) and
+/// mounts the Gateway's own certificate Secret (`<name>-tls`, issued by the controller). It also
+/// gets `MIMALLOC_ALLOW_THP=0`, so the allocator turns transparent huge pages off when the
+/// process starts; the proxy turns them off again itself before it builds its working set, which
+/// covers a proxy started some other way.
 pub fn render(
     gateway: &NsName,
+    uid: &str,
     controller_namespace: &str,
     t: &DataPlaneTemplate,
     ports: &[ServingPort],
@@ -190,6 +210,9 @@ pub fn render(
             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
             {"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
             {"name": "FASTWAF_CONTROLLER_SAN", "value": t.controller_san},
+            {"name": "FASTWAF_GATEWAY_NAMESPACE", "value": gateway.namespace},
+            {"name": "FASTWAF_GATEWAY_NAME", "value": gateway.name},
+            {"name": "FASTWAF_GATEWAY_UID", "value": uid},
             {"name": "FASTWAF_LOG_FORMAT", "value": "json"},
             {"name": "MIMALLOC_ALLOW_THP", "value": "0"},
         ],
@@ -225,7 +248,7 @@ pub fn render(
             "sysctls": [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}],
         },
         "containers": [container],
-        "volumes": [{"name": "snapshot-tls", "secret": {"secretName": t.tls_secret, "defaultMode": 0o440}}],
+        "volumes": [{"name": "snapshot-tls", "secret": {"secretName": crate::identity::secret_name(&name), "defaultMode": 0o440}}],
     });
     if !t.service_account.is_empty() {
         pod_spec["serviceAccountName"] = json!(t.service_account);
@@ -242,10 +265,13 @@ pub fn render(
     }
     let mut pod_labels = labels(gateway);
     pod_labels.remove("app.kubernetes.io/managed-by");
+    if label_value_ok(uid) {
+        pod_labels.insert(GATEWAY_UID_LABEL.into(), uid.to_owned());
+    }
     let deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
-        "metadata": metadata(&name, controller_namespace, gateway),
+        "metadata": metadata(&name, controller_namespace, gateway, uid),
         "spec": {
             "replicas": t.replicas,
             "minReadySeconds": min_ready_seconds(t),
@@ -271,7 +297,7 @@ pub fn render(
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
-        "metadata": metadata(&name, controller_namespace, gateway),
+        "metadata": metadata(&name, controller_namespace, gateway, uid),
         "spec": service_spec,
     });
     let mut ingress = vec![json!({
@@ -322,7 +348,7 @@ pub fn render(
     let network_policy = json!({
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": metadata(&name, controller_namespace, gateway),
+        "metadata": metadata(&name, controller_namespace, gateway, uid),
         "spec": {
             "podSelector": {"matchLabels": sel},
             "policyTypes": ["Ingress", "Egress"],
@@ -334,7 +360,7 @@ pub fn render(
         json!({
             "apiVersion": "policy/v1",
             "kind": "PodDisruptionBudget",
-            "metadata": metadata(&name, controller_namespace, gateway),
+            "metadata": metadata(&name, controller_namespace, gateway, uid),
             "spec": {"minAvailable": 1, "selector": {"matchLabels": sel}},
         })
     });
@@ -365,7 +391,6 @@ mod tests {
             image: "example.com/fastwaf:dev".into(),
             replicas: 2,
             service_type: "LoadBalancer".into(),
-            tls_secret: "fastwaf-gateway-proxy-tls".into(),
             controller_san: "fastwaf-gateway-controller.fastwaf-system.svc".into(),
             controller_pod_labels: BTreeMap::from([(
                 "app.kubernetes.io/component".into(),
@@ -379,7 +404,13 @@ mod tests {
     fn names_are_stable_hashes() {
         assert_eq!(object_name(&gw("a")), object_name(&gw("a")));
         assert_ne!(object_name(&gw("a")), object_name(&gw("b")));
-        assert_eq!(object_name(&gw("a")).len(), 15);
+        assert_eq!(object_name(&gw("a")).len(), 63);
+        assert!(label_value_ok(&gateway_hash(&gw(&"y".repeat(253)))));
+        let mut ann = BTreeMap::new();
+        ann.insert(GATEWAY_ANNOTATION.to_owned(), "app/a".to_owned());
+        assert!(owned_by(&ann, &gw("a")));
+        assert!(!owned_by(&ann, &gw("b")));
+        assert!(!owned_by(&BTreeMap::new(), &gw("a")));
         let long = gw(&"x".repeat(200));
         let l = labels(&long);
         assert!(!l.contains_key(GATEWAY_NAME_LABEL));
@@ -391,6 +422,7 @@ mod tests {
     fn deployment_is_hardened_and_drains() {
         let p = render(
             &gw("a"),
+            "uid-a",
             "fastwaf-system",
             &template(),
             &[ServingPort {
@@ -415,6 +447,34 @@ mod tests {
             .find(|v| v["name"] == "snapshot-tls")
             .unwrap();
         assert_eq!(tls["secret"]["defaultMode"], 0o440);
+        assert_eq!(
+            tls["secret"]["secretName"],
+            format!("{}-tls", object_name(&gw("a")))
+        );
+        let env = c["env"].as_array().unwrap();
+        for (k, v) in [
+            ("FASTWAF_GATEWAY_NAMESPACE", "app"),
+            ("FASTWAF_GATEWAY_NAME", "a"),
+            ("FASTWAF_GATEWAY_UID", "uid-a"),
+        ] {
+            assert!(env.contains(&json!({"name": k, "value": v})), "{k}");
+        }
+        assert_eq!(
+            p.deployment["spec"]["template"]["metadata"]["labels"][GATEWAY_UID_LABEL],
+            "uid-a"
+        );
+        assert!(
+            p.deployment["spec"]["selector"]["matchLabels"]
+                .get(GATEWAY_UID_LABEL)
+                .is_none()
+        );
+        for o in p.objects() {
+            assert_eq!(
+                o["metadata"]["annotations"][GATEWAY_UID_ANNOTATION],
+                "uid-a"
+            );
+            assert_eq!(o["metadata"]["annotations"][GATEWAY_ANNOTATION], "app/a");
+        }
         assert_eq!(
             pod["securityContext"]["fsGroup"], c["securityContext"]["runAsUser"],
             "the 0440 snapshot TLS files must be group-readable by the non-root user"
@@ -444,14 +504,14 @@ mod tests {
         let mut one = template();
         one.replicas = 1;
         one.service_type = "ClusterIP".into();
-        let p1 = render(&gw("a"), "fastwaf-system", &one, &[], &[]);
+        let p1 = render(&gw("a"), "uid-a", "fastwaf-system", &one, &[], &[]);
         assert!(p1.pdb.is_none());
         assert!(p1.service["spec"].get("externalTrafficPolicy").is_none());
     }
 
     #[test]
     fn proxy_pods_use_the_configured_service_account_and_scheduling() {
-        let plain = render(&gw("a"), "fastwaf-system", &template(), &[], &[]);
+        let plain = render(&gw("a"), "uid-a", "fastwaf-system", &template(), &[], &[]);
         let pod = &plain.deployment["spec"]["template"]["spec"];
         for k in [
             "serviceAccountName",
@@ -472,7 +532,7 @@ mod tests {
             "hostNetwork": true,
             "containers": [],
         }));
-        let p = render(&gw("a"), "fastwaf-system", &t, &[], &[]);
+        let p = render(&gw("a"), "uid-a", "fastwaf-system", &t, &[], &[]);
         let pod = &p.deployment["spec"]["template"]["spec"];
         assert_eq!(pod["serviceAccountName"], "fastwaf-gateway-proxy");
         assert_eq!(pod["automountServiceAccountToken"], false);
@@ -496,7 +556,7 @@ mod tests {
         let mut t = template();
         t.drain.accept_grace_ms = 7_000;
         t.drain.window_ms = 60_500;
-        let p = render(&gw("a"), "fastwaf-system", &t, &[], &[]);
+        let p = render(&gw("a"), "uid-a", "fastwaf-system", &t, &[], &[]);
         let spec = &p.deployment["spec"];
         assert_eq!(spec["minReadySeconds"], 68, "ceil(7 s + 60.5 s)");
         assert_eq!(
@@ -535,6 +595,7 @@ mod tests {
         };
         let p = render(
             &gw("a"),
+            "uid-a",
             "fastwaf-system",
             &template(),
             &[
