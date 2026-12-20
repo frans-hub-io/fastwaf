@@ -24,8 +24,10 @@ source that the Service spreads over several pods can hold more than `maxConnect
 ## Memory
 
 Each proxy pod has a memory budget of 70 % of its container memory limit (`gateway.proxy.resources.limits.memory`,
-1 GiB by default). Every connection reserves a fixed amount when it is accepted and more when it buffers a large
-packet; MQTT sessions also reserve their topic alias tables and pending subscriptions as they grow.
+1 GiB by default). Every connection reserves a fixed amount when it is accepted (32 KiB) and more when it buffers a
+large packet; MQTT sessions also reserve their topic alias tables and pending subscriptions as they grow. A connection
+on a listener that terminates TLS reserves 40 KiB more for its TLS state when its handshake starts, so its fixed part
+is 72 KiB.
 
 - When the budget is spent, a new connection is closed right after accept: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it.
