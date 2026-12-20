@@ -1,5 +1,5 @@
 apiVersion: gateway.networking.k8s.io/v1
-date: "2026-12-20T01:13:18Z"
+date: "2026-12-20T05:55:19Z"
 gatewayAPIChannel: standard
 gatewayAPIVersion: v1.7.1
 implementation:

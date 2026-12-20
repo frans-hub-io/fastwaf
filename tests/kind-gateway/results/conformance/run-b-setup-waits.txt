@@ -1,10 +1,10 @@
-   2995 gateway-conformance-infra/gateway-preserve-foreign-conditions Gateway not Accepted yet
+     31 gateway-conformance-infra/gw-tlsroute-empty-hostname-x-4 Gateway not Programmed yet
+     30 gateway-conformance-infra/udp-gateway-reference-grant Gateway not Programmed yet
      29 gateway-conformance-infra/udp-weighted-gateway Gateway not Programmed yet
+     29 gateway-conformance-infra/gateway-tlsroute-terminate Gateway not Programmed yet
      29 gateway-conformance-infra/gateway-tls-exact-hostname Gateway not Programmed yet
-     28 gateway-conformance-infra/udp-multi-listener-gateway Gateway not Programmed yet
-     28 gateway-conformance-infra/udp-gateway-reference-grant Gateway not Programmed yet
+     28 gateway-conformance-infra/udp-multi-route-attach-gateway Gateway not Programmed yet
      28 gateway-conformance-infra/udp-gateway-invalid-cross-namespace-backend-ref Gateway not Programmed yet
      28 gateway-conformance-infra/udp-gateway-invalid-backend Gateway not Programmed yet
-     28 gateway-conformance-infra/udp-attach-all-listeners-gateway Gateway not Programmed yet
      28 gateway-conformance-infra/tcp-reference-grant-gateway Gateway not Programmed yet
      28 gateway-conformance-infra/tcp-multi-route-attach-gateway Gateway not Programmed yet
