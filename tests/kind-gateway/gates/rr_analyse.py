@@ -119,7 +119,9 @@ bad = [e for e in downs if e.get("disconnect") != 0x8B]
 row("MQTT 5 probe sessions closed during the restart", len(downs), "recorded", True)
 row("MQTT 5 probe closes without DISCONNECT 0x8B first", len(bad), "0", len(bad) == 0 and len(downs) > 0)
 refused = [e for e in probe if e["ev"] == "refused" and e["ts"] >= t0 - 1000]
-row("MQTT 5 probe reconnect attempts refused", len(refused), "recorded", True)
+unavailable = [e for e in refused if e.get("rc") == 0x88 or (e.get("rc") is None and e.get("detail") == "0088")]
+row("MQTT 5 probe reconnect attempts refused with CONNACK 0x88 Server unavailable (failed attempts, not drained sessions; amendment A14)", len(unavailable), "recorded, not on the 0x8B row", True)
+row("MQTT 5 probe reconnect attempts that failed otherwise (other CONNACK, or a reset, EOF or timeout before CONNACK)", len(refused) - len(unavailable), "recorded, not on the 0x8B row", True)
 summary = [e for e in probe if e["ev"] == "summary"]
 row("sessions open on the proxies: before / 60 s after the rollout", f"{before} / {after}", "after >= before", after >= before)
 
@@ -132,7 +134,9 @@ for f in sorted(glob.glob(os.path.join(work, "rr-bench-*.log"))):
             last[m.group(1)] = int(m.group(2))
     bench[os.path.basename(f)[:-4]] = last
 json.dump({"drains": {p: len(t) for p, t in drains.items()}, "broker_connects_max": mx, "reconnect_gaps": sorted(gaps)[-20:],
-           "missing": missing, "probe_downs": len(downs), "probe_bad": bad[:20], "probe_summary": summary, "bench": bench},
+           "missing": missing, "probe_downs": len(downs), "probe_bad": bad[:20],
+           "probe_refused_unavailable": len(unavailable), "probe_refused_other": len(refused) - len(unavailable),
+           "probe_refused_examples": refused[:20], "probe_summary": summary, "bench": bench},
           open(os.path.join(out, "analysis.json"), "w"), indent=1)
 with open(os.path.join(out, "per-second.tsv"), "w") as f:
     f.write("series\tsource\tunix_second\tcount\n")
