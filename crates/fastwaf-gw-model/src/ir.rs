@@ -469,6 +469,27 @@ pub struct MqttLimitsIr {
     pub max_auth_steps: u8,
     /// CONNECT deadline (5 s).
     pub connect_timeout_ms: u32,
+    /// Bytes of client packets held between CONNECT and CONNACK (64 KiB, at most 1 MiB); 0
+    /// keeps the strict GW-7 rule.
+    #[serde(default = "default_pre_connack_bytes")]
+    pub max_pre_connack_bytes: u32,
+    /// Client packets held between CONNECT and CONNACK (32, at most 1024); 0 keeps the strict
+    /// GW-7 rule.
+    #[serde(default = "default_pre_connack_packets")]
+    pub max_pre_connack_packets: u16,
+}
+
+/// Largest `maxPreConnackBytes`.
+pub const MAX_PRE_CONNACK_BYTES: u32 = 1024 * 1024;
+/// Largest `maxPreConnackPackets`.
+pub const MAX_PRE_CONNACK_PACKETS: u16 = 1024;
+
+fn default_pre_connack_bytes() -> u32 {
+    64 * 1024
+}
+
+fn default_pre_connack_packets() -> u16 {
+    32
 }
 
 impl Default for MqttLimitsIr {
@@ -487,6 +508,8 @@ impl Default for MqttLimitsIr {
             max_inflight: 1024,
             max_auth_steps: 4,
             connect_timeout_ms: 5_000,
+            max_pre_connack_bytes: default_pre_connack_bytes(),
+            max_pre_connack_packets: default_pre_connack_packets(),
         }
     }
 }
@@ -528,6 +551,18 @@ impl MqttLimitsIr {
         }
         if self.max_user_properties > self.max_properties {
             out.push("maxUserProperties above maxProperties".into());
+        }
+        if self.max_pre_connack_bytes > MAX_PRE_CONNACK_BYTES {
+            out.push(format!(
+                "maxPreConnackBytes {} above {MAX_PRE_CONNACK_BYTES}",
+                self.max_pre_connack_bytes
+            ));
+        }
+        if self.max_pre_connack_packets > MAX_PRE_CONNACK_PACKETS {
+            out.push(format!(
+                "maxPreConnackPackets {} above {MAX_PRE_CONNACK_PACKETS}",
+                self.max_pre_connack_packets
+            ));
         }
         out
     }
@@ -1121,5 +1156,24 @@ mod tests {
         l.max_packet_pre_auth = 2048;
         l.max_inflight = 0;
         assert_eq!(l.problems().len(), 2);
+        let mut q = MqttLimitsIr {
+            max_pre_connack_bytes: 0,
+            max_pre_connack_packets: 0,
+            ..MqttLimitsIr::default()
+        };
+        assert!(q.problems().is_empty(), "0 keeps the strict GW-7 rule");
+        q.max_pre_connack_bytes = MAX_PRE_CONNACK_BYTES + 1;
+        q.max_pre_connack_packets = MAX_PRE_CONNACK_PACKETS + 1;
+        assert_eq!(q.problems().len(), 2);
+    }
+
+    #[test]
+    fn mqtt_limits_without_pre_connack_fields_take_the_defaults() {
+        let mut v = serde_json::to_value(MqttLimitsIr::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        assert!(o.remove("maxPreConnackBytes").is_some());
+        assert!(o.remove("maxPreConnackPackets").is_some());
+        let l: MqttLimitsIr = serde_json::from_value(v).unwrap();
+        assert_eq!(l, MqttLimitsIr::default());
     }
 }

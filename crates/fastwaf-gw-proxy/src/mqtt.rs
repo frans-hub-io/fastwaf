@@ -23,9 +23,11 @@
 //! Memory (GW-9, GW-10): a direction does not read again until the actions of its last frames
 //! are written (GW-11). The read buffer of a direction grows to the declared frame length only
 //! after the growth is reserved from the pod budget. The session state (topic alias tables,
-//! pending SUBSCRIBEs, refused QoS 2 ids, `Session::state_bytes`) is reserved from the pod
-//! budget as it grows, in 4 KiB steps; growth that cannot be reserved pauses the connection
-//! until bytes are free or `readStallMs` passes, then closes it with `budget`.
+//! pending SUBSCRIBEs, refused QoS 2 ids, client packets held until the CONNACK,
+//! `Session::state_bytes`) is reserved from the pod budget as it grows, in 4 KiB steps; growth
+//! that cannot be reserved pauses the connection until bytes are free or `readStallMs`
+//! passes, then closes it with `budget`. Held packets also stay in the connection's live
+//! accounting until the CONNACK releases them (GW-7, amendment A10).
 //!
 //! Reload matrix, MQTT rows: every message is judged against the snapshot current at that
 //! moment (GW-1), so a policy change, an `observe` override set or cleared, and a revoked
@@ -76,6 +78,8 @@ pub fn limits(ir: &MqttLimitsIr) -> Limits {
         max_inflight: ir.max_inflight,
         max_auth_steps: ir.max_auth_steps,
         connect_timeout_ms: ir.connect_timeout_ms,
+        max_pre_connack_bytes: ir.max_pre_connack_bytes,
+        max_pre_connack_packets: ir.max_pre_connack_packets,
     }
 }
 
@@ -538,8 +542,16 @@ where
         let decoded = session.decoder(dir).decode(&mut dbuf.buf);
         match decoded {
             Ok(Decoded::Frame(frame)) => {
+                let held = session.held_bytes() as u64;
                 conn.sub_buffered(frame.raw.len() as u64);
-                let actions = match session.process(dir, frame, Instant::now(), judge) {
+                let result = session.process(dir, frame, Instant::now(), judge);
+                let now_held = session.held_bytes() as u64;
+                if now_held > held {
+                    conn.add_buffered(now_held - held);
+                } else {
+                    conn.sub_buffered(held - now_held);
+                }
+                let actions = match result {
                     Ok(a) => a,
                     Err(e) => return Err(goodbye(session, &e, client, conn, s).await),
                 };

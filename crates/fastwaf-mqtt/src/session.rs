@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 
-use crate::codec::Decoder;
+use crate::codec::{Decoded, Decoder};
 use crate::encode::encode;
 use crate::error::{MqttError, connack_refusal, disconnect_v5, rc};
 use crate::packet::{
@@ -158,7 +158,8 @@ pub type Actions = Vec<Action>;
 enum Phase {
     /// Waiting for the client's CONNECT.
     AwaitConnect,
-    /// CONNECT forwarded; waiting for the broker's CONNACK (GW-7 allow-list applies).
+    /// CONNECT forwarded; waiting for the broker's CONNACK (GW-7: client packets other than
+    /// AUTH are held until it, within the pre-CONNACK caps).
     AwaitConnAck,
     /// CONNACK success forwarded.
     Active,
@@ -269,6 +270,8 @@ pub struct Session {
     pending_subs: Vec<PendingSub>,
     denied_qos2_out: Vec<u16>,
     denied_qos2_in: VecDeque<u16>,
+    held: VecDeque<BytesMut>,
+    held_bytes: usize,
 }
 
 fn rewrite(packet: &Packet, v: Version) -> Result<Bytes, MqttError> {
@@ -379,6 +382,8 @@ impl Session {
             pending_subs: Vec::new(),
             denied_qos2_out: Vec::new(),
             denied_qos2_in: VecDeque::new(),
+            held: VecDeque::new(),
+            held_bytes: 0,
             limits,
         }
     }
@@ -401,7 +406,7 @@ impl Session {
         judge: &mut dyn Judge,
     ) -> Result<Actions, MqttError> {
         if self.is_closed() {
-            self.phase = Phase::Closed;
+            self.close();
             return Err(MqttError::Protocol("frame after the session closed"));
         }
         let result = match dir {
@@ -409,16 +414,85 @@ impl Session {
                 self.last_client = now;
                 self.client_frame(frame, now, judge)
             }
-            Direction::ServerToClient => self.server_frame(frame, judge),
+            Direction::ServerToClient => self.server_frame(frame, now, judge),
         };
         match &result {
-            Err(_) => self.phase = Phase::Closed,
+            Err(_) => self.close(),
             Ok(actions) if actions.iter().any(|a| matches!(a, Action::Close { .. })) => {
-                self.phase = Phase::Closed;
+                self.close();
             }
             Ok(_) => {}
         }
         result
+    }
+
+    fn close(&mut self) {
+        self.phase = Phase::Closed;
+        self.held = VecDeque::new();
+        self.held_bytes = 0;
+    }
+
+    /// Whether client packets after the CONNECT are held until the CONNACK: both caps are
+    /// above 0 and the CONNECT carries no Authentication Method ([MQTT-4.12.0-6]).
+    fn pipelining(&self) -> bool {
+        self.limits.max_pre_connack_bytes > 0
+            && self.limits.max_pre_connack_packets > 0
+            && !self.auth_method
+    }
+
+    /// Holds a client packet that came after the CONNECT and before the CONNACK
+    /// (MQTT 5 §3.1.4, MQTT 3.1.1 §3.1.4); over either cap the session ends with
+    /// [`MqttError::Limit`] (CONNACK 0x97 for MQTT 5).
+    fn hold(&mut self, raw: &Bytes) -> Result<Actions, MqttError> {
+        if self.held.len() >= usize::from(self.limits.max_pre_connack_packets)
+            || self.held_bytes + raw.len() > self.limits.max_pre_connack_bytes as usize
+        {
+            return Err(MqttError::Limit("packets before CONNACK"));
+        }
+        self.held.push_back(BytesMut::from(&raw[..]));
+        self.held_bytes += raw.len();
+        Ok(Vec::new())
+    }
+
+    /// Runs the held packets through the session in order, as if they had arrived right after
+    /// the CONNACK. The first packet that closes the session or fails stops the replay; the
+    /// packets after it are dropped (GW-4).
+    fn replay(&mut self, now: Instant, judge: &mut dyn Judge, out: &mut Actions) {
+        let held = std::mem::take(&mut self.held);
+        self.held_bytes = 0;
+        let v = self.v();
+        for mut buf in held {
+            let mut d = Decoder::new(Direction::ClientToServer, self.limits.clone());
+            d.set_version(v);
+            d.set_authenticated();
+            let result = match d.decode(&mut buf) {
+                Ok(Decoded::Frame(frame)) if buf.is_empty() => self.client_frame(frame, now, judge),
+                Ok(_) => Err(MqttError::Malformed("held packet is not one frame")),
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(actions) => {
+                    let closes = actions.iter().any(|a| matches!(a, Action::Close { .. }));
+                    out.extend(actions);
+                    if closes {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    out.push(Action::Close {
+                        to_client: self.goodbye_for(&e),
+                        reason: CloseReason::Protocol,
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Bytes of the client packets held until the broker's CONNACK. Hosts count them in the
+    /// connection's live accounting (GW-9); [`Session::state_bytes`] includes them.
+    pub fn held_bytes(&self) -> usize {
+        self.held_bytes
     }
 
     fn v(&self) -> Version {
@@ -476,16 +550,24 @@ impl Session {
                     reason: CloseReason::ClientDisconnect,
                 },
             ]),
+            (Phase::AwaitConnAck, p) if self.pipelining() && !matches!(p, Packet::Connect(_)) => {
+                self.hold(&raw)
+            }
             _ => Err(MqttError::Protocol(
                 "client packet not allowed in this state",
             )),
         }
     }
 
-    fn server_frame(&mut self, frame: Frame, judge: &mut dyn Judge) -> Result<Actions, MqttError> {
+    fn server_frame(
+        &mut self,
+        frame: Frame,
+        now: Instant,
+        judge: &mut dyn Judge,
+    ) -> Result<Actions, MqttError> {
         let Frame { packet, raw } = frame;
         match (self.phase, packet) {
-            (Phase::AwaitConnAck, Packet::ConnAck(a)) => self.on_connack(a, raw),
+            (Phase::AwaitConnAck, Packet::ConnAck(a)) => self.on_connack(a, raw, now, judge),
             (Phase::AwaitConnAck | Phase::Active, Packet::Auth(_)) => {
                 Ok(vec![Action::ToClient(raw)])
             }
@@ -572,6 +654,9 @@ impl Session {
         self.keep_alive = c.keep_alive;
         self.phase = Phase::AwaitConnAck;
         self.deadline = now + self.connect_timeout();
+        if self.pipelining() {
+            self.client.set_pipelined();
+        }
         if v == Version::V311 {
             return Ok(vec![Action::ToServer(raw)]);
         }
@@ -586,9 +671,15 @@ impl Session {
         Ok(vec![Action::ToServer(out)])
     }
 
-    /// CONNACK: success moves both decoders to `max_packet`; a refusal is forwarded and ends
-    /// the session.
-    fn on_connack(&mut self, a: ConnAck, raw: Bytes) -> Result<Actions, MqttError> {
+    /// CONNACK: success moves both decoders to `max_packet`, then the held client packets
+    /// run in order; a refusal is forwarded and ends the session.
+    fn on_connack(
+        &mut self,
+        a: ConnAck,
+        raw: Bytes,
+        now: Instant,
+        judge: &mut dyn Judge,
+    ) -> Result<Actions, MqttError> {
         if a.reason_code != rc::SUCCESS {
             return Ok(vec![Action::Close {
                 to_client: Some(raw),
@@ -601,7 +692,9 @@ impl Session {
         self.server.set_authenticated();
         let v = self.v();
         if v == Version::V311 {
-            return Ok(vec![Action::ToClient(raw)]);
+            let mut out = vec![Action::ToClient(raw)];
+            self.replay(now, judge, &mut out);
+            return Ok(out);
         }
         let mut a = a;
         if let Some(k) = a.properties.server_keep_alive {
@@ -617,7 +710,9 @@ impl Session {
         } else {
             raw
         };
-        Ok(vec![Action::ToClient(out)])
+        let mut out = vec![Action::ToClient(out)];
+        self.replay(now, judge, &mut out);
+        Ok(out)
     }
 
     /// The close for `Verdict::Close`: MQTT 5 DISCONNECT 0x87, MQTT 3.1.1 a plain close.
@@ -876,7 +971,7 @@ impl Session {
             Phase::AwaitConnAck => "no CONNACK within the connect timeout",
             _ => "keep alive",
         };
-        self.phase = Phase::Closed;
+        self.close();
         Err(MqttError::Timeout(what))
     }
 
@@ -884,12 +979,12 @@ impl Session {
     /// session before the CONNACK ([MQTT-3.14.0-1]), are closed without a frame.
     pub fn goodbye(&mut self) -> Actions {
         if self.is_closed() {
-            self.phase = Phase::Closed;
+            self.close();
             return Vec::new();
         }
         let to_client = (self.authenticated && self.version == Some(Version::V5))
             .then(|| disconnect_v5(rc::SHUTTING_DOWN));
-        self.phase = Phase::Closed;
+        self.close();
         vec![Action::Close {
             to_client,
             reason: CloseReason::Drain,
@@ -908,11 +1003,12 @@ impl Session {
     }
 
     /// Heap bytes the session state holds now: the topic alias tables of both directions, the
-    /// SUBSCRIBEs waiting for their SUBACK, the refused QoS 2 packet ids and the client
-    /// identity. Frame buffers are the host's and are not included. Hosts charge this against
-    /// their memory budget (GW-9): it is bounded by
+    /// SUBSCRIBEs waiting for their SUBACK, the refused QoS 2 packet ids, the client identity
+    /// and the client packets held until the CONNACK. Frame buffers are the host's and are not
+    /// included. Hosts charge this against their memory budget (GW-9): it is bounded by
     /// `2 × max_topic_aliases × (max_topic_len + 48) + max_inflight × (64 + 2 × max_filters_per_subscribe)`
-    /// plus a few hundred bytes.
+    /// plus a few hundred bytes, and before the CONNACK by
+    /// `max_pre_connack_bytes + 32 × max_pre_connack_packets` more.
     pub fn state_bytes(&self) -> usize {
         fn aliases(a: &Aliases) -> usize {
             a.slots.capacity() * std::mem::size_of::<Option<AliasSlot>>()
@@ -934,6 +1030,8 @@ impl Session {
             + self.denied_qos2_in.capacity() * 2
             + self.client_id.as_ref().map_or(0, String::capacity)
             + self.username.as_ref().map_or(0, String::capacity)
+            + self.held.capacity() * std::mem::size_of::<BytesMut>()
+            + self.held.iter().map(BytesMut::capacity).sum::<usize>()
     }
 
     /// True once the session has closed: an error of the session or of either decoder, a

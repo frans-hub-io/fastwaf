@@ -95,6 +95,7 @@ pub struct Decoder {
     dir: Direction,
     version: Option<Version>,
     authenticated: bool,
+    pipelined: bool,
     limits: Limits,
     failed: Option<MqttError>,
 }
@@ -106,6 +107,7 @@ impl Decoder {
             dir,
             version: None,
             authenticated: false,
+            pipelined: false,
             limits,
             failed: None,
         }
@@ -175,7 +177,7 @@ impl Decoder {
         }
         if !self.authenticated {
             let pre_auth_ok = match self.dir {
-                Direction::ClientToServer => kind == Kind::Auth,
+                Direction::ClientToServer => kind == Kind::Auth || self.pipelined,
                 Direction::ServerToClient => {
                     matches!(kind, Kind::ConnAck | Kind::Auth | Kind::Disconnect)
                 }
@@ -260,6 +262,13 @@ impl Decoder {
     /// Switches the cap to `max_packet` (after CONNACK success).
     pub fn set_authenticated(&mut self) {
         self.authenticated = true;
+    }
+
+    /// Lets a client decoder delimit every packet type a client may send, still at the
+    /// pre-auth cap, before the broker's CONNACK. The session calls it once it has forwarded
+    /// the CONNECT and holds such packets until the CONNACK (GW-7, amendment A10).
+    pub fn set_pipelined(&mut self) {
+        self.pipelined = true;
     }
 
     /// The direction this decoder reads.

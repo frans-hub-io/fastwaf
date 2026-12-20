@@ -63,6 +63,12 @@ pub struct Limits {
     pub max_auth_steps: u8,
     /// Time from transport establishment to CONNECT, in milliseconds (5000).
     pub connect_timeout_ms: u32,
+    /// Bytes of client packets held between CONNECT and the broker's CONNACK (64 KiB); 0
+    /// refuses any packet there except AUTH.
+    pub max_pre_connack_bytes: u32,
+    /// Client packets held between CONNECT and the broker's CONNACK (32); 0 refuses any
+    /// packet there except AUTH.
+    pub max_pre_connack_packets: u16,
 }
 
 impl Default for Limits {
@@ -81,6 +87,8 @@ impl Default for Limits {
             max_inflight: 1024,
             max_auth_steps: 4,
             connect_timeout_ms: 5000,
+            max_pre_connack_bytes: 64 * 1024,
+            max_pre_connack_packets: 32,
         }
     }
 }

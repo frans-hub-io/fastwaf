@@ -299,9 +299,12 @@ fn gw7_connect_exactly_once_mqtt_3_1_0_2() {
 }
 
 #[test]
-fn gw7_client_sends_nothing_else_before_connack() {
+fn gw7_client_sends_nothing_else_before_connack_when_holding_is_off() {
     for v in [Version::V311, Version::V5] {
-        let mut h = Host::new(Limits::default());
+        let mut h = Host::new(Limits {
+            max_pre_connack_packets: 0,
+            ..Limits::default()
+        });
         h.client(&Packet::Connect(connect(v, "c")), v, &mut AllowAll);
         h.client(
             &Packet::Publish(publish("t", QoS::AtMostOnce, None)),
@@ -315,6 +318,223 @@ fn gw7_client_sends_nothing_else_before_connack() {
             (v == Version::V5).then(|| Bytes::from_static(&[0x20, 0x03, 0x00, 0x82, 0x00]))
         );
     }
+}
+
+/// Records whether each judged PUBLISH or SUBSCRIBE saw an authenticated session; denies
+/// topics and filters under `deny/`.
+#[derive(Default)]
+struct SeenAuth(Vec<(String, bool)>);
+
+impl Judge for SeenAuth {
+    fn judge(&mut self, session: &SessionView<'_>, subject: &Subject<'_>) -> Verdict {
+        let key = match subject {
+            Subject::Connect { .. } => return Verdict::Allow,
+            Subject::Publish { topic, .. } => topic.to_string(),
+            Subject::Subscribe { filter, .. } => filter.to_string(),
+        };
+        self.0.push((key.clone(), session.authenticated));
+        if key.starts_with("deny/") {
+            Verdict::Deny
+        } else {
+            Verdict::Allow
+        }
+    }
+}
+
+fn pipelined(v: Version, deny_qos: QoS) -> Vec<u8> {
+    let mut out = BytesMut::new();
+    for p in [
+        Packet::Connect(connect(v, "c")),
+        subscribe(1, &[("t/#", QoS::AtLeastOnce)]),
+        Packet::Publish(publish("deny/x", deny_qos, Some(7))),
+        Packet::Publish(publish("t/a", QoS::AtLeastOnce, Some(8))),
+        Packet::PingReq,
+    ] {
+        encode(&p, v, &mut out).unwrap();
+    }
+    out.to_vec()
+}
+
+#[test]
+fn gw7_a10_pipelined_packets_wait_for_the_connack_and_meet_the_policy() {
+    for (v, deny_qos) in [
+        (Version::V5, QoS::AtLeastOnce),
+        (Version::V311, QoS::AtMostOnce),
+    ] {
+        let mut judge = SeenAuth::default();
+        let mut h = Host::new(Limits::default());
+        let accepted = h.feed(C2S, &pipelined(v, deny_qos), &mut judge);
+        assert_eq!(accepted.len(), 5, "{v:?}: {:?}", h.out);
+        assert_eq!(
+            h.out.to_server.len(),
+            1,
+            "only the CONNECT before the CONNACK"
+        );
+        assert!(h.out.to_client.is_empty());
+        assert!(judge.0.is_empty(), "nothing judged before the CONNACK");
+        let held: usize = accepted[1..].iter().map(Bytes::len).sum();
+        assert_eq!(h.session.held_bytes(), held);
+        assert!(h.session.state_bytes() >= held);
+        h.server(&connack(0), v, &mut judge);
+        assert!(!h.done(), "{v:?}: {:?}", h.out);
+        assert_eq!(h.session.held_bytes(), 0);
+        assert_eq!(
+            judge.0,
+            vec![
+                ("t/#".to_owned(), true),
+                ("deny/x".to_owned(), true),
+                ("t/a".to_owned(), true)
+            ]
+        );
+        assert_eq!(
+            h.out.to_server[1..],
+            [
+                accepted[1].clone(),
+                accepted[3].clone(),
+                accepted[4].clone()
+            ],
+            "SUBSCRIBE, the allowed PUBLISH and PINGREQ, in order"
+        );
+        assert!(matches!(
+            decode_one(&h.out.to_client[0], S2C, Some(v), false)
+                .unwrap()
+                .packet,
+            Packet::ConnAck(ConnAck { reason_code: 0, .. })
+        ));
+        if v == Version::V5 {
+            assert_eq!(h.out.to_client.len(), 2);
+            assert_eq!(
+                decode_one(&h.out.to_client[1], S2C, Some(v), true)
+                    .unwrap()
+                    .packet,
+                Packet::PubAck(resp(7, 0x87))
+            );
+        } else {
+            assert_eq!(
+                h.out.to_client.len(),
+                1,
+                "a denied QoS 0 PUBLISH is dropped"
+            );
+        }
+    }
+}
+
+#[test]
+fn gw7_a10_packet_cap_before_connack() {
+    for v in [Version::V311, Version::V5] {
+        let mut h = Host::new(Limits::default());
+        h.client(&Packet::Connect(connect(v, "c")), v, &mut AllowAll);
+        for _ in 0..32 {
+            h.client(&Packet::PingReq, v, &mut AllowAll);
+        }
+        assert!(!h.done(), "32 packets are held");
+        assert_eq!(h.session.held_bytes(), 64);
+        h.client(&Packet::PingReq, v, &mut AllowAll);
+        let e = h.out.error.clone().expect("the 33rd packet is refused");
+        assert_eq!(e, MqttError::Limit("packets before CONNACK"));
+        assert_eq!(
+            h.session.goodbye_for(&e),
+            (v == Version::V5).then(|| Bytes::from_static(&[0x20, 0x03, 0x00, 0x97, 0x00]))
+        );
+        assert!(h.session.is_closed());
+        assert_eq!(h.session.held_bytes(), 0);
+        assert_eq!(h.out.to_server.len(), 1);
+    }
+}
+
+#[test]
+fn gw7_a10_byte_cap_before_connack() {
+    let limits = Limits {
+        max_pre_connack_bytes: 1000,
+        ..Limits::default()
+    };
+    let big = Packet::Publish(Publish {
+        payload: Bytes::from(vec![0u8; 600]),
+        ..publish("t", QoS::AtMostOnce, None)
+    });
+    let mut h = Host::new(limits);
+    h.client(
+        &Packet::Connect(connect(Version::V5, "c")),
+        Version::V5,
+        &mut AllowAll,
+    );
+    h.client(&big, Version::V5, &mut AllowAll);
+    assert!(!h.done());
+    h.client(&big, Version::V5, &mut AllowAll);
+    assert_eq!(
+        h.out.error,
+        Some(MqttError::Limit("packets before CONNACK"))
+    );
+    assert_eq!(h.out.to_server.len(), 1);
+}
+
+#[test]
+fn gw7_a10_refused_connack_drops_the_held_packets() {
+    let mut h = Host::new(Limits::default());
+    h.client(
+        &Packet::Connect(connect(Version::V5, "c")),
+        Version::V5,
+        &mut AllowAll,
+    );
+    h.client(
+        &Packet::Publish(publish("t", QoS::AtMostOnce, None)),
+        Version::V5,
+        &mut AllowAll,
+    );
+    h.server(&connack(0x87), Version::V5, &mut AllowAll);
+    let (bye, reason) = h.out.closed.clone().expect("closed");
+    assert_eq!(reason, CloseReason::ServerDisconnect);
+    assert_eq!(bye.unwrap()[3], 0x87);
+    assert_eq!(
+        h.out.to_server.len(),
+        1,
+        "the held PUBLISH never reaches the broker"
+    );
+    assert_eq!(h.session.held_bytes(), 0);
+    let f = decode_one(
+        &enc(&Packet::PingReq, Version::V5),
+        C2S,
+        Some(Version::V5),
+        true,
+    )
+    .unwrap();
+    assert!(h.session.process(C2S, f, h.now, &mut AllowAll).is_err());
+}
+
+#[test]
+fn gw7_a10_held_packet_failing_after_connack_stops_the_replay() {
+    let mut aliased = publish("", QoS::AtMostOnce, None);
+    aliased.properties.topic_alias = Some(5);
+    let mut h = Host::new(Limits::default());
+    h.client(
+        &Packet::Connect(connect(Version::V5, "c")),
+        Version::V5,
+        &mut AllowAll,
+    );
+    h.client(&Packet::Publish(aliased), Version::V5, &mut AllowAll);
+    h.client(&Packet::PingReq, Version::V5, &mut AllowAll);
+    assert!(!h.done());
+    h.server(&connack(0), Version::V5, &mut AllowAll);
+    let (bye, reason) = h.out.closed.clone().expect("closed");
+    assert_eq!(reason, CloseReason::Protocol);
+    assert_eq!(bye, Some(Bytes::from_static(&[0xE0, 0x01, 0x94])));
+    assert_eq!(h.out.to_client.len(), 1, "the CONNACK first");
+    assert_eq!(h.out.to_server.len(), 1, "nothing after the refused packet");
+}
+
+#[test]
+fn gw7_a10_enhanced_auth_keeps_the_strict_rule() {
+    let mut c = connect(Version::V5, "c");
+    c.properties.authentication_method = Some(s("SCRAM-SHA-1"));
+    let mut h = Host::new(Limits::default());
+    h.client(&Packet::Connect(c), Version::V5, &mut AllowAll);
+    h.client(
+        &Packet::Publish(publish("t", QoS::AtMostOnce, None)),
+        Version::V5,
+        &mut AllowAll,
+    );
+    assert!(matches!(h.out.error, Some(MqttError::Protocol(_))));
+    assert_eq!(h.out.to_server.len(), 1);
 }
 
 #[test]

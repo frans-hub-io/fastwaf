@@ -722,6 +722,27 @@ async fn connect_timeout_counts_from_the_transport() {
     assert_eq!(b.state.connects.load(Ordering::SeqCst), 0);
 }
 
+fn v5_connect(id: &str) -> Packet {
+    Packet::Connect(Connect {
+        version: Version::V5,
+        clean_start: true,
+        keep_alive: 60,
+        properties: Properties::default(),
+        client_id: s(id),
+        will: None,
+        username: None,
+        password: None,
+    })
+}
+
+fn one_write(packets: &[Packet]) -> BytesMut {
+    let mut bytes = BytesMut::new();
+    for p in packets {
+        encode(p, Version::V5, &mut bytes).unwrap();
+    }
+    bytes
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn error_before_connack_gets_a_connack_refusal() {
     let (proxy, _) = start_proxy();
@@ -730,23 +751,7 @@ async fn error_before_connack_gets_a_connack_refusal() {
     let mut w = mqtt_world(b.addr, port, allow_all());
     w.apply(&proxy).await;
     let mut c = Client::raw(Box::new(connect(port).await), Version::V5);
-    let mut bytes = BytesMut::new();
-    encode(
-        &Packet::Connect(Connect {
-            version: Version::V5,
-            clean_start: true,
-            keep_alive: 60,
-            properties: Properties::default(),
-            client_id: s("slow-client"),
-            will: None,
-            username: None,
-            password: None,
-        }),
-        Version::V5,
-        &mut bytes,
-    )
-    .unwrap();
-    encode(&Packet::PingReq, Version::V5, &mut bytes).unwrap();
+    let bytes = one_write(&[v5_connect("slow-client"), v5_connect("slow-client")]);
     c.io.write_all(&bytes).await.unwrap();
     match c.recv(Duration::from_secs(3)).await {
         Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, 0x82, "protocol error"),
@@ -757,6 +762,113 @@ async fn error_before_connack_gets_a_connack_refusal() {
     eventually("protocol label", Duration::from_secs(2), || {
         m.closed_value("mqtt", "protocol") == 1
     })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gw7_a10_pipelined_connect_subscribe_publish_in_one_write() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("deny/x"));
+    w.apply(&proxy).await;
+    let mut c = Client::raw(Box::new(connect(port).await), Version::V5);
+    let sub = Packet::Subscribe(Subscribe {
+        packet_id: 1,
+        properties: Properties::default(),
+        filters: vec![SubscriptionFilter {
+            filter: s("t/#"),
+            options: SubscriptionOptions {
+                qos: QoS::AtMostOnce,
+                no_local: false,
+                retain_as_published: false,
+                retain_handling: 0,
+            },
+        }],
+    });
+    let publish = |topic: &str, id: u16| {
+        Packet::Publish(Publish {
+            dup: false,
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            topic: s(topic),
+            packet_id: Some(id),
+            properties: Properties::default(),
+            payload: Bytes::from_static(b"payload"),
+        })
+    };
+    let bytes = one_write(&[
+        v5_connect("slow-pipelined"),
+        sub,
+        publish("deny/x", 7),
+        publish("t/a", 8),
+    ]);
+    let t = Instant::now();
+    c.io.write_all(&bytes).await.unwrap();
+    match c.recv(Duration::from_secs(3)).await {
+        Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, 0, "CONNACK first"),
+        other => panic!("expected CONNACK, got {other:?}"),
+    }
+    let connack_ms = t.elapsed().as_millis();
+    c.dec.set_authenticated();
+    let (mut suback, mut denied, mut acked, mut delivered) = (None, None, None, None);
+    while suback.is_none() || denied.is_none() || acked.is_none() || delivered.is_none() {
+        match c.recv(Duration::from_secs(3)).await {
+            Rx::Packet(Packet::SubAck(a)) => suback = Some(a.reason_codes),
+            Rx::Packet(Packet::PubAck(a)) if a.packet_id == 7 => denied = Some(a.reason_code),
+            Rx::Packet(Packet::PubAck(a)) if a.packet_id == 8 => acked = Some(a.reason_code),
+            Rx::Packet(Packet::Publish(p)) => delivered = Some(p.topic.as_str().to_owned()),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    eprintln!(
+        "NUMBERS pipelined: CONNACK after {connack_ms} ms (broker delay 500 ms), held SUBSCRIBE and two PUBLISH answered after it"
+    );
+    assert!(connack_ms >= 450, "the broker answered the CONNECT first");
+    assert_eq!(suback, Some(vec![0]));
+    assert_eq!(
+        denied,
+        Some(DISCONNECT_NOT_AUTHORIZED),
+        "policy applies to a held PUBLISH"
+    );
+    assert_eq!(acked, Some(0));
+    assert_eq!(delivered.as_deref(), Some("t/a"));
+    assert_eq!(b.state.published("deny/x"), 0);
+    assert_eq!(b.state.published("t/a"), 1);
+    assert!(c.ping().await, "the session stays open");
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gw7_a10_pre_connack_cap_overflow_closes() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut c = Client::raw(Box::new(connect(port).await), Version::V5);
+    let mut packets = vec![v5_connect("slow-flood")];
+    packets.extend(std::iter::repeat_n(Packet::PingReq, 33));
+    c.io.write_all(&one_write(&packets)).await.unwrap();
+    match c.recv(Duration::from_secs(3)).await {
+        Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, 0x97, "quota exceeded"),
+        other => panic!("expected a CONNACK refusal, got {other:?}"),
+    }
+    assert!(matches!(c.recv(Duration::from_secs(3)).await, Rx::Closed));
+    let m = &proxy.ctx.metrics;
+    eventually("protocol label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "protocol") == 1
+    })
+    .await;
+    eventually("budget released", Duration::from_secs(3), || {
+        proxy.ctx.budget.used() == 0
+    })
+    .await;
+    eventually(
+        "the CONNECT reached the broker",
+        Duration::from_secs(2),
+        || b.state.connects.load(Ordering::SeqCst) == 1,
+    )
     .await;
 }
 
