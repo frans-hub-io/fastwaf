@@ -1087,6 +1087,7 @@ dependencies = [
  "fastwaf-snapshot",
  "ipnet",
  "prometheus-client",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

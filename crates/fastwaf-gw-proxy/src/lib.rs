@@ -505,8 +505,14 @@ pub async fn serve_snapshot_sink(
     Ok((sink, server))
 }
 
-/// Runs the proxy until `shutdown` is cancelled, then drains.
+/// Runs the proxy until `shutdown` is cancelled, then drains. Transparent huge pages are turned
+/// off for the process first ([`budget::disable_transparent_huge_pages`]).
 pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
+    let thp_off = budget::disable_transparent_huge_pages();
+    tracing::info!(
+        transparent_huge_pages_off = thp_off,
+        "memory: transparent huge pages for the proxy process"
+    );
     let memory_limit = cfg.memory_limit_bytes.or_else(cgroup_memory_limit);
     let proxy = Proxy::new(ProxyOptions {
         memory_limit,

@@ -39,6 +39,26 @@ pub fn cgroup_memory_limit() -> Option<u64> {
     None
 }
 
+/// Turns transparent huge pages off for this process (Linux `PR_SET_THP_DISABLE`; inherited
+/// by threads and children). The binary's allocator, mimalloc, asks the kernel for huge pages
+/// on its arenas, and with the kernel's default `khugepaged/max_ptes_none` of 511 a 2 MiB range
+/// with a single touched page can be collapsed into a resident huge page. Resident memory then
+/// moves in 2 MiB steps at times no allocation explains and stops following the live heap,
+/// which breaks the memory budget's link to RSS (GW-9) and the soak flatness rows. The proxy
+/// calls this before it builds its working set. Returns whether huge pages are off afterwards;
+/// `false` on other systems or when the kernel refuses.
+pub fn disable_transparent_huge_pages() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::thread::disable_transparent_huge_pages(true).is_ok()
+            && rustix::thread::transparent_huge_pages_are_disabled().unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The pod budget: the snapshot's `podBytes`, else 70% of the memory limit, else 1 GiB.
 pub fn pod_budget(pod_bytes: Option<u64>, memory_limit: Option<u64>) -> u64 {
     pod_bytes
@@ -167,6 +187,16 @@ impl Drop for Reservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn transparent_huge_pages_are_turned_off_for_the_process() {
+        assert!(disable_transparent_huge_pages());
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        if let Some(line) = status.lines().find(|l| l.starts_with("THP_enabled:")) {
+            assert_eq!(line.split_whitespace().nth(1), Some("0"), "{line}");
+        }
+    }
 
     #[test]
     fn n_fit_and_n_plus_one_is_refused() {
