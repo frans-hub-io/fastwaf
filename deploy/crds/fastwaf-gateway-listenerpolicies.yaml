@@ -1,0 +1,250 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwaflistenerpolicies.fastwaf.franshub.io
+  labels:
+    gateway.networking.k8s.io/policy: direct
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - gateway-api
+    - fastwaf
+    kind: FastWafListenerPolicy
+    listKind: FastWafListenerPolicyList
+    plural: fastwaflistenerpolicies
+    shortNames:
+    - fwlp
+    singular: fastwaflistenerpolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRefs[*].name
+      name: Gateway
+      type: string
+    - jsonPath: .spec.targetRefs[*].sectionName
+      name: Listener
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            description: L4 limits for the listeners of the target Gateways.
+            required:
+            - targetRefs
+            x-kubernetes-validations:
+            - rule: has(self.limits) || has(self.udp)
+              message: limits or udp is required
+            properties:
+              targetRefs:
+                type: array
+                minItems: 1
+                maxItems: 16
+                description: Gateways in this namespace; with sectionName, one listener.
+                items:
+                  type: object
+                  required:
+                  - kind
+                  - name
+                  properties:
+                    group:
+                      type: string
+                      default: gateway.networking.k8s.io
+                      enum:
+                      - gateway.networking.k8s.io
+                      description: Group of the target.
+                    kind:
+                      type: string
+                      enum:
+                      - Gateway
+                      description: Kind of the target.
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Name of the target, in the namespace of this object.
+                    sectionName:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Listener name. Without it the policy applies to every listener of the Gateway, and a policy for one listener wins field by field.
+                  description: A Gateway, or one of its listeners.
+                x-kubernetes-validations:
+                - rule: 'self.all(a, self.exists_one(b, a.name == b.name && (has(a.sectionName) ? a.sectionName : '''') == (has(b.sectionName) ? b.sectionName : '''')))'
+                  message: targetRefs must be unique by name and sectionName
+              limits:
+                type: object
+                minProperties: 1
+                description: Connection limits of TCP and TLS listeners; the CIDR lists and the per-source rate also apply to UDP listeners.
+                properties:
+                  maxConnections:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Open connections per listener and proxy pod.
+                  maxConnectionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Open connections per source address (IPv6 per /64) and proxy pod.
+                  connectionRatePerSource:
+                    type: object
+                    required:
+                    - requests
+                    - periodMs
+                    description: 'New connections (UDP: new sessions) per source address and proxy pod.'
+                    properties:
+                      requests:
+                        type: integer
+                        minimum: 1
+                        maximum: 4294967295
+                        description: Connections per period.
+                      periodMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: Period in milliseconds.
+                      burst:
+                        type: integer
+                        minimum: 1
+                        maximum: 4294967295
+                        description: 'Burst size (default: requests).'
+                  allowCidrs:
+                    type: array
+                    maxItems: 64
+                    x-kubernetes-list-type: set
+                    description: When not empty, only sources in these CIDRs are accepted.
+                    items:
+                      type: string
+                      maxLength: 49
+                      x-kubernetes-validations:
+                      - rule: isCIDR(self)
+                        message: must be a CIDR, for example 198.51.100.0/24
+                  denyCidrs:
+                    type: array
+                    maxItems: 64
+                    x-kubernetes-list-type: set
+                    description: Sources in these CIDRs are refused; checked before allowCidrs.
+                    items:
+                      type: string
+                      maxLength: 49
+                      x-kubernetes-validations:
+                      - rule: isCIDR(self)
+                        message: must be a CIDR, for example 203.0.113.0/24
+                  idleTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 86400000
+                    description: A TCP connection with no byte in either direction for this long is closed (default 1 h).
+                  writeStallTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 600000
+                    description: A connection whose queued bytes make no write progress for this long is closed (default 30 s).
+                x-kubernetes-validations:
+                - rule: '!has(self.maxConnections) || !has(self.maxConnectionsPerSource) || self.maxConnectionsPerSource <= self.maxConnections'
+                  message: maxConnectionsPerSource must not exceed maxConnections
+              udp:
+                type: object
+                minProperties: 1
+                description: Session limits of UDP listeners.
+                properties:
+                  maxSessions:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per listener and proxy pod.
+                  maxSessionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per source address and proxy pod.
+                  idleTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 3600000
+                    description: A session without a datagram for this long ends.
+                  maxDatagramBytes:
+                    type: integer
+                    minimum: 1
+                    maximum: 65507
+                    description: Larger datagrams are dropped (default 8192).
+                  replyRatio:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                    description: Bytes sent to a client are at most replyRatio times the bytes received from it plus replyAllowanceBytes (default 3).
+                  replyAllowanceBytes:
+                    type: integer
+                    minimum: 0
+                    maximum: 1048576
+                    description: See replyRatio (default 4096).
+                x-kubernetes-validations:
+                - rule: '!has(self.maxSessions) || !has(self.maxSessionsPerSource) || self.maxSessionsPerSource <= self.maxSessions'
+                  message: maxSessionsPerSource must not exceed maxSessions
+          status:
+            type: object
+            description: 'Accepted: whether the limits apply to at least one listener.'
+            properties:
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - type
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  - lastTransitionTime
+                  properties:
+                    type:
+                      type: string
+                      maxLength: 316
+                    status:
+                      type: string
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                    reason:
+                      type: string
+                      maxLength: 1024
+                    message:
+                      type: string
+                      maxLength: 32768
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                    lastTransitionTime:
+                      type: string
+                      format: date-time

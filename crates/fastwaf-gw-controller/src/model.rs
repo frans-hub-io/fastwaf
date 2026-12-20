@@ -624,6 +624,107 @@ pub struct BrokerPolicyView {
     pub target_refs: Vec<(String, String, String)>,
     /// `spec.mqtt`.
     pub mqtt: Value,
+    /// Current `status`.
+    pub status: Value,
+}
+
+/// A policy target in the policy's namespace, with an optional `sectionName`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetRef {
+    /// Group (default Gateway API).
+    pub group: String,
+    /// Kind.
+    pub kind: String,
+    /// Name.
+    pub name: String,
+    /// `sectionName` (a listener name of a Gateway).
+    pub section_name: Option<String>,
+}
+
+impl TargetRef {
+    fn from_value(v: &Value) -> Option<TargetRef> {
+        Some(TargetRef {
+            group: string_at(v, "/group").unwrap_or_else(|| GATEWAY_GROUP.to_owned()),
+            kind: string_at(v, "/kind")?,
+            name: string_at(v, "/name")?,
+            section_name: string_at(v, "/sectionName"),
+        })
+    }
+
+    /// True when this reference names the Gateway `gateway` (same namespace as the policy).
+    pub fn is_gateway(&self, policy_ns: &str, gateway: &NsName) -> bool {
+        self.group == GATEWAY_GROUP
+            && self.kind == "Gateway"
+            && policy_ns == gateway.namespace
+            && self.name == gateway.name
+    }
+}
+
+/// A `FastWafListenerOverride`: a temporary `Observe` or `Passthrough` mode for one listener
+/// (GW-15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListenerOverrideView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRef`.
+    pub target: Option<TargetRef>,
+    /// `spec.mode` as written.
+    pub mode: String,
+    /// `spec.expiresAt`, when it parses.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// `spec.reason`.
+    pub reason: String,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl ListenerOverrideView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<ListenerOverrideView> {
+        let meta = Meta::from_value(v)?;
+        Some(ListenerOverrideView {
+            target: v.pointer("/spec/targetRef").and_then(TargetRef::from_value),
+            mode: string_at(v, "/spec/mode").unwrap_or_default(),
+            expires_at: str_at(v, "/spec/expiresAt")
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.with_timezone(&Utc)),
+            reason: string_at(v, "/spec/reason").unwrap_or_default(),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
+}
+
+/// A `FastWafListenerPolicy`: L4 limits for the listeners of a Gateway, or for one listener.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListenerPolicyView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRefs`.
+    pub target_refs: Vec<TargetRef>,
+    /// `spec.limits`.
+    pub limits: Value,
+    /// `spec.udp`.
+    pub udp: Value,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl ListenerPolicyView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<ListenerPolicyView> {
+        let meta = Meta::from_value(v)?;
+        Some(ListenerPolicyView {
+            target_refs: array_at(v, "/spec/targetRefs")
+                .iter()
+                .filter_map(TargetRef::from_value)
+                .collect(),
+            limits: v.pointer("/spec/limits").cloned().unwrap_or(Value::Null),
+            udp: v.pointer("/spec/udp").cloned().unwrap_or(Value::Null),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
 }
 
 impl BrokerPolicyView {
@@ -642,6 +743,7 @@ impl BrokerPolicyView {
                 })
                 .collect(),
             mqtt: v.pointer("/spec/mqtt").cloned().unwrap_or(Value::Null),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
             meta,
         })
     }

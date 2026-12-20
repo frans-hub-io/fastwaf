@@ -1,5 +1,5 @@
 {{- if and .Values.gateway.enabled .Values.gateway.crds.install }}
-{{- range $i, $f := list "fastwaf-gateway-brokerpolicies.yaml" "fastwaf-gateway-listeneroverrides.yaml" }}
+{{- range $i, $f := list "fastwaf-gateway-brokerpolicies.yaml" "fastwaf-gateway-listenerpolicies.yaml" "fastwaf-gateway-listeneroverrides.yaml" }}
 {{- $crd := $.Files.Get (printf "files/crds/%s" $f) -}}
 {{- if not $crd }}
 {{- fail (printf "files/crds/%s is missing; run scripts/sync-chart-crds.sh" $f) }}

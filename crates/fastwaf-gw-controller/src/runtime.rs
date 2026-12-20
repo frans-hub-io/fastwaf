@@ -38,13 +38,14 @@ use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
-    BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView, RouteView, SecretView,
-    ServiceView,
+    BrokerPolicyView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView, GrantView,
+    ListenerOverrideView, ListenerPolicyView, RouteView, SecretView, ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
-    RouteKey, plan_class, plan_gateway,
+    PolicyKind, RouteKey, plan_class, plan_gateway, plan_policy_statuses,
 };
 use crate::provision::{self, GATEWAY_HASH_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
@@ -199,6 +200,10 @@ fn resource(group: &str, version: &str, kind: &str, plural: &str) -> ApiResource
     }
 }
 
+fn policy_resource(kind: PolicyKind) -> ApiResource {
+    resource(FASTWAF_GROUP, "v1alpha1", kind.kind_name(), kind.plural())
+}
+
 fn route_resource(kind: RouteKindIr) -> ApiResource {
     match kind {
         RouteKindIr::Tls => resource(GATEWAY_GROUP, "v1", "TLSRoute", "tlsroutes"),
@@ -210,7 +215,10 @@ fn route_resource(kind: RouteKindIr) -> ApiResource {
 async fn api_has(client: &Client, api_version: &str, plural: &str) -> bool {
     match client.list_api_group_resources(api_version).await {
         Ok(list) => list.resources.iter().any(|r| r.name == plural),
-        Err(_) => false,
+        Err(e) => {
+            tracing::debug!(api_version, error = %e, "API group not served");
+            false
+        }
     }
 }
 
@@ -220,6 +228,8 @@ struct Watches {
     routes: Vec<(RouteKindIr, Store<DynamicObject>)>,
     grants: Option<Store<DynamicObject>>,
     policies: Option<Store<DynamicObject>>,
+    listener_policies: Option<Store<DynamicObject>>,
+    overrides: Option<Store<DynamicObject>>,
     services: Store<Service>,
     namespaces: Store<PartialObjectMeta<Namespace>>,
     secrets: Vec<Store<Secret>>,
@@ -239,7 +249,10 @@ impl Watches {
         if let Some(g) = &self.grants {
             let _ = g.wait_until_ready().await;
         }
-        if let Some(p) = &self.policies {
+        for p in [&self.policies, &self.listener_policies, &self.overrides]
+            .into_iter()
+            .flatten()
+        {
             let _ = p.wait_until_ready().await;
         }
         let _ = self.services.wait_until_ready().await;
@@ -301,6 +314,7 @@ struct Ctl {
     bundle: (Option<String>, Option<Instant>),
     leading: Option<Leading>,
     recorder: Recorder,
+    metrics: Arc<ControllerMetrics>,
 }
 
 impl Ctl {
@@ -383,6 +397,20 @@ impl Ctl {
                 .state()
                 .iter()
                 .filter_map(|o| BrokerPolicyView::from_value(&to_value(&**o)))
+                .collect();
+        }
+        if let Some(p) = &w.listener_policies {
+            world.listener_policies = p
+                .state()
+                .iter()
+                .filter_map(|o| ListenerPolicyView::from_value(&to_value(&**o)))
+                .collect();
+        }
+        if let Some(p) = &w.overrides {
+            world.overrides = p
+                .state()
+                .iter()
+                .filter_map(|o| ListenerOverrideView::from_value(&to_value(&**o)))
                 .collect();
         }
         for s in w.services.state() {
@@ -551,10 +579,46 @@ impl Ctl {
                 write_status(&api, &r.meta.key.name, &r.status, rendered, "route").await;
             }
         }
+        self.policy_statuses(&world, &plans, now).await;
         self.provision(&mut leading, &plans).await;
         self.snapshots(&mut leading, &mut plans).await;
         self.events(&mut leading, &plans).await;
+        self.metrics
+            .set_overrides(&override_series(plans.iter().map(|(k, p)| (k, p))));
+        self.metrics.set_leading(true, plans.len());
         self.leading = Some(leading);
+    }
+
+    async fn policy_statuses(
+        &self,
+        world: &GwWorld,
+        plans: &[(NsName, GatewayPlan)],
+        now: DateTime<Utc>,
+    ) {
+        let mut current: HashMap<(PolicyKind, NsName), &Value> = HashMap::new();
+        for p in &world.policies {
+            current.insert((PolicyKind::Broker, p.meta.key.clone()), &p.status);
+        }
+        for p in &world.listener_policies {
+            current.insert((PolicyKind::Listener, p.meta.key.clone()), &p.status);
+        }
+        for o in &world.overrides {
+            current.insert((PolicyKind::Override, o.meta.key.clone()), &o.status);
+        }
+        for (kind, key, patch) in plan_policy_statuses(world, plans.iter().map(|(_, p)| p), now) {
+            let Some(status) = current.get(&(kind, key.clone())) else {
+                continue;
+            };
+            let rendered = patch.render(status, now);
+            if rendered != **status {
+                let api: Api<DynamicObject> = Api::namespaced_with(
+                    self.client.clone(),
+                    &key.namespace,
+                    &policy_resource(kind),
+                );
+                write_status(&api, &key.name, status, rendered, kind.kind_name()).await;
+            }
+        }
     }
 
     async fn provision(&self, leading: &mut Leading, plans: &[(NsName, GatewayPlan)]) {
@@ -853,12 +917,32 @@ async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<
     Ok(())
 }
 
-async fn serve_admin(addr: SocketAddr, ready: Arc<AtomicBool>, shutdown: CancellationToken) {
+async fn serve_admin(
+    addr: SocketAddr,
+    ready: Arc<AtomicBool>,
+    metrics: Arc<ControllerMetrics>,
+    shutdown: CancellationToken,
+) {
     use axum::Router;
     use axum::http::StatusCode;
     use axum::routing::get;
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route(
+            "/metrics",
+            get(move || {
+                let metrics = Arc::clone(&metrics);
+                async move {
+                    (
+                        [(
+                            axum::http::header::CONTENT_TYPE,
+                            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+                        )],
+                        metrics.render(),
+                    )
+                }
+            }),
+        )
         .route(
             "/readyz",
             get(move || {
@@ -884,6 +968,7 @@ async fn serve_admin(addr: SocketAddr, ready: Arc<AtomicBool>, shutdown: Cancell
 
 pub(crate) async fn run(
     cfg: GatewayControllerConfig,
+    client: Client,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -897,9 +982,14 @@ pub(crate) async fn run(
         problems.join("; ")
     );
     fastwaf_snapshot::tls::ensure_crypto_provider();
-    let client = Client::try_default().await?;
     let ready = Arc::new(AtomicBool::new(false));
-    tokio::spawn(serve_admin(cfg.admin, Arc::clone(&ready), shutdown.clone()));
+    let metrics = Arc::new(ControllerMetrics::default());
+    tokio::spawn(serve_admin(
+        cfg.admin,
+        Arc::clone(&ready),
+        Arc::clone(&metrics),
+        shutdown.clone(),
+    ));
     let notify = Arc::new(Notify::new());
     let n = || Arc::clone(&notify);
     let s = || shutdown.clone();
@@ -910,12 +1000,21 @@ pub(crate) async fn run(
         "referencegrants",
     )
     .await;
-    let policies = api_has(
-        &client,
-        "fastwaf.franshub.io/v1alpha1",
-        "fastwafbrokerpolicies",
-    )
-    .await;
+    let fastwaf_api = format!("{FASTWAF_GROUP}/v1alpha1");
+    let policies = api_has(&client, &fastwaf_api, PolicyKind::Broker.plural()).await;
+    let listener_policies = api_has(&client, &fastwaf_api, PolicyKind::Listener.plural()).await;
+    let overrides = api_has(&client, &fastwaf_api, PolicyKind::Override.plural()).await;
+    let policy_watch = |present: bool, kind: PolicyKind| {
+        present.then(|| {
+            spawn_dyn_watch(
+                &client,
+                &policy_resource(kind),
+                Arc::clone(&notify),
+                shutdown.clone(),
+                kind.plural(),
+            )
+        })
+    };
     let managed = format!("app.kubernetes.io/managed-by={MANAGED_BY}");
     let watches = Watches {
         classes: spawn_dyn_watch(
@@ -955,20 +1054,9 @@ pub(crate) async fn run(
                 "referencegrants",
             )
         }),
-        policies: policies.then(|| {
-            spawn_dyn_watch(
-                &client,
-                &resource(
-                    "fastwaf.franshub.io",
-                    "v1alpha1",
-                    "FastWafBrokerPolicy",
-                    "fastwafbrokerpolicies",
-                ),
-                n(),
-                s(),
-                "brokerpolicies",
-            )
-        }),
+        policies: policy_watch(policies, PolicyKind::Broker),
+        listener_policies: policy_watch(listener_policies, PolicyKind::Listener),
+        overrides: policy_watch(overrides, PolicyKind::Override),
         services: spawn_watch(
             Api::<Service>::all(client.clone()),
             watcher::Config::default(),
@@ -1035,6 +1123,8 @@ pub(crate) async fn run(
     tracing::info!(
         referencegrants = grants,
         brokerpolicies = policies,
+        listenerpolicies = listener_policies,
+        listeneroverrides = overrides,
         "caches synced"
     );
 
@@ -1083,6 +1173,7 @@ pub(crate) async fn run(
         bundle: (None, None),
         leading: None,
         recorder,
+        metrics: Arc::clone(&metrics),
     };
     loop {
         let st = leader_rx.borrow().clone();
@@ -1103,6 +1194,8 @@ pub(crate) async fn run(
             }
             (Some(_), false) => {
                 ctl.leading = None;
+                metrics.set_overrides(&[]);
+                metrics.set_leading(false, 0);
                 tracing::info!("lost leadership; stopped writing and pushing");
             }
             (None, false) => {}

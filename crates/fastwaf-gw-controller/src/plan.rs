@@ -22,13 +22,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 
-use fastwaf_core::{Digest, SnapshotError};
+use fastwaf_core::{Digest, RateLimitIr, RateLimitKey, SnapshotError};
 use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
 use fastwaf_gw_model::ids::{ListenerId, RouteId};
 use fastwaf_gw_model::ir::{
     AuditIr, BackendIr, ClientAuth, ClientRulesIr, EndpointsIr, GatewayRefIr, GwPolicyIr,
-    GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerMode, ListenerTlsIr, MqttLimitsIr,
-    MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr, RouteKindIr, TlsCertIr, TlsMode,
+    GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
+    ListenerTlsIr, MqttLimitsIr, MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr,
+    RouteKindIr, TlsCertIr, TlsMode, UdpDefaultsIr,
 };
 use fastwaf_snapshot::ObjectKind;
 use serde_json::{Value, json};
@@ -36,13 +37,15 @@ use serde_json::{Value, json};
 use crate::DataPlaneTemplate;
 use crate::model::{
     BrokerPolicyView, ClassView, FromNamespaces, GATEWAY_GROUP, GatewayView, GrantView,
-    ListenerSpec, RouteView, SecretView, ServiceView, route_kind_name, route_kind_of,
+    ListenerOverrideView, ListenerPolicyView, ListenerSpec, RouteView, SecretView, ServiceView,
+    route_kind_name, route_kind_of,
 };
 pub use crate::provision::ProvisionSpec;
 use crate::provision::{self, EgressTarget, ServingPort};
 use crate::status::{Condition, find, reasons, types};
 pub use crate::status::{
-    GatewayClassStatusPatch, GatewayStatusPatch, ListenerStatusPatch, RouteParentStatusPatch,
+    GatewayClassStatusPatch, GatewayStatusPatch, ListenerStatusPatch, PolicyStatusPatch,
+    RouteParentStatusPatch,
 };
 
 /// The `controllerName` this controller implements.
@@ -64,6 +67,8 @@ pub const MIN_BUNDLE_VERSION: (u64, u64, u64) = (1, 6, 0);
 pub const RESERVED_PORTS: [u16; 2] = [provision::ADMIN_PORT, provision::SNAPSHOT_PORT];
 /// Backend `appProtocol` that turns MQTT parsing on without a policy.
 pub const MQTT_APP_PROTOCOL: &str = "mqtt";
+/// Longest time a `FastWafListenerOverride` may be in force, counted from its creation (GW-15).
+pub const MAX_OVERRIDE_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 /// A namespaced name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -149,6 +154,10 @@ pub struct GwWorld {
     pub secrets: BTreeMap<NsName, SecretView>,
     /// `FastWafBrokerPolicy` objects.
     pub policies: Vec<BrokerPolicyView>,
+    /// `FastWafListenerPolicy` objects.
+    pub listener_policies: Vec<ListenerPolicyView>,
+    /// `FastWafListenerOverride` objects.
+    pub overrides: Vec<ListenerOverrideView>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -272,6 +281,59 @@ pub struct EventSpec {
     pub note: String,
 }
 
+/// A FastWAF policy kind the controller reports status on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PolicyKind {
+    /// `FastWafBrokerPolicy`.
+    Broker,
+    /// `FastWafListenerPolicy`.
+    Listener,
+    /// `FastWafListenerOverride`.
+    Override,
+}
+
+impl PolicyKind {
+    /// Every kind.
+    pub const ALL: [PolicyKind; 3] = [
+        PolicyKind::Broker,
+        PolicyKind::Listener,
+        PolicyKind::Override,
+    ];
+
+    /// The kind name.
+    pub fn kind_name(self) -> &'static str {
+        match self {
+            PolicyKind::Broker => "FastWafBrokerPolicy",
+            PolicyKind::Listener => "FastWafListenerPolicy",
+            PolicyKind::Override => "FastWafListenerOverride",
+        }
+    }
+
+    /// The resource name.
+    pub fn plural(self) -> &'static str {
+        match self {
+            PolicyKind::Broker => "fastwafbrokerpolicies",
+            PolicyKind::Listener => "fastwaflistenerpolicies",
+            PolicyKind::Override => "fastwaflisteneroverrides",
+        }
+    }
+}
+
+/// What one Gateway's plan decided about one target of a policy or override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyNote {
+    /// Kind of the policy.
+    pub kind: PolicyKind,
+    /// The policy.
+    pub policy: NsName,
+    /// The policy applies to this target.
+    pub applied: bool,
+    /// Reason (`Accepted` when applied).
+    pub reason: &'static str,
+    /// Message.
+    pub message: String,
+}
+
 /// Pure, k8s-free: everything the controller decides for one Gateway.
 #[derive(Clone, Debug)]
 pub struct GatewayPlan {
@@ -287,6 +349,9 @@ pub struct GatewayPlan {
     pub snapshot: Option<GatewaySnapshotInput>,
     /// Events to emit.
     pub events: Vec<EventSpec>,
+    /// What this plan decided about the policies and overrides that target the Gateway or its
+    /// routes; [`plan_policy_statuses`] turns them into status.
+    pub policy_notes: Vec<PolicyNote>,
 }
 
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -894,11 +959,630 @@ fn mqtt_policy(value: &Value, default_allow: bool) -> Result<MqttPolicyIr, Strin
     } else if !value.is_null() {
         return Err("spec.mqtt must be an object".into());
     }
+    if let Some(limits) = base.get_mut("rateLimits").and_then(Value::as_array_mut) {
+        for l in limits {
+            let unset = l
+                .get("burst")
+                .is_none_or(|b| b.is_null() || b.as_u64() == Some(0));
+            if unset && let Some(requests) = l.get("requests").cloned() {
+                l["burst"] = requests;
+            }
+        }
+    }
     let p: MqttPolicyIr = serde_json::from_value(base).map_err(|e| e.to_string())?;
     if p.max_qos > 2 {
         return Err("maxQos must be 0, 1 or 2".into());
     }
+    if let Err(diags) = fastwaf_gw_model::policy::compile_mqtt_policy(&p) {
+        return Err(diags
+            .iter()
+            .map(|d| match &d.pointer {
+                Some(at) => format!("spec.mqtt{at}: {}", d.message),
+                None => d.message.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
     Ok(p)
+}
+
+/// The policy an invalid `FastWafBrokerPolicy` is replaced with: every topic operation is
+/// denied until the policy is fixed (fail closed).
+fn deny_all_policy() -> MqttPolicyIr {
+    MqttPolicyIr {
+        default: PolicyAction::Deny,
+        ..default_mqtt_policy()
+    }
+}
+
+/// A condition reason and message.
+pub type Problem = (&'static str, String);
+
+/// Whether an override is in force at `now`: its mode and end, or the reason it is not.
+pub fn override_window(
+    o: &ListenerOverrideView,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(ListenerMode, i64), Problem> {
+    let mode = match o.mode.as_str() {
+        "Observe" => ListenerMode::Observe,
+        "Passthrough" => ListenerMode::Passthrough,
+        other => {
+            return Err((
+                reasons::INVALID,
+                format!("mode {other:?} is not Observe or Passthrough"),
+            ));
+        }
+    };
+    if o.reason.trim().is_empty() {
+        return Err((reasons::INVALID, "reason is required".into()));
+    }
+    let Some(until) = o.expires_at else {
+        return Err((
+            reasons::INVALID,
+            "expiresAt is missing or not an RFC 3339 time".into(),
+        ));
+    };
+    let latest = o.meta.created + chrono::Duration::seconds(MAX_OVERRIDE_SECONDS);
+    if until > latest {
+        return Err((
+            reasons::INVALID,
+            format!(
+                "expiresAt {} is more than 7 days after the override was created ({}); create a new override to extend it",
+                rfc3339(until),
+                rfc3339(o.meta.created)
+            ),
+        ));
+    }
+    if until <= now {
+        return Err((reasons::EXPIRED, format!("expired at {}", rfc3339(until))));
+    }
+    Ok((mode, until.timestamp()))
+}
+
+fn rfc3339(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn mode_name(mode: ListenerMode) -> &'static str {
+    match mode {
+        ListenerMode::Enforce => "Enforce",
+        ListenerMode::Observe => "Observe",
+        ListenerMode::Passthrough => "Passthrough",
+    }
+}
+
+fn note(
+    kind: PolicyKind,
+    policy: &NsName,
+    applied: bool,
+    reason: &'static str,
+    message: impl Into<String>,
+) -> PolicyNote {
+    PolicyNote {
+        kind,
+        policy: policy.clone(),
+        applied,
+        reason,
+        message: message.into(),
+    }
+}
+
+/// An override in force on one listener.
+struct ActiveOverride {
+    mode: ListenerMode,
+    until: i64,
+    by: NsName,
+}
+
+fn plan_overrides(
+    world: &GwWorld,
+    gw: &GatewayView,
+    listeners: &[ListenerEval<'_>],
+    gateway_ok: bool,
+    now: chrono::DateTime<chrono::Utc>,
+    notes: &mut Vec<PolicyNote>,
+    events: &mut Vec<EventSpec>,
+) -> BTreeMap<usize, ActiveOverride> {
+    let key = &gw.meta.key;
+    let mut ours: Vec<&ListenerOverrideView> = world
+        .overrides
+        .iter()
+        .filter(|o| {
+            o.target
+                .as_ref()
+                .is_some_and(|t| t.is_gateway(&o.meta.key.namespace, key))
+        })
+        .collect();
+    ours.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    let mut candidates: BTreeMap<usize, Vec<(&ListenerOverrideView, ListenerMode, i64)>> =
+        BTreeMap::new();
+    for o in ours {
+        let k = PolicyKind::Override;
+        let section = o
+            .target
+            .as_ref()
+            .and_then(|t| t.section_name.as_deref())
+            .unwrap_or_default();
+        match override_window(o, now) {
+            Err((reason, message)) => {
+                if reason == reasons::EXPIRED {
+                    events.push(EventSpec {
+                        warning: true,
+                        kind: k.kind_name().into(),
+                        object: o.meta.key.clone(),
+                        reason: "OverrideExpired".into(),
+                        note: format!(
+                            "{message}; listener {section} of Gateway {key} is no longer under this override"
+                        ),
+                    });
+                }
+                notes.push(note(k, &o.meta.key, false, reason, message));
+            }
+            Ok((mode, until)) => match listeners.iter().position(|l| l.spec.name == section) {
+                None => notes.push(note(
+                    k,
+                    &o.meta.key,
+                    false,
+                    reasons::TARGET_NOT_FOUND,
+                    format!("Gateway {key} has no listener {section:?}"),
+                )),
+                Some(i) if !(gateway_ok && listeners[i].in_topology) => notes.push(note(
+                    k,
+                    &o.meta.key,
+                    false,
+                    reasons::TARGET_NOT_FOUND,
+                    format!("listener {section} of Gateway {key} is not programmed"),
+                )),
+                Some(i) => candidates.entry(i).or_default().push((o, mode, until)),
+            },
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (i, list) in candidates {
+        let name = &listeners[i].spec.name;
+        let (winner, mode, until) = list[0];
+        for (o, _, _) in &list[1..] {
+            notes.push(note(
+                PolicyKind::Override,
+                &o.meta.key,
+                false,
+                reasons::CONFLICTED,
+                format!(
+                    "the older override {} already applies to listener {name} of Gateway {key}",
+                    winner.meta.key
+                ),
+            ));
+        }
+        let when = chrono::DateTime::from_timestamp(until, 0)
+            .map(rfc3339)
+            .unwrap_or_default();
+        let shown = mode_name(mode);
+        notes.push(note(
+            PolicyKind::Override,
+            &winner.meta.key,
+            true,
+            reasons::ACCEPTED,
+            format!("listener {name} of Gateway {key} is in {shown} mode until {when}"),
+        ));
+        events.push(EventSpec {
+            warning: true,
+            kind: "Gateway".into(),
+            object: key.clone(),
+            reason: "ListenerOverride".into(),
+            note: format!(
+                "listener {name} is in {shown} mode until {when} (FastWafListenerOverride {}): {}",
+                winner.meta.key,
+                winner.reason.trim()
+            ),
+        });
+        out.insert(
+            i,
+            ActiveOverride {
+                mode,
+                until,
+                by: winner.meta.key.clone(),
+            },
+        );
+    }
+    out
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LimitsSpec {
+    max_connections: Option<u32>,
+    max_connections_per_source: Option<u32>,
+    connection_rate_per_source: Option<RateSpec>,
+    allow_cidrs: Option<Vec<String>>,
+    deny_cidrs: Option<Vec<String>>,
+    idle_timeout_ms: Option<u32>,
+    write_stall_timeout_ms: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateSpec {
+    requests: u32,
+    period_ms: u64,
+    burst: Option<u32>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UdpSpec {
+    max_sessions: Option<u32>,
+    max_sessions_per_source: Option<u32>,
+    idle_timeout_ms: Option<u32>,
+    max_datagram_bytes: Option<u32>,
+    reply_ratio: Option<u32>,
+    reply_allowance_bytes: Option<u32>,
+}
+
+fn cidrs(list: &[String], field: &str) -> Result<Vec<ipnet::IpNet>, String> {
+    list.iter()
+        .map(|c| {
+            c.parse::<ipnet::IpNet>()
+                .map_err(|_| format!("spec.limits.{field}: {c:?} is not a CIDR"))
+        })
+        .collect()
+}
+
+/// `base` with the fields `p` sets. `spec.udp` applies to UDP listeners only.
+fn apply_limit_policy(
+    base: &ListenerLimitsIr,
+    udp_base: &UdpDefaultsIr,
+    p: &ListenerPolicyView,
+    protocol: Option<L4Protocol>,
+) -> Result<ListenerLimitsIr, String> {
+    let spec: LimitsSpec = if p.limits.is_null() {
+        LimitsSpec::default()
+    } else {
+        serde_json::from_value(p.limits.clone()).map_err(|e| format!("spec.limits: {e}"))?
+    };
+    let mut out = base.clone();
+    if let Some(v) = spec.max_connections {
+        out.max_connections = v;
+    }
+    if let Some(v) = spec.max_connections_per_source {
+        out.max_connections_per_source = v;
+    }
+    if let Some(r) = spec.connection_rate_per_source {
+        out.conn_rate_per_source = Some(RateLimitIr {
+            name: "connectionRatePerSource".into(),
+            key: RateLimitKey::ClientIp,
+            requests: r.requests,
+            period_ms: r.period_ms,
+            burst: r.burst.filter(|b| *b > 0).unwrap_or(r.requests),
+        });
+    }
+    if let Some(v) = &spec.allow_cidrs {
+        out.allow_cidrs = cidrs(v, "allowCidrs")?;
+    }
+    if let Some(v) = &spec.deny_cidrs {
+        out.deny_cidrs = cidrs(v, "denyCidrs")?;
+    }
+    if let Some(v) = spec.idle_timeout_ms {
+        out.idle_timeout_ms = v;
+    }
+    if let Some(v) = spec.write_stall_timeout_ms {
+        out.write_stall_ms = v;
+    }
+    if protocol == Some(L4Protocol::Udp) && !p.udp.is_null() {
+        let u: UdpSpec =
+            serde_json::from_value(p.udp.clone()).map_err(|e| format!("spec.udp: {e}"))?;
+        let mut udp = out.udp.clone().unwrap_or_else(|| udp_base.clone());
+        if let Some(v) = u.max_sessions {
+            udp.max_sessions = v;
+        }
+        if let Some(v) = u.max_sessions_per_source {
+            udp.max_sessions_per_source = v;
+        }
+        if let Some(v) = u.idle_timeout_ms {
+            udp.idle_ms = v;
+        }
+        if let Some(v) = u.max_datagram_bytes {
+            udp.max_datagram = v;
+        }
+        if let Some(v) = u.reply_ratio {
+            udp.reply_ratio = v;
+        }
+        if let Some(v) = u.reply_allowance_bytes {
+            udp.reply_allowance = v;
+        }
+        out.udp = Some(udp);
+    }
+    let problems = out.problems();
+    if !problems.is_empty() {
+        return Err(format!(
+            "the merged limits are not valid: {}",
+            problems.join("; ")
+        ));
+    }
+    Ok(out)
+}
+
+/// The limits of every listener: the chart defaults (amendment A12), then the oldest
+/// `FastWafListenerPolicy` for the whole Gateway, then the oldest one for the listener.
+fn plan_listener_limits(
+    world: &GwWorld,
+    gw: &GatewayView,
+    listeners: &[ListenerEval<'_>],
+    gateway_ok: bool,
+    notes: &mut Vec<PolicyNote>,
+) -> Vec<ListenerLimitsIr> {
+    let key = &gw.meta.key;
+    let k = PolicyKind::Listener;
+    let mut base = world.dataplane.listener_limits.clone();
+    base.udp = None;
+    let mut out = vec![base; listeners.len()];
+    let mut policies: Vec<&ListenerPolicyView> = world
+        .listener_policies
+        .iter()
+        .filter(|p| {
+            p.target_refs
+                .iter()
+                .any(|t| t.is_gateway(&p.meta.key.namespace, key))
+        })
+        .collect();
+    policies.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    let programmed = |i: usize| gateway_ok && listeners[i].in_topology;
+    let mut gateway_level: Option<&ListenerPolicyView> = None;
+    let mut listener_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
+    for p in &policies {
+        for t in p
+            .target_refs
+            .iter()
+            .filter(|t| t.is_gateway(&p.meta.key.namespace, key))
+        {
+            match &t.section_name {
+                None => match gateway_level {
+                    Some(w) => notes.push(note(
+                        k,
+                        &p.meta.key,
+                        false,
+                        reasons::CONFLICTED,
+                        format!(
+                            "the older FastWafListenerPolicy {} already sets the limits of Gateway {key}",
+                            w.meta.key
+                        ),
+                    )),
+                    None => gateway_level = Some(p),
+                },
+                Some(section) => match listeners.iter().position(|l| &l.spec.name == section) {
+                    None => notes.push(note(
+                        k,
+                        &p.meta.key,
+                        false,
+                        reasons::TARGET_NOT_FOUND,
+                        format!("Gateway {key} has no listener {section:?}"),
+                    )),
+                    Some(i) if !programmed(i) => notes.push(note(
+                        k,
+                        &p.meta.key,
+                        false,
+                        reasons::TARGET_NOT_FOUND,
+                        format!("listener {section} of Gateway {key} is not programmed"),
+                    )),
+                    Some(i) => match listener_level.get(&i) {
+                        Some(w) => notes.push(note(
+                            k,
+                            &p.meta.key,
+                            false,
+                            reasons::CONFLICTED,
+                            format!(
+                                "the older FastWafListenerPolicy {} already sets the limits of listener {section} of Gateway {key}",
+                                w.meta.key
+                            ),
+                        )),
+                        None => {
+                            listener_level.insert(i, p);
+                        }
+                    },
+                },
+            }
+        }
+    }
+    let udp_base = &world.dataplane.udp;
+    if let Some(p) = gateway_level {
+        let targets: Vec<usize> = (0..listeners.len()).filter(|i| programmed(*i)).collect();
+        if targets.is_empty() {
+            notes.push(note(
+                k,
+                &p.meta.key,
+                false,
+                reasons::TARGET_NOT_FOUND,
+                format!("Gateway {key} has no programmed listener"),
+            ));
+        } else {
+            let merged: Result<Vec<(usize, ListenerLimitsIr)>, String> = targets
+                .iter()
+                .map(|i| {
+                    apply_limit_policy(&out[*i], udp_base, p, listeners[*i].protocol)
+                        .map(|l| (*i, l))
+                        .map_err(|e| format!("listener {}: {e}", listeners[*i].spec.name))
+                })
+                .collect();
+            match merged {
+                Ok(list) => {
+                    for (i, l) in list {
+                        out[i] = l;
+                    }
+                    notes.push(note(
+                        k,
+                        &p.meta.key,
+                        true,
+                        reasons::ACCEPTED,
+                        format!("sets the limits of every listener of Gateway {key}"),
+                    ));
+                }
+                Err(e) => notes.push(note(k, &p.meta.key, false, reasons::INVALID, e)),
+            }
+        }
+    }
+    for (i, p) in listener_level {
+        let l = &listeners[i];
+        match apply_limit_policy(&out[i], udp_base, p, l.protocol) {
+            Ok(limits) => {
+                out[i] = limits;
+                let first = (l.protocol == Some(L4Protocol::Tls))
+                    .then(|| {
+                        listeners
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, o)| {
+                                programmed(*j)
+                                    && o.protocol == Some(L4Protocol::Tls)
+                                    && o.spec.port == l.spec.port
+                            })
+                            .min_by_key(|(_, o)| o.id)
+                            .filter(|(j, _)| *j != i)
+                            .map(|(_, o)| o.spec.name.clone())
+                    })
+                    .flatten();
+                let shared = first
+                    .map(|f| {
+                        format!(
+                            "; port {} is shared with listener {f}, whose connection caps, per-source rate and handshake slots are checked before the SNI selects this listener",
+                            l.spec.port
+                        )
+                    })
+                    .unwrap_or_default();
+                notes.push(note(
+                    k,
+                    &p.meta.key,
+                    true,
+                    reasons::ACCEPTED,
+                    format!(
+                        "sets the limits of listener {} of Gateway {key}{shared}",
+                        l.spec.name
+                    ),
+                ));
+            }
+            Err(e) => notes.push(note(
+                k,
+                &p.meta.key,
+                false,
+                reasons::INVALID,
+                format!("listener {}: {e}", l.spec.name),
+            )),
+        }
+    }
+    out
+}
+
+/// The `status` of every FastWAF policy and override, from the notes of every Gateway plan.
+/// A policy no plan mentions targets nothing this controller serves (`TargetNotFound`). An
+/// override that is expired or invalid reports that first.
+pub fn plan_policy_statuses<'a>(
+    world: &GwWorld,
+    plans: impl IntoIterator<Item = &'a GatewayPlan>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<(PolicyKind, NsName, PolicyStatusPatch)> {
+    let mut notes: BTreeMap<(PolicyKind, NsName), Vec<&PolicyNote>> = BTreeMap::new();
+    for plan in plans {
+        for n in &plan.policy_notes {
+            notes.entry((n.kind, n.policy.clone())).or_default().push(n);
+        }
+    }
+    let mut objects: Vec<(PolicyKind, NsName, i64, Option<Problem>)> = Vec::new();
+    for p in &world.policies {
+        objects.push((
+            PolicyKind::Broker,
+            p.meta.key.clone(),
+            p.meta.generation,
+            None,
+        ));
+    }
+    for p in &world.listener_policies {
+        objects.push((
+            PolicyKind::Listener,
+            p.meta.key.clone(),
+            p.meta.generation,
+            None,
+        ));
+    }
+    for o in &world.overrides {
+        objects.push((
+            PolicyKind::Override,
+            o.meta.key.clone(),
+            o.meta.generation,
+            override_window(o, now).err(),
+        ));
+    }
+    let rank = |r: &str| match r {
+        reasons::INVALID => 0,
+        reasons::EXPIRED => 1,
+        reasons::NOT_INSPECTABLE => 2,
+        reasons::CONFLICTED => 3,
+        _ => 4,
+    };
+    objects
+        .into_iter()
+        .map(|(kind, key, generation, own_problem)| {
+            let mine: &[&PolicyNote] = notes
+                .get(&(kind, key.clone()))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let applied: Vec<&str> = mine
+                .iter()
+                .filter(|n| n.applied)
+                .map(|n| n.message.as_str())
+                .collect();
+            let mut problems: Vec<&&PolicyNote> = mine.iter().filter(|n| !n.applied).collect();
+            problems.sort_by_key(|n| rank(n.reason));
+            let problem_text = problems
+                .iter()
+                .map(|n| n.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let accepted = if let Some((reason, message)) = own_problem {
+                Condition::new(types::ACCEPTED, false, reason, message, generation)
+            } else if !applied.is_empty() {
+                let mut message = applied.join("; ");
+                if !problems.is_empty() {
+                    message = format!("{message}; not applied: {problem_text}");
+                }
+                Condition::new(
+                    types::ACCEPTED,
+                    true,
+                    reasons::ACCEPTED,
+                    message,
+                    generation,
+                )
+            } else if let Some(first) = problems.first() {
+                Condition::new(
+                    types::ACCEPTED,
+                    false,
+                    first.reason,
+                    problem_text,
+                    generation,
+                )
+            } else {
+                let what = match kind {
+                    PolicyKind::Broker => {
+                        "no target route is attached to a programmed listener of a FastWAF Gateway"
+                    }
+                    PolicyKind::Listener | PolicyKind::Override => {
+                        "no target is a Gateway of a FastWAF GatewayClass in this namespace"
+                    }
+                };
+                Condition::new(
+                    types::ACCEPTED,
+                    false,
+                    reasons::TARGET_NOT_FOUND,
+                    what,
+                    generation,
+                )
+            };
+            (
+                kind,
+                key,
+                PolicyStatusPatch {
+                    conditions: vec![accepted],
+                },
+            )
+        })
+        .collect()
 }
 
 fn default_mqtt_policy() -> MqttPolicyIr {
@@ -944,6 +1628,7 @@ fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
         provision: None,
         snapshot: None,
         events: Vec::new(),
+        policy_notes: Vec::new(),
     }
 }
 
@@ -953,7 +1638,6 @@ pub fn plan_gateway(
     gateway: &NsName,
     now: chrono::DateTime<chrono::Utc>,
 ) -> GatewayPlan {
-    let _ = now;
     let Some(gw) = world.gateways.get(gateway) else {
         return empty_plan(None);
     };
@@ -1008,6 +1692,17 @@ pub fn plan_gateway(
             g,
         )
     };
+    let mut policy_notes = Vec::new();
+    let overrides = plan_overrides(
+        world,
+        gw,
+        &listeners,
+        accepted.status,
+        now,
+        &mut policy_notes,
+        &mut events,
+    );
+    let limits = plan_listener_limits(world, gw, &listeners, accepted.status, &mut policy_notes);
 
     let mut routes: Vec<&RouteView> = world.routes.iter().collect();
     routes.sort_by(|a, b| {
@@ -1157,7 +1852,7 @@ pub fn plan_gateway(
         let mut builder = Objects::default();
         let mut problems = Vec::new();
         let mut listener_irs = Vec::new();
-        for l in listeners.iter().filter(|l| l.in_topology) {
+        for (i, l) in listeners.iter().enumerate().filter(|(_, l)| l.in_topology) {
             let tls = match l.tls_mode {
                 Some(mode) => {
                     let mut digests = Vec::new();
@@ -1188,9 +1883,9 @@ pub fn plan_gateway(
                     None
                 },
                 tls,
-                mode: ListenerMode::Enforce,
-                override_until: None,
-                limits: world.dataplane.listener_limits.clone(),
+                mode: overrides.get(&i).map_or(ListenerMode::Enforce, |o| o.mode),
+                override_until: overrides.get(&i).map(|o| o.until),
+                limits: limits[i].clone(),
             });
         }
         listener_irs.sort_by_key(|l| l.id);
@@ -1198,6 +1893,7 @@ pub fn plan_gateway(
         let mut previous_route: Option<u32> = None;
         let mut route_irs = Vec::new();
         let mut egress = Vec::new();
+        let mut attached: Vec<(RouteKey, Condition)> = Vec::new();
         for (route, att, backends) in &attachments {
             let mut ids = Vec::new();
             for i in &att.listeners {
@@ -1256,22 +1952,69 @@ pub fn plan_gateway(
                 })
             });
             let mut protocol = None;
+            let route_shown = format!("{} {}", route_kind_name(route.kind), route.meta.key);
+            let mut candidates: Vec<&BrokerPolicyView> = world
+                .policies
+                .iter()
+                .filter(|p| {
+                    p.meta.key.namespace == route.meta.key.namespace
+                        && p.target_refs.iter().any(|(gr, k, n)| {
+                            gr == GATEWAY_GROUP
+                                && k == route_kind_name(route.kind)
+                                && *n == route.meta.key.name
+                        })
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+            if passthrough {
+                for p in &candidates {
+                    policy_notes.push(note(
+                        PolicyKind::Broker,
+                        &p.meta.key,
+                        false,
+                        reasons::NOT_INSPECTABLE,
+                        format!("{route_shown} is served by a TLS Passthrough listener of Gateway {gateway}, so its traffic cannot be inspected"),
+                    ));
+                }
+            }
             if route.kind != RouteKindIr::Udp && !passthrough {
-                let policy = world
-                    .policies
-                    .iter()
-                    .filter(|p| {
-                        p.meta.key.namespace == route.meta.key.namespace
-                            && p.target_refs.iter().any(|(gr, k, n)| {
-                                gr == GATEWAY_GROUP
-                                    && k == route_kind_name(route.kind)
-                                    && *n == route.meta.key.name
-                            })
-                    })
-                    .min_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
-                let ir = match policy {
+                if let Some(winner) = candidates.first() {
+                    for p in &candidates[1..] {
+                        policy_notes.push(note(
+                            PolicyKind::Broker,
+                            &p.meta.key,
+                            false,
+                            reasons::CONFLICTED,
+                            format!(
+                                "the older FastWafBrokerPolicy {} already applies to {route_shown}",
+                                winner.meta.key
+                            ),
+                        ));
+                    }
+                }
+                let rg = route.meta.generation;
+                let ir = match candidates.first() {
                     Some(p) => match mqtt_policy(&p.mqtt, false) {
-                        Ok(ir) => Some(ir),
+                        Ok(ir) => {
+                            policy_notes.push(note(
+                                PolicyKind::Broker,
+                                &p.meta.key,
+                                true,
+                                reasons::ACCEPTED,
+                                format!("inspects {route_shown} on Gateway {gateway}"),
+                            ));
+                            attached.push((
+                                route_key(route),
+                                Condition::new(
+                                    types::POLICY_ATTACHED,
+                                    true,
+                                    reasons::ATTACHED,
+                                    format!("FastWafBrokerPolicy {} applies", p.meta.key),
+                                    rg,
+                                ),
+                            ));
+                            Some(ir)
+                        }
                         Err(e) => {
                             events.push(EventSpec {
                                 warning: true,
@@ -1280,20 +2023,49 @@ pub fn plan_gateway(
                                 reason: "Invalid".into(),
                                 note: format!("spec.mqtt: {e}"),
                             });
-                            None
+                            policy_notes.push(note(
+                                PolicyKind::Broker,
+                                &p.meta.key,
+                                false,
+                                reasons::INVALID,
+                                format!("{e}; every MQTT operation on {route_shown} is denied until the policy is fixed"),
+                            ));
+                            attached.push((
+                                route_key(route),
+                                Condition::new(
+                                    types::POLICY_ATTACHED,
+                                    false,
+                                    reasons::INVALID,
+                                    format!("FastWafBrokerPolicy {} is not valid; every MQTT operation is denied until it is fixed", p.meta.key),
+                                    rg,
+                                ),
+                            ));
+                            Some(deny_all_policy())
                         }
                     },
-                    None => backends
-                        .iter()
-                        .any(|b| {
+                    None => {
+                        let by_app_protocol = backends.iter().any(|b| {
                             b.service.is_some_and(|svc| {
                                 svc.ports.iter().any(|p| {
                                     p.port == b.port
                                         && p.app_protocol.as_deref() == Some(MQTT_APP_PROTOCOL)
                                 })
                             })
+                        });
+                        by_app_protocol.then(|| {
+                            attached.push((
+                                route_key(route),
+                                Condition::new(
+                                    types::POLICY_ATTACHED,
+                                    false,
+                                    reasons::APP_PROTOCOL,
+                                    "MQTT is parsed because a backend port has appProtocol mqtt; no FastWafBrokerPolicy targets this route, so every operation is allowed",
+                                    rg,
+                                ),
+                            ));
+                            default_mqtt_policy()
                         })
-                        .then(default_mqtt_policy),
+                    }
                 };
                 if let Some(ir) = ir {
                     match builder.add(ObjectKind::GwPolicy, &GwPolicyIr::Mqtt(ir)) {
@@ -1323,6 +2095,16 @@ pub fn plan_gateway(
             });
         }
         route_irs.sort_by_key(|r| r.id);
+        for (rk, c) in attached {
+            if let Some((_, parents)) = route_status.iter_mut().find(|(k, _)| *k == rk) {
+                for p in parents
+                    .iter_mut()
+                    .filter(|p| find(&p.conditions, types::ACCEPTED).is_some_and(|a| a.status))
+                {
+                    p.conditions.push(c.clone());
+                }
+            }
+        }
         let mut settings = GwSettingsIr::new(GatewayRefIr {
             namespace: gateway.namespace.clone(),
             name: gateway.name.clone(),
@@ -1448,7 +2230,8 @@ pub fn plan_gateway(
     let listener_status = listeners
         .iter_mut()
         .zip(attached_count)
-        .map(|(l, attached)| {
+        .enumerate()
+        .map(|(i, (l, attached))| {
             let conflicted = match l.conflict {
                 Some(r) => Condition::new(
                     types::CONFLICTED,
@@ -1494,6 +2277,23 @@ pub fn plan_gateway(
                     g,
                 )
             };
+            let mut conditions = vec![l.accepted.clone(), l.resolved.clone(), conflicted, lp];
+            if let Some(o) = overrides.get(&i) {
+                let when = chrono::DateTime::from_timestamp(o.until, 0)
+                    .map(rfc3339)
+                    .unwrap_or_default();
+                conditions.push(Condition::new(
+                    types::OVERRIDE,
+                    true,
+                    reasons::OVERRIDE_ACTIVE,
+                    format!(
+                        "{} mode until {when} by FastWafListenerOverride {}",
+                        mode_name(o.mode),
+                        o.by
+                    ),
+                    g,
+                ));
+            }
             ListenerStatusPatch {
                 name: l.spec.name.clone(),
                 supported_kinds: l
@@ -1502,7 +2302,7 @@ pub fn plan_gateway(
                     .map(|k| route_kind_name(*k).to_owned())
                     .collect(),
                 attached_routes: attached,
-                conditions: vec![l.accepted.clone(), l.resolved.clone(), conflicted, lp],
+                conditions,
             }
         })
         .collect();
@@ -1518,6 +2318,14 @@ pub fn plan_gateway(
         provision,
         snapshot,
         events,
+        policy_notes,
+    }
+}
+
+fn route_key(route: &RouteView) -> RouteKey {
+    RouteKey {
+        kind: route.kind,
+        name: route.meta.key.clone(),
     }
 }
 

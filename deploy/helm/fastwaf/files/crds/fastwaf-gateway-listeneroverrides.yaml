@@ -29,6 +29,15 @@ spec:
     - jsonPath: .spec.expiresAt
       name: Expires
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     served: true
     storage: true
@@ -48,6 +57,7 @@ spec:
             type: object
           spec:
             type: object
+            description: A temporary bypass mode for one listener.
             required:
             - targetRef
             - mode
@@ -66,30 +76,77 @@ spec:
                     default: gateway.networking.k8s.io
                     enum:
                     - gateway.networking.k8s.io
+                    description: Group of the target.
                   kind:
                     type: string
                     enum:
                     - Gateway
+                    description: Kind of the target.
                   name:
                     type: string
                     minLength: 1
                     maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    description: Name of the target, in the namespace of this object.
                   sectionName:
                     type: string
                     minLength: 1
                     maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    description: Listener name.
+                description: 'The listener: a Gateway in this namespace and its sectionName.'
               mode:
                 type: string
                 enum:
                 - Observe
                 - Passthrough
+                description: 'Observe: frames are still checked, policy denials are logged and not applied. Passthrough: no parsing, L4 limits only.'
               expiresAt:
                 type: string
                 format: date-time
+                description: End of the override, at most 7 days after the override was created. Expired overrides are ignored.
               reason:
                 type: string
                 minLength: 1
                 maxLength: 1024
+                pattern: \S
+                description: Why the bypass is needed; written to the Gateway's events.
           status:
             type: object
-            x-kubernetes-preserve-unknown-fields: true
+            description: 'Accepted: whether the override is in force now.'
+            properties:
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - type
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  - lastTransitionTime
+                  properties:
+                    type:
+                      type: string
+                      maxLength: 316
+                    status:
+                      type: string
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                    reason:
+                      type: string
+                      maxLength: 1024
+                    message:
+                      type: string
+                      maxLength: 32768
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                    lastTransitionTime:
+                      type: string
+                      format: date-time

@@ -17,6 +17,10 @@ pub mod types {
     pub const CONFLICTED: &str = "Conflicted";
     /// `SupportedVersion` (GatewayClass).
     pub const SUPPORTED_VERSION: &str = "SupportedVersion";
+    /// `fastwaf.franshub.io/Override` (listener): a `FastWafListenerOverride` is in force.
+    pub const OVERRIDE: &str = "fastwaf.franshub.io/Override";
+    /// `fastwaf.franshub.io/PolicyAttached` (route parent): how MQTT inspection is configured.
+    pub const POLICY_ATTACHED: &str = "fastwaf.franshub.io/PolicyAttached";
 }
 
 /// Condition reasons.
@@ -71,6 +75,21 @@ pub mod reasons {
     pub const BACKEND_NOT_FOUND: &str = "BackendNotFound";
     /// `InvalidKind`.
     pub const INVALID_KIND: &str = "InvalidKind";
+    /// `TargetNotFound` (policies and overrides).
+    pub const TARGET_NOT_FOUND: &str = "TargetNotFound";
+    /// `Conflicted` (policies and overrides): an older object targets the same thing.
+    pub const CONFLICTED: &str = "Conflicted";
+    /// `Expired` (overrides).
+    pub const EXPIRED: &str = "Expired";
+    /// `NotInspectable` (broker policies on Passthrough routes).
+    pub const NOT_INSPECTABLE: &str = "NotInspectable";
+    /// `OverrideActive` (listener `fastwaf.franshub.io/Override=True`).
+    pub const OVERRIDE_ACTIVE: &str = "OverrideActive";
+    /// `Attached` (route `fastwaf.franshub.io/PolicyAttached=True`).
+    pub const ATTACHED: &str = "Attached";
+    /// `AppProtocol` (route `fastwaf.franshub.io/PolicyAttached=False`: parsed because of the
+    /// backend's `appProtocol: mqtt`, with the default allow policy).
+    pub const APP_PROTOCOL: &str = "AppProtocol";
 }
 
 /// One condition, without its transition time.
@@ -236,11 +255,12 @@ pub struct GatewayStatusPatch {
 }
 
 const GATEWAY_OWNED: [&str; 2] = [types::ACCEPTED, types::PROGRAMMED];
-const LISTENER_OWNED: [&str; 4] = [
+const LISTENER_OWNED: [&str; 5] = [
     types::ACCEPTED,
     types::PROGRAMMED,
     types::RESOLVED_REFS,
     types::CONFLICTED,
+    types::OVERRIDE,
 ];
 
 impl GatewayStatusPatch {
@@ -303,7 +323,36 @@ pub struct RouteParentStatusPatch {
     pub conditions: Vec<Condition>,
 }
 
-const ROUTE_OWNED: [&str; 2] = [types::ACCEPTED, types::RESOLVED_REFS];
+const ROUTE_OWNED: [&str; 3] = [
+    types::ACCEPTED,
+    types::RESOLVED_REFS,
+    types::POLICY_ATTACHED,
+];
+
+/// Status of a `FastWafBrokerPolicy`, `FastWafListenerPolicy` or `FastWafListenerOverride`:
+/// `status.conditions` (only `Accepted` is ours; other condition types are kept).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PolicyStatusPatch {
+    /// Conditions.
+    pub conditions: Vec<Condition>,
+}
+
+impl PolicyStatusPatch {
+    /// The full status, merged with `current`.
+    pub fn render(&self, current: &Value, now: DateTime<Utc>) -> Value {
+        let mut status = current.as_object().cloned().unwrap_or_default();
+        status.insert(
+            "conditions".into(),
+            merge_conditions(
+                current.get("conditions"),
+                &self.conditions,
+                &[types::ACCEPTED],
+                now,
+            ),
+        );
+        Value::Object(status)
+    }
+}
 
 fn same_parent(a: &Value, b: &Value) -> bool {
     let norm = |v: &Value| -> Map<String, Value> {
