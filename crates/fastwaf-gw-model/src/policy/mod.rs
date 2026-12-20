@@ -12,12 +12,34 @@ use fastwaf_core::{Diagnostic, LimitKey, LimitOutcome};
 use fastwaf_engine::ratelimit::{DEFAULT_MAX_KEYS, LocalLimiter};
 
 use crate::ids::{ListenerId, RouteId};
-use crate::ir::{ListenerMode, MqttPolicyIr, MqttRateKey, PolicyAction, TopicOperation};
+use crate::ir::{CertField, ListenerMode, MqttPolicyIr, MqttRateKey, PolicyAction, TopicOperation};
 use crate::store::GatewaySnapshot;
 
 mod trie;
 
 use trie::{Ids, Trie, Var, Visit};
+
+/// Names from the verified client certificate of a TLS-terminated connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerCert {
+    /// Subject common names.
+    pub common_names: Vec<String>,
+    /// DNS subject alternative names.
+    pub dns: Vec<String>,
+    /// URI subject alternative names.
+    pub uris: Vec<String>,
+}
+
+impl PeerCert {
+    /// The values of `field`.
+    pub fn values(&self, field: CertField) -> &[String] {
+        match field {
+            CertField::Cn => &self.common_names,
+            CertField::Dns => &self.dns,
+            CertField::Uri => &self.uris,
+        }
+    }
+}
 
 /// The connection a message belongs to.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +58,8 @@ pub struct ConnCtx<'a> {
     pub username: Option<&'a str>,
     /// The broker returned CONNACK success.
     pub authenticated: bool,
+    /// Names of the verified client certificate; `None` without one.
+    pub peer_cert: Option<&'a PeerCert>,
 }
 
 /// What a message does.
@@ -134,6 +158,64 @@ pub const MAX_RATE_LIMITS: usize = 16;
 /// Longest rule topic filter in bytes.
 pub const MAX_RULE_TOPIC_LEN: usize = 4096;
 
+/// The certificate identity binding of a compiled policy.
+#[derive(Debug)]
+struct Identity {
+    source: CertField,
+    bind_client_id: bool,
+    bind_username: bool,
+    allow: Patterns,
+    deny: Patterns,
+}
+
+impl Identity {
+    /// The identity of `conn` when the binding admits it, else `None`.
+    fn admit<'c>(&self, conn: &ConnCtx<'c>) -> Option<&'c str> {
+        let values = conn.peer_cert?.values(self.source);
+        let has = |v: Option<&str>| v.and_then(|v| values.iter().find(|x| x.as_str() == v));
+        let id = if self.bind_client_id {
+            has(conn.client_id)?
+        } else if self.bind_username {
+            has(conn.username)?
+        } else {
+            values.first()?
+        };
+        if self.bind_username && has(conn.username).is_none() {
+            return None;
+        }
+        if values.iter().any(|v| self.deny.matches(v)) {
+            return None;
+        }
+        if !self.allow.is_empty() && !values.iter().any(|v| self.allow.matches(v)) {
+            return None;
+        }
+        Some(id.as_str())
+    }
+}
+
+/// The first level of a topic or filter.
+fn first_level(t: &str) -> &str {
+    t.split_once('/').map_or(t, |(l, _)| l)
+}
+
+/// The topic a message stands for on brokers that read a prefix: a PUBLISH or Will topic
+/// `$delayed/{seconds}/{topic}` publishes to `{topic}`, and a SUBSCRIBE filter
+/// `$exclusive/{filter}` subscribes to `{filter}` (EMQX). Other topics are unchanged.
+pub fn effective_topic(op: Operation, topic: &str) -> &str {
+    match op {
+        Operation::Publish | Operation::Will => topic
+            .strip_prefix("$delayed/")
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(delay, t)| !delay.is_empty() && !t.is_empty())
+            .map_or(topic, |(_, t)| t),
+        Operation::Subscribe => topic
+            .strip_prefix("$exclusive/")
+            .filter(|t| !t.is_empty())
+            .unwrap_or(topic),
+        Operation::Connect | Operation::Deliver => topic,
+    }
+}
+
 /// Client id or username patterns: exact, a prefix with a trailing `*`, or `*` alone.
 #[derive(Debug, Default)]
 struct Patterns {
@@ -212,6 +294,8 @@ pub struct CompiledMqttPolicy {
     max_qos: u8,
     allow_retain: bool,
     limiters: Vec<(MqttRateKey, LocalLimiter)>,
+    identity: Option<Identity>,
+    dollar_levels: HashSet<Box<str>>,
     audit_allows: bool,
     sample_permille: u16,
     audit_counter: AtomicU64,
@@ -232,9 +316,10 @@ fn trie_index(op: TopicOperation) -> usize {
 /// rule names empty or not unique; a rule without operations or topics, or with more than
 /// [`MAX_RULE_TOPICS`] topics; topic filters that are empty, longer than
 /// [`MAX_RULE_TOPIC_LEN`], deeper than 64 levels, with misplaced wildcards, with `%c` or `%u`
-/// inside a level, or with a `$share/` or `$queue/` prefix; patterns with `*` anywhere but at
-/// the end; rate limits with a zero count, period or burst, duplicate names, or more than
-/// [`MAX_RATE_LIMITS`]; `samplePermille` above 1000.
+/// inside a level, or with a `$share/`, `$queue/`, `$delayed/` or `$exclusive/` prefix; patterns
+/// with `*` anywhere but at the end (identity patterns too); rate limits with a zero count,
+/// period or burst, duplicate names, or more than [`MAX_RATE_LIMITS`]; `samplePermille` above
+/// 1000.
 pub fn compile_mqtt_policy(ir: &MqttPolicyIr) -> Result<CompiledMqttPolicy, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut err = |pointer: String, message: String| {
@@ -256,6 +341,7 @@ pub fn compile_mqtt_policy(ir: &MqttPolicyIr) -> Result<CompiledMqttPolicy, Vec<
         );
     }
     let mut names = HashSet::new();
+    let mut dollar_levels: HashSet<Box<str>> = HashSet::new();
     let mut tries: [Trie; 4] = Default::default();
     let mut rules = Vec::with_capacity(ir.rules.len().min(MAX_RULES));
     let mut pattern_diags = Vec::new();
@@ -284,6 +370,11 @@ pub fn compile_mqtt_policy(ir: &MqttPolicyIr) -> Result<CompiledMqttPolicy, Vec<
             }
             match trie::parse(topic) {
                 Ok(levels) => {
+                    if let Some(trie::Level::Literal(l)) = levels.first()
+                        && l.starts_with('$')
+                    {
+                        dollar_levels.insert((*l).into());
+                    }
                     let mut ops: Vec<TopicOperation> = r.operations.clone();
                     ops.sort_unstable();
                     ops.dedup();
@@ -347,6 +438,13 @@ pub fn compile_mqtt_policy(ir: &MqttPolicyIr) -> Result<CompiledMqttPolicy, Vec<
         "/clients/denyUsernames",
         &mut pattern_diags,
     );
+    let identity = ir.identity.as_ref().map(|i| Identity {
+        source: i.source,
+        bind_client_id: i.bind_client_id,
+        bind_username: i.bind_username,
+        allow: Patterns::compile(&i.allow, "/identity/allow", &mut pattern_diags),
+        deny: Patterns::compile(&i.deny, "/identity/deny", &mut pattern_diags),
+    });
     diags.extend(pattern_diags);
     if !diags.is_empty() {
         return Err(diags);
@@ -362,6 +460,8 @@ pub fn compile_mqtt_policy(ir: &MqttPolicyIr) -> Result<CompiledMqttPolicy, Vec<
         max_qos: ir.max_qos,
         allow_retain: ir.allow_retain,
         limiters,
+        identity,
+        dollar_levels,
         audit_allows: ir.audit.allows,
         sample_permille: ir.audit.sample_permille,
         audit_counter: AtomicU64::new(0),
@@ -412,6 +512,14 @@ impl Visit for Acc<'_> {
     }
 }
 
+/// The rate-limit key of a certificate identity: tag `i`, then `=` and the identity.
+fn identity_key(identity: &str) -> LimitKey {
+    let mut out = Vec::with_capacity(2 + identity.len());
+    out.extend_from_slice(b"i=");
+    out.extend_from_slice(identity.as_bytes());
+    LimitKey(bytes::Bytes::from(out))
+}
+
 /// The rate-limit key of a client id: tag `m`, then `=` and the id, or `?` without one.
 fn client_key(client_id: Option<&str>) -> LimitKey {
     let mut out = Vec::with_capacity(2 + client_id.map_or(0, str::len));
@@ -427,6 +535,15 @@ fn client_key(client_id: Option<&str>) -> LimitKey {
 }
 
 impl CompiledMqttPolicy {
+    /// The certificate identity of `conn`: `Ok(None)` when the policy binds none, `Err` when
+    /// it binds one and the connection does not pass the binding.
+    fn identity<'c>(&self, conn: &ConnCtx<'c>) -> Result<Option<&'c str>, ()> {
+        match &self.identity {
+            None => Ok(None),
+            Some(i) => i.admit(conn).map(Some).ok_or(()),
+        }
+    }
+
     fn client_allowed(&self, client_id: Option<&str>, username: Option<&str>) -> bool {
         let id_ok = match client_id {
             Some(c) => {
@@ -447,11 +564,14 @@ impl CompiledMqttPolicy {
 
     /// Counts one PUBLISH against each limit in order; the first limit that refuses decides.
     /// `now_ms` is a monotonic millisecond clock; the limiter tables run on it.
-    fn rate_limited(&self, conn: &ConnCtx<'_>, now_ms: u64) -> Option<u64> {
+    fn rate_limited(&self, conn: &ConnCtx<'_>, identity: Option<&str>, now_ms: u64) -> Option<u64> {
         let now = now_ms.saturating_mul(1_000_000);
         for (key, limiter) in &self.limiters {
             let k = match key {
-                MqttRateKey::ClientId => client_key(conn.client_id),
+                MqttRateKey::ClientId => match identity {
+                    Some(i) => identity_key(i),
+                    None => client_key(conn.client_id),
+                },
                 MqttRateKey::SourceIp => LimitKey::client_ip(conn.source),
             };
             if let LimitOutcome::Limited { retry_after, .. } = limiter.check_at(&k, now) {
@@ -478,14 +598,24 @@ impl CompiledMqttPolicy {
     /// when its filter covers every topic the subscription can receive, a deny rule when its
     /// filter shares any topic with it. Deliveries are judged one by one as well, so an allowed
     /// wide subscription still receives only what the DELIVER rules allow.
+    ///
+    /// The topic is first read as the topic it stands for ([`effective_topic`]). A topic or
+    /// filter whose first level starts with `$` is denied unless some rule of the policy names
+    /// that first level literally; then the rules and the default decide as for any topic.
+    ///
+    /// With an identity binding, the client must pass it on every operation (a refused
+    /// identity is closed at its next message); `%cn` in a rule is the certificate identity, and
+    /// `CLIENT_ID` rate limits count per certificate identity.
     pub fn decide(&self, conn: &ConnCtx<'_>, msg: &MessageCtx<'_>, now_ms: u64) -> Decision {
-        if !self.client_allowed(conn.client_id, conn.username) {
+        let identity = self.identity(conn);
+        if !self.client_allowed(conn.client_id, conn.username) || identity.is_err() {
             let reason = DenyReason::ClientNotAllowed;
             return match msg.op {
                 Operation::Connect => Decision::Deny { rule: None, reason },
                 _ => Decision::CloseSession { reason },
             };
         }
+        let identity = identity.unwrap_or(None);
         let topic_op = match msg.op {
             Operation::Connect => return Decision::Allow,
             Operation::Publish => TopicOperation::Publish,
@@ -509,13 +639,21 @@ impl CompiledMqttPolicy {
             };
         }
         if msg.op == Operation::Publish
-            && let Some(retry_after_ms) = self.rate_limited(conn, now_ms)
+            && let Some(retry_after_ms) = self.rate_limited(conn, identity, now_ms)
         {
             return Decision::RateLimited { retry_after_ms };
+        }
+        let topic = effective_topic(msg.op, msg.topic);
+        if topic.starts_with('$') && !self.dollar_levels.contains(first_level(topic)) {
+            return Decision::Deny {
+                rule: None,
+                reason: DenyReason::TopicNotAllowed,
+            };
         }
         let ids = Ids {
             client: Var::of(conn.client_id),
             user: Var::of(conn.username),
+            cert: Var::of(identity),
         };
         let trie = &self.tries[trie_index(topic_op)];
         let mut acc = Acc {
@@ -528,14 +666,14 @@ impl CompiledMqttPolicy {
         };
         if msg.op == Operation::Subscribe {
             acc.take_allow = false;
-            trie.overlap(msg.topic, ids, &mut acc);
+            trie.overlap(topic, ids, &mut acc);
             if acc.deny.is_none() {
                 acc.take_allow = true;
                 acc.take_deny = false;
-                trie.subset(msg.topic, ids, &mut acc);
+                trie.subset(topic, ids, &mut acc);
             }
         } else {
-            trie.name(msg.topic, ids, &mut acc);
+            trie.name(topic, ids, &mut acc);
         }
         if let Some(i) = acc.deny {
             return Decision::Deny {

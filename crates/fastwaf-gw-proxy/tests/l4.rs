@@ -717,3 +717,136 @@ async fn udp_unresolved_backend_rejects_its_share_of_sessions() {
     assert_eq!(m.connections_value("udp", "accepted"), n - rejected);
     assert_eq!(answered, n - rejected);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_listener_does_not_evict_connections_whose_backend_spoke_first() {
+    let (proxy, log) = start_proxy();
+    let banner = backend(Some(b"220 ready\r\n")).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("banner", banner.addr);
+    {
+        let l = w.listener(1, "full", port, L4Protocol::Tcp);
+        l.limits.max_connections = 2;
+        l.limits.max_connections_per_source = 1;
+    }
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut readers = Vec::new();
+    for last in [2, 3] {
+        let mut s = connect_from(last, port).await;
+        assert_eq!(
+            read_tag(&mut s, 11).await.as_deref(),
+            Some(&b"220 ready\r\n"[..])
+        );
+        readers.push(s);
+    }
+    let mut newcomer = connect_from(4, port).await;
+    assert!(
+        closed_within(&mut newcomer, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "no silent connection to evict: the newcomer is refused"
+    );
+    for s in &mut readers {
+        assert!(echo_roundtrip(s, b"still served").await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.connections_value("full", "listener_full"), 1);
+    assert_eq!(m.closed_value("full", "evicted"), 0);
+    assert_eq!(audit_count(&log, "l4_refused"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn default_handshake_slots_admit_eight_per_source() {
+    let defaults = fastwaf_gw_model::ir::TlsTimeoutsIr::default();
+    assert_eq!(defaults.max_handshakes_per_source, 8);
+    assert!(8 * defaults.max_handshakes_per_source < defaults.max_handshakes);
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    let c = w.cert("a");
+    w.listener(1, "hs", port, L4Protocol::Tls);
+    w.terminate(1, vec![c]);
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let mut s = connect_from(9, port).await;
+        s.write_all(&[0x16]).await.unwrap();
+        held.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut ninth = connect_from(9, port).await;
+    ninth.write_all(&[0x16]).await.unwrap();
+    assert!(
+        closed_within(&mut ninth, Duration::from_millis(800))
+            .await
+            .is_some(),
+        "the ninth concurrent handshake of one source is refused"
+    );
+    let mut s = connect_from(10, port).await;
+    s.write_all(&[0x16]).await.unwrap();
+    assert!(
+        closed_within(&mut s, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "another source still gets a slot"
+    );
+    let limited = proxy
+        .ctx
+        .metrics
+        .handshakes
+        .get_or_create(&fastwaf_gw_proxy::metrics::l2(
+            "listener", "hs", "result", "limited",
+        ))
+        .get();
+    assert_eq!(limited, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_deny_cidr_closes_open_connections_at_apply() {
+    let (proxy, log) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "l", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut blocked = connect_from(2, port).await;
+    let mut kept = connect_from(3, port).await;
+    assert!(echo_roundtrip(&mut blocked, b"before").await);
+    assert!(echo_roundtrip(&mut kept, b"before").await);
+    w.listener_mut(1).limits.deny_cidrs = vec!["127.0.0.2/32".parse().unwrap()];
+    w.apply(&proxy).await;
+    assert!(
+        closed_within(&mut blocked, Duration::from_secs(2))
+            .await
+            .is_some()
+    );
+    assert!(echo_roundtrip(&mut kept, b"after").await);
+    let m = &proxy.ctx.metrics;
+    eventually("denied close", Duration::from_secs(2), || {
+        m.closed_value("l", "denied") == 1
+    })
+    .await;
+    let events = log.lock().unwrap().clone();
+    assert!(events.iter().any(|e| e.kind == "l4_refused"
+        && e.mode == Some("close")
+        && e.source == Some("127.0.0.2".parse().unwrap())));
+}
+
+#[test]
+fn client_certificate_names_are_read_from_the_leaf() {
+    let c = fastwaf_gw_proxy::certid::peer_cert(&pem_leaf_der("client3"));
+    assert_eq!(c.common_names, ["device3"]);
+    assert_eq!(c.dns, ["device3.example.com"]);
+    assert_eq!(c.uris, ["spiffe://example.com/device/3"]);
+    let c = fastwaf_gw_proxy::certid::peer_cert(&pem_leaf_der("client"));
+    assert_eq!(c.common_names, ["device1.example.com"]);
+    assert_eq!(c.dns, ["device1.example.com"]);
+    assert!(c.uris.is_empty());
+}

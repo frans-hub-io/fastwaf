@@ -17,17 +17,26 @@
 //!   authentication changed has its kept client chain verified again; one that no longer
 //!   passes is closed at once (`client_cert_recheck` audit event, close reason
 //!   `client_cert`), the others stay open (MQTT connections re-check at their next message);
+//! - every open connection whose source the listener's `denyCidrs` (or `allowCidrs`) now
+//!   refuses is closed at once (`l4_refused` audit event with mode `close`, close reason
+//!   `denied`);
 //! - a listener under an `observe` or `passthrough` override gets a timer for its
 //!   `overrideUntil`: from then on the proxy enforces on its own clock, with no new snapshot
 //!   (`override_expired` audit event, `fastwaf_gw_override_active` back to 0; amendment A20);
+//! - when a listener is no longer under a `passthrough` override (it expired, or a snapshot
+//!   cleared it), its connections forwarded raw on routes that inspect MQTT go through the
+//!   staged drain (drain reason `override_end`), so clients reconnect and are parsed again;
 //! - everything else (new routes, weights, other backends, settings) only affects new
 //!   connections.
 //!
 //! Admission happens on the accept loop, before any read: CIDR deny/allow, the per-source
 //! connection rate, `maxConnectionsPerSource`, `maxConnections` (evicting the oldest silent
-//! connection when full), then the pod budget (`connReserveBytes`). A Terminate connection
-//! reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its handshake
-//! starts; when that fails it closes with `admission`.
+//! connection when full), then the pod budget (`connReserveBytes`). A refusal writes an
+//! `l4_refused` audit event. An admitted connection counts as silent until its first byte in
+//! either direction, and a source keeps at most [`crate::conn::MAX_SILENT_PER_SOURCE`] silent
+//! connections. Its socket buffers are capped at `budget.socketBufferBytes`. A Terminate
+//! connection reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its
+//! handshake starts; when that fails it closes with `admission`.
 //!
 //! One socket serves each `(port, protocol)`. Several TLS listeners with distinct hostnames
 //! may share it (contract amendment A2): the ClientHello is peeked, its SNI selects the
@@ -175,6 +184,63 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
             .iter()
             .any(|(e, _)| e.service == svc && e.port == port && !e.addresses.is_empty()),
     }
+}
+
+/// Whether the listener's CIDR lists still admit an open connection's source. Before the SNI
+/// selects a listener on a shared port, any listener of the port may admit it.
+fn cidr_still_allowed(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
+    let Some(l) = snap.listener(conn.listener_id()) else {
+        return true;
+    };
+    if cidr_allowed(&l.ir.limits, conn.source) {
+        return true;
+    }
+    !conn.is_selected()
+        && snap
+            .listeners_on(conn.key.port, conn.key.protocol)
+            .any(|o| cidr_allowed(&o.ir.limits, conn.source))
+}
+
+/// Whether a connection forwarded raw on a route that inspects MQTT should now be parsed:
+/// its listener is no longer under a `passthrough` override and its route still inspects.
+fn raw_should_parse(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
+    if !conn.is_raw_on_parsed() {
+        return false;
+    }
+    let lid = conn.listener_id();
+    let passthrough = snap
+        .listener(lid)
+        .is_none_or(|l| l.ir.current_mode() == ListenerMode::Passthrough);
+    let inspected = conn
+        .route()
+        .and_then(|r| snap.route(r))
+        .is_some_and(|r| r.ir.protocol.is_some());
+    !passthrough && inspected
+}
+
+/// Starts a staged drain of `conns` (reason `why`) on its own task.
+fn spawn_drain(
+    ctx: &Arc<Ctx>,
+    snap: &GatewaySnapshot,
+    conns: Vec<Arc<ConnInfo>>,
+    why: &'static str,
+) {
+    if conns.is_empty() {
+        return;
+    }
+    let window = Duration::from_millis(u64::from(snap.settings.drain.window_ms));
+    let ctx = Arc::clone(ctx);
+    tokio::spawn(async move {
+        crate::drain::run(
+            conns,
+            window,
+            ctx.seed,
+            Arc::clone(&ctx.metrics),
+            ctx.audit.clone(),
+            why,
+        )
+        .await;
+    });
 }
 
 impl ListenerManager {
@@ -335,11 +401,33 @@ impl ListenerManager {
         drop(bound);
         let open = self.ctx.conns.all();
         let mut rechecked = 0;
+        let mut denied = 0;
         for c in &open {
-            if !c.kill.is_cancelled() && !c.peer_still_verifies(snap.listener(c.listener_id())) {
+            if c.kill.is_cancelled() {
+                continue;
+            }
+            if !cidr_still_allowed(&snap, c) {
+                self.ctx.audit.emit(AuditEvent {
+                    kind: "l4_refused",
+                    listener: c.listener_name(),
+                    route: c.route().map(|r| r.0),
+                    source: Some(c.source),
+                    mode: Some("close"),
+                    reason: Some(Refusal::Denied.label().into()),
+                    ..AuditEvent::default()
+                });
+                c.close_now(Refusal::Denied.label());
+                denied += 1;
+            } else if !c.peer_still_verifies(snap.listener(c.listener_id())) {
                 close_client_cert(&self.ctx.audit, c);
                 rechecked += 1;
             }
+        }
+        if denied > 0 {
+            tracing::info!(
+                connections = denied,
+                "closed connections whose source the listener's CIDR lists now refuse"
+            );
         }
         if rechecked > 0 {
             tracing::info!(
@@ -347,11 +435,18 @@ impl ListenerManager {
                 "closed raw TLS connections whose client certificate no longer verifies"
             );
         }
+        let live = |c: &&Arc<ConnInfo>| !c.drain.is_cancelled() && !c.kill.is_cancelled();
         let stale: Vec<Arc<ConnInfo>> = open
-            .into_iter()
-            .filter(|c| {
-                !c.drain.is_cancelled() && !c.kill.is_cancelled() && !conn_still_valid(&snap, c)
-            })
+            .iter()
+            .filter(live)
+            .filter(|c| !conn_still_valid(&snap, c) && c.schedule_drain())
+            .cloned()
+            .collect();
+        let reparse: Vec<Arc<ConnInfo>> = open
+            .iter()
+            .filter(live)
+            .filter(|c| raw_should_parse(&snap, c) && c.schedule_drain())
+            .cloned()
             .collect();
         self.sync_overrides(&snap);
         for l in &snap.listeners {
@@ -386,20 +481,15 @@ impl ListenerManager {
                 connections = stale.len(),
                 "draining connections the new snapshot no longer carries"
             );
-            let window = Duration::from_millis(u64::from(snap.settings.drain.window_ms));
-            let ctx = Arc::clone(&self.ctx);
-            tokio::spawn(async move {
-                crate::drain::run(
-                    stale,
-                    window,
-                    ctx.seed,
-                    Arc::clone(&ctx.metrics),
-                    ctx.audit.clone(),
-                    "reload",
-                )
-                .await;
-            });
         }
+        if !reparse.is_empty() {
+            tracing::info!(
+                connections = reparse.len(),
+                "draining raw connections of MQTT routes after the passthrough override ended"
+            );
+        }
+        spawn_drain(&self.ctx, &snap, stale, "reload");
+        spawn_drain(&self.ctx, &snap, reparse, "override_end");
         failures
     }
 
@@ -478,6 +568,28 @@ impl ListenerManager {
             ..AuditEvent::default()
         });
         tracing::info!(listener = %name, mode, until, "listener override expired, enforcing");
+        if let Some(snap) = self.ctx.store.load() {
+            let reparse: Vec<Arc<ConnInfo>> = self
+                .ctx
+                .conns
+                .all()
+                .into_iter()
+                .filter(|c| {
+                    !c.drain.is_cancelled()
+                        && !c.kill.is_cancelled()
+                        && raw_should_parse(&snap, c)
+                        && c.schedule_drain()
+                })
+                .collect();
+            if !reparse.is_empty() {
+                tracing::info!(
+                    listener = %name,
+                    connections = reparse.len(),
+                    "draining raw connections of MQTT routes after the passthrough override expired"
+                );
+            }
+            spawn_drain(&self.ctx, &snap, reparse, "override_end");
+        }
     }
 
     fn spawn_listener(&self, key: BindKey) -> std::io::Result<Bound> {
@@ -564,6 +676,8 @@ struct Admitted {
     mode: ListenerMode,
     /// Several TLS listeners share the port: the SNI selects the listener.
     shared: bool,
+    /// `budget.socketBufferBytes` of the snapshot that admitted the connection.
+    socket_buffer: u32,
     _slot: SlotGuard,
     _reservation: Reservation,
     guard: ConnGuard,
@@ -602,6 +716,7 @@ fn admit(
     let sk = source_key(ip);
     let refuse = |r: Refusal| {
         ctx.metrics.connection(&name, r.label());
+        ctx.audit.refused(&name, ip, r.label());
         if r == Refusal::Admission {
             ctx.metrics
                 .admission_refused
@@ -627,7 +742,9 @@ fn admit(
         return refuse(Refusal::Admission);
     };
     let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
-    state.register_silent(&guard.conn);
+    if state.register_silent(&guard.conn) {
+        tracing::debug!(listener = %name, "a source over its silent-connection cap: its oldest silent connection was closed");
+    }
     let mode = l.ir.current_mode();
     if !shared {
         override_audit(ctx, &name, mode, ip);
@@ -638,6 +755,7 @@ fn admit(
         name,
         mode,
         shared,
+        socket_buffer: snap.settings.budget.socket_buffer(),
         _slot: slot,
         _reservation: reservation,
         guard,
@@ -668,6 +786,7 @@ async fn accept_loop(
             continue;
         };
         let _ = stream.set_nodelay(true);
+        crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
         let ctx = Arc::clone(&ctx);
         let state = Arc::clone(&state);
         tokio::spawn(async move {
@@ -736,6 +855,7 @@ struct Accepted {
     sni: Option<String>,
     sans: Vec<String>,
     peer: Option<crate::mqtt::PeerTls>,
+    peer_cert: Option<fastwaf_gw_model::policy::PeerCert>,
     /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]), held
     /// until the connection closes.
     _tls_budget: Option<Reservation>,
@@ -761,6 +881,7 @@ async fn serve_conn(
             sni: None,
             sans: Vec::new(),
             peer: None,
+            peer_cert: None,
             _tls_budget: None,
         }
     };
@@ -834,6 +955,8 @@ async fn accept_tls(
                 };
                 if !cidr_allowed(&l.ir.limits, conn.source) {
                     ctx.metrics.connection(&l.ir.name, Refusal::Denied.label());
+                    ctx.audit
+                        .refused(&l.ir.name, conn.source, Refusal::Denied.label());
                     return Err("denied");
                 }
                 conn.set_listener(l.ir.id, &l.ir.name);
@@ -846,13 +969,14 @@ async fn accept_tls(
         } else {
             (first_listener, Vec::new(), None)
         };
-    let accepted = |client, sni, sans, peer, tls_budget| Accepted {
+    let accepted = |client, sni, sans, peer, peer_cert, tls_budget| Accepted {
         client,
         listener: listener.id,
         mode: listener.mode,
         sni,
         sans,
         peer,
+        peer_cert,
         _tls_budget: tls_budget,
     };
     if listener.tls_mode == Some(TlsMode::Passthrough) {
@@ -864,6 +988,7 @@ async fn accept_tls(
             Client::Plain(stream, prefix),
             Some(sni),
             Vec::new(),
+            None,
             None,
             None,
         ));
@@ -893,6 +1018,12 @@ async fn accept_tls(
     handshake(HandshakeResult::Ok);
     let sni = tls.get_ref().1.server_name().map(str::to_owned);
     let sans = peer_sans(&tls);
+    let peer_cert = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(|leaf| crate::certid::peer_cert(leaf));
     let peer = listener
         .client_auth
         .clone()
@@ -910,14 +1041,17 @@ async fn accept_tls(
         sni,
         sans,
         peer,
+        peer_cert,
         Some(tls_budget),
     ))
 }
 
-/// Routes an accepted connection, dials its backend and forwards: raw, or through the MQTT
-/// host when the route inspects MQTT and the listener is not under a `passthrough` override.
-/// When no upstream connection can be made for an MQTT route, the client gets CONNACK Server
-/// unavailable for its CONNECT before the close (amendment A14).
+/// Routes an accepted connection and forwards it: raw, or through the MQTT host when the
+/// route inspects MQTT and the listener is not under a `passthrough` override. A raw
+/// connection dials its backend now; an MQTT connection dials once its CONNECT has been
+/// accepted, and its client gets CONNACK Server unavailable when no upstream connection can be
+/// made (amendment A14). A raw connection on a route that inspects MQTT (a `passthrough`
+/// override) is marked so that the end of the override drains it.
 async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> &'static str {
     let transport_at = std::time::Instant::now();
     let _tls_budget = a._tls_budget;
@@ -939,7 +1073,9 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     };
     let name = conn.listener_name();
     let upstream_settings = snap.settings.upstream.clone();
+    let socket_buffer = snap.settings.budget.socket_buffer();
     let settings = fwd_settings(&snap, a.listener);
+    let inspected = route.ir.protocol.is_some();
     let mqtt = match &route.ir.protocol {
         Some(fastwaf_gw_model::ir::ProtocolIr::Mqtt { limits, .. })
             if a.mode != ListenerMode::Passthrough =>
@@ -949,32 +1085,6 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
         _ => None,
     };
     let route_id = route.ir.id;
-    let dialed = {
-        let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
-        dial(route, &upstream_settings, &mut rng).await
-    };
-    drop(snap);
-    let (mut upstream, service) = match dialed {
-        Ok(d) => d,
-        Err(e) => {
-            if let Some(limits) = mqtt {
-                let session = fastwaf_mqtt::Session::new(limits, transport_at);
-                match a.client {
-                    Client::Plain(s, prefix) if prefix.is_empty() => {
-                        crate::mqtt::refuse_unavailable(s, session, conn, &ctx.budget, settings)
-                            .await;
-                    }
-                    Client::Plain(..) => {}
-                    Client::Tls(t) => {
-                        crate::mqtt::refuse_unavailable(*t, session, conn, &ctx.budget, settings)
-                            .await;
-                    }
-                }
-            }
-            return e.label();
-        }
-    };
-    conn.set_route(route_id, Some(service));
     let up_bytes = ctx
         .metrics
         .bytes
@@ -986,6 +1096,8 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
         .get_or_create(&l2("listener", name.clone(), "direction", "down"))
         .clone();
     if let Some(limits) = mqtt {
+        drop(snap);
+        conn.set_route(route_id, None);
         let judge = crate::mqtt::SnapshotJudge {
             store: Arc::clone(&ctx.store),
             listener: a.listener,
@@ -996,17 +1108,34 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
             audit: ctx.audit.clone(),
             epoch: ctx.epoch,
             peer: a.peer,
+            peer_cert: a.peer_cert,
         };
         let session = fastwaf_mqtt::Session::new(limits, transport_at);
         let counters = crate::mqtt::Counters {
             up: &up_bytes,
             down: &down_bytes,
         };
+        let listener = a.listener;
+        let dial = || async move {
+            let snap = ctx.store.load().ok_or("no_route")?;
+            let route = snap
+                .route(route_id)
+                .filter(|r| r.ir.listeners.contains(&listener))
+                .ok_or("no_route")?;
+            let up = snap.settings.upstream.clone();
+            let buffer = snap.settings.budget.socket_buffer();
+            let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
+            let (stream, service) = dial(route, &up, buffer, &mut rng)
+                .await
+                .map_err(|e| e.label())?;
+            conn.set_route(route_id, Some(service));
+            Ok::<_, &'static str>(stream)
+        };
         return match a.client {
             Client::Plain(s, _) => {
                 crate::mqtt::serve(
                     s,
-                    upstream,
+                    dial,
                     session,
                     judge,
                     conn,
@@ -1019,7 +1148,7 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
             Client::Tls(t) => {
                 crate::mqtt::serve(
                     *t,
-                    upstream,
+                    dial,
                     session,
                     judge,
                     conn,
@@ -1030,6 +1159,19 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
                 .await
             }
         };
+    }
+    let dialed = {
+        let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
+        dial(route, &upstream_settings, socket_buffer, &mut rng).await
+    };
+    drop(snap);
+    let (mut upstream, service) = match dialed {
+        Ok(d) => d,
+        Err(e) => return e.label(),
+    };
+    conn.set_route(route_id, Some(service));
+    if inspected {
+        conn.set_raw_on_parsed();
     }
     if !hold_peer_for_recheck(&ctx.store, &ctx.audit, conn, a.peer) {
         return "client_cert";

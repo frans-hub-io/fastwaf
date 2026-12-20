@@ -8,6 +8,7 @@ discarded after signing, and every name is under `example.com`.
 | `ca.crt` | self | CN `FastWAF gateway test CA` | CA |
 | `client-ca.crt` | self | CN `FastWAF gateway test client CA` | CA |
 | `client-ca2.crt` | self | CN `FastWAF gateway test client CA 2` | CA |
+| `client-ca3.crt` | self | CN `FastWAF gateway test client CA 3` | CA |
 | `a.crt` / `.key` | `ca` | `a.example.com` | serverAuth |
 | `a2.crt` / `.key` | `ca` | `a.example.com` (a second key, for rotation) | serverAuth |
 | `b.crt` / `.key` | `ca` | `b.example.com` | serverAuth |
@@ -16,6 +17,8 @@ discarded after signing, and every name is under `example.com`.
 | `controller.crt` / `.key` | `ca` | `controller.example.com` | clientAuth |
 | `client.crt` / `.key` | `client-ca` | `device1.example.com` | clientAuth |
 | `client2.crt` / `.key` | `client-ca2` | `device2.example.com` | clientAuth |
+| `client3.crt` / `.key` | `client-ca3` | CN `device3`, `device3.example.com`, URI `spiffe://example.com/device/3` | clientAuth |
+| `client4.crt` / `.key` | `client-ca3` | CN `device4`, `device4.example.com`, URI `spiffe://example.com/device/4` | clientAuth |
 
 Keys are ECDSA P-256 (PKCS#8); validity is 100 years. Generated with OpenSSL 3.0:
 
@@ -46,4 +49,22 @@ leaf controller ca controller.example.com clientAuth
 leaf client client-ca device1.example.com clientAuth
 leaf client2 client-ca2 device2.example.com clientAuth
 rm -f ca.key client-ca.key client-ca2.key ca.srl client-ca.srl client-ca2.srl
+```
+
+`client-ca3`, `client3` and `client4` were added later with the same settings, a common name
+without a domain and two subject alternative names:
+
+```sh
+set -eu
+DAYS=36500
+ca client-ca3 "FastWAF gateway test client CA 3"
+for n in 3 4; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "client$n.key.tmp" -out "client$n.csr" -subj "/CN=device$n" 2>/dev/null
+  openssl pkcs8 -topk8 -nocrypt -in "client$n.key.tmp" -out "client$n.key"
+  rm "client$n.key.tmp"
+  printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=DNS:device$n.example.com,URI:spiffe://example.com/device/$n\n" > "client$n.ext"
+  openssl x509 -req -in "client$n.csr" -CA client-ca3.crt -CAkey client-ca3.key -CAcreateserial -out "client$n.crt" -days $DAYS -extfile "client$n.ext" 2>/dev/null
+  rm "client$n.csr" "client$n.ext"
+done
+rm -f client-ca3.key client-ca3.srl
 ```

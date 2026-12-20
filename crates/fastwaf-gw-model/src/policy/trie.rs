@@ -8,9 +8,10 @@
 //!   both.
 //!
 //! All three follow [MQTT-4.7.2-1]: a filter that starts with a wildcard does not match a topic
-//! that starts with `$`. `%c` and `%u` stand for a whole level (the client id and the username).
-//! When the value cannot be a level (absent, empty, or with `/`, `+` or `#`), an allow rule
-//! does not match there and a deny rule matches as if the level were `+` (fail closed).
+//! that starts with `$`. `%c`, `%u` and `%cn` stand for a whole level (the client id, the
+//! username and the certificate identity). When the value cannot be a level (absent, empty, or
+//! with `/`, `+` or `#`), an allow rule does not match there and a deny rule matches as if the
+//! level were `+` (fail closed).
 
 use std::collections::HashMap;
 
@@ -25,6 +26,7 @@ pub(crate) enum Level<'a> {
     Hash,
     ClientId,
     Username,
+    CertId,
 }
 
 /// Parses a rule filter; the error is a message for a diagnostic.
@@ -32,10 +34,14 @@ pub(crate) fn parse(filter: &str) -> Result<Vec<Level<'_>>, String> {
     if filter.is_empty() {
         return Err("empty topic filter".into());
     }
-    if filter.starts_with("$share/") || filter.starts_with("$queue/") {
+    if ["$share/", "$queue/", "$delayed/", "$exclusive/"]
+        .iter()
+        .any(|p| filter.starts_with(p))
+    {
         return Err(
-            "rule filters are matched against the subscribed filter without its $share/{name}/ \
-             or $queue/ prefix; write the filter without it"
+            "rule filters are matched against the topic a message stands for, without a \
+             $share/{name}/, $queue/, $delayed/{seconds}/ or $exclusive/ prefix; write the \
+             filter without it"
                 .into(),
         );
     }
@@ -53,9 +59,10 @@ pub(crate) fn parse(filter: &str) -> Result<Vec<Level<'_>>, String> {
             "+" => Ok(Level::Plus),
             "%c" => Ok(Level::ClientId),
             "%u" => Ok(Level::Username),
+            "%cn" => Ok(Level::CertId),
             p if p.contains(['#', '+']) => Err("a wildcard must be a whole level".to_owned()),
             p if p.contains("%c") || p.contains("%u") => {
-                Err("%c and %u must be a whole level".to_owned())
+                Err("%c, %u and %cn must be a whole level".to_owned())
             }
             p => Ok(Level::Literal(p)),
         })
@@ -69,6 +76,7 @@ struct Node {
     hash: Option<u32>,
     client: Option<u32>,
     user: Option<u32>,
+    cert: Option<u32>,
     rules: Vec<u32>,
     /// Lowest deny rule at this node or below (`NONE` without one).
     min_deny: u32,
@@ -121,10 +129,11 @@ impl<'a> Var<'a> {
 pub(crate) struct Ids<'a> {
     pub(crate) client: Var<'a>,
     pub(crate) user: Var<'a>,
+    pub(crate) cert: Var<'a>,
 }
 
-/// Receives the rules a walk reaches. `deny_only` is set below a `%c` or `%u` level whose
-/// value was invalid.
+/// Receives the rules a walk reaches. `deny_only` is set below a `%c`, `%u` or `%cn` level
+/// whose value was invalid.
 pub(crate) trait Visit {
     fn rules(&mut self, rules: &[u32], deny_only: bool);
     /// The lowest deny rule found so far (`u32::MAX` for none); a subtree whose lowest deny
@@ -153,6 +162,7 @@ impl Trie {
                 Level::Hash => node.hash.get_or_insert(u32::MAX),
                 Level::ClientId => node.client.get_or_insert(u32::MAX),
                 Level::Username => node.user.get_or_insert(u32::MAX),
+                Level::CertId => node.cert.get_or_insert(u32::MAX),
             };
             let created = *slot == u32::MAX;
             if created {
@@ -178,7 +188,7 @@ impl Trie {
             .filter(|(l, _)| !l.starts_with('$'))
             .map(|(_, c)| *c)
             .chain(
-                [root.plus, root.hash, root.client, root.user]
+                [root.plus, root.hash, root.client, root.user, root.cert]
                     .into_iter()
                     .flatten(),
             );
@@ -196,7 +206,7 @@ impl Trie {
             .iter()
             .map(|(l, c)| (*c, l.starts_with('$')))
             .chain(
-                [n.plus, n.hash, n.client, n.user]
+                [n.plus, n.hash, n.client, n.user, n.cert]
                     .into_iter()
                     .flatten()
                     .map(|c| (c, false)),
@@ -264,7 +274,11 @@ impl Trie {
         {
             self.walk_name(c as usize, rest, d, dollar, deny_only, ids, v);
         }
-        for (child, var) in [(n.client, ids.client), (n.user, ids.user)] {
+        for (child, var) in [
+            (n.client, ids.client),
+            (n.user, ids.user),
+            (n.cert, ids.cert),
+        ] {
             match (child, var) {
                 (Some(c), Var::Level(x)) if x == level => {
                     self.walk_name(c as usize, rest, d, dollar, deny_only, ids, v);
@@ -329,7 +343,11 @@ impl Trie {
                 {
                     self.walk_subset(c as usize, rest, d, dollar, ids, v);
                 }
-                for (child, var) in [(n.client, ids.client), (n.user, ids.user)] {
+                for (child, var) in [
+                    (n.client, ids.client),
+                    (n.user, ids.user),
+                    (n.cert, ids.cert),
+                ] {
                     if let (Some(c), Var::Level(x)) = (child, var)
                         && x == lit
                     {
@@ -407,7 +425,11 @@ impl Trie {
                 {
                     self.walk_overlap(c as usize, rest, d, dollar, ids, v);
                 }
-                for (child, var) in [(n.client, ids.client), (n.user, ids.user)] {
+                for (child, var) in [
+                    (n.client, ids.client),
+                    (n.user, ids.user),
+                    (n.cert, ids.cert),
+                ] {
                     let reaches = match var {
                         Var::Level(x) => x == lit,
                         Var::Invalid => true,

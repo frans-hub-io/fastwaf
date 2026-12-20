@@ -40,6 +40,7 @@ fn compiles(topic: &str, client: &str) -> bool {
         allow_retain: true,
         rate_limits: Vec::new(),
         audit: Default::default(),
+        identity: None,
     };
     compile_mqtt_policy(&ir).is_ok()
 }
@@ -78,6 +79,13 @@ fn topic_and_client_patterns_match_the_policy_compiler() {
         "%u%c",
         "%",
         "%/c",
+        "%cn",
+        "devices/%cn/#",
+        "%cn/%c/%u",
+        "x%cny",
+        "a/%cnx",
+        "%cn%c",
+        "%%cn",
         deep.as_str(),
         too_deep.as_str(),
     ];

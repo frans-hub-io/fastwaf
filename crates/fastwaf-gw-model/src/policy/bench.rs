@@ -76,6 +76,7 @@ fn bench_decide() {
             burst: 1_000_000,
         }],
         audit: AuditIr::default(),
+        identity: None,
     };
     let t = Instant::now();
     let policy = compile_mqtt_policy(&ir).unwrap();
@@ -125,6 +126,7 @@ fn bench_decide() {
                 client_id: Some(client),
                 username: None,
                 authenticated: true,
+                peer_cert: None,
             };
             let msg = MessageCtx {
                 op,

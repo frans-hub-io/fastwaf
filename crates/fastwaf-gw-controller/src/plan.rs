@@ -1594,6 +1594,7 @@ fn default_mqtt_policy() -> MqttPolicyIr {
         allow_retain: true,
         rate_limits: Vec::new(),
         audit: AuditIr::default(),
+        identity: None,
     }
 }
 

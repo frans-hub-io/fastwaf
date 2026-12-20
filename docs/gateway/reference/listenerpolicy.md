@@ -47,7 +47,7 @@ Service spreads over both replicas can hold up to twice `maxConnectionsPerSource
 | `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
 | `allowCidrs` | []string | `[]` | maxItems 64; CIDRs | When not empty, only these sources are accepted. Checked right after accept, before the TLS handshake. |
 | `denyCidrs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCidrs`. |
-| `idleTimeoutMs` | integer | `3600000` (1 h) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). |
+| `idleTimeoutMs` | integer | `600000` (10 min) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. |
 | `writeStallTimeoutMs` | integer | `30000` | 1000 to 600 000 | A connection whose queued bytes make no write progress for this long is closed (`stalled`). |
 
 `allowCidrs`, `denyCidrs` and `connectionRatePerSource` also apply to UDP listeners (per new session).

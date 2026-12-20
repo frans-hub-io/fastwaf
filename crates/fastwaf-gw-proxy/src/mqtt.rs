@@ -20,6 +20,19 @@
 //! back as an action (GW-4). The session is created when the transport is established (TCP,
 //! or TLS when terminated), so `connect_timeout` counts from there (GW-7).
 //!
+//! The broker is dialled only after the client's CONNECT has been read and accepted by the
+//! session (a CONNECT the policy refuses never reaches a broker); when the dial fails the client
+//! gets CONNACK Server unavailable (amendment A14).
+//!
+//! When the proxy itself ends a session after its CONNECT reached the broker (a revoked
+//! identity, a client certificate that no longer verifies, a refused MQTT 3.1.1 QoS 1 or 2
+//! PUBLISH, a protocol error), it writes `Session::server_goodbye` (DISCONNECT 0x00) to the
+//! broker before closing, so the broker discards the client's Will. A staged drain, a timeout
+//! and a lost connection close the broker side without it.
+//!
+//! The idle timeout of the listener counts bytes in either direction; once the client has a
+//! Keep Alive, the timeout is at least one and a half Keep Alive periods.
+//!
 //! Memory (GW-9, GW-10): a direction does not read again until the actions of its last frames
 //! are written (GW-11). The read buffer of a direction grows to the declared frame length only
 //! after the growth is reserved from the pod budget. The session state (topic alias tables,
@@ -40,6 +53,7 @@
 //! forwarding hands its peer chain to the connection, which is then re-checked at apply like
 //! any raw TLS connection ([`crate::listeners::hold_peer_for_recheck`]).
 
+use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,6 +77,8 @@ use crate::audit::{Audit, AuditEvent};
 use crate::budget::{Budget, Reservation};
 use crate::conn::{CapacityShare, ConnInfo};
 use crate::forward::{FwdSettings, SMALL_BUF, forward, write_all_stall};
+use fastwaf_gw_model::policy::PeerCert;
+use fastwaf_mqtt::CloseReason;
 
 /// The codec limits of a route.
 pub fn limits(ir: &MqttLimitsIr) -> Limits {
@@ -290,6 +306,8 @@ pub struct SnapshotJudge {
     pub epoch: Instant,
     /// The verified client of a TLS-terminated connection.
     pub peer: Option<PeerTls>,
+    /// Names of the verified client certificate (identity binding).
+    pub peer_cert: Option<PeerCert>,
 }
 
 impl SnapshotJudge {
@@ -354,6 +372,7 @@ impl Judge for SnapshotJudge {
             client_id,
             username,
             authenticated: session.authenticated,
+            peer_cert: self.peer_cert.as_ref(),
         };
         let now_ms = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut out = Vec::with_capacity(2);
@@ -428,10 +447,33 @@ impl StateBudget {
     }
 }
 
+/// Whether the proxy ends the session itself for `reason`, so the broker gets
+/// `Session::server_goodbye` and discards the Will.
+fn proxy_decided(reason: CloseReason) -> bool {
+    matches!(
+        reason,
+        CloseReason::Revoked | CloseReason::DeniedNoNack | CloseReason::Protocol
+    )
+}
+
+/// Writes `bye` to the broker within `flush`, before a close the proxy decided.
+async fn bye_upstream<U: AsyncWrite + Unpin>(
+    upstream: &mut U,
+    bye: Option<bytes::Bytes>,
+    conn: &ConnInfo,
+    s: FwdSettings,
+) {
+    if let Some(b) = bye {
+        conn.add_buffered(b.len() as u64);
+        let _ = write_all_stall(upstream, &b, s.flush, conn).await;
+    }
+}
+
 async fn run_actions<C, U>(
     actions: Vec<Action>,
     client: &mut C,
     upstream: &mut U,
+    server_bye: Option<bytes::Bytes>,
     conn: &ConnInfo,
     s: FwdSettings,
 ) -> Result<(), CloseLabel>
@@ -457,6 +499,9 @@ where
                 if let Some(b) = to_client {
                     conn.add_buffered(b.len() as u64);
                     let _ = write_all_stall(client, &b, s.flush, conn).await;
+                }
+                if proxy_decided(reason) {
+                    bye_upstream(upstream, server_bye, conn, s).await;
                 }
                 return Err(reason.label());
             }
@@ -577,26 +622,31 @@ where
                 }
                 let actions = match result {
                     Ok(a) => a,
-                    Err(e) => return Err(goodbye(session, &e, client, conn, s).await),
+                    Err(e) => {
+                        return Err(goodbye(session, &e, client, Some(upstream), conn, s).await);
+                    }
                 };
-                run_actions(actions, client, upstream, conn, s).await?;
+                let bye = session.server_goodbye();
+                run_actions(actions, client, upstream, bye, conn, s).await?;
                 state.cover(session, budget, s).await?;
             }
             Ok(Decoded::NeedMore { total }) => {
                 dbuf.ensure(total, budget, s).await?;
                 return Ok(Step::More);
             }
-            Err(e) => return Err(goodbye(session, &e, client, conn, s).await),
+            Err(e) => return Err(goodbye(session, &e, client, Some(upstream), conn, s).await),
         }
     }
 }
 
 /// Sends the session's goodbye for `err` (a CONNACK refusal before the broker's CONNACK, a
-/// DISCONNECT after it) and returns the close label.
-async fn goodbye<C: AsyncWrite + Unpin>(
+/// DISCONNECT after it) and returns the close label. A protocol error (not a timeout) also
+/// sends `Session::server_goodbye` to the broker, when there is one.
+async fn goodbye<C: AsyncWrite + Unpin, U: AsyncWrite + Unpin>(
     session: &Session,
     err: &MqttError,
     client: &mut C,
+    upstream: Option<&mut U>,
     conn: &ConnInfo,
     s: FwdSettings,
 ) -> CloseLabel {
@@ -604,91 +654,27 @@ async fn goodbye<C: AsyncWrite + Unpin>(
         conn.add_buffered(bye.len() as u64);
         let _ = write_all_stall(client, &bye, s.flush, conn).await;
     }
-    match err {
-        MqttError::Timeout(_) => "timeout",
-        _ => "protocol",
+    let timeout = matches!(err, MqttError::Timeout(_));
+    if !timeout && let Some(up) = upstream {
+        bye_upstream(up, session.server_goodbye(), conn, s).await;
     }
+    if timeout { "timeout" } else { "protocol" }
 }
 
 /// Answers a client whose broker could not be dialled, or closed or failed before its CONNACK
-/// (amendment A14). When the session has not seen the CONNECT yet, the client's first frame is
-/// read, within the connect timeout and with read-buffer growth reserved from the pod budget
-/// (the decoder caps it at `max_packet_pre_auth`). Then the session's CONNACK with Server
-/// unavailable (MQTT 5 0x88, MQTT 3.1.1 return code 3) is written and the write side is shut
-/// down. Nothing is written when no CONNECT arrives in time, the first frame is not a CONNECT,
-/// or the session is past its CONNACK; a drain or an eviction ends the wait.
-async fn server_unavailable<R, W>(
-    session: &mut Session,
-    cr: &mut R,
-    cw: &mut W,
-    cbuf: &mut DirBuf,
-    conn: &ConnInfo,
-    budget: &Arc<Budget>,
-    s: FwdSettings,
-) where
-    R: AsyncRead + Unpin,
+/// (amendment A14): the session's CONNACK with Server unavailable (MQTT 5 0x88, MQTT 3.1.1
+/// return code 3) is written and the write side is shut down. Nothing is written when the
+/// session has not seen a CONNECT or is past its CONNACK.
+async fn server_unavailable<W>(session: &mut Session, cw: &mut W, conn: &ConnInfo, s: FwdSettings)
+where
     W: AsyncWrite + Unpin,
 {
-    let mut unread = None;
-    if session.view().version.is_none()
-        && !session.is_closed()
-        && let Some(deadline) = session.next_deadline()
-    {
-        let read_connect = async {
-            loop {
-                match session
-                    .decoder(Direction::ClientToServer)
-                    .decode(&mut cbuf.buf)
-                {
-                    Ok(Decoded::Frame(f)) => {
-                        conn.sub_buffered(f.raw.len() as u64);
-                        return Some(f);
-                    }
-                    Ok(Decoded::NeedMore { total }) => {
-                        cbuf.ensure(total, budget, s).await.ok()?;
-                        match cr.read_buf(&mut cbuf.buf).await {
-                            Ok(n) if n > 0 => {
-                                conn.touch();
-                                conn.mark_spoke();
-                                conn.add_buffered(n as u64);
-                            }
-                            _ => return None,
-                        }
-                    }
-                    Err(_) => return None,
-                }
-            }
-        };
-        unread = tokio::select! {
-            () = conn.kill.cancelled() => None,
-            () = conn.drain.cancelled() => None,
-            r = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), read_connect) => r.ok().flatten(),
-        };
-    }
-    if let Some(bye) = session.server_unavailable(unread.as_ref()) {
+    if let Some(bye) = session.server_unavailable(None) {
         conn.add_buffered(bye.len() as u64);
         if write_all_stall(cw, &bye, s.flush, conn).await.is_ok() {
             let _ = tokio::time::timeout(s.flush, cw.shutdown()).await;
         }
     }
-}
-
-/// The client of an MQTT route whose upstream dial failed (GW-20, amendment A14): reads its
-/// CONNECT within the connect timeout and answers CONNACK Server unavailable before the
-/// connection closes. The caller counts the close under the dial error's reason.
-pub async fn refuse_unavailable<C>(
-    client: C,
-    mut session: Session,
-    conn: &Arc<ConnInfo>,
-    budget: &Arc<Budget>,
-    s: FwdSettings,
-) where
-    C: AsyncRead + AsyncWrite + Unpin,
-{
-    let (mut cr, mut cw) = tokio::io::split(client);
-    let mut cbuf = DirBuf::new();
-    let _share = CapacityShare::new(conn, cbuf.allocated() as u64);
-    server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
 }
 
 /// Byte counters of a connection, for the raw handoff.
@@ -700,16 +686,135 @@ pub struct Counters<'a> {
     pub down: &'a Counter,
 }
 
-/// Drives `session` between `client` and `upstream` until either side closes, the session
+/// What the wait for the client's CONNECT ended with.
+enum First {
+    /// The CONNECT was accepted; these actions forward it.
+    Connect(Vec<Action>),
+    /// The listener is under a `passthrough` override: forward raw from the first byte.
+    Raw,
+}
+
+/// Reads the client's first frame and passes it to the session, until the session forwards a
+/// CONNECT. Every other outcome ends the connection with its label.
+#[allow(clippy::too_many_arguments)]
+async fn await_connect<R, W>(
+    cr: &mut R,
+    cw: &mut W,
+    cbuf: &mut DirBuf,
+    session: &mut Session,
+    judge: &mut SnapshotJudge,
+    conn: &ConnInfo,
+    budget: &Arc<Budget>,
+    s: FwdSettings,
+    up: &Counter,
+) -> Result<First, CloseLabel>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut none = tokio::io::sink();
+    loop {
+        if !cbuf.buf.is_empty() {
+            if judge.mode() == Some(ListenerMode::Passthrough) {
+                return Ok(First::Raw);
+            }
+            match session
+                .decoder(Direction::ClientToServer)
+                .decode(&mut cbuf.buf)
+            {
+                Ok(Decoded::Frame(frame)) => {
+                    conn.sub_buffered(frame.raw.len() as u64);
+                    let actions = match session.process(
+                        Direction::ClientToServer,
+                        frame,
+                        Instant::now(),
+                        judge,
+                    ) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            return Err(goodbye(
+                                session,
+                                &e,
+                                cw,
+                                None::<&mut tokio::io::Sink>,
+                                conn,
+                                s,
+                            )
+                            .await);
+                        }
+                    };
+                    if actions.iter().any(|a| matches!(a, Action::Close { .. })) {
+                        return Err(run_actions(actions, cw, &mut none, None, conn, s)
+                            .await
+                            .err()
+                            .unwrap_or("protocol"));
+                    }
+                    return Ok(First::Connect(actions));
+                }
+                Ok(Decoded::NeedMore { total }) => cbuf.ensure(total, budget, s).await?,
+                Err(e) => {
+                    return Err(
+                        goodbye(session, &e, cw, None::<&mut tokio::io::Sink>, conn, s).await,
+                    );
+                }
+            }
+        }
+        let deadline = session.next_deadline();
+        let sleep = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = conn.kill.cancelled() => return Err("evicted"),
+            () = conn.drain.cancelled() => return Err("drain"),
+            () = sleep => {
+                if let Err(e) = session.on_deadline(Instant::now()) {
+                    return Err(goodbye(session, &e, cw, None::<&mut tokio::io::Sink>, conn, s).await);
+                }
+            }
+            r = cr.read_buf(&mut cbuf.buf) => match r {
+                Ok(0) => return Err("client"),
+                Ok(n) => {
+                    conn.touch();
+                    conn.mark_spoke();
+                    conn.add_buffered(n as u64);
+                    up.inc_by(n as u64);
+                }
+                Err(_) => return Err("error"),
+            },
+        }
+    }
+}
+
+/// Dials the broker with `dial`, ended early by an eviction or a drain.
+async fn dial_broker<U, D, F>(dial: D, conn: &ConnInfo) -> Result<U, CloseLabel>
+where
+    D: FnOnce() -> F,
+    F: Future<Output = Result<U, CloseLabel>>,
+{
+    tokio::select! {
+        () = conn.kill.cancelled() => Err("evicted"),
+        () = conn.drain.cancelled() => Err("drain"),
+        r = dial() => r,
+    }
+}
+
+/// Drives `session` between `client` and a broker until either side closes, the session
 /// closes, a limit hits, the connection is drained or evicted. Returns the close label.
+///
+/// The broker is dialled with `dial` once the client's CONNECT has been accepted by the
+/// session; when that fails, the client gets CONNACK Server unavailable and the connection
+/// closes with the dial's label.
 ///
 /// When the listener comes under a `passthrough` override, the connection switches to raw
 /// forwarding at the next frame boundary: the bytes already read but not yet decoded are
 /// written on as they are, and [`forward`] takes over.
 #[allow(clippy::too_many_arguments)]
-pub async fn serve<C, U>(
+pub async fn serve<C, U, D, F>(
     client: C,
-    upstream: U,
+    dial: D,
     mut session: Session,
     mut judge: SnapshotJudge,
     conn: &Arc<ConnInfo>,
@@ -720,80 +825,148 @@ pub async fn serve<C, U>(
 where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
+    D: FnOnce() -> F,
+    F: Future<Output = Result<U, CloseLabel>>,
 {
     let (mut cr, mut cw) = tokio::io::split(client);
-    let (mut ur, mut uw) = tokio::io::split(upstream);
     let mut cbuf = DirBuf::new();
+    let mut share = CapacityShare::new(conn, cbuf.allocated() as u64);
+    let first = await_connect(
+        &mut cr,
+        &mut cw,
+        &mut cbuf,
+        &mut session,
+        &mut judge,
+        conn,
+        budget,
+        s,
+        counters.up,
+    )
+    .await;
+    share.set(cbuf.allocated() as u64);
+    let first = match first {
+        Ok(f) => f,
+        Err(label) => return label,
+    };
+    let upstream = match dial_broker(dial, conn).await {
+        Ok(u) => u,
+        Err(label) => {
+            if matches!(first, First::Connect(_)) {
+                server_unavailable(&mut session, &mut cw, conn, s).await;
+            }
+            return label;
+        }
+    };
+    let (mut ur, mut uw) = tokio::io::split(upstream);
     let mut ubuf = DirBuf::new();
     let mut state = StateBudget { held: None };
-    let mut share = CapacityShare::new(conn, (cbuf.allocated() + ubuf.allocated()) as u64);
-    let idle_ms = u64::try_from(s.idle.as_millis()).unwrap_or(u64::MAX);
-    let step = loop {
-        let deadline = session.next_deadline();
-        let sleep = async {
-            match deadline {
-                Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
-                None => std::future::pending().await,
+    share.set((cbuf.allocated() + ubuf.allocated()) as u64);
+    let step = match first {
+        First::Raw => Step::Raw,
+        First::Connect(actions) => {
+            let bye = session.server_goodbye();
+            let mut sent = run_actions(actions, &mut cw, &mut uw, bye, conn, s).await;
+            if sent.is_err() {
+                server_unavailable(&mut session, &mut cw, conn, s).await;
+                sent = Err("upstream");
             }
-        };
-        let res = tokio::select! {
-            () = conn.kill.cancelled() => return "evicted",
-            () = conn.drain.cancelled() => {
-                let actions = session.goodbye();
-                let flush = s.flush;
-                let _ = tokio::time::timeout(flush, run_actions(actions, &mut cw, &mut uw, conn, s)).await;
-                return "drain";
-            }
-            () = sleep => {
-                match session.on_deadline(Instant::now()) {
-                    Ok(actions) => run_actions(actions, &mut cw, &mut uw, conn, s).await.map(|()| Step::More),
-                    Err(e) => Err(goodbye(&session, &e, &mut cw, conn, s).await),
+            let started = match sent {
+                Ok(()) => {
+                    drain_frames(
+                        Direction::ClientToServer,
+                        &mut cbuf,
+                        &mut session,
+                        &mut judge,
+                        &mut state,
+                        &mut cw,
+                        &mut uw,
+                        conn,
+                        budget,
+                        s,
+                    )
+                    .await
                 }
-            }
-            () = tokio::time::sleep(std::time::Duration::from_millis(idle_ms.clamp(10, 1000))) => {
-                if conn.idle_ms() >= idle_ms {
-                    return "idle";
-                }
-                Ok(Step::More)
-            }
-            r = cr.read_buf(&mut cbuf.buf) => {
-                match r {
-                    Ok(0) => return "client",
-                    Ok(n) => {
-                        conn.touch();
-                        conn.mark_spoke();
-                        conn.add_buffered(n as u64);
-                        counters.up.inc_by(n as u64);
-                        drain_frames(Direction::ClientToServer, &mut cbuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
+                Err(label) => Err(label),
+            };
+            match started {
+                Ok(Step::Raw) => Step::Raw,
+                Ok(Step::More) => loop {
+                    let deadline = session.next_deadline();
+                    let sleep = async {
+                        match deadline {
+                            Some(d) => {
+                                tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await
+                            }
+                            None => std::future::pending().await,
+                        }
+                    };
+                    let idle_ms = u64::try_from(s.idle.as_millis())
+                        .unwrap_or(u64::MAX)
+                        .max(u64::from(session.keep_alive()) * 1500);
+                    let res = tokio::select! {
+                        () = conn.kill.cancelled() => return "evicted",
+                        () = conn.drain.cancelled() => {
+                            let actions = session.goodbye();
+                            let flush = s.flush;
+                            let _ = tokio::time::timeout(flush, run_actions(actions, &mut cw, &mut uw, None, conn, s)).await;
+                            return "drain";
+                        }
+                        () = sleep => {
+                            match session.on_deadline(Instant::now()) {
+                                Ok(actions) => run_actions(actions, &mut cw, &mut uw, None, conn, s).await.map(|()| Step::More),
+                                Err(e) => Err(goodbye(&session, &e, &mut cw, Some(&mut uw), conn, s).await),
+                            }
+                        }
+                        () = tokio::time::sleep(std::time::Duration::from_millis(idle_ms.clamp(10, 1000))) => {
+                            if conn.idle_ms() >= idle_ms {
+                                return "idle";
+                            }
+                            Ok(Step::More)
+                        }
+                        r = cr.read_buf(&mut cbuf.buf) => {
+                            match r {
+                                Ok(0) => return "client",
+                                Ok(n) => {
+                                    conn.touch();
+                                    conn.mark_spoke();
+                                    conn.add_buffered(n as u64);
+                                    counters.up.inc_by(n as u64);
+                                    drain_frames(Direction::ClientToServer, &mut cbuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
+                                }
+                                Err(_) => return "error",
+                            }
+                        }
+                        r = ur.read_buf(&mut ubuf.buf) => {
+                            match r {
+                                Ok(0) => {
+                                    server_unavailable(&mut session, &mut cw, conn, s).await;
+                                    return "upstream";
+                                }
+                                Ok(n) => {
+                                    conn.touch();
+                                    conn.mark_spoke();
+                                    conn.add_buffered(n as u64);
+                                    counters.down.inc_by(n as u64);
+                                    drain_frames(Direction::ServerToClient, &mut ubuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
+                                }
+                                Err(_) => {
+                                    let before_connack = !session.view().authenticated;
+                                    server_unavailable(&mut session, &mut cw, conn, s).await;
+                                    return if before_connack { "upstream" } else { "error" };
+                                }
+                            }
+                        }
+                    };
+                    share.set((cbuf.allocated() + ubuf.allocated()) as u64);
+                    conn.set_state_bytes(session.state_bytes() as u64);
+                    match res {
+                        Ok(Step::More) => {}
+                        Ok(Step::Raw) => break Step::Raw,
+                        Err(label) => return label,
                     }
-                    Err(_) => return "error",
-                }
+                },
+                Err(label) => return label,
             }
-            r = ur.read_buf(&mut ubuf.buf) => {
-                match r {
-                    Ok(0) => {
-                        server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
-                        return "upstream";
-                    }
-                    Ok(n) => {
-                        conn.touch();
-                        conn.add_buffered(n as u64);
-                        counters.down.inc_by(n as u64);
-                        drain_frames(Direction::ServerToClient, &mut ubuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
-                    }
-                    Err(_) => {
-                        server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
-                        return "error";
-                    }
-                }
-            }
-        };
-        share.set((cbuf.allocated() + ubuf.allocated()) as u64);
-        conn.set_state_bytes(session.state_bytes() as u64);
-        match res {
-            Ok(Step::More) => {}
-            Ok(Step::Raw) => break Step::Raw,
-            Err(label) => return label,
         }
     };
     debug_assert!(matches!(step, Step::Raw));
@@ -804,6 +977,7 @@ where
     );
     drop(state);
     conn.set_state_bytes(0);
+    conn.set_raw_on_parsed();
     let rest_up = std::mem::take(&mut cbuf.buf);
     let rest_down = std::mem::take(&mut ubuf.buf);
     drop(session);
@@ -934,6 +1108,7 @@ mod tests {
             ),
             epoch: Instant::now(),
             peer: None,
+            peer_cert: None,
         };
         let view = SessionView {
             version: None,

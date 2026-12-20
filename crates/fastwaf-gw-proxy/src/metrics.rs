@@ -33,6 +33,11 @@ pub struct Metrics {
     pub udp_sessions: Family<L1, Gauge>,
     /// `fastwaf_gw_udp_datagrams_total{listener, direction, result}`.
     pub udp_datagrams: Family<L3, Counter>,
+    /// `fastwaf_gw_udp_unconfirmed_sessions{listener}`: sessions with no two-way exchange yet.
+    pub udp_unconfirmed: Family<L1, Gauge>,
+    /// `fastwaf_gw_udp_reply_errors_total{listener, result}`: receive errors on a session's
+    /// upstream socket, `retried` or `closed`.
+    pub udp_reply_errors: Family<L2, Counter>,
     /// `fastwaf_gw_budget_bytes{kind}`: `limit` and `reserved`.
     pub budget: Family<L1, Gauge>,
     /// `fastwaf_gw_conn_buffered_bytes_max`: the largest live buffer accounting of any open
@@ -68,6 +73,8 @@ pub struct Metrics {
     pub rss_anon: Gauge,
     /// `fastwaf_gw_audit_events_total{kind}`.
     pub audit: Family<L1, Counter>,
+    /// `fastwaf_gw_audit_dropped_total`: audit events dropped because the writer fell behind.
+    pub audit_dropped: Counter,
     /// `fastwaf_gw_process_anon_huge_bytes`: anonymous memory backed by transparent huge pages
     /// (`AnonHugePages` of `/proc/self/smaps_rollup`).
     pub anon_huge: Gauge,
@@ -236,6 +243,16 @@ impl Metrics {
             "UDP datagrams by result",
             self.udp_datagrams
         );
+        reg!(
+            "fastwaf_gw_udp_unconfirmed_sessions",
+            "UDP sessions without a two-way exchange",
+            self.udp_unconfirmed
+        );
+        reg!(
+            "fastwaf_gw_udp_reply_errors",
+            "Receive errors on UDP upstream sockets",
+            self.udp_reply_errors
+        );
         reg!("fastwaf_gw_budget_bytes", "Pod memory budget", self.budget);
         reg!(
             "fastwaf_gw_conn_buffered_bytes_max",
@@ -302,6 +319,11 @@ impl Metrics {
             "fastwaf_gw_audit_events",
             "Audit events by kind",
             self.audit
+        );
+        reg!(
+            "fastwaf_gw_audit_dropped",
+            "Audit events dropped because the writer fell behind",
+            self.audit_dropped
         );
         reg!(
             "fastwaf_gw_process_anon_huge_bytes",

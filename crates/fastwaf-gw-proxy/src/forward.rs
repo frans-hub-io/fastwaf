@@ -128,7 +128,6 @@ pub async fn write_all_stall<W: AsyncWrite + Unpin>(
 async fn pump<R, W>(
     mut r: R,
     mut w: W,
-    from_client: bool,
     conn: &ConnInfo,
     budget: &Arc<Budget>,
     s: FwdSettings,
@@ -153,9 +152,7 @@ where
             return Ok(PumpEnd::Eof);
         }
         conn.touch();
-        if from_client {
-            conn.mark_spoke();
-        }
+        conn.mark_spoke();
         conn.add_buffered(n as u64);
         write_all_stall(&mut w, &buf[..n], s.write_stall, conn).await?;
         bytes.inc_by(n as u64);
@@ -192,8 +189,8 @@ where
     let (cr, cw) = tokio::io::split(client);
     let (ur, uw) = tokio::io::split(upstream);
     let stop = CancellationToken::new();
-    let up = pump(cr, uw, true, conn, budget, s, &stop, up_bytes);
-    let down = pump(ur, cw, false, conn, budget, s, &stop, down_bytes);
+    let up = pump(cr, uw, conn, budget, s, &stop, up_bytes);
+    let down = pump(ur, cw, conn, budget, s, &stop, down_bytes);
     tokio::pin!(up, down);
     let mut up_done = false;
     let mut down_done = false;
@@ -352,12 +349,34 @@ impl DialError {
     }
 }
 
+/// Caps the kernel send and receive buffers of a connected or accepted socket at `bytes`
+/// (`SO_SNDBUF`, `SO_RCVBUF`; the kernel doubles the value and stops autotuning it).
+pub fn cap_socket_buffers(stream: &TcpStream, bytes: u32) {
+    let sock = socket2::SockRef::from(stream);
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    let _ = sock.set_send_buffer_size(bytes);
+    let _ = sock.set_recv_buffer_size(bytes);
+}
+
+async fn connect(addr: SocketAddr, socket_buffer: u32) -> std::io::Result<TcpStream> {
+    let sock = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    let _ = sock.set_send_buffer_size(socket_buffer);
+    let _ = sock.set_recv_buffer_size(socket_buffer);
+    sock.connect(addr).await
+}
+
 /// Connects to a backend of `route`. The first pick is weighted over every backend, so an
 /// unresolved one rejects its share (no retry). A connect failure tries another backend with
-/// an address by weight, at most `retries` more times within `retryBudgetMs` (GW-20).
+/// an address by weight, at most `retries` more times within `retryBudgetMs` (GW-20). The
+/// socket's kernel buffers are capped at `socket_buffer` before it connects.
 pub async fn dial(
     route: &CompiledRoute,
     up: &UpstreamIr,
+    socket_buffer: u32,
     rng: &mut SplitMix,
 ) -> Result<(TcpStream, (NsNameIr, u16)), DialError> {
     let deadline =
@@ -382,7 +401,7 @@ pub async fn dial(
         if left.is_zero() {
             break;
         }
-        match tokio::time::timeout(connect_timeout.min(left), TcpStream::connect(addr)).await {
+        match tokio::time::timeout(connect_timeout.min(left), connect(addr, socket_buffer)).await {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
                 return Ok((s, (service.clone(), port)));
@@ -391,4 +410,32 @@ pub async fn dial(
         }
     }
     Err(DialError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizes(s: &TcpStream) -> (usize, usize) {
+        let r = socket2::SockRef::from(s);
+        (r.send_buffer_size().unwrap(), r.recv_buffer_size().unwrap())
+    }
+
+    #[tokio::test]
+    async fn upstream_and_accepted_sockets_get_the_configured_buffers() {
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = l.local_addr().unwrap();
+        let (up, accepted) = tokio::join!(connect(addr, 16 * 1024), l.accept());
+        let up = up.unwrap();
+        let (accepted, _) = accepted.unwrap();
+        cap_socket_buffers(&accepted, 16 * 1024);
+        assert_eq!(
+            sizes(&up),
+            (32 * 1024, 32 * 1024),
+            "the kernel doubles the value"
+        );
+        assert_eq!(sizes(&accepted), (32 * 1024, 32 * 1024));
+    }
 }
