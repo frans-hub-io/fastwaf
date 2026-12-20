@@ -131,6 +131,13 @@ pub fn grace_seconds(t: &DataPlaneTemplate) -> u64 {
     (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000) + 15
 }
 
+/// `minReadySeconds` = accept grace + window, rounded up (GW-12, amendment A11): in a rolling
+/// update a new pod counts as available only after one staged drain has had time to finish,
+/// so the Deployment terminates the next old pod after the previous one has drained.
+pub fn min_ready_seconds(t: &DataPlaneTemplate) -> u64 {
+    (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000)
+}
+
 /// Renders the data plane of `gateway` serving `ports`, allowed to reach `egress`.
 pub fn render(
     gateway: &NsName,
@@ -211,6 +218,7 @@ pub fn render(
         "metadata": metadata(&name, controller_namespace, gateway),
         "spec": {
             "replicas": t.replicas,
+            "minReadySeconds": min_ready_seconds(t),
             "selector": {"matchLabels": sel},
             "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
             "template": {"metadata": {"labels": pod_labels}, "spec": pod_spec},
@@ -394,6 +402,7 @@ mod tests {
         );
         assert_eq!(p.pdb.as_ref().unwrap()["spec"]["minAvailable"], 1);
         assert_eq!(p.service["spec"]["externalTrafficPolicy"], "Local");
+        assert_eq!(p.deployment["spec"]["minReadySeconds"], 35);
         assert_eq!(p.objects().len(), 4);
         let mut one = template();
         one.replicas = 1;
@@ -401,6 +410,29 @@ mod tests {
         let p1 = render(&gw("a"), "fastwaf-system", &one, &[], &[]);
         assert!(p1.pdb.is_none());
         assert!(p1.service["spec"].get("externalTrafficPolicy").is_none());
+    }
+
+    #[test]
+    fn rollout_waits_one_drain_between_old_pods() {
+        let mut t = template();
+        t.drain.accept_grace_ms = 7_000;
+        t.drain.window_ms = 60_500;
+        let p = render(&gw("a"), "fastwaf-system", &t, &[], &[]);
+        let spec = &p.deployment["spec"];
+        assert_eq!(spec["minReadySeconds"], 68, "ceil(7 s + 60.5 s)");
+        assert_eq!(
+            spec["template"]["spec"]["terminationGracePeriodSeconds"],
+            68 + 15
+        );
+        assert!(
+            spec["minReadySeconds"].as_u64().unwrap()
+                >= (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)) / 1000,
+            "a new pod is available only after the previous old pod's drain"
+        );
+        assert_eq!(
+            spec["strategy"]["rollingUpdate"],
+            json!({"maxUnavailable": 0, "maxSurge": 1})
+        );
     }
 
     #[test]

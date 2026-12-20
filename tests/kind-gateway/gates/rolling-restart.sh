@@ -46,7 +46,7 @@ for i in 0 1 2 3 4 5 6 7 8; do k -n "$GNS" logs "rr-bench-$i" > "$WORK/rr-bench-
 k -n "$GNS" delete pod -l app=bench --wait=false > /dev/null
 python3 "$G/rr_analyse.py" "$WORK" "$GOUT" "$t0ms" "$t1ms" "$before" "$after" >> "$GOUT/results.tsv"
 cat "$GOUT/results.tsv"
-note "- \`kubectl rollout restart\` of the 2-replica proxy Deployment (maxSurge 1, maxUnavailable 0, drain window 30 s, accept grace 5 s). Rollout took $(( (t1ms - t0ms) / 1000 )) s."
+note "- \`kubectl rollout restart\` of the 2-replica proxy Deployment (maxSurge 1, maxUnavailable 0, minReadySeconds 35, drain window 30 s, accept grace 5 s). Rollout took $(( (t1ms - t0ms) / 1000 )) s."
 note "- Per-second closes come from the old pods' \`drain_close\` audit events; broker CONNECTs per second from Mosquitto's \`New client connected\` lines (1 s timestamps); reconnect times per client from Mosquitto's close and connect lines, measured from the start of the drain on the client's old proxy pod (its first \`drain_close\`)."
 note "- With maxSurge 1 and maxUnavailable 0, the Deployment counts a draining pod as gone, so both old pods were terminated within seconds of each other and drained at the same time; the broker therefore saw both pods' reconnects (75 in the busiest second, 3.8 % of the sessions)."
 note "- emqtt-bench reconnects 5 s after a close; each of the 9 bench pods reported \`reconnect_succ\` 200 (all its clients reconnected). This run overlapped the second conformance run B (other Gateways, other pods)."
