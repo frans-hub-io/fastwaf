@@ -385,6 +385,15 @@ gateway:
   enabled: false
   className: fastwaf
   namespaces: []
+  tenancy:
+    allNamespaces: false
+    namespaces: []
+    namespaceSelector: {}
+    maxGatewaysPerNamespace: 8
+    maxRoutesPerNamespace: 64
+    maxBackendRefsPerRoute: 16
+    maxSnapshotObjects: 4096
+    allowUnmanagedEndpoints: false
   crds:
     install: true
   controller:
@@ -410,6 +419,17 @@ gateway:
       udpMaxSessions: 10000
       udpMaxSessionsPerSource: 64
       udpIdleTimeoutMs: 30000
+    limitMaxima:
+      maxConnections: 1000000
+      maxConnectionsPerSource: 1000000
+      idleTimeoutMs: 86400000
+      writeStallTimeoutMs: 600000
+      udpMaxSessions: 1000000
+      udpMaxSessionsPerSource: 1000000
+      udpIdleTimeoutMs: 3600000
+      udpMaxDatagramBytes: 65507
+      udpReplyRatio: 3
+      udpReplyAllowanceBytes: 4096
     resources:
       requests:
         cpu: 250m
@@ -429,8 +449,11 @@ gateway:
   tls:
     existingSecrets:
       controller: ""
-      proxy: ""
+      ca: ""
     helm:
       caValidityDays: 3650
       certValidityDays: 730
       renewBeforeDays: 180
+    proxyCertificates:
+      validityDays: 365
+      renewBeforeDays: 30

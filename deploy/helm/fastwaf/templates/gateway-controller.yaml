@@ -8,9 +8,29 @@
 {{- if gt (int $lim.udpMaxSessionsPerSource) (int $lim.udpMaxSessions) }}
 {{- fail "gateway.proxy.limits.udpMaxSessionsPerSource must not exceed udpMaxSessions" }}
 {{- end }}
+{{- $max := $g.proxy.limitMaxima }}
+{{- range $k := list "maxConnections" "maxConnectionsPerSource" }}
+{{- if gt (int (index $lim $k)) (int (index $max $k)) }}
+{{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) }}
+{{- end }}
+{{- end }}
+{{- range $k := list "udpMaxSessions" "udpMaxSessionsPerSource" "udpIdleTimeoutMs" }}
+{{- if gt (int (index $lim $k)) (int (index $max $k)) }}
+{{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) }}
+{{- end }}
+{{- end }}
+{{- $tn := $g.tenancy }}
+{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints }}
+{{- if $tn.namespaceSelector }}
+{{- $_ := set $tenancy "namespaceSelector" $tn.namespaceSelector }}
+{{- end }}
+{{- $maxima := dict }}
+{{- range $k, $v := $max }}
+{{- $_ := set $maxima $k (int $v) }}
+{{- end }}
 {{- $ns := .Release.Namespace }}
 {{- $ctlTls := $g.tls.existingSecrets.controller | default "fastwaf-gateway-controller-tls" }}
-{{- $proxyTls := $g.tls.existingSecrets.proxy | default "fastwaf-gateway-proxy-tls" }}
+{{- $caTls := $g.tls.existingSecrets.ca | default "fastwaf-gateway-mtls-ca" }}
 {{- $pull := list }}
 {{- range .Values.imagePullSecrets }}
 {{- $pull = append $pull .name }}
@@ -82,8 +102,18 @@ spec:
               value: {{ .Values.image.pullPolicy | quote }}
             - name: FASTWAF_GATEWAY_IMAGE_PULL_SECRETS
               value: {{ join "," $pull | quote }}
-            - name: FASTWAF_GATEWAY_PROXY_TLS_SECRET
-              value: {{ $proxyTls | quote }}
+            - name: FASTWAF_GATEWAY_CA_CERT
+              value: /etc/fastwaf/gateway-ca/tls.crt
+            - name: FASTWAF_GATEWAY_CA_KEY
+              value: /etc/fastwaf/gateway-ca/tls.key
+            - name: FASTWAF_GATEWAY_PROXY_CERT_DAYS
+              value: {{ int $g.tls.proxyCertificates.validityDays | quote }}
+            - name: FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS
+              value: {{ int $g.tls.proxyCertificates.renewBeforeDays | quote }}
+            - name: FASTWAF_GATEWAY_TENANCY
+              value: {{ toJson $tenancy | quote }}
+            - name: FASTWAF_GATEWAY_LIMIT_MAXIMA
+              value: {{ toJson $maxima | quote }}
             - name: FASTWAF_CONTROLLER_SAN
               value: {{ printf "fastwaf-gateway-controller.%s.svc" $ns | quote }}
             - name: FASTWAF_GATEWAY_PROXY_SAN
@@ -125,11 +155,23 @@ spec:
             - name: tls
               mountPath: /etc/fastwaf/tls
               readOnly: true
+            - name: gateway-ca
+              mountPath: /etc/fastwaf/gateway-ca
+              readOnly: true
       volumes:
         - name: tls
           secret:
             secretName: {{ $ctlTls }}
             defaultMode: 0440
+        - name: gateway-ca
+          secret:
+            secretName: {{ $caTls }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
       {{- with $c.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

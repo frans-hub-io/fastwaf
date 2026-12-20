@@ -90,6 +90,7 @@ done
 nslist=$(IFS=,; echo "${gw_namespaces[*]}")
 "$HELM" template fastwaf "$chart" --namespace "$NS" \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
+  --set "gateway.tenancy.namespaces={$nslist}" --set gateway.tenancy.maxGatewaysPerNamespace=64 \
   --set image.repository="$repository" --set image.tag="$tag" --set image.pullPolicy=Never \
   --set gateway.proxy.replicas=1 --set gateway.proxy.serviceType=ClusterIP \
   --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
@@ -132,7 +133,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   check "TLSRoute wrong-host Accepted reason" "$(rcond tlsroute "$SMOKE" wrong-host Accepted reason)" NoMatchingListenerHostname
   check "UDPRoute coap Accepted" "$(rcond udproute "$SMOKE" coap Accepted status)" True
   name=$(jp deployments -n "$NS" -l app.kubernetes.io/managed-by=fastwaf-gateway -o 'jsonpath={.items[*].metadata.name}')
-  check "provisioned Deployment" "$(echo "$name" | grep -cE '^fwgw-[0-9a-f]{10}$' || true)" 1
+  check "provisioned Deployment" "$(echo "$name" | grep -cE '^fwgw-[0-9a-f]{58}$' || true)" 1
   for kind in service networkpolicy; do
     check "provisioned $kind" "$(jp "$kind" -n "$NS" "$name" -o 'jsonpath={.metadata.name}')" "$name"
   done

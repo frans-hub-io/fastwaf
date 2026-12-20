@@ -67,6 +67,17 @@ FastWAF Gateway (TCPRoute, TLSRoute, UDPRoute with MQTT inspection) is enabled.
 Each Gateway of the class gets its own proxy Deployment and Service (fwgw-<hash>) in {{ .Release.Namespace }}:
 {{ $g.proxy.replicas }} replica(s), Service type {{ $g.proxy.serviceType }}. Listener certificates are read only from the
 Gateway's own namespace, and only in: {{ join ", " (uniq $g.namespaces | sortAlpha) }}.
+{{- $tn := $g.tenancy }}
+{{- if $tn.allNamespaces }}
+Gateways of the class are accepted in every namespace, at most {{ int $tn.maxGatewaysPerNamespace }} per namespace.
+{{- else if $tn.namespaceSelector }}
+Gateways of the class are accepted only in namespaces matching gateway.tenancy.namespaceSelector{{ if $tn.namespaces }} or listed in gateway.tenancy.namespaces{{ end }},
+at most {{ int $tn.maxGatewaysPerNamespace }} per namespace.
+{{- else }}
+Gateways of the class are accepted only in namespaces labelled for it{{ if $tn.namespaces }} or listed in gateway.tenancy.namespaces{{ end }},
+at most {{ int $tn.maxGatewaysPerNamespace }} per namespace:
+  kubectl label namespace <namespace> fastwaf.franshub.io/gateway-class={{ $g.className }}
+{{- end }}
 
 Default limits per listener and proxy pod: {{ int $lim.maxConnections }} connections ({{ int $lim.maxConnectionsPerSource }} per source),
 {{ int $lim.udpMaxSessions }} UDP sessions ({{ int $lim.udpMaxSessionsPerSource }} per source). Set other limits per Gateway or listener with a

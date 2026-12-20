@@ -72,6 +72,7 @@ nslist=$(IFS=,; echo "${gw_namespaces[*]}")
 read -ra chart_extra <<< "${CHART_EXTRA_ARGS:-}"
 "$HELM" template fastwaf "$chart" --namespace "$NS" \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
+  --set "gateway.tenancy.namespaces={$nslist}" --set gateway.tenancy.maxGatewaysPerNamespace=64 \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy="$IMAGE_PULL_POLICY" \
   --set gateway.className="$CLASS" --set gateway.controller.replicas="$CONTROLLER_REPLICAS" \
   --set gateway.proxy.replicas="$PROXY_REPLICAS" --set gateway.proxy.serviceType="$SERVICE_TYPE" \

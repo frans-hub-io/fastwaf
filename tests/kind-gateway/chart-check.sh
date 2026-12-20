@@ -97,7 +97,30 @@ reject_limits "unknown limit" --set gateway.proxy.limits.maxStreams=1
 reject_limits "class name with upper case" --set gateway.className=FastWAF
 reject_limits "namespace that is not a DNS label" --set 'gateway.namespaces={App}'
 reject_limits "override alert duration" --set gateway.alerts.overrideActiveFor=soon
+reject_limits "default above the platform maximum" --set gateway.proxy.limits.maxConnections=5000 --set gateway.proxy.limitMaxima.maxConnections=4000
+reject_limits "UDP reply ratio maximum above 100" --set gateway.proxy.limitMaxima.udpReplyRatio=101
+reject_limits "unknown tenancy key" --set gateway.tenancy.maxListeners=1
+reject_limits "no Gateways per namespace" --set gateway.tenancy.maxGatewaysPerNamespace=0
+reject_limits "controller Secret without the CA Secret" --set gateway.tls.existingSecrets.controller=own-ctl
+reject_limits "proxy Secret is gone" --set gateway.tls.existingSecrets.proxy=own-proxy
+reject_limits "proxy certificate renewal window not shorter than its validity" --set gateway.tls.proxyCertificates.validityDays=30 --set gateway.tls.proxyCertificates.renewBeforeDays=30
 echo "limits: flags rendered, out-of-bounds values refused"
+
+grep -q 'name: fastwaf-gateway-mtls-ca$' "$work/on.yaml" || fail "no gateway CA Secret rendered"
+if grep -q 'fastwaf-gateway-proxy-tls\|FASTWAF_GATEWAY_PROXY_TLS_SECRET' "$work/on.yaml"; then
+  fail "a shared proxy certificate is still rendered"
+fi
+grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/on.yaml" | grep -qF '\"allNamespaces\":false' || fail "default tenancy not passed to the controller"
+grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"udpReplyRatio\":3' || fail "default limit maxima not passed to the controller"
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
+  --set gateway.tenancy.allNamespaces=true --set 'gateway.tenancy.namespaces={b,a}' --set-json 'gateway.tenancy.namespaceSelector={"matchLabels":{"team":"iot"}}' \
+  --set gateway.tls.existingSecrets.controller=own-ctl --set gateway.tls.existingSecrets.ca=own-ca \
+  --show-only templates/gateway-controller.yaml > "$work/tenancy.yaml"
+grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"allNamespaces\":true' || fail "tenancy.allNamespaces not passed"
+grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaceSelector\":{\"matchLabels\":{\"team\":\"iot\"}}' || fail "tenancy.namespaceSelector not passed"
+grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaces\":[\"a\",\"b\"]' || fail "tenancy.namespaces not passed"
+grep -q 'secretName: own-ca$' "$work/tenancy.yaml" || fail "existing CA Secret not mounted"
+echo "tenancy: settings, CA Secret and maxima passed to the controller"
 
 grep -A6 '^kind: ServiceAccount$' "$work/on.yaml" | grep -q 'name: fastwaf-gateway-proxy$' || fail "no proxy ServiceAccount rendered"
 grep -A1 'name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT$' "$work/on.yaml" | grep -q 'value: fastwaf-gateway-proxy$' || fail "proxy ServiceAccount not passed to the controller"
@@ -125,6 +148,6 @@ fi
 echo "notes: gateway section rendered only when enabled"
 
 (cd "$repo" && FASTWAF_GATEWAY_CHART_RENDER="$work/on.yaml" FASTWAF_GATEWAY_CHART_NAMESPACES=app,iot FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE="$ns" \
-  "${cargo[@]}" test -q -p fastwaf-gw-controller --lib rbac::tests::chart_renders_the_generated_rbac > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC differs from the generator"; }
-echo "rbac: chart equals the generator"
+  "${cargo[@]}" test -q -p fastwaf-gw-controller --lib chart_renders_ > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC or controller settings differ from the generator"; }
+echo "rbac: chart equals the generator; the controller reads the rendered settings"
 echo "gateway chart check passed"
