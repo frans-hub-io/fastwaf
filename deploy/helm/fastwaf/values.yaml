@@ -413,6 +413,9 @@ gateway:
         memory: 1Gi
   networkPolicy:
     monitoringSelectors: []
+  alerts:
+    snapshotStaleSeconds: 600
+    certExpiringDays: 14
   tls:
     existingSecrets:
       controller: ""

@@ -1067,6 +1067,14 @@
             "monitoringSelectors": {"type": "array", "items": {"$ref": "#/definitions/peer"}}
           }
         },
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "snapshotStaleSeconds": {"type": "integer", "minimum": 60},
+            "certExpiringDays": {"type": "integer", "minimum": 1}
+          }
+        },
         "tls": {
           "type": "object",
           "additionalProperties": false,

@@ -1,0 +1,33 @@
+{{- if and .Values.gateway.enabled .Values.metrics.prometheusRule.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $a := .Values.gateway.alerts }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fastwaf-gateway
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: fastwaf-gateway
+      rules:
+        - alert: FastWafGatewaySnapshotStale
+          expr: max by (namespace, pod) (fastwaf_gw_snapshot_age_seconds{namespace="{{ $ns }}"}) > {{ $a.snapshotStaleSeconds }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway proxy has no controller confirmation of its snapshot
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} has served its last-good snapshot for {{ "{{ $value | humanizeDuration }}" }} without a controller confirming it. Open sessions are not affected; new or changed Gateways, routes, policies, certificates and overrides wait until a gateway controller is back.
+        - alert: FastWafGatewayCertificateExpiring
+          expr: min by (namespace, pod, listener) (fastwaf_gw_cert_not_after_seconds{namespace="{{ $ns }}"}) - time() < {{ mul $a.certExpiringDays 86400 }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway listener certificate expires soon
+            description: The certificate of listener {{ "{{ $labels.listener }}" }} on pod {{ "{{ $labels.pod }}" }} expires in {{ "{{ $value | humanizeDuration }}" }}. Expired certificates keep being served; renew the Secret.
+{{- end }}

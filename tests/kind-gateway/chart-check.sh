@@ -16,7 +16,7 @@ common=(--namespace "$ns" --set-json 'networkPolicy.gatewaySelectors=[{"podSelec
 only=()
 for t in "$chart"/templates/gateway-*.yaml; do
   case "$(basename "$t")" in
-    gateway-backend.yaml) ;;
+    gateway-backend.yaml|gateway-monitoring.yaml) ;;
     *) only+=(--show-only "templates/$(basename "$t")") ;;
   esac
 done
@@ -52,6 +52,17 @@ if grep -A3 '^kind: PodDisruptionBudget$' "$work/min.yaml" | grep -q 'name: fast
   fail "controller PDB rendered with one replica"
 fi
 echo "min: $(grep -c '^kind:' "$work/min.yaml") objects"
+
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' --set metrics.prometheusRule.enabled=true \
+  --set gateway.alerts.snapshotStaleSeconds=900 --show-only templates/gateway-monitoring.yaml > "$work/alerts.yaml"
+for alert in FastWafGatewaySnapshotStale FastWafGatewayCertificateExpiring; do
+  grep -q "alert: $alert\$" "$work/alerts.yaml" || fail "no $alert alert rendered"
+done
+grep -q 'fastwaf_gw_snapshot_age_seconds{namespace="'"$ns"'"}) > 900$' "$work/alerts.yaml" || fail "gateway.alerts.snapshotStaleSeconds is not used"
+if "$HELM" template fastwaf "$chart" "${common[@]}" --set metrics.prometheusRule.enabled=true | grep -q 'FastWafGatewaySnapshotStale'; then
+  fail "gateway alerts rendered with gateway.enabled=false"
+fi
+echo "alerts: gateway rules rendered with prometheusRule.enabled"
 
 (cd "$repo" && FASTWAF_GATEWAY_CHART_RENDER="$work/on.yaml" FASTWAF_GATEWAY_CHART_NAMESPACES=app,iot FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE="$ns" \
   "${cargo[@]}" test -q -p fastwaf-gw-controller --lib rbac::tests::chart_renders_the_generated_rbac > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC differs from the generator"; }
