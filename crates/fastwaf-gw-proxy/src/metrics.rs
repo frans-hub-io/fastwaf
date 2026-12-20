@@ -351,19 +351,34 @@ impl Metrics {
     }
 }
 
-const PAGE: u64 = 4096;
+/// The kernel page size in bytes, which `/proc/<pid>/statm` counts in: `AT_PAGESZ` from the
+/// process's auxiliary vector on Linux (4 KiB on most x86-64 nodes, 16 KiB or 64 KiB on some
+/// arm64 kernels), 4096 elsewhere.
+pub fn page_size() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::param::page_size() as u64
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        4096
+    }
+}
 
 /// Resident and anonymous resident (resident minus shared) bytes from the text of
-/// `/proc/<pid>/statm`.
-pub fn parse_statm(text: &str) -> Option<(u64, u64)> {
+/// `/proc/<pid>/statm`, whose fields count pages of `page` bytes.
+pub fn parse_statm(text: &str, page: u64) -> Option<(u64, u64)> {
     let mut fields = text.split_whitespace().skip(1);
     let resident: u64 = fields.next()?.parse().ok()?;
     let shared: u64 = fields.next()?.parse().ok()?;
-    Some((resident * PAGE, resident.saturating_sub(shared) * PAGE))
+    Some((resident * page, resident.saturating_sub(shared) * page))
 }
 
 fn statm() -> Option<(u64, u64)> {
-    parse_statm(&std::fs::read_to_string("/proc/self/statm").ok()?)
+    parse_statm(
+        &std::fs::read_to_string("/proc/self/statm").ok()?,
+        page_size(),
+    )
 }
 
 /// `AnonHugePages` from the text of `/proc/<pid>/smaps_rollup`, in bytes.
@@ -413,13 +428,42 @@ mod tests {
     #[test]
     fn statm_resident_and_anonymous() {
         assert_eq!(
-            parse_statm("2000 1500 400 300 0 1200 0\n"),
+            parse_statm("2000 1500 400 300 0 1200 0\n", 4096),
             Some((1500 * 4096, 1100 * 4096))
         );
-        assert_eq!(parse_statm("10 5 9 1 0 4 0"), Some((5 * 4096, 0)));
-        assert_eq!(parse_statm("10 5"), None);
-        assert_eq!(parse_statm("10 x 2"), None);
-        assert_eq!(parse_statm(""), None);
+        assert_eq!(
+            parse_statm("2000 1500 400 300 0 1200 0\n", 16384),
+            Some((1500 * 16384, 1100 * 16384))
+        );
+        assert_eq!(parse_statm("10 5 9 1 0 4 0", 4096), Some((5 * 4096, 0)));
+        assert_eq!(parse_statm("10 5", 4096), None);
+        assert_eq!(parse_statm("10 x 2", 4096), None);
+        assert_eq!(parse_statm("", 4096), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn page_size_is_the_auxiliary_vector_entry() {
+        let auxv = std::fs::read("/proc/self/auxv").unwrap();
+        let word = std::mem::size_of::<usize>();
+        let from_auxv = auxv
+            .chunks_exact(2 * word)
+            .map(|e| {
+                let (k, v) = e.split_at(word);
+                (
+                    usize::from_ne_bytes(k.try_into().unwrap()),
+                    usize::from_ne_bytes(v.try_into().unwrap()),
+                )
+            })
+            .find(|(k, _)| *k == 6)
+            .map(|(_, v)| v as u64)
+            .unwrap();
+        assert_eq!(page_size(), from_auxv);
+        assert!(page_size().is_power_of_two() && page_size() >= 4096);
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: u64 = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let (resident, _) = parse_statm(&statm, page_size()).unwrap();
+        assert_eq!(resident, pages * from_auxv);
     }
 
     #[test]
