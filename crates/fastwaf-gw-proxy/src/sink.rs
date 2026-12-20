@@ -214,6 +214,12 @@ impl GatewaySink {
         }
     }
 
+    /// Bytes and objects in the object cache.
+    pub fn cache_usage(&self) -> (u64, usize) {
+        let cache = lock(&self.shared.cache);
+        (cache.used(), cache.len())
+    }
+
     /// Digests in the object cache (what `HelloAck.cached` advertises).
     pub fn cached(&self) -> Vec<Digest> {
         lock(&self.shared.cache).advertised()

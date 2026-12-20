@@ -59,7 +59,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::audit::{Audit, AuditEvent};
 use crate::budget::{Budget, Reservation};
-use crate::conn::ConnInfo;
+use crate::conn::{CapacityShare, ConnInfo};
 use crate::forward::{FwdSettings, SMALL_BUF, forward, write_all_stall};
 
 /// The codec limits of a route.
@@ -457,14 +457,25 @@ where
 struct DirBuf {
     buf: BytesMut,
     grown: Option<Reservation>,
+    allocated: usize,
 }
 
 impl DirBuf {
     fn new() -> Self {
+        let buf = BytesMut::with_capacity(SMALL_BUF);
+        let allocated = buf.capacity();
         DirBuf {
-            buf: BytesMut::with_capacity(SMALL_BUF),
+            buf,
             grown: None,
+            allocated,
         }
+    }
+
+    /// The largest capacity the buffer showed since it was last allocated fresh: frames split
+    /// off the front shrink the visible capacity while the allocation stays.
+    fn allocated(&mut self) -> usize {
+        self.allocated = self.allocated.max(self.buf.capacity());
+        self.allocated
     }
 
     /// Makes room for a frame of `total` bytes, reserving the growth first.
@@ -499,6 +510,7 @@ impl DirBuf {
         if self.buf.is_empty() && self.grown.is_some() {
             self.grown = None;
             self.buf = BytesMut::with_capacity(SMALL_BUF);
+            self.allocated = self.buf.capacity();
         }
     }
 }
@@ -663,6 +675,7 @@ pub async fn refuse_unavailable<C>(
 {
     let (mut cr, mut cw) = tokio::io::split(client);
     let mut cbuf = DirBuf::new();
+    let _share = CapacityShare::new(conn, cbuf.allocated() as u64);
     server_unavailable(&mut session, &mut cr, &mut cw, &mut cbuf, conn, budget, s).await;
 }
 
@@ -701,6 +714,7 @@ where
     let mut cbuf = DirBuf::new();
     let mut ubuf = DirBuf::new();
     let mut state = StateBudget { held: None };
+    let mut share = CapacityShare::new(conn, (cbuf.allocated() + ubuf.allocated()) as u64);
     let idle_ms = u64::try_from(s.idle.as_millis()).unwrap_or(u64::MAX);
     let step = loop {
         let deadline = session.next_deadline();
@@ -762,6 +776,8 @@ where
                 }
             }
         };
+        share.set((cbuf.allocated() + ubuf.allocated()) as u64);
+        conn.set_state_bytes(session.state_bytes() as u64);
         match res {
             Ok(Step::More) => {}
             Ok(Step::Raw) => break Step::Raw,
@@ -775,6 +791,7 @@ where
         "passthrough override: the MQTT connection is forwarded raw from this frame boundary"
     );
     drop(state);
+    conn.set_state_bytes(0);
     let rest_up = std::mem::take(&mut cbuf.buf);
     let rest_down = std::mem::take(&mut ubuf.buf);
     drop(session);
@@ -788,7 +805,7 @@ where
     {
         return e.label();
     }
-    drop((rest_up, rest_down, cbuf, ubuf));
+    drop((rest_up, rest_down, cbuf, ubuf, share));
     let client = cr.unsplit(cw);
     let upstream = ur.unsplit(uw);
     forward(

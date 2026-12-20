@@ -16,7 +16,9 @@ GNS = os.environ.get("FWGW_GNS", "fwgw-gates")
 WANT = ("fastwaf_gw_snapshot_age_seconds", "fastwaf_gw_ready", "fastwaf_gw_listener_bound",
         "fastwaf_gw_connections_open", "fastwaf_gw_sessions_closed_total", "fastwaf_gw_process_resident_memory_bytes",
         "fastwaf_gw_snapshot_apply_total", "fastwaf_gw_buffered_bytes", "fastwaf_gw_budget_bytes",
-        "fastwaf_gw_process_anon_rss_bytes")
+        "fastwaf_gw_process_anon_rss_bytes", "fastwaf_gw_process_anon_huge_bytes", "fastwaf_gw_heap_live",
+        "fastwaf_gw_conn_buffer_capacity_bytes", "fastwaf_gw_mqtt_session_state_bytes", "fastwaf_gw_object_cache",
+        "fastwaf_gw_keystore_certificates")
 
 
 def kubectl(*args, timeout=20):

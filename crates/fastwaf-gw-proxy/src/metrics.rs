@@ -68,6 +68,51 @@ pub struct Metrics {
     pub rss_anon: Gauge,
     /// `fastwaf_gw_audit_events_total{kind}`.
     pub audit: Family<L1, Counter>,
+    /// `fastwaf_gw_process_anon_huge_bytes`: anonymous memory backed by transparent huge pages
+    /// (`AnonHugePages` of `/proc/self/smaps_rollup`).
+    pub anon_huge: Gauge,
+    /// `fastwaf_gw_conn_buffer_capacity_bytes`: allocated capacity of the read buffers of the
+    /// open connections (raw forwarding and MQTT), whether or not they hold bytes now.
+    pub conn_buffer_capacity: Gauge,
+    /// `fastwaf_gw_mqtt_session_state_bytes`: `Session::state_bytes` summed over the open MQTT
+    /// connections.
+    pub mqtt_state: Gauge,
+    /// `fastwaf_gw_keystore_certificates`: parsed listener certificates held.
+    pub keystore_certs: Gauge,
+    /// `fastwaf_gw_object_cache_bytes`: snapshot object bytes in the sink's cache.
+    pub object_cache_bytes: Gauge,
+    /// `fastwaf_gw_object_cache_objects`: snapshot objects in the sink's cache.
+    pub object_cache_objects: Gauge,
+    /// `fastwaf_gw_heap_live_bytes`: bytes allocated and not freed through the global
+    /// allocator; exported only when the binary installs a [`HeapProbe`].
+    pub heap_live: Gauge,
+    /// `fastwaf_gw_heap_live_allocations`: allocations not freed; with the probe only.
+    pub heap_live_allocations: Gauge,
+}
+
+/// Live heap figures from a counting global allocator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    /// Bytes allocated and not freed.
+    pub live_bytes: u64,
+    /// Allocations not freed.
+    pub live_allocations: u64,
+}
+
+/// Reads the global allocator's counters.
+pub type HeapProbe = fn() -> HeapStats;
+
+static HEAP_PROBE: std::sync::OnceLock<HeapProbe> = std::sync::OnceLock::new();
+
+/// Installs the heap probe (once per process; later calls are ignored). The binary does this
+/// when it is built with a counting allocator.
+pub fn set_heap_probe(probe: HeapProbe) {
+    let _ = HEAP_PROBE.set(probe);
+}
+
+/// The installed heap probe's figures, if a probe is installed.
+pub fn heap_stats() -> Option<HeapStats> {
+    HEAP_PROBE.get().map(|p| p())
 }
 
 /// A one-label key.
@@ -258,6 +303,48 @@ impl Metrics {
             "Audit events by kind",
             self.audit
         );
+        reg!(
+            "fastwaf_gw_process_anon_huge_bytes",
+            "Anonymous memory backed by transparent huge pages",
+            self.anon_huge
+        );
+        reg!(
+            "fastwaf_gw_conn_buffer_capacity_bytes",
+            "Allocated read-buffer capacity of the open connections",
+            self.conn_buffer_capacity
+        );
+        reg!(
+            "fastwaf_gw_mqtt_session_state_bytes",
+            "MQTT session state bytes of the open connections",
+            self.mqtt_state
+        );
+        reg!(
+            "fastwaf_gw_keystore_certificates",
+            "Listener certificates held",
+            self.keystore_certs
+        );
+        reg!(
+            "fastwaf_gw_object_cache_bytes",
+            "Snapshot object bytes cached",
+            self.object_cache_bytes
+        );
+        reg!(
+            "fastwaf_gw_object_cache_objects",
+            "Snapshot objects cached",
+            self.object_cache_objects
+        );
+        if HEAP_PROBE.get().is_some() {
+            reg!(
+                "fastwaf_gw_heap_live_bytes",
+                "Bytes allocated and not freed",
+                self.heap_live
+            );
+            reg!(
+                "fastwaf_gw_heap_live_allocations",
+                "Allocations not freed",
+                self.heap_live_allocations
+            );
+        }
         let mut out = String::new();
         let _ = encode(&mut out, &registry);
         out
@@ -277,6 +364,19 @@ pub fn parse_statm(text: &str) -> Option<(u64, u64)> {
 
 fn statm() -> Option<(u64, u64)> {
     parse_statm(&std::fs::read_to_string("/proc/self/statm").ok()?)
+}
+
+/// `AnonHugePages` from the text of `/proc/<pid>/smaps_rollup`, in bytes.
+pub fn parse_anon_huge(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with("AnonHugePages:"))?;
+    let mut fields = line.split_whitespace().skip(1);
+    let kib: u64 = fields.next()?.parse().ok()?;
+    (fields.next()? == "kB").then_some(kib * 1024)
+}
+
+/// Anonymous memory backed by transparent huge pages, from `/proc/self/smaps_rollup`.
+pub fn anon_huge_memory() -> Option<u64> {
+    parse_anon_huge(&std::fs::read_to_string("/proc/self/smaps_rollup").ok()?)
 }
 
 /// Resident memory from `/proc/self/statm`, in bytes.
@@ -320,6 +420,33 @@ mod tests {
         assert_eq!(parse_statm("10 5"), None);
         assert_eq!(parse_statm("10 x 2"), None);
         assert_eq!(parse_statm(""), None);
+    }
+
+    #[test]
+    fn smaps_rollup_anon_huge_pages() {
+        let text = "55d0-7ffd ---p 00000000 00:00 0 [rollup]\nRss:  12345 kB\nAnonymous:  9000 kB\nAnonHugePages:  6144 kB\nShmemPmdMapped:  0 kB\n";
+        assert_eq!(parse_anon_huge(text), Some(6144 * 1024));
+        assert_eq!(parse_anon_huge("AnonHugePages: 0 kB"), Some(0));
+        assert_eq!(parse_anon_huge("Rss: 1 kB"), None);
+        assert_eq!(parse_anon_huge("AnonHugePages: x kB"), None);
+        assert_eq!(parse_anon_huge("AnonHugePages: 2"), None);
+    }
+
+    #[test]
+    fn new_gauges_render_and_heap_only_with_a_probe() {
+        let m = Metrics::default();
+        m.conn_buffer_capacity.set(8192);
+        m.object_cache_objects.set(3);
+        let text = m.render();
+        assert!(text.contains("fastwaf_gw_conn_buffer_capacity_bytes 8192"));
+        assert!(text.contains("fastwaf_gw_object_cache_objects 3"));
+        assert!(text.contains("fastwaf_gw_process_anon_huge_bytes"));
+        assert!(text.contains("fastwaf_gw_mqtt_session_state_bytes"));
+        assert!(text.contains("fastwaf_gw_keystore_certificates"));
+        assert_eq!(
+            text.contains("fastwaf_gw_heap_live_bytes"),
+            heap_stats().is_some()
+        );
     }
 
     #[cfg(target_os = "linux")]

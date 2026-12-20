@@ -4,6 +4,8 @@ set -euo pipefail
 gate_begin soak
 
 SOAK_S=${SOAK_SECONDS:-3600}
+ROT_MS=$(( ${SOAK_ROTATE_SECONDS:-900} * 1000 ))
+SAMPLE_S=${SOAK_SAMPLE_SECONDS:-30}
 svc=$(k -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=gates -o jsonpath='{.items[0].spec.clusterIP}')
 label=fastwaf.franshub.io/gateway=$(gw_label gates)
 load=${SOAK_LOAD:-bench}
@@ -51,12 +53,12 @@ t0=$(date -u +%FT%TZ)
 t0ms=$(now_ms)
 echo "soak_start $t0ms" > "$GOUT/timeline.txt"
 rm -f "$GOUT/samples.jsonl"
-python3 "$G/sampler.py" "$GOUT/samples.jsonl" 30 "$SOAK_S" "$label" &
+python3 "$G/sampler.py" "$GOUT/samples.jsonl" "$SAMPLE_S" "$SOAK_S" "$label" &
 sampler=$!
 end=$(( t0ms + SOAK_S * 1000 ))
 toggles=0
 rotations=0
-next_rot=$(( t0ms + 900000 ))
+next_rot=$(( t0ms + ROT_MS ))
 while [ "$(now_ms)" -lt "$end" ]; do
   topic=unrelated/$((toggles % 2))
   k -n "$GNS" patch fastwafbrokerpolicy gates --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/mqtt/rules/1/topics\",\"value\":[\"$topic\"]}]" > /dev/null 2>> "$GOUT/toggler.err" && toggles=$((toggles + 1))
@@ -66,7 +68,7 @@ while [ "$(now_ms)" -lt "$end" ]; do
     if k -n "$GNS" create secret tls gates-cert --cert "$WORK/soak.crt" --key "$WORK/soak.key" --dry-run=client -o yaml 2>> "$GOUT/rotation.err" | k apply -f - > /dev/null 2>> "$GOUT/rotation.err"; then
       rotations=$((rotations + 1))
       echo "cert_rotation $(now_ms)" >> "$GOUT/timeline.txt"
-      next_rot=$(( next_rot + 900000 ))
+      next_rot=$(( next_rot + ROT_MS ))
     fi
   fi
   sleep 5
@@ -83,13 +85,13 @@ else
   k -n "$GNS" get pods -l run=soak -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' > "$GOUT/bench-pods.txt"
   k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
 fi
-SOAK_MIN_SESSIONS=${SOAK_MIN_SESSIONS:-2000} python3 "$G/soak_analyse.py" "$GOUT" "$WORK" "$open" "$toggles" "$rotations" >> "$GOUT/results.tsv"
+SOAK_ROTATE_MS=$ROT_MS SOAK_MIN_SESSIONS=${SOAK_MIN_SESSIONS:-2000} python3 "$G/soak_analyse.py" "$GOUT" "$WORK" "$open" "$toggles" "$rotations" >> "$GOUT/results.tsv"
 cat "$GOUT/results.tsv"
 if [ "$load" = fleet ]; then
   note "- Load: \`soak_fleet.py\` (raw MQTT clients, asyncio) in four processes in the harness pod: $(( pairs * per )) subscribers (soak/<i>, QoS 1), $(( pairs * per )) publishers (1 message/s each, 256 B, QoS 1, to soak/<i>, so each message has one subscriber), $(( idle_pods * idle )) idle sessions on the TCP listener and $(( idle_pods * idle )) idle sessions on the TLS Terminate listener (SNI mqtt.example.com); even-numbered sessions use MQTT 5, odd-numbered MQTT 3.1.1; a closed session reconnects after 1 s. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."
 else
 note "- Load: emqtt-bench 0.4.25 in $(( 2 * pairs + 2 * idle_pods )) pods: $pairs x $per subscribers (soak/%i, QoS 1), $pairs x $per publishers (1 message/s each, 256 B, QoS 1, to soak/%i, so each message has one subscriber), $idle_pods x $idle idle sessions on the TCP listener and $idle_pods x $idle idle sessions on the TLS Terminate listener (SNI mqtt.example.com); even-numbered pods of each kind use MQTT 5, odd-numbered MQTT 3.1.1. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."
 fi
-note "- Policy toggler: every 5 s the FastWafBrokerPolicy's unrelated rule switches between unrelated/0 and unrelated/1 ($toggles patches); the listener certificate Secret was replaced every 15 min ($rotations rotations)."
-note "- Sampling every 30 s (\`samples.jsonl\`): process RSS and anonymous RSS (resident minus shared) from /proc/self/statm, closes by reason, apply results. The flatness rows use anonymous RSS when the proxy exports \`fastwaf_gw_process_anon_rss_bytes\` (total RSS otherwise, which includes file-backed pages the kernel may reclaim), from minute 15 on; the slope is a least-squares fit, relative to the mean."
+note "- Policy toggler: every 5 s the FastWafBrokerPolicy's unrelated rule switches between unrelated/0 and unrelated/1 ($toggles patches); the listener certificate Secret was replaced every $(( ROT_MS / 1000 )) s ($rotations rotations)."
+note "- Sampling every $SAMPLE_S s (\`samples.jsonl\`): process RSS and anonymous RSS (resident minus shared) from /proc/self/statm, anonymous memory in transparent huge pages, live heap bytes (when the image has the heap-stats feature), read-buffer capacity, MQTT session state, object cache, closes by reason, apply results. The flatness rows use anonymous RSS when the proxy exports \`fastwaf_gw_process_anon_rss_bytes\` (total RSS otherwise, which includes file-backed pages the kernel may reclaim), from minute 15 on; the slope is a least-squares fit, relative to the mean."
 gate_end "${SOAK_TITLE:-Soak gate (laptop scale)}"

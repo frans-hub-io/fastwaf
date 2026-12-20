@@ -30,6 +30,8 @@ def m(p, prefix, contains=""):
 
 RSS = "fastwaf_gw_process_resident_memory_bytes"
 ANON = "fastwaf_gw_process_anon_rss_bytes"
+HUGE = "fastwaf_gw_process_anon_huge_bytes"
+HEAP = "fastwaf_gw_heap_live_bytes"
 
 
 def rss_metric(pod_samples):
@@ -50,6 +52,10 @@ for pod in pods:
         total = [p["metrics"][RSS] for t, p in ps if t >= t0 + 900_000 and RSS in p["metrics"]]
         if total:
             row(f"pod {pod[-5:]}: total RSS from minute 15 (min / max)", f"{min(total) / 1048576:.1f} / {max(total) / 1048576:.1f} MiB", "recorded", True)
+    for metric, label in ((HUGE, "anonymous memory in transparent huge pages"), (HEAP, "live heap bytes")):
+        vals_m = [p["metrics"][metric] for t, p in ps if t >= t0 + 900_000 and metric in p["metrics"]]
+        if vals_m:
+            row(f"pod {pod[-5:]}: {label} from minute 15 (min / max)", f"{min(vals_m) / 1048576:.1f} / {max(vals_m) / 1048576:.1f} MiB", "recorded", True)
     vals = [v for _, v in warm]
     mean = sum(vals) / len(vals)
     dev = max(abs(v - mean) for v in vals) / mean * 100
@@ -117,7 +123,9 @@ if not fleet:
     restarts = [l.split() for l in open(os.path.join(out, "bench-pods.txt")) if l.strip()]
     row("bench pods running at the end without restarts", f"{sum(1 for r in restarts if r[1] == 'Running' and r[2] == '0')} of {len(restarts)}", "all", all(r[1] == "Running" and r[2] == "0" for r in restarts))
 row("policy patches by the toggler (a patch, then 5 s; mean period)", f"{toggles} ({(t1 - t0) / 1000 / max(toggles, 1):.1f} s)", "recorded (contract: every 5 s)", toggles > 0)
-expected = max(0, (t1 - t0 - 6_000) // 900_000)
-row("certificate rotations (every 15 min, the first at minute 15)", rotations, f">= {expected} in {(t1 - t0) / 60_000:.0f} min", rotations >= expected)
+rot_ms = int(os.environ.get("SOAK_ROTATE_MS", "900000"))
+expected = max(0, (t1 - t0 - 6_000) // rot_ms)
+every = "every 15 min, the first at minute 15" if rot_ms == 900_000 else f"every {rot_ms / 1000:.0f} s, the first after one period"
+row(f"certificate rotations ({every})", rotations, f">= {expected} in {(t1 - t0) / 60_000:.0f} min", rotations >= expected)
 for r in rows:
     print("\t".join(r))

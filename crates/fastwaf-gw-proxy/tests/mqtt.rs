@@ -995,8 +995,8 @@ async fn a14_failed_dial_answers_connack_server_unavailable() {
     })
     .await;
     assert_eq!(m.closed_total("mqtt"), 3);
-    eventually("connections released", Duration::from_secs(2), || {
-        proxy.ctx.conns.is_empty()
+    eventually("buffers released", Duration::from_secs(2), || {
+        proxy.ctx.conns.is_empty() && proxy.ctx.conns.capacity_totals() == (0, 0)
     })
     .await;
 }

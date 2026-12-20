@@ -30,7 +30,7 @@ use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::budget::{Budget, Reservation};
-use crate::conn::ConnInfo;
+use crate::conn::{CapacityShare, ConnInfo};
 use crate::drain::SplitMix;
 
 /// Initial buffer per direction (inside the connection reserve).
@@ -141,6 +141,7 @@ where
 {
     let mut buf = vec![0_u8; SMALL_BUF];
     let mut grown: Option<Reservation> = None;
+    let mut share = CapacityShare::new(conn, buf.capacity() as u64);
     loop {
         let n = tokio::select! {
             biased;
@@ -163,11 +164,13 @@ where
             if let Some(r) = budget.try_reserve((LARGE_BUF - SMALL_BUF) as u64) {
                 grown = Some(r);
                 buf.resize(LARGE_BUF, 0);
+                share.set(buf.capacity() as u64);
             }
         } else if grown.is_some() && n <= SMALL_BUF / 2 {
             grown = None;
             buf.truncate(SMALL_BUF);
             buf.shrink_to_fit();
+            share.set(buf.capacity() as u64);
         }
     }
 }

@@ -365,6 +365,21 @@ impl Proxy {
         if let Some(anon) = metrics::anon_resident_memory() {
             m.rss_anon.set(i64::try_from(anon).unwrap_or(i64::MAX));
         }
+        if let Some(huge) = metrics::anon_huge_memory() {
+            m.anon_huge.set(i64::try_from(huge).unwrap_or(i64::MAX));
+        }
+        let (capacity, state) = self.ctx.conns.capacity_totals();
+        m.conn_buffer_capacity
+            .set(i64::try_from(capacity).unwrap_or(i64::MAX));
+        m.mqtt_state.set(i64::try_from(state).unwrap_or(i64::MAX));
+        m.keystore_certs
+            .set(i64::try_from(self.ctx.keys.len()).unwrap_or(i64::MAX));
+        if let Some(h) = metrics::heap_stats() {
+            m.heap_live
+                .set(i64::try_from(h.live_bytes).unwrap_or(i64::MAX));
+            m.heap_live_allocations
+                .set(i64::try_from(h.live_allocations).unwrap_or(i64::MAX));
+        }
         match last_confirmed_ms {
             Some(t) if t > 0 => {
                 m.snapshot_age.set(
@@ -426,6 +441,14 @@ pub fn admin_router(proxy: Proxy, sink: Option<GatewaySink>) -> Router {
     async fn metrics(State(s): State<AdminState>) -> String {
         s.proxy
             .refresh_metrics(s.sink.as_ref().map(GatewaySink::last_confirmed_ms));
+        if let Some(sink) = &s.sink {
+            let (bytes, objects) = sink.cache_usage();
+            let m = &s.proxy.ctx.metrics;
+            m.object_cache_bytes
+                .set(i64::try_from(bytes).unwrap_or(i64::MAX));
+            m.object_cache_objects
+                .set(i64::try_from(objects).unwrap_or(i64::MAX));
+        }
         s.proxy.ctx.metrics.render()
     }
     async fn ready(State(s): State<AdminState>) -> StatusCode {

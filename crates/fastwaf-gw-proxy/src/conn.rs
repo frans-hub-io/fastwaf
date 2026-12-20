@@ -89,6 +89,8 @@ pub struct ConnInfo {
     silent: AtomicBool,
     buffered: AtomicU64,
     peak: AtomicU64,
+    buf_capacity: AtomicU64,
+    state_bytes: AtomicU64,
     last_activity: AtomicU64,
     epoch: Instant,
     /// Staged drain: stop reading from the client, flush, close.
@@ -179,6 +181,61 @@ impl ConnInfo {
     /// The largest buffered value this connection reached.
     pub fn buffered_peak(&self) -> u64 {
         self.peak.load(Ordering::Acquire)
+    }
+
+    /// Allocated capacity of the connection's read buffers now
+    /// (`fastwaf_gw_conn_buffer_capacity_bytes`), as kept by [`CapacityShare`]s.
+    pub fn buf_capacity(&self) -> u64 {
+        self.buf_capacity.load(Ordering::Acquire)
+    }
+
+    /// Records the MQTT session state bytes (`Session::state_bytes`) of the connection.
+    pub fn set_state_bytes(&self, n: u64) {
+        self.state_bytes.store(n, Ordering::Release);
+    }
+
+    /// The MQTT session state bytes last recorded (`fastwaf_gw_mqtt_session_state_bytes`).
+    pub fn state_bytes(&self) -> u64 {
+        self.state_bytes.load(Ordering::Acquire)
+    }
+}
+
+/// One owner's share of [`ConnInfo::buf_capacity`]: [`CapacityShare::set`] replaces the
+/// share, and dropping it removes the share, so the connection's total stays right on every
+/// exit path.
+#[derive(Debug)]
+pub struct CapacityShare<'a> {
+    conn: &'a ConnInfo,
+    bytes: u64,
+}
+
+impl<'a> CapacityShare<'a> {
+    /// A share of `bytes`.
+    pub fn new(conn: &'a ConnInfo, bytes: u64) -> Self {
+        conn.buf_capacity.fetch_add(bytes, Ordering::AcqRel);
+        CapacityShare { conn, bytes }
+    }
+
+    /// Replaces the share with `bytes`.
+    pub fn set(&mut self, bytes: u64) {
+        if bytes > self.bytes {
+            self.conn
+                .buf_capacity
+                .fetch_add(bytes - self.bytes, Ordering::AcqRel);
+        } else if bytes < self.bytes {
+            self.conn
+                .buf_capacity
+                .fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+        }
+        self.bytes = bytes;
+    }
+}
+
+impl Drop for CapacityShare<'_> {
+    fn drop(&mut self) {
+        self.conn
+            .buf_capacity
+            .fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 
@@ -447,6 +504,8 @@ impl ConnTable {
             silent: AtomicBool::new(true),
             buffered: AtomicU64::new(0),
             peak: AtomicU64::new(0),
+            buf_capacity: AtomicU64::new(0),
+            state_bytes: AtomicU64::new(0),
             last_activity: AtomicU64::new(0),
             epoch: Instant::now(),
             drain: CancellationToken::new(),
@@ -477,6 +536,13 @@ impl ConnTable {
     /// True when no connection is open.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Sums over the open connections: read-buffer capacity and MQTT session state bytes.
+    pub fn capacity_totals(&self) -> (u64, u64) {
+        lock(&self.map).values().fold((0, 0), |(c, s), conn| {
+            (c + conn.buf_capacity(), s + conn.state_bytes())
+        })
     }
 
     /// The largest buffer accounting any connection (open or closed) reached.
@@ -559,6 +625,34 @@ mod tests {
         assert!(conn.conn.kill.is_cancelled());
         drop((g1, g3));
         assert_eq!(state.open(), 1);
+    }
+
+    #[test]
+    fn capacity_shares_add_up_and_leave_on_drop() {
+        let table = Arc::new(ConnTable::default());
+        let metrics = Arc::new(Metrics::default());
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let key = BindKey {
+            port: 1,
+            protocol: L4Protocol::Tcp,
+        };
+        let g = table.register(key, (ListenerId(1), "l"), a, &metrics);
+        let conn = Arc::clone(&g.conn);
+        {
+            let mut up = CapacityShare::new(&conn, 4096);
+            let mut down = CapacityShare::new(&conn, 4096);
+            assert_eq!(conn.buf_capacity(), 8192);
+            up.set(65536);
+            down.set(1024);
+            assert_eq!(conn.buf_capacity(), 66560);
+            conn.set_state_bytes(300);
+            assert_eq!(table.capacity_totals(), (66560, 300));
+            up.set(4096);
+            assert_eq!(conn.buf_capacity(), 5120);
+        }
+        assert_eq!(conn.buf_capacity(), 0);
+        drop(g);
+        assert_eq!(table.capacity_totals(), (0, 0));
     }
 
     #[test]

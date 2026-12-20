@@ -854,6 +854,7 @@ dependencies = [
  "fastwaf-glue",
  "fastwaf-gw-controller",
  "fastwaf-gw-proxy",
+ "fastwaf-heapstats",
  "fastwaf-ir",
  "fastwaf-observe",
  "fastwaf-openapi",
@@ -1095,6 +1096,13 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tracing",
+]
+
+[[package]]
+name = "fastwaf-heapstats"
+version = "0.1.4"
+dependencies = [
+ "mimalloc",
 ]
 
 [[package]]
