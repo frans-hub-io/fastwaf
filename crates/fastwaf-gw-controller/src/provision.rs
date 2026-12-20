@@ -188,6 +188,8 @@ pub fn render(
             "runAsNonRoot": true,
             "runAsUser": 65532,
             "runAsGroup": 65532,
+            "fsGroup": 65532,
+            "fsGroupChangePolicy": "OnRootMismatch",
             "seccompProfile": {"type": "RuntimeDefault"},
             "sysctls": [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}],
         },
@@ -368,6 +370,17 @@ mod tests {
         );
         let c = &pod["containers"][0];
         assert_eq!(c["securityContext"]["readOnlyRootFilesystem"], true);
+        let tls = pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "snapshot-tls")
+            .unwrap();
+        assert_eq!(tls["secret"]["defaultMode"], 0o440);
+        assert_eq!(
+            pod["securityContext"]["fsGroup"], c["securityContext"]["runAsUser"],
+            "the 0440 snapshot TLS files must be group-readable by the non-root user"
+        );
         assert!(
             pod["volumes"]
                 .as_array()
