@@ -1,5 +1,6 @@
 //! `fastwaf gateway …` (L4 gateway contract §3.2): the gateway controller, the gateway proxy
-//! and the RBAC printer.
+//! and the RBAC printer (`rbac` prints `fastwaf_gw_controller::rbac::rbac_yaml`, the RBAC the chart
+//! renders).
 //!
 //! Track B owns this file; track 0 wrote the dispatch. The flags map one to one onto
 //! [`fastwaf_gw_controller::GatewayControllerConfig`] and
@@ -206,9 +207,11 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
             )
         }
         GatewaySubcommand::Rbac(args) => {
-            let _ = (args.namespace, args.gateway_namespaces);
-            eprintln!("fastwaf gateway rbac: not available in this build yet");
-            ExitCode::FAILURE
+            print!(
+                "{}",
+                fastwaf_gw_controller::rbac::rbac_yaml(&args.namespace, &args.gateway_namespaces)
+            );
+            ExitCode::SUCCESS
         }
     }
 }
