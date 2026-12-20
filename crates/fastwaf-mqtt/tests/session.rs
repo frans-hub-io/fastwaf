@@ -728,3 +728,35 @@ fn passthrough_packets_are_forwarded_unchanged() {
     assert_eq!(h.out.to_client, raws);
     assert!(!h.done());
 }
+
+#[test]
+fn state_bytes_grow_with_the_alias_tables_and_stay_within_their_bound() {
+    let mut h = alias_session();
+    let start = h.session.state_bytes();
+    let long = "x".repeat(1000);
+    for alias in 1..=10_u16 {
+        h.client(
+            &with_alias(&format!("t/{alias}/{long}"), alias, QoS::AtMostOnce, None),
+            V5,
+            &mut AllowAll,
+        );
+        h.server(
+            &with_alias(&format!("d/{alias}/{long}"), alias, QoS::AtMostOnce, None),
+            V5,
+            &mut AllowAll,
+        );
+    }
+    assert!(!h.done(), "{:?}", h.out);
+    let grown = h.session.state_bytes();
+    assert!(
+        grown >= start + 20 * 1000,
+        "two tables of 10 topics: {start} -> {grown}"
+    );
+    let limits = Limits::default();
+    let bound =
+        2 * usize::from(limits.max_topic_aliases) * (usize::from(limits.max_topic_len) + 48)
+            + usize::from(limits.max_inflight)
+                * (64 + 2 * usize::from(limits.max_filters_per_subscribe))
+            + 1024;
+    assert!(grown <= bound);
+}

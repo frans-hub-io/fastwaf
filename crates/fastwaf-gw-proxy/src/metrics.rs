@@ -135,6 +135,11 @@ impl Metrics {
             "sni",
             "client_san",
             "protocol",
+            "server",
+            "denied",
+            "revoked",
+            "denied_no_nack",
+            "timeout",
         ]
         .iter()
         .map(|r| self.closed_value(listener, r))

@@ -1,0 +1,794 @@
+#![allow(missing_docs)]
+
+//! The MQTT host against a broker-shaped peer: the MQTT rows of the reload matrix (GW-1, GW-2),
+//! the staged-drain goodbye (GW-12), the client re-check after a client CA change, the
+//! connect timeout (GW-7) and the session state charged to the pod budget (GW-9).
+//!
+//! The broker is an in-test responder built on `fastwaf_mqtt`'s own decoder and encoder: it
+//! answers CONNECT, SUBSCRIBE, PUBLISH (QoS 0, 1, 2), PINGREQ, and delivers each PUBLISH to the
+//! matching subscriptions at QoS 0.
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+use common::*;
+use fastwaf_gw_model::ir::{
+    AuditIr, ClientAuth, ClientRulesIr, L4Protocol, ListenerMode, MqttLimitsIr, MqttPolicyIr,
+    PolicyAction, RouteKindIr, TopicOperation, TopicRuleIr,
+};
+use fastwaf_mqtt::{
+    ConnAck, Connect, Decoded, Decoder, Direction, Disconnect, Limits, MqttStr, Packet, Properties,
+    PubResp, Publish, QoS, SubAck, Subscribe, SubscriptionFilter, SubscriptionOptions, Version,
+    encode,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+const DISCONNECT_NOT_AUTHORIZED: u8 = 0x87;
+const DISCONNECT_SHUTTING_DOWN: u8 = 0x8B;
+const QUIET: Duration = Duration::from_millis(300);
+
+fn s(v: &str) -> MqttStr {
+    MqttStr::new(Bytes::copy_from_slice(v.as_bytes())).unwrap()
+}
+
+fn enc(p: &Packet, v: Version) -> Bytes {
+    let mut out = BytesMut::new();
+    encode(p, v, &mut out).unwrap();
+    out.freeze()
+}
+
+fn ack(id: u16, reason: u8) -> PubResp {
+    PubResp {
+        packet_id: id,
+        reason_code: reason,
+        properties: Properties::default(),
+    }
+}
+
+fn filter_matches(filter: &str, topic: &str) -> bool {
+    if filter == "#" {
+        return true;
+    }
+    match filter.strip_suffix("/#") {
+        Some(prefix) => topic == prefix || topic.starts_with(&format!("{prefix}/")),
+        None => filter == topic,
+    }
+}
+
+/// What the broker saw.
+#[derive(Default)]
+struct BrokerState {
+    connects: AtomicUsize,
+    disconnects: AtomicUsize,
+    published: Mutex<Vec<String>>,
+    subs: Mutex<Vec<(String, mpsc::UnboundedSender<Bytes>, Version)>>,
+}
+
+impl BrokerState {
+    fn published(&self, topic: &str) -> usize {
+        self.published
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| *t == topic)
+            .count()
+    }
+}
+
+struct Broker {
+    addr: SocketAddr,
+    state: Arc<BrokerState>,
+}
+
+async fn broker() -> Broker {
+    let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let state = Arc::new(BrokerState::default());
+    let st = Arc::clone(&state);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = l.accept().await else {
+                return;
+            };
+            tokio::spawn(broker_conn(stream, Arc::clone(&st)));
+        }
+    });
+    Broker { addr, state }
+}
+
+async fn broker_conn(stream: tokio::net::TcpStream, st: Arc<BrokerState>) {
+    let (mut r, mut w) = stream.into_split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+    tokio::spawn(async move {
+        while let Some(b) = rx.recv().await {
+            if w.write_all(&b).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut dec = Decoder::new(Direction::ClientToServer, Limits::default());
+    let mut buf = BytesMut::with_capacity(4096);
+    let mut v = Version::V5;
+    let mut alias_topics: std::collections::HashMap<u16, String> = Default::default();
+    loop {
+        let frame = match dec.decode(&mut buf) {
+            Ok(Decoded::Frame(f)) => f,
+            Ok(Decoded::NeedMore { .. }) => match r.read_buf(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => continue,
+            },
+            Err(_) => return,
+        };
+        let reply = match frame.packet {
+            Packet::Connect(c) => {
+                v = c.version;
+                dec.set_authenticated();
+                st.connects.fetch_add(1, Ordering::SeqCst);
+                if c.client_id.as_str().starts_with("slow") {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                let mut properties = Properties::default();
+                if v == Version::V5 {
+                    properties.topic_alias_maximum = Some(64);
+                }
+                Some(Packet::ConnAck(ConnAck {
+                    session_present: false,
+                    reason_code: 0,
+                    properties,
+                }))
+            }
+            Packet::Subscribe(sub) => {
+                let mut codes = Vec::new();
+                for f in &sub.filters {
+                    st.subs
+                        .lock()
+                        .unwrap()
+                        .push((f.filter.as_str().to_owned(), tx.clone(), v));
+                    codes.push((f.options.qos as u8).min(1));
+                }
+                Some(Packet::SubAck(SubAck {
+                    packet_id: sub.packet_id,
+                    properties: Properties::default(),
+                    reason_codes: codes,
+                }))
+            }
+            Packet::Publish(p) => {
+                let mut topic = p.topic.as_str().to_owned();
+                if let Some(a) = p.properties.topic_alias {
+                    if topic.is_empty() {
+                        topic = alias_topics.get(&a).cloned().unwrap_or_default();
+                    } else {
+                        alias_topics.insert(a, topic.clone());
+                    }
+                }
+                st.published.lock().unwrap().push(topic.clone());
+                let subs: Vec<_> = st
+                    .subs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(f, _, _)| filter_matches(f, &topic))
+                    .map(|(_, t, sv)| (t.clone(), *sv))
+                    .collect();
+                for (to, sv) in subs {
+                    let out = Packet::Publish(Publish {
+                        dup: false,
+                        qos: QoS::AtMostOnce,
+                        retain: false,
+                        topic: s(&topic),
+                        packet_id: None,
+                        properties: Properties::default(),
+                        payload: p.payload.clone(),
+                    });
+                    let _ = to.send(enc(&out, sv));
+                }
+                match (p.qos, p.packet_id) {
+                    (QoS::AtLeastOnce, Some(id)) => Some(Packet::PubAck(ack(id, 0))),
+                    (QoS::ExactlyOnce, Some(id)) => Some(Packet::PubRec(ack(id, 0))),
+                    _ => None,
+                }
+            }
+            Packet::PubRel(r) => Some(Packet::PubComp(ack(r.packet_id, 0))),
+            Packet::PingReq => Some(Packet::PingResp),
+            Packet::Disconnect(_) => {
+                st.disconnects.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            _ => None,
+        };
+        if let Some(p) = reply
+            && tx.send(enc(&p, v)).is_err()
+        {
+            return;
+        }
+    }
+}
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+enum Rx {
+    Packet(Packet),
+    Closed,
+    Quiet,
+}
+
+struct Client {
+    io: Box<dyn Io>,
+    dec: Decoder,
+    buf: BytesMut,
+    v: Version,
+}
+
+impl Client {
+    async fn tcp(port: u16, v: Version, id: &str) -> Client {
+        let mut c = Client::raw(Box::new(connect(port).await), v);
+        c.connect(id).await;
+        c
+    }
+
+    fn raw(io: Box<dyn Io>, v: Version) -> Client {
+        let mut dec = Decoder::new(Direction::ServerToClient, Limits::default());
+        dec.set_version(v);
+        Client {
+            io,
+            dec,
+            buf: BytesMut::new(),
+            v,
+        }
+    }
+
+    async fn connect(&mut self, id: &str) {
+        self.send(&Packet::Connect(Connect {
+            version: self.v,
+            clean_start: true,
+            keep_alive: 60,
+            properties: Properties::default(),
+            client_id: s(id),
+            will: None,
+            username: None,
+            password: None,
+        }))
+        .await;
+        match self.recv(Duration::from_secs(3)).await {
+            Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, 0, "CONNACK"),
+            other => panic!("expected CONNACK, got {other:?}"),
+        }
+        self.dec.set_authenticated();
+    }
+
+    async fn send(&mut self, p: &Packet) {
+        self.io.write_all(&enc(p, self.v)).await.unwrap();
+    }
+
+    async fn recv(&mut self, within: Duration) -> Rx {
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            match self.dec.decode(&mut self.buf) {
+                Ok(Decoded::Frame(f)) => return Rx::Packet(f.packet),
+                Ok(Decoded::NeedMore { .. }) => {}
+                Err(e) => panic!("client decode: {e}"),
+            }
+            match tokio::time::timeout_at(until, self.io.read_buf(&mut self.buf)).await {
+                Err(_) => return Rx::Quiet,
+                Ok(Ok(0) | Err(_)) => return Rx::Closed,
+                Ok(Ok(_)) => {}
+            }
+        }
+    }
+
+    async fn publish(&mut self, topic: &str, qos: QoS, id: u16) {
+        self.publish_with(topic, qos, id, None).await;
+    }
+
+    async fn publish_with(&mut self, topic: &str, qos: QoS, id: u16, alias: Option<u16>) {
+        let properties = Properties {
+            topic_alias: alias,
+            ..Properties::default()
+        };
+        self.send(&Packet::Publish(Publish {
+            dup: false,
+            qos,
+            retain: false,
+            topic: s(topic),
+            packet_id: (qos != QoS::AtMostOnce).then_some(id),
+            properties,
+            payload: Bytes::from_static(b"payload"),
+        }))
+        .await;
+    }
+
+    /// Publishes at QoS 1 and returns the PUBACK reason code.
+    async fn publish_acked(&mut self, topic: &str, id: u16) -> u8 {
+        self.publish(topic, QoS::AtLeastOnce, id).await;
+        match self.recv(Duration::from_secs(3)).await {
+            Rx::Packet(Packet::PubAck(a)) => {
+                assert_eq!(a.packet_id, id);
+                a.reason_code
+            }
+            other => panic!("expected PUBACK, got {other:?}"),
+        }
+    }
+
+    async fn subscribe(&mut self, filter: &str) {
+        self.send(&Packet::Subscribe(Subscribe {
+            packet_id: 1,
+            properties: Properties::default(),
+            filters: vec![SubscriptionFilter {
+                filter: s(filter),
+                options: SubscriptionOptions {
+                    qos: QoS::AtMostOnce,
+                    no_local: false,
+                    retain_as_published: false,
+                    retain_handling: 0,
+                },
+            }],
+        }))
+        .await;
+        match self.recv(Duration::from_secs(3)).await {
+            Rx::Packet(Packet::SubAck(a)) => assert_eq!(a.reason_codes, vec![0]),
+            other => panic!("expected SUBACK, got {other:?}"),
+        }
+    }
+
+    async fn ping(&mut self) -> bool {
+        self.send(&Packet::PingReq).await;
+        matches!(
+            self.recv(Duration::from_secs(3)).await,
+            Rx::Packet(Packet::PingResp)
+        )
+    }
+
+    /// The next delivered topic, or `None` when nothing comes within `within`.
+    async fn delivered(&mut self, within: Duration) -> Option<String> {
+        match self.recv(within).await {
+            Rx::Packet(Packet::Publish(p)) => Some(p.topic.as_str().to_owned()),
+            Rx::Quiet => None,
+            other => panic!("expected PUBLISH or nothing, got {other:?}"),
+        }
+    }
+
+    /// Reads until the proxy closes; returns the DISCONNECT reason code seen first, if any.
+    async fn closed_with(&mut self, within: Duration) -> Option<Option<u8>> {
+        let until = tokio::time::Instant::now() + within;
+        let mut reason = None;
+        loop {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            match self.recv(left).await {
+                Rx::Closed => return Some(reason),
+                Rx::Quiet => return None,
+                Rx::Packet(Packet::Disconnect(Disconnect { reason_code, .. })) => {
+                    reason.get_or_insert(reason_code);
+                }
+                Rx::Packet(_) => {}
+            }
+        }
+    }
+}
+
+fn allow_all() -> MqttPolicyIr {
+    MqttPolicyIr {
+        default: PolicyAction::Allow,
+        clients: ClientRulesIr::default(),
+        rules: Vec::new(),
+        max_qos: 2,
+        allow_retain: true,
+        rate_limits: Vec::new(),
+        audit: AuditIr::default(),
+    }
+}
+
+fn deny_topic(topic: &str) -> MqttPolicyIr {
+    MqttPolicyIr {
+        rules: vec![TopicRuleIr {
+            name: "deny-topic".into(),
+            action: PolicyAction::Deny,
+            operations: vec![TopicOperation::Publish, TopicOperation::Deliver],
+            topics: vec![topic.into()],
+            clients: None,
+        }],
+        ..allow_all()
+    }
+}
+
+/// One TCP listener `mqtt` with one MQTT route to the broker.
+fn mqtt_world(broker: SocketAddr, port: u16, policy: MqttPolicyIr) -> World {
+    let mut w = World::new();
+    let e = w.endpoints("broker", broker);
+    w.listener(1, "mqtt", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    let d = w.policy(policy);
+    w.inspect_mqtt(1, d, MqttLimitsIr::default());
+    w
+}
+
+fn set_policy(w: &mut World, policy: MqttPolicyIr) {
+    let d = w.policy(policy);
+    w.inspect_mqtt(1, d, MqttLimitsIr::default());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gw1_policy_change_applies_at_the_next_message_v5() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut sub = Client::tcp(port, Version::V5, "sub").await;
+    sub.subscribe("t/#").await;
+    let mut publ = Client::tcp(port, Version::V5, "pub").await;
+    assert_eq!(publ.publish_acked("t/a", 1).await, 0);
+    assert_eq!(sub.delivered(QUIET).await.as_deref(), Some("t/a"));
+
+    set_policy(&mut w, deny_topic("t/a"));
+    w.apply(&proxy).await;
+    let t = Instant::now();
+    assert_eq!(
+        publ.publish_acked("t/a", 2).await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "the first PUBLISH after the swap is judged by the new policy"
+    );
+    eprintln!(
+        "NUMBERS gw1: denied PUBACK {} us after the swap",
+        t.elapsed().as_micros()
+    );
+    assert_eq!(sub.delivered(QUIET).await, None, "nothing reaches t/a");
+    assert_eq!(b.state.published("t/a"), 1);
+    assert_eq!(publ.publish_acked("t/b", 3).await, 0, "same socket");
+    assert_eq!(sub.delivered(QUIET).await.as_deref(), Some("t/b"));
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+    assert_eq!(b.state.connects.load(Ordering::SeqCst), 2, "no reconnect");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gw1_policy_change_drops_v311_qos0_without_closing() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut sub = Client::tcp(port, Version::V311, "sub").await;
+    sub.subscribe("t/#").await;
+    let mut publ = Client::tcp(port, Version::V311, "pub").await;
+    publ.publish("t/a", QoS::AtMostOnce, 0).await;
+    assert_eq!(sub.delivered(QUIET).await.as_deref(), Some("t/a"));
+    set_policy(&mut w, deny_topic("t/a"));
+    w.apply(&proxy).await;
+    publ.publish("t/a", QoS::AtMostOnce, 0).await;
+    assert_eq!(sub.delivered(QUIET).await, None);
+    assert!(publ.ping().await, "the 3.1.1 connection stays open");
+    assert_eq!(b.state.published("t/a"), 1);
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoked_client_id_is_closed_at_its_next_message() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut v5 = Client::tcp(port, Version::V5, "dev-1").await;
+    let mut v311 = Client::tcp(port, Version::V311, "dev-2").await;
+    let mut other = Client::tcp(port, Version::V5, "dev-3").await;
+    let mut cfg = allow_all();
+    cfg.clients.deny_ids = vec!["dev-1".into(), "dev-2".into()];
+    set_policy(&mut w, cfg);
+    w.apply(&proxy).await;
+    assert!(
+        matches!(v5.recv(QUIET).await, Rx::Quiet),
+        "nothing happens before the next message"
+    );
+    v5.publish("t/a", QoS::AtLeastOnce, 1).await;
+    assert_eq!(
+        v5.closed_with(Duration::from_secs(3)).await,
+        Some(Some(DISCONNECT_NOT_AUTHORIZED))
+    );
+    v311.publish("t/a", QoS::AtMostOnce, 0).await;
+    assert_eq!(
+        v311.closed_with(Duration::from_secs(3)).await,
+        Some(None),
+        "MQTT 3.1.1 has no DISCONNECT from the server"
+    );
+    assert_eq!(other.publish_acked("t/a", 1).await, 0);
+    let m = &proxy.ctx.metrics;
+    eventually("revoked labels", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "revoked") == 2
+    })
+    .await;
+    assert_eq!(m.closed_total("mqtt"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observe_override_set_and_cleared_apply_at_the_next_message() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("t/a"));
+    w.apply(&proxy).await;
+    let mut c = Client::tcp(port, Version::V5, "c").await;
+    assert_eq!(c.publish_acked("t/a", 1).await, DISCONNECT_NOT_AUTHORIZED);
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Observe;
+    l.override_until = Some(4_000_000_000);
+    w.apply(&proxy).await;
+    assert_eq!(c.publish_acked("t/a", 2).await, 0, "observe: logged only");
+    assert_eq!(b.state.published("t/a"), 1);
+    let logged = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "mqtt_decision" && e.enforced == Some(false))
+        .count();
+    assert_eq!(logged, 1);
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Enforce;
+    l.override_until = None;
+    w.apply(&proxy).await;
+    assert_eq!(c.publish_acked("t/a", 3).await, DISCONNECT_NOT_AUTHORIZED);
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn passthrough_override_switches_to_raw_at_the_next_frame_and_stays_raw() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, deny_topic("t/a"));
+    w.apply(&proxy).await;
+    let mut c = Client::tcp(port, Version::V5, "c").await;
+    assert_eq!(c.publish_acked("t/a", 1).await, DISCONNECT_NOT_AUTHORIZED);
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Passthrough;
+    l.override_until = Some(4_000_000_000);
+    w.apply(&proxy).await;
+    assert_eq!(
+        c.publish_acked("t/a", 2).await,
+        0,
+        "raw: the broker answers"
+    );
+    assert_eq!(b.state.published("t/a"), 1);
+    let l = w.listener_mut(1);
+    l.mode = ListenerMode::Enforce;
+    l.override_until = None;
+    w.apply(&proxy).await;
+    assert_eq!(
+        c.publish_acked("t/a", 3).await,
+        0,
+        "a raw stream has no frame boundary: it stays raw"
+    );
+    let mut fresh = Client::tcp(port, Version::V5, "fresh").await;
+    assert_eq!(
+        fresh.publish_acked("t/a", 1).await,
+        DISCONNECT_NOT_AUTHORIZED,
+        "new connections are parsed again"
+    );
+    assert_eq!(b.state.published("t/a"), 2);
+    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drain_sends_disconnect_0x8b_to_v5_and_closes_v311() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.settings.drain.accept_grace_ms = 100;
+    w.settings.drain.window_ms = 1000;
+    w.apply(&proxy).await;
+    let mut v5 = Client::tcp(port, Version::V5, "v5").await;
+    let mut v311 = Client::tcp(port, Version::V311, "v311").await;
+    let p = proxy.clone();
+    let shutdown = tokio::spawn(async move { p.shutdown().await });
+    assert_eq!(
+        v5.closed_with(Duration::from_secs(4)).await,
+        Some(Some(DISCONNECT_SHUTTING_DOWN))
+    );
+    assert_eq!(v311.closed_with(Duration::from_secs(4)).await, Some(None));
+    shutdown.await.unwrap();
+    let m = &proxy.ctx.metrics;
+    eventually("drain labels", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "drain") == 2
+    })
+    .await;
+    assert_eq!(
+        b.state.disconnects.load(Ordering::SeqCst),
+        0,
+        "the broker sees a network loss, so it applies the Will"
+    );
+    assert_eq!(audit_count(&log, "drain_close"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn route_removed_drains_mqtt_sessions_with_0x8b() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut c = Client::tcp(port, Version::V5, "c").await;
+    w.remove_route(1);
+    w.apply(&proxy).await;
+    assert_eq!(
+        c.closed_with(Duration::from_secs(4)).await,
+        Some(Some(DISCONNECT_SHUTTING_DOWN))
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("drain label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "drain") == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_ca_change_rechecks_the_session_at_its_next_message() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("broker", b.addr);
+    let cert = w.cert("a");
+    let ca1 = w.client_ca("client-ca");
+    w.listener(1, "mqtts", port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(ca1);
+        tls.client_auth = ClientAuth::Required;
+    }
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    let d = w.policy(allow_all());
+    w.inspect_mqtt(1, d, MqttLimitsIr::default());
+    w.apply(&proxy).await;
+    let tls = tls_connect(port, "a.example.com", client_config(Some("client")))
+        .await
+        .unwrap();
+    let mut c = Client::raw(Box::new(tls), Version::V5);
+    c.connect("device1").await;
+    assert_eq!(c.publish_acked("t/a", 1).await, 0);
+
+    w.listener_mut(1).tls.as_mut().unwrap().client_sans = vec!["device1.example.com".into()];
+    w.apply(&proxy).await;
+    assert_eq!(
+        c.publish_acked("t/a", 2).await,
+        0,
+        "the stored chain still passes the new clientSans"
+    );
+
+    let ca2 = w.client_ca("client-ca2");
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = Some(ca2);
+        tls.client_sans = Vec::new();
+    }
+    w.apply(&proxy).await;
+    assert!(
+        matches!(c.recv(QUIET).await, Rx::Quiet),
+        "no close before a message"
+    );
+    c.publish("t/a", QoS::AtLeastOnce, 3).await;
+    assert_eq!(
+        c.closed_with(Duration::from_secs(3)).await,
+        Some(Some(DISCONNECT_NOT_AUTHORIZED)),
+        "the chain no longer verifies: goodbye and close"
+    );
+    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    assert_eq!(b.state.published("t/a"), 2);
+    let tls = tls_connect(port, "a.example.com", client_config(Some("client2")))
+        .await
+        .unwrap();
+    let mut fresh = Client::raw(Box::new(tls), Version::V5);
+    fresh.connect("device2").await;
+    assert_eq!(fresh.publish_acked("t/a", 1).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connect_timeout_counts_from_the_transport() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    let limits = MqttLimitsIr {
+        connect_timeout_ms: 300,
+        ..MqttLimitsIr::default()
+    };
+    let d = w.policy(allow_all());
+    w.inspect_mqtt(1, d, limits);
+    w.apply(&proxy).await;
+    let mut silent = connect(port).await;
+    let took = closed_within(&mut silent, Duration::from_secs(3))
+        .await
+        .expect("closed");
+    eprintln!(
+        "NUMBERS connect_timeout: silent client closed after {} ms (timeout 300 ms)",
+        took.as_millis()
+    );
+    assert!(took >= Duration::from_millis(280) && took < Duration::from_millis(1500));
+    let m = &proxy.ctx.metrics;
+    eventually("timeout label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "timeout") == 1
+    })
+    .await;
+    assert_eq!(b.state.connects.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn error_before_connack_gets_a_connack_refusal() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut c = Client::raw(Box::new(connect(port).await), Version::V5);
+    let mut bytes = BytesMut::new();
+    encode(
+        &Packet::Connect(Connect {
+            version: Version::V5,
+            clean_start: true,
+            keep_alive: 60,
+            properties: Properties::default(),
+            client_id: s("slow-client"),
+            will: None,
+            username: None,
+            password: None,
+        }),
+        Version::V5,
+        &mut bytes,
+    )
+    .unwrap();
+    encode(&Packet::PingReq, Version::V5, &mut bytes).unwrap();
+    c.io.write_all(&bytes).await.unwrap();
+    match c.recv(Duration::from_secs(3)).await {
+        Rx::Packet(Packet::ConnAck(a)) => assert_eq!(a.reason_code, 0x82, "protocol error"),
+        other => panic!("expected a CONNACK refusal, got {other:?}"),
+    }
+    assert!(matches!(c.recv(Duration::from_secs(3)).await, Rx::Closed));
+    let m = &proxy.ctx.metrics;
+    eventually("protocol label", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "protocol") == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn topic_alias_tables_are_charged_to_the_pod_budget() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.apply(&proxy).await;
+    let mut c = Client::tcp(port, Version::V5, "aliases").await;
+    assert!(c.ping().await);
+    let before = proxy.ctx.budget.used();
+    let reserve = u64::from(w.settings.budget.conn_reserve_bytes);
+    for alias in 1..=64_u16 {
+        let topic = format!("t/{alias:04}/{}", "x".repeat(1000));
+        c.publish_with(&topic, QoS::AtMostOnce, 0, Some(alias))
+            .await;
+    }
+    assert!(c.ping().await);
+    let during = proxy.ctx.budget.used();
+    eprintln!(
+        "NUMBERS alias state: budget reserved {before} B before, {during} B with 64 aliases of 1 KiB (connection reserve {reserve} B)"
+    );
+    assert!(
+        during >= before + 64 * 1000,
+        "alias tables are reserved: {before} -> {during}"
+    );
+    assert_eq!(b.state.published.lock().unwrap().len(), 64);
+    drop(c);
+    eventually("budget released", Duration::from_secs(3), || {
+        proxy.ctx.budget.used() == 0
+    })
+    .await;
+}

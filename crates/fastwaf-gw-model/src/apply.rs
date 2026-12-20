@@ -23,6 +23,7 @@ use fastwaf_snapshot::{Manifest, ObjectKind};
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{
     ClientHello, ResolvesServerCert, ServerConfig, ServerSessionMemoryCache, WebPkiClientVerifier,
 };
@@ -216,15 +217,23 @@ fn tls_identity_unchanged(old: &ListenerIr, new: &ListenerIr) -> bool {
     }
 }
 
+/// A compiled Terminate listener: its server configuration and client verifier.
+type ListenerTls = (
+    Option<Arc<ServerConfig>>,
+    Option<Arc<dyn ClientCertVerifier>>,
+);
+
 fn compile_listener_tls(
     l: &ListenerIr,
     index: &Index<'_>,
     certs: &CertMap,
     previous: Option<&CompiledListener>,
-) -> Result<Option<Arc<ServerConfig>>, SnapshotError> {
-    let Some(tls) = &l.tls else { return Ok(None) };
+) -> Result<ListenerTls, SnapshotError> {
+    let Some(tls) = &l.tls else {
+        return Ok((None, None));
+    };
     if tls.mode != TlsMode::Terminate {
-        return Ok(None);
+        return Ok((None, None));
     }
     let what = format!("listener {} ({})", l.id.0, l.name);
     let mut chosen = Vec::with_capacity(tls.certificates.len());
@@ -240,6 +249,7 @@ fn compile_listener_tls(
         .map_err(|e| SnapshotError::Format {
             message: format!("{what}: {e}"),
         })?;
+    let mut client_verifier: Option<Arc<dyn ClientCertVerifier>> = None;
     let builder = match (&tls.client_ca, tls.client_auth) {
         (Some(ca), auth) if auth != ClientAuth::None => {
             let ir: ClientCaIr = index.decode(ca, ObjectKind::GwClientCa)?;
@@ -264,6 +274,7 @@ fn compile_listener_tls(
             let verifier = v.build().map_err(|e| SnapshotError::Format {
                 message: format!("{what}: client verifier: {e}"),
             })?;
+            client_verifier = Some(Arc::clone(&verifier));
             builder.with_client_cert_verifier(verifier)
         }
         _ => builder.with_no_client_auth(),
@@ -285,7 +296,7 @@ fn compile_listener_tls(
             config.session_storage = ServerSessionMemoryCache::new(SESSION_CACHE_ENTRIES);
         }
     }
-    Ok(Some(Arc::new(config)))
+    Ok((Some(Arc::new(config)), client_verifier))
 }
 
 fn reuse_policy(
@@ -394,7 +405,11 @@ pub fn build_gateway_snapshot(
     for l in &topology.listeners {
         let previous = current.and_then(|c| c.listener(l.id));
         match compile_listener_tls(l, &index, certs, previous) {
-            Ok(tls) => listeners.push(CompiledListener { ir: l.clone(), tls }),
+            Ok((tls, client_verifier)) => listeners.push(CompiledListener {
+                ir: l.clone(),
+                tls,
+                client_verifier,
+            }),
             Err(e) => errors.push(e),
         }
     }

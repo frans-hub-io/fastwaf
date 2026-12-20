@@ -12,32 +12,53 @@
 //! | `Deny` or `RateLimited` | `Deny` |
 //! | `CloseSession` | `Close` |
 //!
-//! [`serve`] uses only the frozen `Session` API: it decodes with `Session::decoder`, feeds
-//! frames to `Session::process`, writes the returned actions in order, runs
-//! `Session::on_deadline` at `Session::next_deadline`, and on a staged drain writes
-//! `Session::goodbye`. It never writes bytes that did not come back as an action (GW-4).
-//! Backpressure is the same as raw forwarding: a direction does not read again until the
-//! actions of its last frames are written (GW-11). The read buffer of a direction grows to
-//! the declared frame length only after the growth is reserved from the pod budget (GW-10).
+//! [`serve`] drives the session: it decodes with `Session::decoder`, feeds frames to
+//! `Session::process`, writes the returned actions in order, runs `Session::on_deadline` at
+//! `Session::next_deadline`, and on a staged drain writes `Session::goodbye` (MQTT 5
+//! DISCONNECT 0x8B). On an error it writes `Session::goodbye_for(&err)`: a CONNACK refusal
+//! before the broker's CONNACK, a DISCONNECT after it. It never writes bytes that did not come
+//! back as an action (GW-4). The session is created when the transport is established (TCP,
+//! or TLS when terminated), so `connect_timeout` counts from there (GW-7).
+//!
+//! Memory (GW-9, GW-10): a direction does not read again until the actions of its last frames
+//! are written (GW-11). The read buffer of a direction grows to the declared frame length only
+//! after the growth is reserved from the pod budget. The session state (topic alias tables,
+//! pending SUBSCRIBEs, refused QoS 2 ids, `Session::state_bytes`) is reserved from the pod
+//! budget as it grows, in 4 KiB steps; growth that cannot be reserved pauses the connection
+//! until bytes are free or `readStallMs` passes, then closes it with `budget`.
+//!
+//! Reload matrix, MQTT rows: every message is judged against the snapshot current at that
+//! moment (GW-1), so a policy change, an `observe` override set or cleared, and a revoked
+//! client id apply at the next message without closing other connections. A `passthrough`
+//! override switches the connection to raw forwarding at the next frame boundary; clearing it
+//! leaves the connection raw. On a TLS-terminated connection, a change of the listener's
+//! client CA, `clientSans` or client authentication makes the next message re-check the
+//! stored peer chain against the new verifier; a chain that no longer passes closes the
+//! session with `Verdict::Close` (MQTT 5 DISCONNECT 0x87).
 
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::BytesMut;
-use fastwaf_gw_model::ir::MqttLimitsIr;
+use fastwaf_core::Digest;
+use fastwaf_gw_model::ir::{ClientAuth, ListenerMode, ListenerTlsIr, MqttLimitsIr};
 use fastwaf_gw_model::{
-    ConnCtx, Decision, GatewayStore, ListenerId, MessageCtx, Operation, Outcome, RouteId,
+    CompiledListener, ConnCtx, Decision, GatewayStore, ListenerId, MessageCtx, Operation, Outcome,
+    RouteId,
 };
 use fastwaf_mqtt::{
-    Action, Decoded, Direction, Judge, Limits, QoS, Session, SessionView, Subject, Verdict,
+    Action, Decoded, Direction, Judge, Limits, MqttError, QoS, Session, SessionView, Subject,
+    Verdict,
 };
+use prometheus_client::metrics::counter::Counter;
+use rustls::pki_types::{CertificateDer, UnixTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use crate::audit::{Audit, AuditEvent};
 use crate::budget::{Budget, Reservation};
 use crate::conn::ConnInfo;
-use crate::forward::{FwdSettings, SMALL_BUF, write_all_stall};
+use crate::forward::{FwdSettings, SMALL_BUF, forward, write_all_stall};
 
 /// The codec limits of a route.
 pub fn limits(ir: &MqttLimitsIr) -> Limits {
@@ -154,6 +175,76 @@ fn decision_label(d: &Decision) -> &'static str {
     }
 }
 
+/// The client authentication a Terminate listener had when a connection was accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientAuthState {
+    /// `GW_CLIENT_CA` digest.
+    pub client_ca: Option<Digest>,
+    /// Allowed client certificate DNS SANs (empty: any).
+    pub client_sans: Vec<String>,
+    /// None, Optional or Required.
+    pub client_auth: ClientAuth,
+}
+
+impl ClientAuthState {
+    /// The client authentication of a listener's TLS settings.
+    pub fn of(tls: &ListenerTlsIr) -> Self {
+        ClientAuthState {
+            client_ca: tls.client_ca,
+            client_sans: tls.client_sans.clone(),
+            client_auth: tls.client_auth,
+        }
+    }
+
+    fn matches(&self, tls: &ListenerTlsIr) -> bool {
+        self.client_ca == tls.client_ca
+            && self.client_auth == tls.client_auth
+            && self.client_sans == tls.client_sans
+    }
+}
+
+/// The verified client of a TLS-terminated connection: the peer chain the handshake checked
+/// and the client authentication it was checked against. After the listener's client CA or
+/// `clientSans` change, the chain is checked again at the next message (reload matrix).
+#[derive(Clone, Debug)]
+pub struct PeerTls {
+    /// Peer chain, leaf first; empty when the client sent no certificate.
+    pub chain: Vec<CertificateDer<'static>>,
+    /// The client authentication the chain was last verified against.
+    pub verified: ClientAuthState,
+}
+
+/// Whether `chain` passes the client authentication of `listener` now.
+pub fn chain_still_verifies(
+    chain: &[CertificateDer<'static>],
+    listener: &CompiledListener,
+) -> bool {
+    let Some(tls) = &listener.ir.tls else {
+        return true;
+    };
+    if tls.client_auth == ClientAuth::None {
+        return true;
+    }
+    let Some((leaf, intermediates)) = chain.split_first() else {
+        return tls.client_auth == ClientAuth::Optional;
+    };
+    let Some(verifier) = &listener.client_verifier else {
+        return false;
+    };
+    if verifier
+        .verify_client_cert(leaf, intermediates, UnixTime::now())
+        .is_err()
+    {
+        return false;
+    }
+    if tls.client_sans.is_empty() {
+        return true;
+    }
+    let sans = fastwaf_snapshot::tls::dns_sans(leaf);
+    sans.iter()
+        .any(|s| tls.client_sans.iter().any(|a| a.eq_ignore_ascii_case(s)))
+}
+
 /// The policy hook of one MQTT connection.
 pub struct SnapshotJudge {
     /// The store loaded at every decision.
@@ -172,6 +263,36 @@ pub struct SnapshotJudge {
     pub audit: Audit,
     /// Clock origin for `now_ms`.
     pub epoch: Instant,
+    /// The verified client of a TLS-terminated connection.
+    pub peer: Option<PeerTls>,
+}
+
+impl SnapshotJudge {
+    /// The connection's listener mode in the current snapshot.
+    pub fn mode(&self) -> Option<ListenerMode> {
+        self.store
+            .load()
+            .and_then(|s| s.listener(self.listener).map(|l| l.ir.mode))
+    }
+
+    /// Re-checks the stored peer chain when the listener's client authentication changed
+    /// since it was last verified; `false` when it no longer passes.
+    fn peer_still_valid(&mut self, listener: Option<&CompiledListener>) -> bool {
+        let (Some(peer), Some(listener)) = (&mut self.peer, listener) else {
+            return true;
+        };
+        let Some(tls) = &listener.ir.tls else {
+            return true;
+        };
+        if peer.verified.matches(tls) {
+            return true;
+        }
+        if chain_still_verifies(&peer.chain, listener) {
+            peer.verified = ClientAuthState::of(tls);
+            return true;
+        }
+        false
+    }
 }
 
 impl std::fmt::Debug for SnapshotJudge {
@@ -188,6 +309,19 @@ impl Judge for SnapshotJudge {
         let Some(snapshot) = self.store.load() else {
             return Verdict::Close;
         };
+        if !self.peer_still_valid(snapshot.listener(self.listener)) {
+            self.audit.emit(AuditEvent {
+                kind: "client_cert_recheck",
+                listener: self.listener_name.clone(),
+                route: Some(self.route.0),
+                source: Some(self.source),
+                mode: Some("close"),
+                client_id: session.client_id.map(str::to_owned),
+                enforced: Some(true),
+                ..AuditEvent::default()
+            });
+            return Verdict::Close;
+        }
         let (client_id, username) = match *subject {
             Subject::Connect {
                 client_id,
@@ -231,6 +365,52 @@ impl Judge for SnapshotJudge {
 
 /// Close-reason label of an MQTT connection.
 pub type CloseLabel = &'static str;
+
+/// Granularity of the session-state reservation.
+const STATE_STEP: u64 = 4 * 1024;
+
+/// The pod-budget reservation that covers the session state (topic aliases, pending
+/// SUBSCRIBEs, refused QoS 2 ids), grown after each frame that enlarged it (GW-9, GW-10).
+struct StateBudget {
+    held: Option<Reservation>,
+}
+
+impl StateBudget {
+    /// Makes the reservation cover `session.state_bytes()`. Growth that cannot be reserved
+    /// pauses the connection (nothing is read) until bytes are free or `read_stall` passes.
+    async fn cover(
+        &mut self,
+        session: &Session,
+        budget: &Arc<Budget>,
+        s: FwdSettings,
+    ) -> Result<(), CloseLabel> {
+        let want = (session.state_bytes() as u64).div_ceil(STATE_STEP) * STATE_STEP;
+        let held = self.held.as_ref().map_or(0, Reservation::bytes);
+        if want > held {
+            let extra = want - held;
+            let r = match budget.try_reserve(extra) {
+                Some(r) => r,
+                None => budget
+                    .reserve_wait(extra, s.read_stall)
+                    .await
+                    .ok_or("budget")?,
+            };
+            match &mut self.held {
+                Some(h) => h.merge(r),
+                None => self.held = Some(r),
+            }
+        } else if let Some(h) = &mut self.held
+            && held > want + 4 * STATE_STEP
+        {
+            h.shrink_to(want);
+        }
+        Ok(())
+    }
+
+    fn bytes(&self) -> u64 {
+        self.held.as_ref().map_or(0, Reservation::bytes)
+    }
+}
 
 async fn run_actions<C, U>(
     actions: Vec<Action>,
@@ -319,57 +499,97 @@ impl DirBuf {
     }
 }
 
-/// Feeds every whole frame in `dbuf` to the session and writes the actions.
+/// What a burst of frames ended with.
+enum Step {
+    /// Every whole frame was handled; read more.
+    More,
+    /// The listener is under a `passthrough` override now: forward raw from here on.
+    Raw,
+}
+
+/// Feeds every whole frame in `dbuf` to the session and writes the actions. Before each
+/// frame (a frame boundary) the listener mode is read from the current snapshot: a
+/// `passthrough` override switches the connection to raw forwarding (reload matrix).
 #[allow(clippy::too_many_arguments)]
 async fn drain_frames<C, U>(
     dir: Direction,
     dbuf: &mut DirBuf,
     session: &mut Session,
     judge: &mut SnapshotJudge,
+    state: &mut StateBudget,
     client: &mut C,
     upstream: &mut U,
     conn: &ConnInfo,
     budget: &Arc<Budget>,
     s: FwdSettings,
-) -> Result<(), CloseLabel>
+) -> Result<Step, CloseLabel>
 where
     C: AsyncWrite + Unpin,
     U: AsyncWrite + Unpin,
 {
     loop {
+        if dbuf.buf.is_empty() {
+            dbuf.shrink();
+            return Ok(Step::More);
+        }
+        if judge.mode() == Some(ListenerMode::Passthrough) {
+            return Ok(Step::Raw);
+        }
         let decoded = session.decoder(dir).decode(&mut dbuf.buf);
         match decoded {
             Ok(Decoded::Frame(frame)) => {
+                conn.sub_buffered(frame.raw.len() as u64);
                 let actions = match session.process(dir, frame, Instant::now(), judge) {
                     Ok(a) => a,
-                    Err(e) => {
-                        if let Some(bye) = e.goodbye(session.view().version) {
-                            conn.add_buffered(bye.len() as u64);
-                            let _ = write_all_stall(client, &bye, s.flush, conn).await;
-                        }
-                        return Err("protocol");
-                    }
+                    Err(e) => return Err(goodbye(session, &e, client, conn, s).await),
                 };
                 run_actions(actions, client, upstream, conn, s).await?;
+                state.cover(session, budget, s).await?;
             }
             Ok(Decoded::NeedMore { total }) => {
                 dbuf.ensure(total, budget, s).await?;
-                dbuf.shrink();
-                return Ok(());
+                return Ok(Step::More);
             }
-            Err(e) => {
-                if let Some(bye) = e.goodbye(session.view().version) {
-                    conn.add_buffered(bye.len() as u64);
-                    let _ = write_all_stall(client, &bye, s.flush, conn).await;
-                }
-                return Err("protocol");
-            }
+            Err(e) => return Err(goodbye(session, &e, client, conn, s).await),
         }
     }
 }
 
+/// Sends the session's goodbye for `err` (a CONNACK refusal before the broker's CONNACK, a
+/// DISCONNECT after it) and returns the close label.
+async fn goodbye<C: AsyncWrite + Unpin>(
+    session: &Session,
+    err: &MqttError,
+    client: &mut C,
+    conn: &ConnInfo,
+    s: FwdSettings,
+) -> CloseLabel {
+    if let Some(bye) = session.goodbye_for(err) {
+        conn.add_buffered(bye.len() as u64);
+        let _ = write_all_stall(client, &bye, s.flush, conn).await;
+    }
+    match err {
+        MqttError::Timeout(_) => "timeout",
+        _ => "protocol",
+    }
+}
+
+/// Byte counters of a connection, for the raw handoff.
+#[derive(Clone, Copy, Debug)]
+pub struct Counters<'a> {
+    /// Client to upstream.
+    pub up: &'a Counter,
+    /// Upstream to client.
+    pub down: &'a Counter,
+}
+
 /// Drives `session` between `client` and `upstream` until either side closes, the session
 /// closes, a limit hits, the connection is drained or evicted. Returns the close label.
+///
+/// When the listener comes under a `passthrough` override, the connection switches to raw
+/// forwarding at the next frame boundary: the bytes already read but not yet decoded are
+/// written on as they are, and [`forward`] takes over.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve<C, U>(
     client: C,
     upstream: U,
@@ -378,6 +598,7 @@ pub async fn serve<C, U>(
     conn: &Arc<ConnInfo>,
     budget: &Arc<Budget>,
     s: FwdSettings,
+    counters: Counters<'_>,
 ) -> CloseLabel
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -387,8 +608,9 @@ where
     let (mut ur, mut uw) = tokio::io::split(upstream);
     let mut cbuf = DirBuf::new();
     let mut ubuf = DirBuf::new();
+    let mut state = StateBudget { held: None };
     let idle_ms = u64::try_from(s.idle.as_millis()).unwrap_or(u64::MAX);
-    loop {
+    let step = loop {
         let deadline = session.next_deadline();
         let sleep = async {
             match deadline {
@@ -396,7 +618,7 @@ where
                 None => std::future::pending().await,
             }
         };
-        tokio::select! {
+        let res = tokio::select! {
             () = conn.kill.cancelled() => return "evicted",
             () = conn.drain.cancelled() => {
                 let actions = session.goodbye();
@@ -406,23 +628,15 @@ where
             }
             () = sleep => {
                 match session.on_deadline(Instant::now()) {
-                    Ok(actions) => {
-                        if let Err(label) = run_actions(actions, &mut cw, &mut uw, conn, s).await {
-                            return label;
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(bye) = e.goodbye(session.view().version) {
-                            let _ = write_all_stall(&mut cw, &bye, s.flush, conn).await;
-                        }
-                        return "timeout";
-                    }
+                    Ok(actions) => run_actions(actions, &mut cw, &mut uw, conn, s).await.map(|()| Step::More),
+                    Err(e) => Err(goodbye(&session, &e, &mut cw, conn, s).await),
                 }
             }
             () = tokio::time::sleep(std::time::Duration::from_millis(idle_ms.clamp(10, 1000))) => {
                 if conn.idle_ms() >= idle_ms {
                     return "idle";
                 }
+                Ok(Step::More)
             }
             r = cr.read_buf(&mut cbuf.buf) => {
                 match r {
@@ -431,11 +645,8 @@ where
                         conn.touch();
                         conn.mark_spoke();
                         conn.add_buffered(n as u64);
-                        let res = drain_frames(Direction::ClientToServer, &mut cbuf, &mut session, &mut judge, &mut cw, &mut uw, conn, budget, s).await;
-                        conn.sub_buffered(n as u64);
-                        if let Err(label) = res {
-                            return label;
-                        }
+                        counters.up.inc_by(n as u64);
+                        drain_frames(Direction::ClientToServer, &mut cbuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
                     }
                     Err(_) => return "error",
                 }
@@ -446,17 +657,53 @@ where
                     Ok(n) => {
                         conn.touch();
                         conn.add_buffered(n as u64);
-                        let res = drain_frames(Direction::ServerToClient, &mut ubuf, &mut session, &mut judge, &mut cw, &mut uw, conn, budget, s).await;
-                        conn.sub_buffered(n as u64);
-                        if let Err(label) = res {
-                            return label;
-                        }
+                        counters.down.inc_by(n as u64);
+                        drain_frames(Direction::ServerToClient, &mut ubuf, &mut session, &mut judge, &mut state, &mut cw, &mut uw, conn, budget, s).await
                     }
                     Err(_) => return "error",
                 }
             }
+        };
+        match res {
+            Ok(Step::More) => {}
+            Ok(Step::Raw) => break Step::Raw,
+            Err(label) => return label,
         }
+    };
+    debug_assert!(matches!(step, Step::Raw));
+    tracing::info!(
+        listener = %judge.listener_name,
+        state_bytes = state.bytes(),
+        "passthrough override: the MQTT connection is forwarded raw from this frame boundary"
+    );
+    drop(state);
+    let rest_up = std::mem::take(&mut cbuf.buf);
+    let rest_down = std::mem::take(&mut ubuf.buf);
+    drop(session);
+    if !rest_up.is_empty()
+        && let Err(e) = write_all_stall(&mut uw, &rest_up, s.write_stall, conn).await
+    {
+        return e.label();
     }
+    if !rest_down.is_empty()
+        && let Err(e) = write_all_stall(&mut cw, &rest_down, s.write_stall, conn).await
+    {
+        return e.label();
+    }
+    drop((rest_up, rest_down, cbuf, ubuf));
+    let client = cr.unsplit(cw);
+    let upstream = ur.unsplit(uw);
+    forward(
+        client,
+        upstream,
+        conn,
+        budget,
+        s,
+        counters.up,
+        counters.down,
+    )
+    .await
+    .label()
 }
 
 #[cfg(test)]
@@ -555,6 +802,7 @@ mod tests {
                 Arc::new(crate::metrics::Metrics::default()),
             ),
             epoch: Instant::now(),
+            peer: None,
         };
         let view = SessionView {
             version: None,

@@ -19,7 +19,8 @@ use crate::metrics::{Metrics, l1};
 pub struct AuditEvent {
     /// Unix time in milliseconds.
     pub ts_ms: u64,
-    /// Event kind: `override_connection`, `l4_refused`, `drain_close`, `mqtt_decision`.
+    /// Event kind: `override_connection`, `l4_refused`, `drain_close`, `mqtt_decision`,
+    /// `client_cert_recheck`.
     pub kind: &'static str,
     /// Listener name.
     pub listener: String,

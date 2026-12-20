@@ -21,6 +21,10 @@ pub struct CompiledListener {
     pub ir: ListenerIr,
     /// TLS server configuration of a Terminate listener.
     pub tls: Option<Arc<rustls::ServerConfig>>,
+    /// The client certificate verifier of a Terminate listener with client authentication,
+    /// the same one `tls` uses. Parsed connections re-check their stored peer chain with it
+    /// after the client CA or `clientSans` changed (reload matrix).
+    pub client_verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
 }
 
 /// One compiled route.

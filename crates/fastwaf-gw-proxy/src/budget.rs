@@ -142,6 +142,20 @@ impl Reservation {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+
+    /// Takes over the bytes of `other` (a reservation from the same budget).
+    pub fn merge(&mut self, mut other: Reservation) {
+        self.bytes += std::mem::take(&mut other.bytes);
+    }
+
+    /// Returns bytes above `keep` to the budget.
+    pub fn shrink_to(&mut self, keep: u64) {
+        if self.bytes > keep {
+            let give = self.bytes - keep;
+            self.bytes = keep;
+            self.budget.release(give);
+        }
+    }
 }
 
 impl Drop for Reservation {

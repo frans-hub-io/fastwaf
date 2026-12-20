@@ -582,6 +582,7 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
         listeners: vec![CompiledListener {
             ir: listener,
             tls: None,
+            client_verifier: None,
         }],
         routes,
     }

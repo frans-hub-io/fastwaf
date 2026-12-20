@@ -241,6 +241,21 @@ impl World {
             .unwrap()
     }
 
+    pub fn policy(&mut self, policy: MqttPolicyIr) -> Digest {
+        self.builder
+            .add(ObjectKind::GwPolicy, &GwPolicyIr::Mqtt(policy))
+            .unwrap()
+    }
+
+    pub fn inspect_mqtt(&mut self, route: u32, policy: Digest, limits: MqttLimitsIr) {
+        let r = self
+            .routes
+            .iter_mut()
+            .find(|r| r.id == RouteId(route))
+            .unwrap();
+        r.protocol = Some(ProtocolIr::Mqtt { policy, limits });
+    }
+
     pub fn remove_route(&mut self, id: u32) {
         self.routes.retain(|r| r.id != RouteId(id));
     }

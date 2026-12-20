@@ -466,6 +466,11 @@ async fn serve_conn(
         .as_ref()
         .map(|t| t.client_sans.clone())
         .unwrap_or_default();
+    let client_auth = listener
+        .ir
+        .tls
+        .as_ref()
+        .map(crate::mqtt::ClientAuthState::of);
     let tls_settings = snap.settings.tls.clone();
     let server_config = listener.tls.clone();
     drop(snap);
@@ -481,7 +486,7 @@ async fn serve_conn(
         Plain(TcpStream, Vec<u8>),
         Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
     }
-    let (client, sni, sans) = if protocol == L4Protocol::Tls {
+    let (client, sni, sans, peer) = if protocol == L4Protocol::Tls {
         let sk = source_key(conn.source);
         let mut hs = state.take_handshake(
             tls_settings.max_handshakes,
@@ -514,7 +519,7 @@ async fn serve_conn(
             Some(TlsMode::Passthrough) => match read_client_hello(&mut stream, first).await {
                 Ok((prefix, Some(sni))) => {
                     handshake(HandshakeResult::Ok);
-                    (Client::Plain(stream, prefix), Some(sni), Vec::new())
+                    (Client::Plain(stream, prefix), Some(sni), Vec::new(), None)
                 }
                 Ok((_, None)) => {
                     handshake(HandshakeResult::Ok);
@@ -544,12 +549,22 @@ async fn serve_conn(
                 handshake(HandshakeResult::Ok);
                 let sni = tls.get_ref().1.server_name().map(str::to_owned);
                 let sans = peer_sans(&tls);
-                (Client::Tls(Box::new(tls)), sni, sans)
+                let peer = client_auth.map(|verified| crate::mqtt::PeerTls {
+                    chain: tls
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default(),
+                    verified,
+                });
+                (Client::Tls(Box::new(tls)), sni, sans, peer)
             }
         }
     } else {
-        (Client::Plain(stream, Vec::new()), None, Vec::new())
+        (Client::Plain(stream, Vec::new()), None, Vec::new(), None)
     };
+    let transport_at = std::time::Instant::now();
 
     let Some(snap) = ctx.store.load() else {
         return "no_route";
@@ -605,14 +620,39 @@ async fn serve_conn(
             tls_peer_sans: sans,
             audit: ctx.audit.clone(),
             epoch: ctx.epoch,
+            peer,
         };
-        let session = fastwaf_mqtt::Session::new(limits, std::time::Instant::now());
+        let session = fastwaf_mqtt::Session::new(limits, transport_at);
+        let counters = crate::mqtt::Counters {
+            up: &up_bytes,
+            down: &down_bytes,
+        };
         return match client {
             Client::Plain(s, _) => {
-                crate::mqtt::serve(s, upstream, session, judge, conn, &ctx.budget, settings).await
+                crate::mqtt::serve(
+                    s,
+                    upstream,
+                    session,
+                    judge,
+                    conn,
+                    &ctx.budget,
+                    settings,
+                    counters,
+                )
+                .await
             }
             Client::Tls(t) => {
-                crate::mqtt::serve(*t, upstream, session, judge, conn, &ctx.budget, settings).await
+                crate::mqtt::serve(
+                    *t,
+                    upstream,
+                    session,
+                    judge,
+                    conn,
+                    &ctx.budget,
+                    settings,
+                    counters,
+                )
+                .await
             }
         };
     }

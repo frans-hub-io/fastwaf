@@ -907,6 +907,35 @@ impl Session {
         }
     }
 
+    /// Heap bytes the session state holds now: the topic alias tables of both directions, the
+    /// SUBSCRIBEs waiting for their SUBACK, the refused QoS 2 packet ids and the client
+    /// identity. Frame buffers are the host's and are not included. Hosts charge this against
+    /// their memory budget (GW-9): it is bounded by
+    /// `2 × max_topic_aliases × (max_topic_len + 48) + max_inflight × (64 + 2 × max_filters_per_subscribe)`
+    /// plus a few hundred bytes.
+    pub fn state_bytes(&self) -> usize {
+        fn aliases(a: &Aliases) -> usize {
+            a.slots.capacity() * std::mem::size_of::<Option<AliasSlot>>()
+                + a.slots
+                    .iter()
+                    .flatten()
+                    .map(|s| s.topic.capacity())
+                    .sum::<usize>()
+        }
+        aliases(&self.aliases_in)
+            + aliases(&self.aliases_out)
+            + self.pending_subs.capacity() * std::mem::size_of::<PendingSub>()
+            + self
+                .pending_subs
+                .iter()
+                .map(|p| p.denied.capacity() * 2)
+                .sum::<usize>()
+            + self.denied_qos2_out.capacity() * 2
+            + self.denied_qos2_in.capacity() * 2
+            + self.client_id.as_ref().map_or(0, String::capacity)
+            + self.username.as_ref().map_or(0, String::capacity)
+    }
+
     /// True once the session has closed: an error of the session or of either decoder, a
     /// close action, a deadline or the drain.
     pub fn is_closed(&self) -> bool {
