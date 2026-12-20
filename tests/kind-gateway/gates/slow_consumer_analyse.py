@@ -55,8 +55,8 @@ rows = [
     (f"N={n}: largest live per-connection buffered bytes seen in a sample", f"{int(live_max)} B", f"<= {BOUND} B", live_max <= BOUND),
     (f"N={n}: pod RSS growth (sum of both pods)", f"{rss_growth / 1048576:.1f} MiB", f"<= {limit / 1048576:.1f} MiB (N x bound + 10 %)", rss_growth <= limit),
     (f"N={n}: stalled connections closed with reason stalled", f"{int(closed)} of {n}", f"{n} of {n}", closed == n),
-    (f"N={n}: first stalled close after the publisher started", f"{first_close} s" if first_close is not None else "none", ">= 30 s (write_stall_timeout)", first_close is not None and first_close >= 30),
-    (f"N={n}: all stalled connections closed after the publisher started", f"{all_closed} s" if all_closed is not None else "not all", "recorded", all_closed is not None),
+    (f"N={n}: first stalled close after the publisher started", f"{first_close:.1f} s" if first_close is not None else "none", ">= 30 s (write_stall_timeout)", first_close is not None and first_close >= 30),
+    (f"N={n}: all stalled connections closed after the publisher started", f"{all_closed:.1f} s" if all_closed is not None else "not all", "recorded", all_closed is not None),
     (f"N={n}: probe latency through the proxy, p99 while the publisher runs vs baseline", f"{lat['load_p99']:.2f} ms vs {lat['baseline_p99']:.2f} ms (p50 {lat['load_p50']:.2f} vs {lat['baseline_p50']:.2f}; {lat['load_n']} samples)", f"<= {2 * lat['baseline_p99']:.2f} ms (2 x baseline)", lat["load_p99"] <= 2 * lat["baseline_p99"]),
     (f"N={n}: 64 KiB messages published", run["published"], "recorded", True),
 ]
