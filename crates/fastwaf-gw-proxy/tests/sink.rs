@@ -1,0 +1,301 @@
+#![allow(missing_docs)]
+
+mod common;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::*;
+use fastwaf_core::Digest;
+use fastwaf_gw_model::ir::{L4Protocol, RouteKindIr};
+use fastwaf_gw_proxy::PodIdentity;
+use fastwaf_snapshot::codec::{chunks, compress};
+use fastwaf_snapshot::proto::controller_message::Msg as C;
+use fastwaf_snapshot::proto::data_plane_message::Msg as D;
+use fastwaf_snapshot::proto::snapshot_sink_client::SnapshotSinkClient;
+use fastwaf_snapshot::proto::{
+    Applied, ControllerMessage, DataPlaneMessage, Fetch, Hello, HelloAck, Offer,
+};
+use fastwaf_snapshot::{ClientTls, Manifest, ObjectKind, TlsFiles};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Streaming;
+
+const SAN: &str = "controller.example.com";
+
+struct Raw {
+    tx: mpsc::Sender<ControllerMessage>,
+    rx: Streaming<DataPlaneMessage>,
+    ack: HelloAck,
+}
+
+impl Raw {
+    async fn open(addr: SocketAddr, client: &str, epoch: u64) -> Result<Raw, tonic::Status> {
+        let d = certs_dir();
+        let tls = ClientTls::new(
+            TlsFiles::new(
+                d.join(format!("{client}.crt")),
+                d.join(format!("{client}.key")),
+                d.join("ca.crt"),
+            ),
+            "gw-proxy.example.com",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let channel = tls
+            .endpoint(addr)
+            .unwrap()
+            .connect()
+            .await
+            .map_err(|e| tonic::Status::unavailable(format!("{e:?}")))?;
+        let mut client = SnapshotSinkClient::new(channel);
+        let (tx, rx) = mpsc::channel(64);
+        tx.send(ControllerMessage::new(C::Hello(Hello {
+            epoch,
+            controller_version: "test".into(),
+            formats: vec![2],
+        })))
+        .await
+        .unwrap();
+        let mut rx = client.sync(ReceiverStream::new(rx)).await?.into_inner();
+        match rx.message().await? {
+            Some(DataPlaneMessage {
+                msg: Some(D::HelloAck(ack)),
+            }) => Ok(Raw { tx, rx, ack }),
+            other => panic!("expected HelloAck, got {other:?}"),
+        }
+    }
+
+    async fn send(&self, m: C) {
+        self.tx.send(ControllerMessage::new(m)).await.unwrap();
+    }
+
+    async fn next(&mut self) -> D {
+        match tokio::time::timeout(Duration::from_secs(10), self.rx.message()).await {
+            Ok(Ok(Some(DataPlaneMessage { msg: Some(m) }))) => m,
+            other => panic!("no message: {other:?}"),
+        }
+    }
+
+    async fn need(&mut self) -> Vec<Digest> {
+        match self.next().await {
+            D::Need(n) => n.digests.iter().map(|d| d.parse().unwrap()).collect(),
+            other => panic!("expected Need, got {other:?}"),
+        }
+    }
+
+    async fn applied(&mut self) -> Applied {
+        match self.next().await {
+            D::Applied(a) => a,
+            other => panic!("expected Applied, got {other:?}"),
+        }
+    }
+
+    async fn push(
+        &mut self,
+        m: &Manifest,
+        objects: &HashMap<Digest, Arc<[u8]>>,
+    ) -> (Vec<Digest>, Applied) {
+        self.send(C::Offer(Offer {
+            manifest_json: m.to_canonical_bytes().unwrap(),
+        }))
+        .await;
+        let need = self.need().await;
+        for d in &need {
+            for c in chunks(d, &compress(&objects[d])) {
+                self.send(C::Chunk(c)).await;
+            }
+        }
+        (need, self.applied().await)
+    }
+}
+
+async fn start() -> (
+    fastwaf_gw_proxy::Proxy,
+    fastwaf_gw_proxy::sink::GatewaySink,
+    fastwaf_snapshot::SinkServer,
+) {
+    let (proxy, _) = start_proxy();
+    let d = certs_dir();
+    let listener = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let (sink, server) = fastwaf_gw_proxy::serve_snapshot_sink(
+        &proxy,
+        &PodIdentity {
+            name: "gw-0".into(),
+            uid: "uid-0".into(),
+        },
+        listener,
+        TlsFiles::new(d.join("sink.crt"), d.join("sink.key"), d.join("ca.crt")),
+        SAN,
+    )
+    .await
+    .unwrap();
+    (proxy, sink, server)
+}
+
+fn tls_world(be: SocketAddr, port: u16) -> (World, Digest) {
+    let mut w = World::new();
+    let e = w.endpoints("echo", be);
+    let c = w.cert("a");
+    w.listener(1, "tls", port, L4Protocol::Tls);
+    w.terminate(1, vec![c]);
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    (w, c)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_are_delivered_once_never_advertised_never_served() {
+    let (proxy, sink, server) = start().await;
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let port = free_port();
+    let (mut w, cert) = tls_world(be.addr, port);
+
+    let mut raw = Raw::open(addr, "controller", 1).await.unwrap();
+    assert_eq!(raw.ack.formats, vec![2]);
+    assert!(raw.ack.current.is_none());
+    assert!(
+        !proxy.ctx.ready(),
+        "not ready and nothing bound before the first snapshot"
+    );
+    let (m, o) = w.seal();
+    let (need, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(applied.errors.is_empty());
+    assert!(need.contains(&cert));
+    assert_eq!(need.len(), m.objects.len());
+    assert!(proxy.ctx.ready());
+    let mut t = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut t, b"via the sink").await);
+
+    let cached = sink.cached();
+    assert!(
+        !cached.contains(&cert),
+        "GW_TLS_CERT is not in the object cache"
+    );
+    assert_eq!(cached.len(), m.objects.len() - 1);
+
+    let mut raw2 = Raw::open(addr, "controller", 1).await.unwrap();
+    let advertised: Vec<Digest> = raw2.ack.cached.iter().map(|d| d.parse().unwrap()).collect();
+    assert!(
+        !advertised.contains(&cert),
+        "HelloAck.cached never lists a key"
+    );
+    assert_eq!(
+        raw2.ack.current.as_ref().unwrap().digest,
+        m.digest.to_string()
+    );
+    let endpoints = m
+        .objects
+        .iter()
+        .find(|r| r.kind == ObjectKind::GwEndpoints)
+        .unwrap()
+        .digest;
+    raw2.send(C::Fetch(Fetch {
+        digests: vec![cert.to_string(), endpoints.to_string()],
+    }))
+    .await;
+    match raw2.next().await {
+        D::Chunk(c) => {
+            assert_eq!(c.digest, cert.to_string());
+            assert!(
+                c.data.is_empty() && c.last,
+                "a key fetch gets the unavailable chunk"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match raw2.next().await {
+        D::Chunk(c) => {
+            assert_eq!(c.digest, endpoints.to_string());
+            assert!(!c.data.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+
+    w.settings.drain.window_ms = 2000;
+    let (m2, o2) = w.seal();
+    let (need2, applied2) = raw2.push(&m2, &o2).await;
+    assert!(applied2.ok);
+    assert!(!need2.contains(&cert), "the key store already holds it");
+    assert_eq!(need2.len(), 1, "only the changed settings object");
+
+    let stats = sink.stats();
+    assert_eq!(stats.secrets_received, 1);
+    assert_eq!(stats.fetch_unavailable, 1);
+    assert_eq!(stats.applied_ok, 2);
+    assert!(echo_roundtrip(&mut t, b"open session kept").await);
+    let text = proxy.ctx.metrics.render();
+    assert!(!text.contains("PRIVATE KEY"));
+    assert!(!format!("{:?}", proxy.ctx.keys).contains("PRIVATE"));
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bind_failures_come_back_in_applied_and_bad_offers_keep_last_good() {
+    let (proxy, _sink, server) = start().await;
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let taken = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let free = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "ok", free, L4Protocol::Tcp);
+    w.listener(2, "busy", busy, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.route(2, RouteKindIr::Tcp, &[2], &[(e, 1)], &[]);
+    let mut raw = Raw::open(addr, "controller", 1).await.unwrap();
+    let (m, o) = w.seal();
+    let (_, applied) = raw.push(&m, &o).await;
+    assert!(applied.ok, "the snapshot is current");
+    assert_eq!(applied.errors.len(), 1);
+    assert_eq!(applied.errors[0].code, "bind");
+    assert!(!proxy.ctx.ready());
+
+    let mut bad = w.clone();
+    bad.route(3, RouteKindIr::Tcp, &[7], &[(e, 1)], &[]);
+    let (mb, ob) = bad.seal();
+    let (_, applied) = raw.push(&mb, &ob).await;
+    assert!(!applied.ok);
+    assert_eq!(applied.errors[0].code, "compile");
+    assert_eq!(
+        proxy.ctx.store.load().unwrap().manifest.digest,
+        m.digest,
+        "last good kept"
+    );
+    let mut s = connect(free).await;
+    assert!(echo_roundtrip(&mut s, b"last good serves").await);
+
+    w.sequence = bad.sequence;
+    w.listener_mut(2).port = free_port();
+    let (m3, o3) = w.seal();
+    let (_, applied) = raw.push(&m3, &o3).await;
+    assert!(applied.ok && applied.errors.is_empty());
+    assert!(proxy.ctx.ready());
+    drop(taken);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_controller_identity_may_sync() {
+    let (_proxy, sink, server) = start().await;
+    let addr = server.local_addr();
+    let r = Raw::open(addr, "sink", 1).await;
+    assert!(
+        r.is_err(),
+        "a certificate without the controller SAN is refused"
+    );
+    let ok = Raw::open(addr, "controller", 5).await.unwrap();
+    assert!(
+        Raw::open(addr, "controller", 4).await.is_err(),
+        "older epoch refused"
+    );
+    drop(ok);
+    assert!(sink.stats().refused >= 1);
+    server.shutdown().await;
+}

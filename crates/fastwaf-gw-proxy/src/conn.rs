@@ -1,0 +1,577 @@
+//! Open connections, per-listener L4 counters and limits (GW-10, GW-14, GW-25).
+//!
+//! The handshake slots, the per-/64 source key and the eviction of the oldest silent
+//! connection are copied from `fastwaf-dataplane/src/gateway_tls.rs` (contract §3.1: copied,
+//! not linked), generalised to every TCP and TLS listener and made to read their limits from
+//! the current snapshot instead of constants.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Instant;
+
+use fastwaf_core::{LimitKey, LimitOutcome, RateLimitIr};
+use fastwaf_engine::ratelimit::LocalLimiter;
+use fastwaf_gw_model::ir::{L4Protocol, ListenerLimitsIr, NsNameIr};
+use fastwaf_gw_model::{ListenerId, RouteId};
+use ipnet::IpNet;
+use tokio_util::sync::CancellationToken;
+
+use crate::metrics::{Metrics, l1};
+
+/// Keys a bound socket: the port and the listener protocol (TCP and TLS share the TCP port
+/// space, which the snapshot validation keeps unique).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BindKey {
+    /// Port.
+    pub port: u16,
+    /// Protocol.
+    pub protocol: L4Protocol,
+}
+
+impl BindKey {
+    /// Metric label of the protocol.
+    pub fn protocol_label(self) -> &'static str {
+        match self.protocol {
+            L4Protocol::Tcp => "TCP",
+            L4Protocol::Tls => "TLS",
+            L4Protocol::Udp => "UDP",
+        }
+    }
+}
+
+/// Most keys a per-listener connection-rate table holds.
+pub const RATE_KEYS: usize = 65_536;
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The source key of a peer: the IPv4 address, or the /64 of an IPv6 address.
+pub fn source_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
+
+/// CIDR deny, then CIDR allow (an empty allow list allows every address).
+pub fn cidr_allowed(limits: &ListenerLimitsIr, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    let hit = |nets: &[IpNet]| nets.iter().any(|n| n.contains(&ip));
+    if hit(&limits.deny_cidrs) {
+        return false;
+    }
+    limits.allow_cidrs.is_empty() || hit(&limits.allow_cidrs)
+}
+
+/// One open connection.
+#[derive(Debug)]
+pub struct ConnInfo {
+    /// Unique id.
+    pub id: u64,
+    /// Bound socket it was accepted on.
+    pub key: BindKey,
+    /// Listener name (metric label).
+    pub listener: String,
+    /// Peer address.
+    pub source: IpAddr,
+    route: AtomicU64,
+    service: Mutex<Option<(NsNameIr, u16)>>,
+    silent: AtomicBool,
+    buffered: AtomicU64,
+    peak: AtomicU64,
+    last_activity: AtomicU64,
+    epoch: Instant,
+    /// Staged drain: stop reading from the client, flush, close.
+    pub drain: CancellationToken,
+    /// Immediate close (eviction, listener gone during a handshake).
+    pub kill: CancellationToken,
+}
+
+const NO_ROUTE: u64 = u64::MAX;
+
+impl ConnInfo {
+    /// The route the connection was matched to.
+    pub fn route(&self) -> Option<RouteId> {
+        match self.route.load(Ordering::Acquire) {
+            NO_ROUTE => None,
+            v => u32::try_from(v).ok().map(RouteId),
+        }
+    }
+
+    /// Records the route and the backend Service.
+    pub fn set_route(&self, route: RouteId, service: Option<(NsNameIr, u16)>) {
+        self.route.store(u64::from(route.0), Ordering::Release);
+        *lock(&self.service) = service;
+    }
+
+    /// The backend Service the connection was forwarded to.
+    pub fn service(&self) -> Option<(NsNameIr, u16)> {
+        lock(&self.service).clone()
+    }
+
+    /// True until the client sends its first byte.
+    pub fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Acquire)
+    }
+
+    /// The client sent a byte.
+    pub fn mark_spoke(&self) {
+        self.silent.store(false, Ordering::Release);
+    }
+
+    /// Records traffic now.
+    pub fn touch(&self) {
+        let ms = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_activity.store(ms, Ordering::Relaxed);
+    }
+
+    /// Milliseconds since the last traffic.
+    pub fn idle_ms(&self) -> u64 {
+        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        now.saturating_sub(self.last_activity.load(Ordering::Relaxed))
+    }
+
+    /// Adds bytes to the live buffer accounting.
+    pub fn add_buffered(&self, n: u64) {
+        let now = self.buffered.fetch_add(n, Ordering::AcqRel) + n;
+        self.peak.fetch_max(now, Ordering::AcqRel);
+    }
+
+    /// Removes bytes from the live buffer accounting.
+    pub fn sub_buffered(&self, n: u64) {
+        self.buffered.fetch_sub(n, Ordering::AcqRel);
+    }
+
+    /// Bytes buffered now (`fastwaf_gw_conn_buffered_bytes`).
+    pub fn buffered(&self) -> u64 {
+        self.buffered.load(Ordering::Acquire)
+    }
+
+    /// The largest buffered value this connection reached.
+    pub fn buffered_peak(&self) -> u64 {
+        self.peak.load(Ordering::Acquire)
+    }
+}
+
+/// Per-listener counters: open connections, per source, silent connections, handshakes and
+/// the connection-rate table.
+#[derive(Debug)]
+pub struct ListenerState {
+    /// The bound socket.
+    pub key: BindKey,
+    open: AtomicU32,
+    per_source: Mutex<HashMap<IpAddr, u32>>,
+    silent: Mutex<VecDeque<Weak<ConnInfo>>>,
+    handshakes: Mutex<(usize, HashMap<IpAddr, usize>)>,
+    rate: Mutex<Option<(RateLimitIr, Arc<LocalLimiter>)>>,
+}
+
+/// Why a connection was refused at accept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// CIDR deny or not in the allow list.
+    Denied,
+    /// Per-source connection rate.
+    Limited,
+    /// `maxConnectionsPerSource`.
+    SourceFull,
+    /// `maxConnections`, and no silent connection to evict.
+    ListenerFull,
+    /// The pod memory budget.
+    Admission,
+}
+
+impl Refusal {
+    /// Metric label (`fastwaf_gw_connections_total{result}`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Refusal::Denied => "denied",
+            Refusal::Limited => "limited",
+            Refusal::SourceFull => "source_full",
+            Refusal::ListenerFull => "listener_full",
+            Refusal::Admission => "admission",
+        }
+    }
+}
+
+/// Holds one connection slot of a listener (and its source) until dropped.
+#[derive(Debug)]
+pub struct SlotGuard {
+    state: Arc<ListenerState>,
+    source: IpAddr,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.state.open.fetch_sub(1, Ordering::AcqRel);
+        let mut map = lock(&self.state.per_source);
+        if let Some(n) = map.get_mut(&self.source) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.source);
+            }
+        }
+    }
+}
+
+/// Holds one handshake slot until dropped.
+#[derive(Debug)]
+pub struct HandshakeGuard {
+    state: Arc<ListenerState>,
+    source: IpAddr,
+}
+
+impl Drop for HandshakeGuard {
+    fn drop(&mut self) {
+        let mut h = lock(&self.state.handshakes);
+        h.0 -= 1;
+        if let Some(n) = h.1.get_mut(&self.source) {
+            *n -= 1;
+            if *n == 0 {
+                h.1.remove(&self.source);
+            }
+        }
+    }
+}
+
+impl ListenerState {
+    /// Fresh counters for a bound socket.
+    pub fn new(key: BindKey) -> Arc<Self> {
+        Arc::new(ListenerState {
+            key,
+            open: AtomicU32::new(0),
+            per_source: Mutex::new(HashMap::new()),
+            silent: Mutex::new(VecDeque::new()),
+            handshakes: Mutex::new((0, HashMap::new())),
+            rate: Mutex::new(None),
+        })
+    }
+
+    /// Open connections.
+    pub fn open(&self) -> u32 {
+        self.open.load(Ordering::Acquire)
+    }
+
+    /// Counts one connection attempt against the per-source rate; `false` when limited. The
+    /// table is rebuilt (fresh state) when the rule changes.
+    pub fn rate_allows(&self, rule: Option<&RateLimitIr>, source: IpAddr) -> bool {
+        let Some(rule) = rule else {
+            *lock(&self.rate) = None;
+            return true;
+        };
+        let limiter = {
+            let mut slot = lock(&self.rate);
+            match slot.as_ref() {
+                Some((r, l)) if r == rule => Arc::clone(l),
+                _ => {
+                    let l = Arc::new(LocalLimiter::new(rule, RATE_KEYS));
+                    *slot = Some((rule.clone(), Arc::clone(&l)));
+                    l
+                }
+            }
+        };
+        let key = match source {
+            IpAddr::V4(v4) => LimitKey(bytes::Bytes::copy_from_slice(&v4.octets())),
+            IpAddr::V6(v6) => LimitKey(bytes::Bytes::copy_from_slice(&v6.octets())),
+        };
+        !matches!(
+            limiter.check_at(&key, limiter.now()),
+            LimitOutcome::Limited { .. }
+        )
+    }
+
+    /// Takes a connection slot: per-source cap, then the listener cap. When the listener is
+    /// full, the oldest connection that has sent no byte is evicted to make room.
+    pub fn take_slot(
+        self: &Arc<Self>,
+        limits: &ListenerLimitsIr,
+        source: IpAddr,
+    ) -> Result<SlotGuard, Refusal> {
+        {
+            let mut map = lock(&self.per_source);
+            let n = map.entry(source).or_insert(0);
+            if *n >= limits.max_connections_per_source {
+                if *n == 0 {
+                    map.remove(&source);
+                }
+                return Err(Refusal::SourceFull);
+            }
+            *n += 1;
+        }
+        let guard = SlotGuard {
+            state: Arc::clone(self),
+            source,
+        };
+        let prev = self.open.fetch_add(1, Ordering::AcqRel);
+        if prev >= limits.max_connections && !self.evict_oldest_silent() {
+            return Err(Refusal::ListenerFull);
+        }
+        Ok(guard)
+    }
+
+    /// Registers a connection that has not sent a byte yet.
+    pub fn register_silent(&self, conn: &Arc<ConnInfo>) {
+        let mut q = lock(&self.silent);
+        if q.len() >= 4096 {
+            q.retain(|w| w.upgrade().is_some_and(|c| c.is_silent()));
+        }
+        q.push_back(Arc::downgrade(conn));
+    }
+
+    /// Closes the oldest connection that has sent no byte; `true` when one was found.
+    pub fn evict_oldest_silent(&self) -> bool {
+        self.evict_oldest_silent_except(u64::MAX)
+    }
+
+    /// [`ListenerState::evict_oldest_silent`], never evicting connection `keep`.
+    pub fn evict_oldest_silent_except(&self, keep: u64) -> bool {
+        let mut q = lock(&self.silent);
+        let mut skipped = None;
+        let found = loop {
+            let Some(w) = q.pop_front() else { break false };
+            let Some(c) = w.upgrade() else { continue };
+            if c.id == keep {
+                skipped = Some(w);
+                continue;
+            }
+            if c.is_silent() && !c.kill.is_cancelled() {
+                c.kill.cancel();
+                break true;
+            }
+        };
+        if let Some(w) = skipped {
+            q.push_front(w);
+        }
+        found
+    }
+
+    /// A handshake slot (`maxHandshakes` per listener, `maxHandshakesPerSource` per source).
+    pub fn take_handshake(
+        self: &Arc<Self>,
+        max: u32,
+        per_source: u32,
+        source: IpAddr,
+    ) -> Option<HandshakeGuard> {
+        let mut h = lock(&self.handshakes);
+        let max = usize::try_from(max).unwrap_or(usize::MAX);
+        let per_source = usize::try_from(per_source).unwrap_or(usize::MAX);
+        if h.0 >= max || h.1.get(&source).copied().unwrap_or(0) >= per_source {
+            return None;
+        }
+        h.0 += 1;
+        *h.1.entry(source).or_insert(0) += 1;
+        Some(HandshakeGuard {
+            state: Arc::clone(self),
+            source,
+        })
+    }
+}
+
+/// Every open connection of the pod.
+#[derive(Debug, Default)]
+pub struct ConnTable {
+    map: Mutex<HashMap<u64, Arc<ConnInfo>>>,
+    next: AtomicU64,
+    peak: AtomicU64,
+}
+
+/// Removes a connection from the table when dropped.
+#[derive(Debug)]
+pub struct ConnGuard {
+    table: Arc<ConnTable>,
+    metrics: Arc<Metrics>,
+    /// The connection.
+    pub conn: Arc<ConnInfo>,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.table
+            .peak
+            .fetch_max(self.conn.buffered_peak(), Ordering::AcqRel);
+        lock(&self.table.map).remove(&self.conn.id);
+        self.metrics
+            .open
+            .get_or_create(&l1("listener", self.conn.listener.clone()))
+            .dec();
+    }
+}
+
+impl ConnTable {
+    /// Registers a new connection.
+    pub fn register(
+        self: &Arc<Self>,
+        key: BindKey,
+        listener: &str,
+        source: IpAddr,
+        metrics: &Arc<Metrics>,
+    ) -> ConnGuard {
+        let conn = Arc::new(ConnInfo {
+            id: self.next.fetch_add(1, Ordering::Relaxed),
+            key,
+            listener: listener.to_owned(),
+            source,
+            route: AtomicU64::new(NO_ROUTE),
+            service: Mutex::new(None),
+            silent: AtomicBool::new(true),
+            buffered: AtomicU64::new(0),
+            peak: AtomicU64::new(0),
+            last_activity: AtomicU64::new(0),
+            epoch: Instant::now(),
+            drain: CancellationToken::new(),
+            kill: CancellationToken::new(),
+        });
+        lock(&self.map).insert(conn.id, Arc::clone(&conn));
+        metrics
+            .open
+            .get_or_create(&l1("listener", listener.to_owned()))
+            .inc();
+        ConnGuard {
+            table: Arc::clone(self),
+            metrics: Arc::clone(metrics),
+            conn,
+        }
+    }
+
+    /// Every open connection.
+    pub fn all(&self) -> Vec<Arc<ConnInfo>> {
+        lock(&self.map).values().cloned().collect()
+    }
+
+    /// Open connections.
+    pub fn len(&self) -> usize {
+        lock(&self.map).len()
+    }
+
+    /// True when no connection is open.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The largest buffer accounting any connection (open or closed) reached.
+    pub fn peak_buffered(&self) -> u64 {
+        let open = lock(&self.map)
+            .values()
+            .map(|c| c.buffered_peak())
+            .max()
+            .unwrap_or(0);
+        open.max(self.peak.load(Ordering::Acquire))
+    }
+}
+
+/// A listener id with its bind key, for checks against a new snapshot.
+pub fn listener_for_key(
+    snapshot: &fastwaf_gw_model::GatewaySnapshot,
+    key: BindKey,
+) -> Option<ListenerId> {
+    snapshot
+        .listeners
+        .iter()
+        .find(|l| l.ir.port == key.port && l.ir.protocol == key.protocol)
+        .map(|l| l.ir.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_sources_share_a_64() {
+        let a: IpAddr = "2001:db8:1:2:3:4:5:6".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::1".parse().unwrap();
+        assert_eq!(source_key(a), source_key(b));
+        let v4: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
+        assert_eq!(source_key(v4), "198.51.100.7".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn deny_before_allow() {
+        let mut l = ListenerLimitsIr::default();
+        let ip: IpAddr = "198.51.100.7".parse().unwrap();
+        assert!(cidr_allowed(&l, ip));
+        l.allow_cidrs = vec!["198.51.100.0/24".parse().unwrap()];
+        assert!(cidr_allowed(&l, ip));
+        assert!(!cidr_allowed(&l, "203.0.113.1".parse().unwrap()));
+        l.deny_cidrs = vec!["198.51.100.7/32".parse().unwrap()];
+        assert!(!cidr_allowed(&l, ip));
+    }
+
+    #[test]
+    fn slots_per_source_and_eviction() {
+        let state = ListenerState::new(BindKey {
+            port: 1,
+            protocol: L4Protocol::Tcp,
+        });
+        let limits = ListenerLimitsIr {
+            max_connections: 2,
+            max_connections_per_source: 1,
+            ..ListenerLimitsIr::default()
+        };
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let b: IpAddr = "198.51.100.2".parse().unwrap();
+        let c: IpAddr = "198.51.100.3".parse().unwrap();
+        let g1 = state.take_slot(&limits, a).unwrap();
+        assert_eq!(
+            state.take_slot(&limits, a).unwrap_err(),
+            Refusal::SourceFull
+        );
+        let _g2 = state.take_slot(&limits, b).unwrap();
+        assert_eq!(
+            state.take_slot(&limits, c).unwrap_err(),
+            Refusal::ListenerFull
+        );
+        let table = Arc::new(ConnTable::default());
+        let metrics = Arc::new(Metrics::default());
+        let conn = table.register(state.key, "l", a, &metrics);
+        state.register_silent(&conn.conn);
+        let g3 = state.take_slot(&limits, c).unwrap();
+        assert!(conn.conn.kill.is_cancelled());
+        drop((g1, g3));
+        assert_eq!(state.open(), 1);
+    }
+
+    #[test]
+    fn handshake_slots() {
+        let state = ListenerState::new(BindKey {
+            port: 1,
+            protocol: L4Protocol::Tls,
+        });
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let b: IpAddr = "198.51.100.2".parse().unwrap();
+        let h1 = state.take_handshake(2, 1, a).unwrap();
+        assert!(state.take_handshake(2, 1, a).is_none());
+        let _h2 = state.take_handshake(2, 1, b).unwrap();
+        assert!(state.take_handshake(2, 2, a).is_none());
+        drop(h1);
+        assert!(state.take_handshake(2, 1, a).is_some());
+    }
+
+    #[test]
+    fn connection_rate_per_source() {
+        let state = ListenerState::new(BindKey {
+            port: 1,
+            protocol: L4Protocol::Tcp,
+        });
+        let rule = RateLimitIr {
+            name: "conn".into(),
+            key: fastwaf_core::RateLimitKey::ClientIp,
+            requests: 3,
+            period_ms: 60_000,
+            burst: 3,
+        };
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let b: IpAddr = "198.51.100.2".parse().unwrap();
+        let allowed = (0..10)
+            .filter(|_| state.rate_allows(Some(&rule), a))
+            .count();
+        assert_eq!(allowed, 3);
+        assert!(state.rate_allows(Some(&rule), b));
+        assert!(state.rate_allows(None, a));
+    }
+}

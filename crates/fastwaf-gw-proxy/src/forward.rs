@@ -1,0 +1,336 @@
+//! Raw L4 forwarding between a client stream and an upstream stream (GW-9, GW-11, GW-20).
+//!
+//! Each direction reads into one buffer and writes it out completely before it reads again,
+//! so it never holds more than one buffer of unwritten bytes: backpressure is "not reading".
+//! A buffer starts at [`SMALL_BUF`] (covered by the connection reserve) and grows to
+//! [`LARGE_BUF`] when a read fills it, if the growth can be reserved from the pod budget;
+//! otherwise the direction keeps forwarding with the small buffer (a raw stream needs no
+//! large buffer to make progress; the pause-until-free rule of GW-10 applies to frames that
+//! must be buffered whole, in the MQTT host). A direction that goes quiet shrinks back and
+//! releases the growth.
+//! A write that makes no progress for `writeStallMs` closes the connection with `stalled`.
+//!
+//! Per-connection bound for raw TCP: `connReserveBytes + 2 × LARGE_BUF` (GW-9); the live
+//! accounting ([`ConnInfo::buffered`]) counts the bytes read and not yet written, so it never
+//! exceeds `2 × LARGE_BUF`.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use fastwaf_gw_model::CompiledRoute;
+use fastwaf_gw_model::ir::{NsNameIr, UpstreamIr};
+use prometheus_client::metrics::counter::Counter;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
+
+use crate::budget::{Budget, Reservation};
+use crate::conn::ConnInfo;
+use crate::drain::SplitMix;
+
+/// Initial buffer per direction (inside the connection reserve).
+pub const SMALL_BUF: usize = 4 * 1024;
+/// Largest buffer per direction.
+pub const LARGE_BUF: usize = 64 * 1024;
+
+/// Timeouts of one forwarded connection.
+#[derive(Clone, Copy, Debug)]
+pub struct FwdSettings {
+    /// No byte in either direction for this long closes the connection.
+    pub idle: Duration,
+    /// A write without progress for this long closes the connection.
+    pub write_stall: Duration,
+    /// A read paused by the budget for this long closes the connection.
+    pub read_stall: Duration,
+    /// How long a draining connection may flush.
+    pub flush: Duration,
+}
+
+/// Why a forwarded connection ended (`fastwaf_gw_sessions_closed_total{reason}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The client closed first.
+    Client,
+    /// The upstream closed first.
+    Upstream,
+    /// No traffic for `idleTimeoutMs`.
+    Idle,
+    /// A write made no progress for `writeStallMs`.
+    Stalled,
+    /// The budget had no room for `readStallMs`.
+    Budget,
+    /// Staged drain.
+    Drain,
+    /// Evicted to make room on a full listener.
+    Evicted,
+    /// An I/O error.
+    Error,
+}
+
+impl End {
+    /// Metric label.
+    pub fn label(self) -> &'static str {
+        match self {
+            End::Client => "client",
+            End::Upstream => "upstream",
+            End::Idle => "idle",
+            End::Stalled => "stalled",
+            End::Budget => "budget",
+            End::Drain => "drain",
+            End::Evicted => "evicted",
+            End::Error => "error",
+        }
+    }
+}
+
+enum PumpEnd {
+    Eof,
+    Stopped,
+}
+
+/// Writes `data` completely; each write must progress within `stall`. The live accounting
+/// is reduced by what was written, and by the rest on failure.
+pub async fn write_all_stall<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    mut data: &[u8],
+    stall: Duration,
+    conn: &ConnInfo,
+) -> Result<(), End> {
+    while !data.is_empty() {
+        match tokio::time::timeout(stall, w.write(data)).await {
+            Ok(Ok(n)) if n > 0 => {
+                conn.sub_buffered(n as u64);
+                data = &data[n..];
+            }
+            outcome => {
+                conn.sub_buffered(data.len() as u64);
+                return Err(if outcome.is_err() {
+                    End::Stalled
+                } else {
+                    End::Error
+                });
+            }
+        }
+    }
+    match tokio::time::timeout(stall, w.flush()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(End::Error),
+        Err(_) => Err(End::Stalled),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump<R, W>(
+    mut r: R,
+    mut w: W,
+    from_client: bool,
+    conn: &ConnInfo,
+    budget: &Arc<Budget>,
+    s: FwdSettings,
+    stop: &CancellationToken,
+    bytes: &Counter,
+) -> Result<PumpEnd, End>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = vec![0_u8; SMALL_BUF];
+    let mut grown: Option<Reservation> = None;
+    loop {
+        let n = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Ok(PumpEnd::Stopped),
+            r = r.read(&mut buf) => r.map_err(|_| End::Error)?,
+        };
+        if n == 0 {
+            let _ = tokio::time::timeout(s.write_stall, w.shutdown()).await;
+            return Ok(PumpEnd::Eof);
+        }
+        conn.touch();
+        if from_client {
+            conn.mark_spoke();
+        }
+        conn.add_buffered(n as u64);
+        write_all_stall(&mut w, &buf[..n], s.write_stall, conn).await?;
+        bytes.inc_by(n as u64);
+        conn.touch();
+        if n == buf.len() && grown.is_none() {
+            if let Some(r) = budget.try_reserve((LARGE_BUF - SMALL_BUF) as u64) {
+                grown = Some(r);
+                buf.resize(LARGE_BUF, 0);
+            }
+        } else if grown.is_some() && n <= SMALL_BUF / 2 {
+            grown = None;
+            buf.truncate(SMALL_BUF);
+            buf.shrink_to_fit();
+        }
+    }
+}
+
+/// Forwards until both sides closed, or a limit, a drain or an eviction ends the connection.
+pub async fn forward<C, U>(
+    client: C,
+    upstream: U,
+    conn: &Arc<ConnInfo>,
+    budget: &Arc<Budget>,
+    s: FwdSettings,
+    up_bytes: &Counter,
+    down_bytes: &Counter,
+) -> End
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    let (cr, cw) = tokio::io::split(client);
+    let (ur, uw) = tokio::io::split(upstream);
+    let stop = CancellationToken::new();
+    let up = pump(cr, uw, true, conn, budget, s, &stop, up_bytes);
+    let down = pump(ur, cw, false, conn, budget, s, &stop, down_bytes);
+    tokio::pin!(up, down);
+    let mut up_done = false;
+    let mut down_done = false;
+    let mut first_eof: Option<End> = None;
+    let mut drain_until: Option<tokio::time::Instant> = None;
+    let tick_ms = s.idle.as_millis().clamp(10, 1000);
+    let mut tick = tokio::time::interval(Duration::from_millis(
+        u64::try_from(tick_ms).unwrap_or(1000),
+    ));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let idle_ms = u64::try_from(s.idle.as_millis()).unwrap_or(u64::MAX);
+    loop {
+        let (result, from_client) = tokio::select! {
+            r = &mut up, if !up_done => { up_done = true; (r, true) }
+            r = &mut down, if !down_done => { down_done = true; (r, false) }
+            () = conn.kill.cancelled() => return End::Evicted,
+            () = conn.drain.cancelled(), if drain_until.is_none() => {
+                stop.cancel();
+                drain_until = Some(tokio::time::Instant::now() + s.flush);
+                continue;
+            }
+            () = async {
+                match drain_until {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => return End::Drain,
+            _ = tick.tick() => {
+                if drain_until.is_none() && conn.idle_ms() >= idle_ms {
+                    return End::Idle;
+                }
+                continue;
+            }
+        };
+        match result {
+            Err(e) => return e,
+            Ok(PumpEnd::Eof) => {
+                if first_eof.is_none() {
+                    first_eof = Some(if from_client {
+                        End::Client
+                    } else {
+                        End::Upstream
+                    });
+                }
+            }
+            Ok(PumpEnd::Stopped) => {}
+        }
+        if up_done && down_done {
+            if drain_until.is_some() {
+                return End::Drain;
+            }
+            return first_eof.unwrap_or(End::Client);
+        }
+    }
+}
+
+/// Picks a backend by weight among those with weight > 0 and an address, skipping `tried`.
+pub fn pick<'a>(
+    route: &'a CompiledRoute,
+    tried: &[usize],
+    rng: &mut SplitMix,
+) -> Option<(usize, SocketAddr, &'a NsNameIr, u16)> {
+    let candidates: Vec<(usize, u64)> = route
+        .backends
+        .iter()
+        .enumerate()
+        .filter(|(i, (e, w))| *w > 0 && !e.addresses.is_empty() && !tried.contains(i))
+        .map(|(i, (_, w))| (i, u64::from(*w)))
+        .collect();
+    let total: u64 = candidates.iter().map(|(_, w)| w).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut x = rng.below(total);
+    let idx = candidates
+        .iter()
+        .find(|(_, w)| {
+            if x < *w {
+                true
+            } else {
+                x -= w;
+                false
+            }
+        })
+        .map(|(i, _)| *i)?;
+    let (e, _) = &route.backends[idx];
+    let addr = e.addresses[usize::try_from(rng.below(e.addresses.len() as u64)).unwrap_or(0)];
+    Some((idx, addr, &e.service, e.port))
+}
+
+/// Why no upstream connection was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialError {
+    /// The route has no backend with weight > 0 and an address.
+    NoBackend,
+    /// Every attempt failed.
+    Unavailable,
+}
+
+impl DialError {
+    /// Metric label.
+    pub fn label(self) -> &'static str {
+        match self {
+            DialError::NoBackend => "no_backend",
+            DialError::Unavailable => "upstream_unavailable",
+        }
+    }
+}
+
+/// Connects to a backend of `route`. A connect failure tries another backend by weight, at
+/// most `retries` more times within `retryBudgetMs` (GW-20).
+pub async fn dial(
+    route: &CompiledRoute,
+    up: &UpstreamIr,
+    rng: &mut SplitMix,
+) -> Result<(TcpStream, (NsNameIr, u16)), DialError> {
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(u64::from(up.retry_budget_ms));
+    let connect_timeout = Duration::from_millis(u64::from(up.connect_timeout_ms));
+    let mut tried = Vec::new();
+    let mut any = false;
+    for _ in 0..=up.retries {
+        let Some((idx, addr, service, port)) = pick(route, &tried, rng).or_else(|| {
+            tried.clear();
+            pick(route, &tried, rng)
+        }) else {
+            break;
+        };
+        any = true;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(connect_timeout.min(left), TcpStream::connect(addr)).await {
+            Ok(Ok(s)) => {
+                let _ = s.set_nodelay(true);
+                return Ok((s, (service.clone(), port)));
+            }
+            _ => tried.push(idx),
+        }
+    }
+    Err(if any {
+        DialError::Unavailable
+    } else {
+        DialError::NoBackend
+    })
+}

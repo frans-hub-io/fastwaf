@@ -19,9 +19,9 @@ chrono.workspace = true
 ipnet = { workspace = true, features = ["serde"] }
 rustls.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true
