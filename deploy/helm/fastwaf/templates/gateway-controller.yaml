@@ -1,6 +1,13 @@
 {{- if .Values.gateway.enabled }}
 {{- $g := .Values.gateway }}
 {{- $c := $g.controller }}
+{{- $lim := $g.proxy.limits }}
+{{- if gt (int $lim.maxConnectionsPerSource) (int $lim.maxConnections) }}
+{{- fail "gateway.proxy.limits.maxConnectionsPerSource must not exceed maxConnections" }}
+{{- end }}
+{{- if gt (int $lim.udpMaxSessionsPerSource) (int $lim.udpMaxSessions) }}
+{{- fail "gateway.proxy.limits.udpMaxSessionsPerSource must not exceed udpMaxSessions" }}
+{{- end }}
 {{- $ns := .Release.Namespace }}
 {{- $ctlTls := $g.tls.existingSecrets.controller | default "fastwaf-gateway-controller-tls" }}
 {{- $proxyTls := $g.tls.existingSecrets.proxy | default "fastwaf-gateway-proxy-tls" }}
@@ -59,6 +66,11 @@ spec:
             - --class-name={{ $g.className }}
             - --replicas={{ $g.proxy.replicas }}
             - --service-type={{ $g.proxy.serviceType }}
+            - --max-connections={{ int $lim.maxConnections }}
+            - --max-connections-per-source={{ int $lim.maxConnectionsPerSource }}
+            - --udp-max-sessions={{ int $lim.udpMaxSessions }}
+            - --udp-max-sessions-per-source={{ int $lim.udpMaxSessionsPerSource }}
+            - --udp-idle-timeout-ms={{ int $lim.udpIdleTimeoutMs }}
             {{- range (uniq $g.namespaces | sortAlpha) }}
             - --gateway-namespace={{ . }}
             {{- end }}

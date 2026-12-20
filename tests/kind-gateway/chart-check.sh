@@ -64,6 +64,34 @@ if "$HELM" template fastwaf "$chart" "${common[@]}" --set metrics.prometheusRule
 fi
 echo "alerts: gateway rules rendered with prometheusRule.enabled"
 
+for arg in --max-connections=10000 --max-connections-per-source=256 --udp-max-sessions=10000 --udp-max-sessions-per-source=64 --udp-idle-timeout-ms=30000; do
+  grep -q -- "- $arg\$" "$work/on.yaml" || fail "default limit flag $arg not rendered"
+done
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
+  --set gateway.proxy.limits.maxConnections=1000000 --set gateway.proxy.limits.maxConnectionsPerSource=5000 \
+  --set gateway.proxy.limits.udpMaxSessionsPerSource=2500 --set gateway.proxy.limits.udpIdleTimeoutMs=120000 \
+  --show-only templates/gateway-controller.yaml > "$work/limits.yaml"
+for arg in --max-connections=1000000 --max-connections-per-source=5000 --udp-max-sessions=10000 --udp-max-sessions-per-source=2500 --udp-idle-timeout-ms=120000; do
+  grep -q -- "- $arg\$" "$work/limits.yaml" || fail "limit flag $arg not rendered"
+done
+reject_limits() {
+  local what=$1
+  shift
+  if "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' "$@" > /dev/null 2>&1; then
+    fail "gateway.proxy.limits accepted: $what"
+  fi
+}
+reject_limits "maxConnections 0" --set gateway.proxy.limits.maxConnections=0
+reject_limits "maxConnections above 1000000" --set gateway.proxy.limits.maxConnections=1000001
+reject_limits "maxConnectionsPerSource 0" --set gateway.proxy.limits.maxConnectionsPerSource=0
+reject_limits "maxConnectionsPerSource above maxConnections" --set gateway.proxy.limits.maxConnections=100 --set gateway.proxy.limits.maxConnectionsPerSource=101
+reject_limits "udpMaxSessions 0" --set gateway.proxy.limits.udpMaxSessions=0
+reject_limits "udpMaxSessionsPerSource above udpMaxSessions" --set gateway.proxy.limits.udpMaxSessions=10 --set gateway.proxy.limits.udpMaxSessionsPerSource=11
+reject_limits "udpIdleTimeoutMs below 1000" --set gateway.proxy.limits.udpIdleTimeoutMs=999
+reject_limits "udpIdleTimeoutMs above 3600000" --set gateway.proxy.limits.udpIdleTimeoutMs=3600001
+reject_limits "unknown limit" --set gateway.proxy.limits.maxStreams=1
+echo "limits: flags rendered, out-of-bounds values refused"
+
 (cd "$repo" && FASTWAF_GATEWAY_CHART_RENDER="$work/on.yaml" FASTWAF_GATEWAY_CHART_NAMESPACES=app,iot FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE="$ns" \
   "${cargo[@]}" test -q -p fastwaf-gw-controller --lib rbac::tests::chart_renders_the_generated_rbac > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC differs from the generator"; }
 echo "rbac: chart equals the generator"

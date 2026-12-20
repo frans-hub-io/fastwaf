@@ -49,6 +49,14 @@ pub const MQTT_MAX_REMAINING_LENGTH: u32 = 268_435_455;
 pub const MAX_UDP_DATAGRAM: u32 = 65_507;
 /// Largest backend weight (Gateway API).
 pub const MAX_WEIGHT: u32 = 1_000_000;
+/// Largest `maxConnections` of a listener (and so of `maxConnectionsPerSource`).
+pub const MAX_LISTENER_CONNECTIONS: u32 = 1_000_000;
+/// Largest `udp.maxSessions` (and so of `udp.maxSessionsPerSource`).
+pub const MAX_UDP_SESSIONS: u32 = 1_000_000;
+/// Smallest `udp.idleMs`.
+pub const MIN_UDP_IDLE_MS: u32 = 1_000;
+/// Largest `udp.idleMs`.
+pub const MAX_UDP_IDLE_MS: u32 = 3_600_000;
 /// Smallest `connReserveBytes`: the two 4 KiB buffers a raw connection always holds, so a
 /// raw connection whose 64 KiB growth cannot be reserved still stays inside its reservation
 /// (contract amendment A4).
@@ -203,6 +211,35 @@ pub struct UdpDefaultsIr {
     pub reply_allowance: u32,
 }
 
+impl UdpDefaultsIr {
+    /// Problems with these settings, each prefixed `udp.`.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.max_sessions == 0 {
+            out.push("udp.maxSessions is 0".to_owned());
+        } else if self.max_sessions > MAX_UDP_SESSIONS {
+            out.push(format!("udp.maxSessions above {MAX_UDP_SESSIONS}"));
+        }
+        if self.max_sessions_per_source == 0 || self.max_sessions_per_source > self.max_sessions {
+            out.push("udp.maxSessionsPerSource must be 1..=maxSessions".to_owned());
+        }
+        if self.idle_ms == 0 {
+            out.push("udp.idleMs is 0".to_owned());
+        } else if !(MIN_UDP_IDLE_MS..=MAX_UDP_IDLE_MS).contains(&self.idle_ms) {
+            out.push(format!(
+                "udp.idleMs must be {MIN_UDP_IDLE_MS}..={MAX_UDP_IDLE_MS}"
+            ));
+        }
+        if self.max_datagram == 0 || self.max_datagram > MAX_UDP_DATAGRAM {
+            out.push("udp.maxDatagram must be 1..=65507".to_owned());
+        }
+        if self.reply_ratio == 0 {
+            out.push("udp.replyRatio is 0".to_owned());
+        }
+        out
+    }
+}
+
 impl Default for UdpDefaultsIr {
     fn default() -> Self {
         UdpDefaultsIr {
@@ -315,6 +352,32 @@ pub struct ListenerLimitsIr {
     pub idle_timeout_ms: u32,
     /// An out-queue without write progress for this long closes the connection (30 s).
     pub write_stall_ms: u32,
+}
+
+impl ListenerLimitsIr {
+    /// Problems with these limits.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.max_connections == 0 {
+            out.push("maxConnections is 0".to_owned());
+        } else if self.max_connections > MAX_LISTENER_CONNECTIONS {
+            out.push(format!("maxConnections above {MAX_LISTENER_CONNECTIONS}"));
+        }
+        if self.max_connections_per_source == 0
+            || self.max_connections_per_source > self.max_connections
+        {
+            out.push("maxConnectionsPerSource must be 1..=maxConnections".to_owned());
+        }
+        if self.write_stall_ms == 0 {
+            out.push("writeStallMs is 0".to_owned());
+        }
+        if let Some(rate) = &self.conn_rate_per_source
+            && (rate.requests == 0 || rate.period_ms == 0)
+        {
+            out.push("connRatePerSource with zero requests or period".to_owned());
+        }
+        out
+    }
 }
 
 impl Default for ListenerLimitsIr {
@@ -980,17 +1043,9 @@ fn validate_settings(s: &GwSettingsIr, p: &mut Problems) {
             || s.tls.max_handshakes_per_source > s.tls.max_handshakes,
         "tls.maxHandshakesPerSource must be 1..=maxHandshakes",
     );
-    bad(s.udp.max_sessions == 0, "udp.maxSessions is 0");
-    bad(
-        s.udp.max_sessions_per_source == 0 || s.udp.max_sessions_per_source > s.udp.max_sessions,
-        "udp.maxSessionsPerSource must be 1..=maxSessions",
-    );
-    bad(s.udp.idle_ms == 0, "udp.idleMs is 0");
-    bad(
-        s.udp.max_datagram == 0 || s.udp.max_datagram > MAX_UDP_DATAGRAM,
-        "udp.maxDatagram must be 1..=65507",
-    );
-    bad(s.udp.reply_ratio == 0, "udp.replyRatio is 0");
+    for problem in s.udp.problems() {
+        bad(true, &problem);
+    }
     bad(
         s.upstream.connect_timeout_ms == 0,
         "upstream.connectTimeoutMs is 0",
@@ -1002,25 +1057,8 @@ fn validate_settings(s: &GwSettingsIr, p: &mut Problems) {
 }
 
 fn validate_listener_limits(what: &str, l: &ListenerLimitsIr, p: &mut Problems) {
-    if l.max_connections == 0 {
-        p.push(codes::LISTENER, format!("{what}: maxConnections is 0"));
-    }
-    if l.max_connections_per_source == 0 || l.max_connections_per_source > l.max_connections {
-        p.push(
-            codes::LISTENER,
-            format!("{what}: maxConnectionsPerSource must be 1..=maxConnections"),
-        );
-    }
-    if l.write_stall_ms == 0 {
-        p.push(codes::LISTENER, format!("{what}: writeStallMs is 0"));
-    }
-    if let Some(rate) = &l.conn_rate_per_source
-        && (rate.requests == 0 || rate.period_ms == 0)
-    {
-        p.push(
-            codes::LISTENER,
-            format!("{what}: connRatePerSource with zero requests or period"),
-        );
+    for problem in l.problems() {
+        p.push(codes::LISTENER, format!("{what}: {problem}"));
     }
 }
 
@@ -1165,6 +1203,36 @@ mod tests {
         q.max_pre_connack_bytes = MAX_PRE_CONNACK_BYTES + 1;
         q.max_pre_connack_packets = MAX_PRE_CONNACK_PACKETS + 1;
         assert_eq!(q.problems().len(), 2);
+    }
+
+    #[test]
+    fn listener_and_udp_limit_bounds() {
+        assert!(ListenerLimitsIr::default().problems().is_empty());
+        assert!(UdpDefaultsIr::default().problems().is_empty());
+        let l = ListenerLimitsIr {
+            max_connections: MAX_LISTENER_CONNECTIONS + 1,
+            max_connections_per_source: 0,
+            ..ListenerLimitsIr::default()
+        };
+        assert_eq!(l.problems().len(), 2, "{:?}", l.problems());
+        let l = ListenerLimitsIr {
+            max_connections: 20_000,
+            max_connections_per_source: 20_000,
+            ..ListenerLimitsIr::default()
+        };
+        assert!(l.problems().is_empty());
+        let u = UdpDefaultsIr {
+            max_sessions: MAX_UDP_SESSIONS + 1,
+            idle_ms: 999,
+            ..UdpDefaultsIr::default()
+        };
+        assert_eq!(u.problems().len(), 2, "{:?}", u.problems());
+        let u = UdpDefaultsIr {
+            max_sessions_per_source: 0,
+            idle_ms: MAX_UDP_IDLE_MS + 1,
+            ..UdpDefaultsIr::default()
+        };
+        assert_eq!(u.problems().len(), 2, "{:?}", u.problems());
     }
 
     #[test]

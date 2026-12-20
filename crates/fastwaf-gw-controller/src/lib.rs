@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use fastwaf_gw_model::ir::{BudgetIr, DrainIr};
+use fastwaf_gw_model::ir::{BudgetIr, DrainIr, ListenerLimitsIr, UdpDefaultsIr};
 use fastwaf_snapshot::TlsFiles;
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
@@ -57,6 +57,20 @@ pub struct DataPlaneTemplate {
     pub controller_pod_labels: BTreeMap<String, String>,
     /// NetworkPolicy peers allowed to scrape 9090 (`networkPolicy.monitoringSelectors`).
     pub monitoring_selectors: Vec<serde_json::Value>,
+    /// L4 limits written on every listener (`gateway.proxy.limits`, amendment A12).
+    pub listener_limits: ListenerLimitsIr,
+    /// UDP session settings of every Gateway (`gateway.proxy.limits`, amendment A12).
+    pub udp: UdpDefaultsIr,
+}
+
+impl DataPlaneTemplate {
+    /// Problems with the configured listener and UDP limits; the controller refuses to start
+    /// with any.
+    pub fn limit_problems(&self) -> Vec<String> {
+        let mut out = self.listener_limits.problems();
+        out.extend(self.udp.problems());
+        out
+    }
 }
 
 /// Configuration of `fastwaf gateway controller`.

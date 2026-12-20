@@ -1057,6 +1057,17 @@
           "properties": {
             "replicas": {"type": "integer", "minimum": 1},
             "serviceType": {"type": "string", "enum": ["LoadBalancer", "ClusterIP"]},
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "maxConnections": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "maxConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpMaxSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpMaxSessionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000}
+              }
+            },
             "resources": {"$ref": "#/definitions/resources"}
           }
         },

@@ -1168,3 +1168,52 @@ fn unresolved_backends_keep_their_weight_with_no_address() {
     assert_eq!(egress, 1, "egress only to the resolved Service");
     sealed_valid(&p);
 }
+
+#[test]
+fn configured_proxy_limits_reach_every_listener_and_the_udp_settings() {
+    let mut w = world();
+    w.dataplane.listener_limits.max_connections = 20_000;
+    w.dataplane.listener_limits.max_connections_per_source = 5_000;
+    w.dataplane.udp.max_sessions_per_source = 2_500;
+    w.dataplane.udp.idle_ms = 120_000;
+    assert!(w.dataplane.limit_problems().is_empty());
+    let key = tcp_gateway(&mut w);
+    let p = plan_gateway(&w, &key, now());
+    let s = p.snapshot.as_ref().unwrap();
+    assert!(s.topology.listeners.len() >= 2);
+    for l in &s.topology.listeners {
+        assert_eq!(l.limits.max_connections, 20_000, "{}", l.name);
+        assert_eq!(l.limits.max_connections_per_source, 5_000, "{}", l.name);
+    }
+    assert_eq!(s.settings.udp.max_sessions_per_source, 2_500);
+    assert_eq!(s.settings.udp.idle_ms, 120_000);
+    assert_eq!(s.settings.udp.max_sessions, 10_000);
+    sealed_valid(&p);
+    let mut d = world();
+    let dk = tcp_gateway(&mut d);
+    let default = plan_gateway(&d, &dk, now());
+    let ds = default.snapshot.as_ref().unwrap();
+    assert_eq!(
+        ds.topology.listeners[0].limits.max_connections_per_source,
+        256
+    );
+    assert_eq!(ds.settings.udp.max_sessions_per_source, 64);
+    assert_ne!(ds.topology_digest, s.topology_digest);
+}
+
+#[test]
+fn proxy_limits_out_of_bounds_are_reported() {
+    let mut t = DataPlaneTemplate::default();
+    assert!(t.limit_problems().is_empty());
+    t.listener_limits.max_connections = 0;
+    t.udp.max_sessions_per_source = t.udp.max_sessions + 1;
+    t.udp.idle_ms = 500;
+    let p = t.limit_problems();
+    assert_eq!(p.len(), 4, "{p:?}");
+    t.listener_limits.max_connections = fastwaf_gw_model::ir::MAX_LISTENER_CONNECTIONS + 1;
+    assert!(
+        t.limit_problems()
+            .iter()
+            .any(|m| m.contains("maxConnections above"))
+    );
+}

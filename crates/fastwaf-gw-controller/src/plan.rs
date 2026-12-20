@@ -27,9 +27,8 @@ use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
 use fastwaf_gw_model::ids::{ListenerId, RouteId};
 use fastwaf_gw_model::ir::{
     AuditIr, BackendIr, ClientAuth, ClientRulesIr, EndpointsIr, GatewayRefIr, GwPolicyIr,
-    GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
-    ListenerTlsIr, MqttLimitsIr, MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr,
-    RouteKindIr, TlsCertIr, TlsMode,
+    GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerMode, ListenerTlsIr, MqttLimitsIr,
+    MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr, RouteKindIr, TlsCertIr, TlsMode,
 };
 use fastwaf_snapshot::ObjectKind;
 use serde_json::{Value, json};
@@ -1191,7 +1190,7 @@ pub fn plan_gateway(
                 tls,
                 mode: ListenerMode::Enforce,
                 override_until: None,
-                limits: ListenerLimitsIr::default(),
+                limits: world.dataplane.listener_limits.clone(),
             });
         }
         listener_irs.sort_by_key(|l| l.id);
@@ -1332,6 +1331,7 @@ pub fn plan_gateway(
         });
         settings.budget = world.dataplane.budget.clone();
         settings.drain = world.dataplane.drain.clone();
+        settings.udp = world.dataplane.udp.clone();
         let topology = GwTopologyIr {
             listeners: listener_irs,
             routes: route_irs,

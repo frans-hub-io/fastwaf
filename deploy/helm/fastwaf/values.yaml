@@ -404,6 +404,12 @@ gateway:
   proxy:
     replicas: 2
     serviceType: LoadBalancer
+    limits:
+      maxConnections: 10000
+      maxConnectionsPerSource: 256
+      udpMaxSessions: 10000
+      udpMaxSessionsPerSource: 64
+      udpIdleTimeoutMs: 30000
     resources:
       requests:
         cpu: 250m

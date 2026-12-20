@@ -880,6 +880,12 @@ pub(crate) async fn run(
         !cfg.gateway_namespaces.is_empty(),
         "at least one gateway namespace is required"
     );
+    let problems = cfg.dataplane.limit_problems();
+    anyhow::ensure!(
+        problems.is_empty(),
+        "invalid proxy limits: {}",
+        problems.join("; ")
+    );
     fastwaf_snapshot::tls::ensure_crypto_provider();
     let client = Client::try_default().await?;
     let ready = Arc::new(AtomicBool::new(false));

@@ -81,6 +81,21 @@ pub struct GatewayControllerArgs {
     /// Service type of each Gateway: LoadBalancer or ClusterIP.
     #[arg(long, default_value = "LoadBalancer")]
     pub service_type: String,
+    /// Open connections per listener and proxy pod (1 to 1 000 000).
+    #[arg(long, default_value_t = 10_000)]
+    pub max_connections: u32,
+    /// Open connections per source address and listener, IPv6 per /64 (1 to max-connections).
+    #[arg(long, default_value_t = 256)]
+    pub max_connections_per_source: u32,
+    /// UDP sessions per listener and proxy pod (1 to 1 000 000).
+    #[arg(long, default_value_t = 10_000)]
+    pub udp_max_sessions: u32,
+    /// UDP sessions per source address (1 to udp-max-sessions).
+    #[arg(long, default_value_t = 64)]
+    pub udp_max_sessions_per_source: u32,
+    /// UDP session idle timeout in milliseconds (1000 to 3600000).
+    #[arg(long, default_value_t = 30_000)]
+    pub udp_idle_timeout_ms: u32,
     /// Snapshot client certificate (controller SAN).
     #[command(flatten)]
     pub tls: SnapshotTlsArgs,
@@ -132,6 +147,25 @@ pub struct GatewayRbacArgs {
     pub gateway_namespaces: Vec<String>,
 }
 
+impl GatewayControllerArgs {
+    /// The data-plane template these flags describe; the controller checks its limits
+    /// (`DataPlaneTemplate::limit_problems`) before it starts.
+    pub fn dataplane(&self) -> fastwaf_gw_controller::DataPlaneTemplate {
+        let mut t = fastwaf_gw_controller::DataPlaneTemplate {
+            image: self.proxy_image.clone(),
+            replicas: self.replicas,
+            service_type: self.service_type.clone(),
+            ..Default::default()
+        };
+        t.listener_limits.max_connections = self.max_connections;
+        t.listener_limits.max_connections_per_source = self.max_connections_per_source;
+        t.udp.max_sessions = self.udp_max_sessions;
+        t.udp.max_sessions_per_source = self.udp_max_sessions_per_source;
+        t.udp.idle_ms = self.udp_idle_timeout_ms;
+        t
+    }
+}
+
 fn log_format(text: &str) -> LogFormat {
     if text == "text" {
         LogFormat::Text
@@ -167,16 +201,12 @@ where
 pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
     match cmd.command {
         GatewaySubcommand::Controller(args) => {
+            let dataplane = args.dataplane();
             let cfg = fastwaf_gw_controller::GatewayControllerConfig {
                 namespace: args.namespace,
                 gateway_namespaces: args.gateway_namespaces,
                 class_name: args.class_name,
-                dataplane: fastwaf_gw_controller::DataPlaneTemplate {
-                    image: args.proxy_image,
-                    replicas: args.replicas,
-                    service_type: args.service_type,
-                    ..Default::default()
-                },
+                dataplane,
                 snapshot_tls: args.tls.files(),
                 admin: args.admin,
             };
@@ -213,5 +243,71 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Debug, Parser)]
+    struct Controller {
+        #[command(flatten)]
+        args: GatewayControllerArgs,
+    }
+
+    fn parse(extra: &[&str]) -> Result<GatewayControllerArgs, clap::Error> {
+        let mut argv = vec![
+            "controller",
+            "--namespace",
+            "fastwaf-system",
+            "--gateway-namespace",
+            "iot",
+            "--proxy-image",
+            "example.com/fastwaf:dev",
+        ];
+        argv.extend_from_slice(extra);
+        Controller::try_parse_from(argv).map(|c| c.args)
+    }
+
+    #[test]
+    fn limit_flags_default_to_the_contract_values() {
+        let t = parse(&[]).unwrap().dataplane();
+        assert_eq!(t.listener_limits.max_connections, 10_000);
+        assert_eq!(t.listener_limits.max_connections_per_source, 256);
+        assert_eq!(t.udp.max_sessions, 10_000);
+        assert_eq!(t.udp.max_sessions_per_source, 64);
+        assert_eq!(t.udp.idle_ms, 30_000);
+        assert!(t.limit_problems().is_empty());
+    }
+
+    #[test]
+    fn limit_flags_reach_the_template_and_are_checked() {
+        let t = parse(&[
+            "--max-connections=20000",
+            "--max-connections-per-source=5000",
+            "--udp-max-sessions=20000",
+            "--udp-max-sessions-per-source=2500",
+            "--udp-idle-timeout-ms=120000",
+        ])
+        .unwrap()
+        .dataplane();
+        assert_eq!(t.listener_limits.max_connections, 20_000);
+        assert_eq!(t.listener_limits.max_connections_per_source, 5_000);
+        assert_eq!(t.udp.max_sessions, 20_000);
+        assert_eq!(t.udp.max_sessions_per_source, 2_500);
+        assert_eq!(t.udp.idle_ms, 120_000);
+        assert!(t.limit_problems().is_empty());
+        let bad = parse(&[
+            "--max-connections=100",
+            "--max-connections-per-source=101",
+            "--udp-idle-timeout-ms=0",
+        ])
+        .unwrap()
+        .dataplane();
+        assert_eq!(bad.limit_problems().len(), 2, "{:?}", bad.limit_problems());
+        assert!(parse(&["--max-connections=-1"]).is_err());
     }
 }

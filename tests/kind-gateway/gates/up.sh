@@ -50,13 +50,14 @@ for t in "$chart"/templates/gateway-*.yaml; do
   esac
 done
 nslist=$(IFS=,; echo "${gw_namespaces[*]}")
+read -ra chart_extra <<< "${CHART_EXTRA_ARGS:-}"
 "$HELM" template fastwaf "$chart" --namespace "$NS" \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy=Never \
   --set gateway.proxy.replicas="$PROXY_REPLICAS" --set gateway.proxy.serviceType="$SERVICE_TYPE" \
   --set-json "gateway.networkPolicy.monitoringSelectors=[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$GNS\"}},\"podSelector\":{\"matchLabels\":{\"app\":\"harness\"}}}]" \
   --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
-  "${only[@]}" > "$WORK/gateway.yaml"
+  "${chart_extra[@]}" "${only[@]}" > "$WORK/gateway.yaml"
 k apply --server-side -f "$WORK/gateway.yaml" > /dev/null
 timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-gateway-controller > /dev/null
 
