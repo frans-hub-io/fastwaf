@@ -85,9 +85,10 @@ fn cert_error(digest: &Digest, message: impl Into<String>) -> SnapshotError {
     }
 }
 
-/// Parses a reassembled `GW_TLS_CERT` object. `bytes` and the decoded key text are overwritten
-/// with zeros before this returns, on success and on failure. Error messages never quote the
-/// object.
+/// Parses a reassembled `GW_TLS_CERT` object. `bytes`, the decoded key text and the DER of the
+/// key are overwritten with zeros before this returns, on success and on failure (the JSON
+/// decoder's scratch buffer and the key inside the crypto library are not reachable). Error
+/// messages never quote the object.
 pub fn parse_tls_cert(digest: Digest, bytes: Vec<u8>) -> Result<ListenerCert, SnapshotError> {
     let decoded = serde_json::from_slice::<TlsCertIr>(&bytes);
     zero(bytes);
@@ -100,7 +101,11 @@ pub fn parse_tls_cert(digest: Digest, bytes: Vec<u8>) -> Result<ListenerCert, Sn
     let key_pem = std::mem::take(&mut ir.key_pem).into_bytes();
     let key = PrivateKeyDer::from_pem_slice(&key_pem);
     zero(key_pem);
-    let key = key.map_err(|_| cert_error(&digest, "private key does not parse"))?;
+    let mut key = key.map_err(|_| cert_error(&digest, "private key does not parse"))?;
+    let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key);
+    zeroize::Zeroize::zeroize(&mut key);
+    let signer =
+        signer.map_err(|e| cert_error(&digest, format!("private key is not usable: {e}")))?;
     let chain = CertificateDer::pem_slice_iter(ir.chain_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| cert_error(&digest, "certificate chain does not parse"))?;
@@ -119,8 +124,16 @@ pub fn parse_tls_cert(digest: Digest, bytes: Vec<u8>) -> Result<ListenerCert, Sn
             .filter_map(|n| normalize_host(n))
             .collect();
     }
-    let key = CertifiedKey::from_der(chain, key, &provider())
-        .map_err(|e| cert_error(&digest, format!("key does not match the certificate: {e}")))?;
+    let key = CertifiedKey::new(chain, signer);
+    match key.keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+        Err(e) => {
+            return Err(cert_error(
+                &digest,
+                format!("key does not match the certificate: {e}"),
+            ));
+        }
+    }
     Ok(ListenerCert {
         digest,
         key: Arc::new(key),

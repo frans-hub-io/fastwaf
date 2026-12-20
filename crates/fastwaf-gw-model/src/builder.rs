@@ -86,6 +86,21 @@ impl SnapshotBuilder {
         self.objects.get(digest).map(|(k, b)| (*k, b))
     }
 
+    /// Overwrites with zeros the canonical bytes of every secret object (`GW_TLS_CERT`) that
+    /// this builder holds alone; bytes shared with a clone or a sealed snapshot are left to the
+    /// last holder. The builder keeps the objects, so call this only when it is about to be
+    /// dropped.
+    pub fn zero_secrets(&mut self) {
+        for (kind, bytes) in self.objects.values_mut() {
+            if kind.is_secret()
+                && let Some(b) = Arc::get_mut(bytes)
+            {
+                b.fill(0);
+                std::hint::black_box(&*b);
+            }
+        }
+    }
+
     /// Seals a format-2 manifest created now. `settings` must be a `GW_SETTINGS` object and
     /// `topology` a `GW_TOPOLOGY` object of this builder. The manifest passes
     /// `Manifest::verify_gateway`; the object contents are not checked here (see
@@ -402,6 +417,34 @@ mod tests {
         assert_eq!(&Manifest::from_gateway_bytes(&bytes).unwrap(), m);
         assert!(Manifest::from_bytes(&bytes).is_err());
         assert_eq!(problems(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn secret_objects_held_alone_are_zeroed() {
+        let mut b = SnapshotBuilder::new();
+        let cert = TlsCertIr {
+            salt: "0".repeat(32),
+            source: NsNameIr {
+                namespace: "iot".into(),
+                name: "c".into(),
+            },
+            chain_pem: "chain".into(),
+            key_pem: "key material".into(),
+            dns_names: vec![],
+            not_after: 0,
+        };
+        let secret = b.add(ObjectKind::GwTlsCert, &cert).unwrap();
+        let plain = b.add(ObjectKind::GwSettings, &settings()).unwrap();
+        let shared = b.clone();
+        b.zero_secrets();
+        assert!(
+            b.get(&secret).unwrap().1.iter().any(|x| *x != 0),
+            "bytes shared with a clone are left to the last holder"
+        );
+        drop(shared);
+        b.zero_secrets();
+        assert!(b.get(&secret).unwrap().1.iter().all(|x| *x == 0));
+        assert!(b.get(&plain).unwrap().1.iter().any(|x| *x != 0));
     }
 
     #[test]

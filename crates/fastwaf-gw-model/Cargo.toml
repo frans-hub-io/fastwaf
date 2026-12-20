@@ -20,6 +20,7 @@ ipnet = { workspace = true, features = ["serde"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zeroize = "1.9.2"
 
 [dev-dependencies]
 
