@@ -359,6 +359,38 @@ async fn snapshots_of_another_gateway_are_refused_and_their_keys_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pusher_for_another_gateway_name_cannot_connect() {
+    let (_proxy, sink, server) = start().await;
+    let d = certs_dir();
+    let files = || {
+        TlsFiles::new(
+            d.join("controller.crt"),
+            d.join("controller.key"),
+            d.join("ca.crt"),
+        )
+    };
+    let other = ClientTls::new(
+        files(),
+        "00000000-0000-0000-0000-000000000002.gateway.gw-proxy.example.com",
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let refused = other
+        .endpoint(server.local_addr())
+        .unwrap()
+        .connect()
+        .await;
+    assert!(
+        refused.is_err(),
+        "the server certificate does not carry the name this pusher expects"
+    );
+    let own = ClientTls::new(files(), "gw-proxy.example.com", Duration::from_secs(60)).unwrap();
+    assert!(own.endpoint(server.local_addr()).unwrap().connect().await.is_ok());
+    assert_eq!(sink.stats().streams, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_the_controller_identity_may_sync() {
     let (_proxy, sink, server) = start().await;
     let addr = server.local_addr();
