@@ -425,6 +425,7 @@ gateway:
   alerts:
     snapshotStaleSeconds: 600
     certExpiringDays: 14
+    overrideActiveFor: 1h
   tls:
     existingSecrets:
       controller: ""

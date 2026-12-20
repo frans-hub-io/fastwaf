@@ -30,4 +30,12 @@ spec:
           annotations:
             summary: FastWAF gateway listener certificate expires soon
             description: The certificate of listener {{ "{{ $labels.listener }}" }} on pod {{ "{{ $labels.pod }}" }} expires in {{ "{{ $value | humanizeDuration }}" }}. Expired certificates keep being served; renew the Secret.
+        - alert: FastWafGatewayListenerOverride
+          expr: max by (gateway, listener, mode) (fastwaf_gw_override_active{namespace="{{ $ns }}", gateway!=""}) > 0
+          for: {{ $a.overrideActiveFor }}
+          labels:
+            severity: info
+          annotations:
+            summary: A FastWAF gateway listener runs under an override
+            description: Listener {{ "{{ $labels.listener }}" }} of Gateway {{ "{{ $labels.gateway }}" }} has been in {{ "{{ $labels.mode }}" }} mode for at least {{ $a.overrideActiveFor }}. List the overrides with kubectl get fastwaflisteneroverrides -A and delete the one that is no longer needed.
 {{- end }}
