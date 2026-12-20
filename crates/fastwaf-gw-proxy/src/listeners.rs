@@ -15,6 +15,11 @@
 //! Admission happens on the accept loop, before any read: CIDR deny/allow, the per-source
 //! connection rate, `maxConnectionsPerSource`, `maxConnections` (evicting the oldest silent
 //! connection when full), then the pod budget (`connReserveBytes`).
+//!
+//! One socket serves each `(port, protocol)`. Several TLS listeners with distinct hostnames
+//! may share it (contract amendment A2): the ClientHello is peeked, its SNI selects the
+//! listener ([`fastwaf_gw_model::GatewaySnapshot::listener_for`]), and the connection is
+//! passed through or terminated with that listener's configuration.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -22,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastwaf_gw_model::ir::{L4Protocol, ListenerMode, TlsMode};
-use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
+use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId};
 use fastwaf_snapshot::proto::ApplyError;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
@@ -32,20 +37,20 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, ConnGuard, ConnInfo, ListenerState, Refusal, SlotGuard, cidr_allowed,
-    listener_for_key, source_key,
+    BindKey, ConnGuard, ConnInfo, ListenerState, Refusal, SlotGuard, cidr_allowed, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
 use crate::tls::{
-    HandshakeResult, client_san_allowed, first_byte, peer_sans, read_client_hello, terminate,
+    HandshakeResult, Prefixed, client_san_allowed, first_byte, peer_sans, read_client_hello,
+    terminate,
 };
 
 /// Listen backlog.
 pub const BACKLOG: u32 = 1024;
 
 struct Bound {
-    name: String,
+    names: Vec<String>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -106,9 +111,13 @@ fn bind_udp(ip: IpAddr, port: u16) -> std::io::Result<UdpSocket> {
 
 /// Whether an open connection may stay under `snap` (reload matrix).
 fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
-    let Some(lid) = listener_for_key(snap, conn.key) else {
+    let lid = conn.listener_id();
+    let same_socket = snap
+        .listener(lid)
+        .is_some_and(|l| l.ir.port == conn.key.port && l.ir.protocol == conn.key.protocol);
+    if !same_socket {
         return false;
-    };
+    }
     let Some(route_id) = conn.route() else {
         return true;
     };
@@ -152,19 +161,28 @@ impl ListenerManager {
             return Vec::new();
         }
         let mut bound = self.bound.lock().await;
-        let wanted: HashMap<BindKey, (ListenerId, String)> = snap
-            .listeners
-            .iter()
-            .map(|l| {
-                (
-                    BindKey {
-                        port: l.ir.port,
-                        protocol: l.ir.protocol,
-                    },
-                    (l.ir.id, l.ir.name.clone()),
-                )
-            })
-            .collect();
+        let mut wanted: HashMap<BindKey, Vec<(ListenerId, String)>> = HashMap::new();
+        for l in &snap.listeners {
+            wanted
+                .entry(BindKey {
+                    port: l.ir.port,
+                    protocol: l.ir.protocol,
+                })
+                .or_default()
+                .push((l.ir.id, l.ir.name.clone()));
+        }
+        let bound_gauge = |name: &str, key: BindKey, v: i64| {
+            self.ctx
+                .metrics
+                .listener_bound
+                .get_or_create(&l2(
+                    "listener",
+                    name.to_owned(),
+                    "protocol",
+                    key.protocol_label(),
+                ))
+                .set(v);
+        };
         let removed: Vec<BindKey> = bound
             .keys()
             .filter(|k| !wanted.contains_key(k))
@@ -174,59 +192,45 @@ impl ListenerManager {
             if let Some(b) = bound.remove(key) {
                 b.stop.cancel();
                 let _ = b.task.await;
-                self.ctx
-                    .metrics
-                    .listener_bound
-                    .get_or_create(&l2("listener", b.name, "protocol", key.protocol_label()))
-                    .set(0);
+                for name in &b.names {
+                    bound_gauge(name, *key, 0);
+                }
             }
         }
         let mut failures = Vec::new();
         let mut keys: Vec<_> = wanted.keys().copied().collect();
         keys.sort_by_key(|k| (k.port, k.protocol_label()));
         for key in keys {
-            if bound.contains_key(&key) {
+            let group = &wanted[&key];
+            let names: Vec<String> = group.iter().map(|(_, n)| n.clone()).collect();
+            if let Some(b) = bound.get_mut(&key) {
+                for gone in b.names.iter().filter(|n| !names.contains(n)) {
+                    bound_gauge(gone, key, 0);
+                }
+                for name in &names {
+                    bound_gauge(name, key, 1);
+                }
+                b.names = names;
                 continue;
             }
-            let (id, name) = &wanted[&key];
             match self.spawn_listener(key) {
                 Ok(b) => {
-                    self.ctx
-                        .metrics
-                        .listener_bound
-                        .get_or_create(&l2(
-                            "listener",
-                            name.clone(),
-                            "protocol",
-                            key.protocol_label(),
-                        ))
-                        .set(1);
-                    tracing::info!(listener = %name, port = key.port, protocol = key.protocol_label(), "listener bound");
-                    bound.insert(
-                        key,
-                        Bound {
-                            name: name.clone(),
-                            ..b
-                        },
-                    );
+                    for name in &names {
+                        bound_gauge(name, key, 1);
+                    }
+                    tracing::info!(listeners = ?names, port = key.port, protocol = key.protocol_label(), "listener bound");
+                    bound.insert(key, Bound { names, ..b });
                 }
                 Err(e) => {
-                    tracing::warn!(listener = %name, port = key.port, error = %e, "listener bind failed");
-                    self.ctx
-                        .metrics
-                        .listener_bound
-                        .get_or_create(&l2(
-                            "listener",
-                            name.clone(),
-                            "protocol",
-                            key.protocol_label(),
-                        ))
-                        .set(0);
-                    failures.push(BindFailure {
-                        listener: *id,
-                        name: name.clone(),
-                        message: e.to_string(),
-                    });
+                    tracing::warn!(listeners = ?names, port = key.port, error = %e, "listener bind failed");
+                    for (id, name) in group {
+                        bound_gauge(name, key, 0);
+                        failures.push(BindFailure {
+                            listener: *id,
+                            name: name.clone(),
+                            message: e.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -301,7 +305,7 @@ impl ListenerManager {
             }
         };
         Ok(Bound {
-            name: String::new(),
+            names: Vec::new(),
             stop,
             task,
         })
@@ -313,25 +317,46 @@ impl ListenerManager {
         for (key, b) in bound.drain() {
             b.stop.cancel();
             let _ = b.task.await;
-            self.ctx
-                .metrics
-                .listener_bound
-                .get_or_create(&l2("listener", b.name, "protocol", key.protocol_label()))
-                .set(0);
+            for name in b.names {
+                self.ctx
+                    .metrics
+                    .listener_bound
+                    .get_or_create(&l2("listener", name, "protocol", key.protocol_label()))
+                    .set(0);
+            }
         }
     }
 }
 
 /// An admitted connection: its slot, its budget reservation and its table entry.
 struct Admitted {
+    /// The socket's first listener (the only one unless TLS listeners share the port).
     listener: ListenerId,
     name: String,
     mode: ListenerMode,
+    /// Several TLS listeners share the port: the SNI selects the listener.
+    shared: bool,
     _slot: SlotGuard,
     _reservation: Reservation,
     guard: ConnGuard,
 }
 
+fn override_audit(ctx: &Ctx, name: &str, mode: ListenerMode, ip: IpAddr) {
+    if mode != ListenerMode::Enforce {
+        ctx.audit.emit(AuditEvent {
+            kind: "override_connection",
+            listener: name.to_owned(),
+            source: Some(ip),
+            mode: Some(crate::mode_label(mode)),
+            ..AuditEvent::default()
+        });
+    }
+}
+
+/// Admission before any read (GW-10, GW-25). On a port shared by several TLS listeners the
+/// peer must be allowed by the CIDR lists of at least one of them, and the caps and the rate
+/// come from the port's first listener; the selected listener's CIDR lists are checked again
+/// after the SNI is known.
 fn admit(
     ctx: &Arc<Ctx>,
     key: BindKey,
@@ -339,8 +364,11 @@ fn admit(
     peer: SocketAddr,
 ) -> Option<Admitted> {
     let snap = ctx.store.load()?;
-    let lid = listener_for_key(&snap, key)?;
-    let l = snap.listener(lid)?;
+    let mut on = snap.listeners_on(key.port, key.protocol);
+    let l = on.next()?;
+    let others: Vec<&CompiledListener> = on.collect();
+    let shared = !others.is_empty();
+    let lid = l.ir.id;
     let name = l.ir.name.clone();
     let ip = peer.ip().to_canonical();
     let sk = source_key(ip);
@@ -354,7 +382,7 @@ fn admit(
         }
         None
     };
-    if !cidr_allowed(&l.ir.limits, ip) {
+    if !cidr_allowed(&l.ir.limits, ip) && !others.iter().any(|o| cidr_allowed(&o.ir.limits, ip)) {
         return refuse(Refusal::Denied);
     }
     if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
@@ -370,22 +398,17 @@ fn admit(
     else {
         return refuse(Refusal::Admission);
     };
-    let guard = ctx.conns.register(key, &name, ip, &ctx.metrics);
+    let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
     state.register_silent(&guard.conn);
-    if l.ir.mode != ListenerMode::Enforce {
-        ctx.audit.emit(AuditEvent {
-            kind: "override_connection",
-            listener: name.clone(),
-            source: Some(ip),
-            mode: Some(crate::mode_label(l.ir.mode)),
-            ..AuditEvent::default()
-        });
+    if !shared {
+        override_audit(ctx, &name, l.ir.mode, ip);
     }
     ctx.metrics.connection(&name, "accepted");
     Some(Admitted {
         listener: lid,
         name,
         mode: l.ir.mode,
+        shared,
         _slot: slot,
         _reservation: reservation,
         guard,
@@ -419,13 +442,12 @@ async fn accept_loop(
         let ctx = Arc::clone(&ctx);
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            let name = adm.name.clone();
             let conn = Arc::clone(&adm.guard.conn);
             let label = tokio::select! {
                 l = serve_conn(&ctx, &state, &adm, stream) => l,
                 () = conn.kill.cancelled() => "evicted",
             };
-            ctx.metrics.close(&name, label);
+            ctx.metrics.close(&conn.listener_name(), label);
             drop(adm);
         });
     }
@@ -444,146 +466,228 @@ fn fwd_settings(snap: &GatewaySnapshot, listener: ListenerId) -> FwdSettings {
     }
 }
 
+/// What a TLS listener needs at handshake time, read from one snapshot.
+struct TlsListener {
+    id: ListenerId,
+    mode: ListenerMode,
+    tls_mode: Option<TlsMode>,
+    client_sans: Vec<String>,
+    client_auth: Option<crate::mqtt::ClientAuthState>,
+    config: Option<Arc<rustls::ServerConfig>>,
+}
+
+impl TlsListener {
+    fn of(l: &CompiledListener) -> Self {
+        let tls = l.ir.tls.as_ref();
+        TlsListener {
+            id: l.ir.id,
+            mode: l.ir.mode,
+            tls_mode: tls.map(|t| t.mode),
+            client_sans: tls.map(|t| t.client_sans.clone()).unwrap_or_default(),
+            client_auth: tls.map(crate::mqtt::ClientAuthState::of),
+            config: l.tls.clone(),
+        }
+    }
+}
+
+enum Client {
+    Plain(TcpStream, Vec<u8>),
+    Tls(Box<tokio_rustls::server::TlsStream<Prefixed<TcpStream>>>),
+}
+
+/// The client side of an accepted connection, after TLS when there is TLS.
+struct Accepted {
+    client: Client,
+    listener: ListenerId,
+    mode: ListenerMode,
+    sni: Option<String>,
+    sans: Vec<String>,
+    peer: Option<crate::mqtt::PeerTls>,
+}
+
 /// Handles one admitted TCP or TLS connection; returns the close label.
 async fn serve_conn(
     ctx: &Arc<Ctx>,
     state: &Arc<ListenerState>,
     adm: &Admitted,
-    mut stream: TcpStream,
+    stream: TcpStream,
 ) -> &'static str {
-    let conn = &adm.guard.conn;
-    let Some(snap) = ctx.store.load() else {
-        return "no_route";
+    let accepted = if adm.guard.conn.key.protocol == L4Protocol::Tls {
+        match accept_tls(ctx, state, adm, stream).await {
+            Ok(a) => a,
+            Err(label) => return label,
+        }
+    } else {
+        Accepted {
+            client: Client::Plain(stream, Vec::new()),
+            listener: adm.listener,
+            mode: adm.mode,
+            sni: None,
+            sans: Vec::new(),
+            peer: None,
+        }
     };
-    let Some(listener) = snap.listener(adm.listener) else {
-        return "no_route";
-    };
-    let protocol = listener.ir.protocol;
-    let tls_mode = listener.ir.tls.as_ref().map(|t| t.mode);
-    let client_sans = listener
-        .ir
-        .tls
-        .as_ref()
-        .map(|t| t.client_sans.clone())
-        .unwrap_or_default();
-    let client_auth = listener
-        .ir
-        .tls
-        .as_ref()
-        .map(crate::mqtt::ClientAuthState::of);
-    let tls_settings = snap.settings.tls.clone();
-    let server_config = listener.tls.clone();
-    drop(snap);
+    forward_accepted(ctx, accepted, &adm.guard.conn).await
+}
 
+/// The TLS part of a connection (GW-14): handshake slots, the first byte, then either the
+/// Passthrough peek or the Terminate handshake. On a port shared by several TLS listeners the
+/// ClientHello is always peeked first and its SNI selects the listener (amendment A2).
+async fn accept_tls(
+    ctx: &Arc<Ctx>,
+    state: &Arc<ListenerState>,
+    adm: &Admitted,
+    mut stream: TcpStream,
+) -> Result<Accepted, &'static str> {
+    let conn = &adm.guard.conn;
+    let (tls_settings, first_listener) = {
+        let snap = ctx.store.load().ok_or("no_route")?;
+        let l = snap.listener(adm.listener).ok_or("no_route")?;
+        (snap.settings.tls.clone(), TlsListener::of(l))
+    };
     let handshake = |r: HandshakeResult| {
         ctx.metrics
             .handshakes
             .get_or_create(&l2("listener", adm.name.clone(), "result", r.as_str()))
             .inc();
     };
-
-    enum Client {
-        Plain(TcpStream, Vec<u8>),
-        Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+    let sk = source_key(conn.source);
+    let mut hs = state.take_handshake(
+        tls_settings.max_handshakes,
+        tls_settings.max_handshakes_per_source,
+        sk,
+    );
+    if hs.is_none() && state.evict_oldest_silent_except(conn.id) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(100);
+        while hs.is_none() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            hs = state.take_handshake(
+                tls_settings.max_handshakes,
+                tls_settings.max_handshakes_per_source,
+                sk,
+            );
+        }
     }
-    let (client, sni, sans, peer) = if protocol == L4Protocol::Tls {
-        let sk = source_key(conn.source);
-        let mut hs = state.take_handshake(
-            tls_settings.max_handshakes,
-            tls_settings.max_handshakes_per_source,
-            sk,
-        );
-        if hs.is_none() && state.evict_oldest_silent_except(conn.id) {
-            let until = tokio::time::Instant::now() + Duration::from_millis(100);
-            while hs.is_none() && tokio::time::Instant::now() < until {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                hs = state.take_handshake(
-                    tls_settings.max_handshakes,
-                    tls_settings.max_handshakes_per_source,
-                    sk,
-                );
-            }
-        }
-        let Some(_hs) = hs else {
-            handshake(HandshakeResult::Limited);
-            return "tls";
-        };
-        let first = Duration::from_millis(u64::from(tls_settings.first_byte_ms));
-        if let Err(r) = first_byte(&stream, first).await {
-            handshake(r);
-            return "tls";
-        }
-        conn.mark_spoke();
-        conn.touch();
-        match tls_mode {
-            Some(TlsMode::Passthrough) => match read_client_hello(&mut stream, first).await {
-                Ok((prefix, Some(sni))) => {
-                    handshake(HandshakeResult::Ok);
-                    (Client::Plain(stream, prefix), Some(sni), Vec::new(), None)
-                }
-                Ok((_, None)) => {
-                    handshake(HandshakeResult::Ok);
-                    return "sni";
-                }
+    let Some(_hs) = hs else {
+        handshake(HandshakeResult::Limited);
+        return Err("tls");
+    };
+    let first = Duration::from_millis(u64::from(tls_settings.first_byte_ms));
+    if let Err(r) = first_byte(&stream, first).await {
+        handshake(r);
+        return Err("tls");
+    }
+    conn.mark_spoke();
+    conn.touch();
+    let (listener, prefix, peeked_sni) =
+        if adm.shared || first_listener.tls_mode == Some(TlsMode::Passthrough) {
+            let (prefix, sni) = match read_client_hello(&mut stream, first).await {
+                Ok(p) => p,
                 Err(r) => {
                     handshake(r);
-                    return "tls";
+                    return Err("tls");
                 }
-            },
-            _ => {
-                let Some(config) = server_config else {
-                    return "tls";
+            };
+            let listener = if adm.shared {
+                let snap = ctx.store.load().ok_or("no_route")?;
+                let Some(l) = snap.listener_for(conn.key.port, conn.key.protocol, sni.as_deref())
+                else {
+                    handshake(HandshakeResult::Ok);
+                    return Err("sni");
                 };
-                let timeout = Duration::from_millis(u64::from(tls_settings.handshake_ms));
-                let tls = match terminate(stream, config, timeout).await {
-                    Ok(t) => t,
-                    Err(r) => {
-                        handshake(r);
-                        return "tls";
-                    }
-                };
-                if !client_san_allowed(&tls, &client_sans) {
-                    handshake(HandshakeResult::SanMismatch);
-                    return "client_san";
+                if !cidr_allowed(&l.ir.limits, conn.source) {
+                    ctx.metrics.connection(&l.ir.name, Refusal::Denied.label());
+                    return Err("denied");
                 }
-                handshake(HandshakeResult::Ok);
-                let sni = tls.get_ref().1.server_name().map(str::to_owned);
-                let sans = peer_sans(&tls);
-                let peer = client_auth.map(|verified| crate::mqtt::PeerTls {
-                    chain: tls
-                        .get_ref()
-                        .1
-                        .peer_certificates()
-                        .map(<[_]>::to_vec)
-                        .unwrap_or_default(),
-                    verified,
-                });
-                (Client::Tls(Box::new(tls)), sni, sans, peer)
-            }
-        }
-    } else {
-        (Client::Plain(stream, Vec::new()), None, Vec::new(), None)
+                conn.set_listener(l.ir.id, &l.ir.name);
+                override_audit(ctx, &l.ir.name, l.ir.mode, conn.source);
+                TlsListener::of(l)
+            } else {
+                first_listener
+            };
+            (listener, prefix, Some(sni))
+        } else {
+            (first_listener, Vec::new(), None)
+        };
+    let accepted = |client, sni, sans, peer| Accepted {
+        client,
+        listener: listener.id,
+        mode: listener.mode,
+        sni,
+        sans,
+        peer,
     };
-    let transport_at = std::time::Instant::now();
+    if listener.tls_mode == Some(TlsMode::Passthrough) {
+        handshake(HandshakeResult::Ok);
+        let Some(Some(sni)) = peeked_sni else {
+            return Err("sni");
+        };
+        return Ok(accepted(
+            Client::Plain(stream, prefix),
+            Some(sni),
+            Vec::new(),
+            None,
+        ));
+    }
+    let Some(config) = listener.config.clone() else {
+        return Err("tls");
+    };
+    let timeout = Duration::from_millis(u64::from(tls_settings.handshake_ms));
+    let tls = match terminate(Prefixed::new(prefix, stream), config, timeout).await {
+        Ok(t) => t,
+        Err(r) => {
+            handshake(r);
+            return Err("tls");
+        }
+    };
+    if !client_san_allowed(&tls, &listener.client_sans) {
+        handshake(HandshakeResult::SanMismatch);
+        return Err("client_san");
+    }
+    handshake(HandshakeResult::Ok);
+    let sni = tls.get_ref().1.server_name().map(str::to_owned);
+    let sans = peer_sans(&tls);
+    let peer = listener
+        .client_auth
+        .clone()
+        .map(|verified| crate::mqtt::PeerTls {
+            chain: tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .map(<[_]>::to_vec)
+                .unwrap_or_default(),
+            verified,
+        });
+    Ok(accepted(Client::Tls(Box::new(tls)), sni, sans, peer))
+}
 
+/// Routes an accepted connection, dials its backend and forwards: raw, or through the MQTT
+/// host when the route inspects MQTT and the listener is not under a `passthrough` override.
+async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> &'static str {
+    let transport_at = std::time::Instant::now();
     let Some(snap) = ctx.store.load() else {
         return "no_route";
     };
-    if listener_for_key(&snap, conn.key) != Some(adm.listener) {
+    let still_here = snap
+        .listener(a.listener)
+        .is_some_and(|l| l.ir.port == conn.key.port && l.ir.protocol == conn.key.protocol);
+    if !still_here {
         return "no_route";
     }
-    let Some(route) = snap.route_for(adm.listener, sni.as_deref()) else {
-        return if protocol == L4Protocol::Tls {
+    let Some(route) = snap.route_for(a.listener, a.sni.as_deref()) else {
+        return if conn.key.protocol == L4Protocol::Tls {
             "sni"
         } else {
             "no_route"
         };
     };
+    let name = conn.listener_name();
     let upstream_settings = snap.settings.upstream.clone();
-    let settings = fwd_settings(&snap, adm.listener);
+    let settings = fwd_settings(&snap, a.listener);
     let mqtt = match &route.ir.protocol {
         Some(fastwaf_gw_model::ir::ProtocolIr::Mqtt { limits, .. })
-            if adm.mode != ListenerMode::Passthrough =>
+            if a.mode != ListenerMode::Passthrough =>
         {
             Some(crate::mqtt::limits(limits))
         }
@@ -603,31 +707,31 @@ async fn serve_conn(
     let up_bytes = ctx
         .metrics
         .bytes
-        .get_or_create(&l2("listener", adm.name.clone(), "direction", "up"))
+        .get_or_create(&l2("listener", name.clone(), "direction", "up"))
         .clone();
     let down_bytes = ctx
         .metrics
         .bytes
-        .get_or_create(&l2("listener", adm.name.clone(), "direction", "down"))
+        .get_or_create(&l2("listener", name.clone(), "direction", "down"))
         .clone();
     if let Some(limits) = mqtt {
         let judge = crate::mqtt::SnapshotJudge {
             store: Arc::clone(&ctx.store),
-            listener: adm.listener,
-            listener_name: adm.name.clone(),
+            listener: a.listener,
+            listener_name: name,
             route: route_id,
             source: conn.source,
-            tls_peer_sans: sans,
+            tls_peer_sans: a.sans,
             audit: ctx.audit.clone(),
             epoch: ctx.epoch,
-            peer,
+            peer: a.peer,
         };
         let session = fastwaf_mqtt::Session::new(limits, transport_at);
         let counters = crate::mqtt::Counters {
             up: &up_bytes,
             down: &down_bytes,
         };
-        return match client {
+        return match a.client {
             Client::Plain(s, _) => {
                 crate::mqtt::serve(
                     s,
@@ -656,7 +760,7 @@ async fn serve_conn(
             }
         };
     }
-    let end = match client {
+    let end = match a.client {
         Client::Plain(s, prefix) => {
             if !prefix.is_empty() {
                 use tokio::io::AsyncWriteExt;

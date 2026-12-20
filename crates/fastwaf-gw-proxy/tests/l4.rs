@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, RouteKindIr};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UdpSocket;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -168,46 +168,6 @@ async fn tls_without_matching_route_is_closed() {
     })
     .await;
     assert_eq!(a.accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-/// A TLS backend terminating with `cert`, writing `tag` after the handshake, then echoing.
-async fn tls_backend(cert: &str, tag: &'static [u8]) -> std::net::SocketAddr {
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let chain = CertificateDer::pem_slice_iter(read_cert(&format!("{cert}.crt")).as_bytes())
-        .map(Result::unwrap)
-        .collect();
-    let key = PrivateKeyDer::from_pem_slice(read_cert(&format!("{cert}.key")).as_bytes()).unwrap();
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(chain, key)
-    .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let l = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((s, _)) = l.accept().await else { return };
-            let acceptor = acceptor.clone();
-            tokio::spawn(async move {
-                let Ok(mut t) = acceptor.accept(s).await else {
-                    return;
-                };
-                let _ = t.write_all(tag).await;
-                let mut buf = vec![0_u8; 4096];
-                while let Ok(n) = t.read(&mut buf).await {
-                    if n == 0 || t.write_all(&buf[..n]).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    addr
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

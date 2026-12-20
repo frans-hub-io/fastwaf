@@ -13,8 +13,9 @@
 //! | `GW_TLS_CERT` | per certificate | - | [`TlsCertIr`], secret (GW-18) |
 //!
 //! [`validate`] checks the cross-object rules that the manifest alone cannot: unique ids,
-//! referenced digests listed with the right kind, ports, TLS settings, protocol attachment and
-//! caps. Any violation fails the whole apply, so the last good snapshot stays.
+//! referenced digests listed with the right kind, ports (one listener per transport port,
+//! except that several TLS listeners may share a port when their hostnames differ), TLS
+//! settings, protocol attachment and caps. Any violation fails the whole apply, so the last good snapshot stays.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -26,6 +27,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ListenerId, RouteId};
+use crate::store::normalize_host;
 
 /// Diagnostic codes of [`validate`].
 pub mod codes {
@@ -752,7 +754,7 @@ pub fn validate(
     validate_settings(settings, &mut p);
 
     let mut listeners: HashMap<ListenerId, &ListenerIr> = HashMap::new();
-    let mut ports: HashSet<(&'static str, u16)> = HashSet::new();
+    let mut ports: HashMap<(&'static str, u16), Vec<&ListenerIr>> = HashMap::new();
     let mut previous: Option<ListenerId> = None;
     for l in &topology.listeners {
         let what = format!("listener {} ({})", l.id.0, l.name);
@@ -766,15 +768,36 @@ pub fn validate(
         listeners.insert(l.id, l);
         if l.port == 0 {
             p.push(codes::LISTENER, format!("{what}: port 0"));
-        } else if !ports.insert((transport(l.protocol), l.port)) {
-            p.push(
-                codes::LISTENER,
-                format!(
-                    "{what}: {} port {} used twice",
-                    transport(l.protocol),
-                    l.port
-                ),
-            );
+        } else {
+            let sharing = ports.entry((transport(l.protocol), l.port)).or_default();
+            let host = l.hostname.as_deref().and_then(normalize_host);
+            if sharing
+                .iter()
+                .any(|o| l.protocol != L4Protocol::Tls || o.protocol != L4Protocol::Tls)
+            {
+                p.push(
+                    codes::LISTENER,
+                    format!(
+                        "{what}: {} port {} used twice",
+                        transport(l.protocol),
+                        l.port
+                    ),
+                );
+            } else if sharing
+                .iter()
+                .any(|o| o.hostname.as_deref().and_then(normalize_host) == host)
+            {
+                p.push(
+                    codes::LISTENER,
+                    format!(
+                        "{what}: hostname {} used twice on {} port {}",
+                        host.as_deref().unwrap_or("(none)"),
+                        transport(l.protocol),
+                        l.port
+                    ),
+                );
+            }
+            sharing.push(l);
         }
         if l.mode != ListenerMode::Enforce && l.override_until.is_none() {
             p.push(

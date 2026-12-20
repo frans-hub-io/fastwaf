@@ -401,9 +401,14 @@ fn route_kinds_and_conflicts() {
             "{n}"
         );
     }
+    let shadowed = cond(&listener(&p, "d").conditions, types::PROGRAMMED);
+    assert!(!shadowed.status);
     let t2 = cond(&listener(&p, "t2").conditions, types::PROGRAMMED);
-    assert_eq!(t2.reason, reasons::PENDING);
-    assert!(t2.message.contains("one listener per port"));
+    assert_eq!(
+        t2.reason,
+        cond(&p.gateway_status.conditions, types::PROGRAMMED).reason,
+        "t2 shares 443 with t1 and follows the Gateway"
+    );
     let names: Vec<&str> = p
         .snapshot
         .as_ref()
@@ -415,7 +420,7 @@ fn route_kinds_and_conflicts() {
         .collect();
     let mut sorted = names.clone();
     sorted.sort();
-    assert_eq!(sorted, ["e", "f", "t1"]);
+    assert_eq!(sorted, ["e", "f", "t1", "t2"]);
     sealed_valid(&p);
 }
 
@@ -890,7 +895,10 @@ fn route_ids_follow_age_and_listener_ids_follow_port_and_protocol() {
         .find(|l| l.name == "tls")
         .unwrap()
         .id;
-    assert_eq!(before, listener_id(8883, Some(L4Protocol::Tls)));
+    assert_eq!(
+        before,
+        tls_listener_id(8883, hostname_slot("*.example.com"))
+    );
     w.gateways.get_mut(&k).unwrap().listeners[1].name = "renamed".into();
     for r in &mut w.routes {
         r.parent_refs[0].section_name = Some("renamed".into());
@@ -978,7 +986,8 @@ fn manifests_list_only_referenced_objects() {
             .iter()
             .filter(|k| **k == ObjectKind::GwEndpoints)
             .count(),
-        1
+        2,
+        "broker (winner) and echo (on-shadow, a second TLS listener on 8883); not loser's"
     );
     assert_eq!(
         kinds
@@ -1005,4 +1014,104 @@ fn bind_failures_make_the_listener_not_programmed() {
     assert!(mqtt.message.contains("address in use"));
     assert!(cond(&listener(&p, "udp").conditions, types::PROGRAMMED).status);
     assert!(cond(&p.gateway_status.conditions, types::PROGRAMMED).status);
+}
+
+#[test]
+fn tls_listeners_share_a_port_by_hostname() {
+    let mut w = world();
+    let listeners = |extra: bool| {
+        let mut v = vec![
+            json!({"name": "a", "port": 443, "protocol": "TLS", "hostname": "a.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}}),
+            json!({"name": "b", "port": 443, "protocol": "TLS", "hostname": "b.example.com", "tls": {"mode": "Passthrough"}}),
+            json!({"name": "any", "port": 443, "protocol": "TLS", "tls": {"certificateRefs": [{"name": "cert"}]}}),
+            json!({"name": "tcp1", "port": 1883, "protocol": "TCP"}),
+            json!({"name": "tcp2", "port": 1883, "protocol": "TCP", "hostname": "x.example.com"}),
+        ];
+        if extra {
+            v.push(json!({"name": "c", "port": 443, "protocol": "TLS", "hostname": "c.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}}));
+        }
+        Value::Array(v)
+    };
+    let k = add_gateway(&mut w, gateway("gw", 1, listeners(false)));
+    let t0 = "2026-01-01T00:00:00Z";
+    w.routes = vec![
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "on-port",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "port": 443}], "hostnames": ["a.example.com", "b.example.com"], "rules": backends("echo", 8080)}),
+        ),
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "on-any",
+            t0,
+            json!({"parentRefs": [{"name": "gw", "sectionName": "any"}], "hostnames": ["z.example.com"], "rules": backends("echo", 8080)}),
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    let s = p.snapshot.as_ref().unwrap();
+    let ids: BTreeMap<&str, ListenerId> = s
+        .topology
+        .listeners
+        .iter()
+        .map(|l| (l.name.as_str(), l.id))
+        .collect();
+    assert_eq!(
+        ids.keys().copied().collect::<Vec<_>>(),
+        ["a", "any", "b", "tcp1"],
+        "every valid TLS listener of 443 is in the snapshot; tcp2 is shadowed"
+    );
+    assert_eq!(ids["any"], listener_id(443, Some(L4Protocol::Tls)));
+    assert_eq!(
+        ids["a"],
+        tls_listener_id(443, hostname_slot("a.example.com"))
+    );
+    assert_ne!(ids["a"], ids["b"]);
+    assert!(ids.values().all(|id| id.0 & 0xffff != 0));
+    sealed_valid(&p);
+    let on_port = s
+        .topology
+        .routes
+        .iter()
+        .find(|r| r.name == "on-port")
+        .unwrap();
+    assert_eq!(
+        on_port.listeners.len(),
+        3,
+        "a, b and any (a listener without a hostname takes every route hostname)"
+    );
+    assert!(on_port.protocol.is_none(), "b is Passthrough");
+    applied(&mut w, &k, &p);
+    let p = plan_gateway(&w, &k, now());
+    for name in ["a", "b", "any"] {
+        assert!(
+            cond(&listener(&p, name).conditions, types::PROGRAMMED).status,
+            "{name} programmed"
+        );
+    }
+    let tcp2 = cond(&listener(&p, "tcp2").conditions, types::PROGRAMMED);
+    assert!(!tcp2.status && tcp2.message.contains("only TLS listeners can share a port"));
+    let ports = p.provision.as_ref().unwrap();
+    let service_ports = ports.service["spec"]["ports"].as_array().unwrap();
+    assert_eq!(
+        service_ports.iter().filter(|sp| sp["port"] == 443).count(),
+        1,
+        "one Service port for the shared listener port"
+    );
+
+    w.gateways.get_mut(&k).unwrap().listeners = gateway("gw", 2, listeners(true)).listeners;
+    let p2 = plan_gateway(&w, &k, now());
+    let s2 = p2.snapshot.as_ref().unwrap();
+    for l in &s2.topology.listeners {
+        if let Some(id) = ids.get(l.name.as_str()) {
+            assert_eq!(
+                l.id, *id,
+                "{} keeps its id when a listener is added",
+                l.name
+            );
+        }
+    }
+    sealed_valid(&p2);
 }

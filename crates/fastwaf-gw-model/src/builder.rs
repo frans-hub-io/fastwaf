@@ -516,6 +516,52 @@ mod tests {
     }
 
     #[test]
+    fn tls_listeners_share_a_port_only_with_distinct_hostnames() {
+        let passthrough = |id: u32, host: Option<&str>| ListenerIr {
+            id: ListenerId(id),
+            name: format!("tls-{id}"),
+            port: 8883,
+            protocol: L4Protocol::Tls,
+            hostname: host.map(str::to_owned),
+            tls: Some(ListenerTlsIr {
+                mode: TlsMode::Passthrough,
+                certificates: vec![],
+                client_ca: None,
+                client_sans: vec![],
+                client_auth: ClientAuth::None,
+            }),
+            mode: ListenerMode::Enforce,
+            override_until: None,
+            limits: ListenerLimitsIr::default(),
+        };
+        let ok = build(|t, _| {
+            t.listeners.push(passthrough(4, Some("other.example.com")));
+            t.listeners.push(passthrough(5, Some("*.example.com")));
+            t.listeners.push(passthrough(6, None));
+        });
+        assert_eq!(problems(&ok), Vec::<String>::new());
+        let bad = build(|t, _| {
+            t.listeners.push(passthrough(4, Some("MQTT.example.com.")));
+            t.listeners.push(passthrough(5, None));
+            t.listeners.push(passthrough(6, None));
+        });
+        let p = problems(&bad);
+        for e in [
+            "listener 4 (tls-4): hostname mqtt.example.com used twice on tcp port 8883",
+            "listener 6 (tls-6): hostname (none) used twice on tcp port 8883",
+        ] {
+            assert!(p.iter().any(|m| m.contains(e)), "missing {e:?} in {p:?}");
+        }
+        assert_eq!(p.len(), 2, "{p:?}");
+        let tcp = build(|t, _| t.listeners[0].port = 8883);
+        assert_eq!(
+            problems(&tcp),
+            vec!["listener 2 (mqtts): tcp port 8883 used twice".to_owned()],
+            "a TCP listener owns its port"
+        );
+    }
+
+    #[test]
     fn validate_settings_and_sorting() {
         let mut b = build(|t, _| {
             t.routes.swap(0, 1);

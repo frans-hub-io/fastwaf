@@ -11,13 +11,19 @@
 //! Passthrough: the first record is read (at most 16 KiB of payload, within `firstByteMs`),
 //! the ClientHello must be complete inside it, and its SNI selects the route. The bytes read
 //! are forwarded to the backend unchanged before the streams are spliced.
+//!
+//! A port shared by several TLS listeners (distinct hostnames, contract amendment A2) always
+//! peeks the first record the same way; its SNI selects the listener, and a Terminate listener
+//! then runs its handshake over a [`Prefixed`] stream that replays the peeked bytes.
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::ServerConfig;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
@@ -116,12 +122,81 @@ pub async fn first_byte(stream: &TcpStream, timeout: Duration) -> Result<(), Han
     }
 }
 
+/// A stream that first returns bytes already read from it (a peeked ClientHello), then reads
+/// on. The replayed bytes are freed once they have been read.
+#[derive(Debug)]
+pub struct Prefixed<S> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: S,
+}
+
+impl<S> Prefixed<S> {
+    /// `inner`, replaying `prefix` first.
+    pub fn new(prefix: Vec<u8>, inner: S) -> Self {
+        Prefixed {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+
+    /// The underlying stream.
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+
+    /// Bytes not replayed yet.
+    pub fn pending(&self) -> usize {
+        self.prefix.len() - self.pos
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        if me.pos < me.prefix.len() {
+            let n = (me.prefix.len() - me.pos).min(buf.remaining());
+            buf.put_slice(&me.prefix[me.pos..me.pos + n]);
+            me.pos += n;
+            if me.pos == me.prefix.len() {
+                me.prefix = Vec::new();
+                me.pos = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut me.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 /// Terminates TLS within `timeout`.
-pub async fn terminate(
-    stream: TcpStream,
+pub async fn terminate<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
     config: Arc<ServerConfig>,
     timeout: Duration,
-) -> Result<TlsStream<TcpStream>, HandshakeResult> {
+) -> Result<TlsStream<S>, HandshakeResult> {
     tokio::time::timeout(timeout, TlsAcceptor::from(config).accept(stream))
         .await
         .map_err(|_| HandshakeResult::Timeout)?
@@ -131,7 +206,7 @@ pub async fn terminate(
 /// `true` when the verified client leaf carries one of `allowed` (case-insensitive), or no
 /// SANs are required; `false` when a list is set and the leaf matches none. No certificate
 /// passes (`clientAuth: OPTIONAL`).
-pub fn client_san_allowed(stream: &TlsStream<TcpStream>, allowed: &[String]) -> bool {
+pub fn client_san_allowed<S>(stream: &TlsStream<S>, allowed: &[String]) -> bool {
     if allowed.is_empty() {
         return true;
     }
@@ -145,7 +220,7 @@ pub fn client_san_allowed(stream: &TlsStream<TcpStream>, allowed: &[String]) -> 
 }
 
 /// Verified client certificate DNS SANs (for the policy's `tls_peer_sans`).
-pub fn peer_sans(stream: &TlsStream<TcpStream>) -> Vec<String> {
+pub fn peer_sans<S>(stream: &TlsStream<S>) -> Vec<String> {
     let (_, conn) = stream.get_ref();
     conn.peer_certificates()
         .and_then(|c| c.first())

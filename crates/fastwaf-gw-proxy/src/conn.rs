@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::metrics::{Metrics, l1};
 
-/// Keys a bound socket: the port and the listener protocol (TCP and TLS share the TCP port
-/// space, which the snapshot validation keeps unique).
+/// Keys a bound socket: the port and the listener protocol. TCP and TLS share the TCP port
+/// space; the snapshot validation lets only TLS listeners with distinct hostnames share one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindKey {
     /// Port.
@@ -76,10 +76,14 @@ pub struct ConnInfo {
     pub id: u64,
     /// Bound socket it was accepted on.
     pub key: BindKey,
-    /// Listener name (metric label).
+    /// Name of the listener the connection was admitted on (metric label of
+    /// `fastwaf_gw_connections_open`); on a port shared by several TLS listeners, the port's
+    /// first listener.
     pub listener: String,
     /// Peer address.
     pub source: IpAddr,
+    listener_id: AtomicU32,
+    selected: Mutex<Option<String>>,
     route: AtomicU64,
     service: Mutex<Option<(NsNameIr, u16)>>,
     silent: AtomicBool,
@@ -96,6 +100,25 @@ pub struct ConnInfo {
 const NO_ROUTE: u64 = u64::MAX;
 
 impl ConnInfo {
+    /// The listener serving the connection: the one it was admitted on, or the one its SNI
+    /// selected on a shared port.
+    pub fn listener_id(&self) -> ListenerId {
+        ListenerId(self.listener_id.load(Ordering::Acquire))
+    }
+
+    /// Records the listener the SNI selected on a shared port.
+    pub fn set_listener(&self, id: ListenerId, name: &str) {
+        self.listener_id.store(id.0, Ordering::Release);
+        *lock(&self.selected) = Some(name.to_owned());
+    }
+
+    /// Name of the serving listener (metric label of closes and traffic).
+    pub fn listener_name(&self) -> String {
+        lock(&self.selected)
+            .clone()
+            .unwrap_or_else(|| self.listener.clone())
+    }
+
     /// The route the connection was matched to.
     pub fn route(&self) -> Option<RouteId> {
         match self.route.load(Ordering::Acquire) {
@@ -408,7 +431,7 @@ impl ConnTable {
     pub fn register(
         self: &Arc<Self>,
         key: BindKey,
-        listener: &str,
+        (id, listener): (ListenerId, &str),
         source: IpAddr,
         metrics: &Arc<Metrics>,
     ) -> ConnGuard {
@@ -417,6 +440,8 @@ impl ConnTable {
             key,
             listener: listener.to_owned(),
             source,
+            listener_id: AtomicU32::new(id.0),
+            selected: Mutex::new(None),
             route: AtomicU64::new(NO_ROUTE),
             service: Mutex::new(None),
             silent: AtomicBool::new(true),
@@ -465,15 +490,15 @@ impl ConnTable {
     }
 }
 
-/// A listener id with its bind key, for checks against a new snapshot.
+/// The first listener (lowest id) of a bound socket: the only one, except on a port shared
+/// by several TLS listeners.
 pub fn listener_for_key(
     snapshot: &fastwaf_gw_model::GatewaySnapshot,
     key: BindKey,
 ) -> Option<ListenerId> {
     snapshot
-        .listeners
-        .iter()
-        .find(|l| l.ir.port == key.port && l.ir.protocol == key.protocol)
+        .listeners_on(key.port, key.protocol)
+        .next()
         .map(|l| l.ir.id)
 }
 
@@ -528,7 +553,7 @@ mod tests {
         );
         let table = Arc::new(ConnTable::default());
         let metrics = Arc::new(Metrics::default());
-        let conn = table.register(state.key, "l", a, &metrics);
+        let conn = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
         state.register_silent(&conn.conn);
         let g3 = state.take_slot(&limits, c).unwrap();
         assert!(conn.conn.kill.is_cancelled());

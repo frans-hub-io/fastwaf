@@ -68,6 +68,51 @@ impl GatewaySnapshot {
             .map(|i| &self.routes[i])
     }
 
+    /// The listeners bound to one socket: the same port and protocol (several only for TLS
+    /// listeners with distinct hostnames), in id order.
+    pub fn listeners_on(
+        &self,
+        port: u16,
+        protocol: L4Protocol,
+    ) -> impl Iterator<Item = &CompiledListener> {
+        self.listeners
+            .iter()
+            .filter(move |l| l.ir.port == port && l.ir.protocol == protocol)
+    }
+
+    /// The listener of a socket that serves `sni`. With one listener on the socket, that
+    /// listener (its routes check the name). With several (TLS listeners told apart by
+    /// hostname), the one whose hostname matches `sni` most specifically: an exact name, then
+    /// the longest wildcard suffix, then the listener without a hostname; `None` when none
+    /// matches.
+    pub fn listener_for(
+        &self,
+        port: u16,
+        protocol: L4Protocol,
+        sni: Option<&str>,
+    ) -> Option<&CompiledListener> {
+        let mut on = self.listeners_on(port, protocol);
+        let first = on.next()?;
+        let Some(second) = on.next() else {
+            return Some(first);
+        };
+        let sni = sni.and_then(normalize_host);
+        let mut best: Option<(u32, &CompiledListener)> = None;
+        for l in [first, second].into_iter().chain(on) {
+            let score = match (&l.ir.hostname, &sni) {
+                (None, _) => Some(0),
+                (Some(h), Some(name)) => host_score(h, name),
+                (Some(_), None) => None,
+            };
+            if let Some(score) = score
+                && best.is_none_or(|(b, _)| score > b)
+            {
+                best = Some((score, l));
+            }
+        }
+        best.map(|(_, l)| l)
+    }
+
     /// The route that carries traffic for `listener` and, on TLS listeners, `sni`.
     ///
     /// TCP and UDP listeners carry at most one route (the controller picks the oldest), and

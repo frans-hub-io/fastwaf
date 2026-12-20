@@ -494,3 +494,43 @@ pub fn pem_leaf_der(name: &str) -> Vec<u8> {
         .unwrap()
         .to_vec()
 }
+
+/// A TLS backend terminating with `cert`, writing `tag` after the handshake, then echoing.
+pub async fn tls_backend(cert: &str, tag: &'static [u8]) -> std::net::SocketAddr {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let chain = CertificateDer::pem_slice_iter(read_cert(&format!("{cert}.crt")).as_bytes())
+        .map(Result::unwrap)
+        .collect();
+    let key = PrivateKeyDer::from_pem_slice(read_cert(&format!("{cert}.key")).as_bytes()).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let l = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { return };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut t) = acceptor.accept(s).await else {
+                    return;
+                };
+                let _ = t.write_all(tag).await;
+                let mut buf = vec![0_u8; 4096];
+                while let Ok(n) = t.read(&mut buf).await {
+                    if n == 0 || t.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}

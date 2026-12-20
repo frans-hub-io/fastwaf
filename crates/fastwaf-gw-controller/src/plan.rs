@@ -8,7 +8,11 @@
 //! Identifiers in the snapshot:
 //!
 //! - a listener id is `protocol << 16 | port` (TCP 1, TLS 2, UDP 3), so it stays the same for one
-//!   `(port, protocol)` across snapshots and renames, and the proxy does not rebind;
+//!   `(port, protocol)` across snapshots and renames, and the proxy does not rebind. A TLS
+//!   listener with a hostname adds `slot << 18`, where `slot` is `1 + fnv1a(hostname) mod
+//!   16383`, probed upwards on a collision in hostname order, so several TLS listeners can
+//!   share a port (contract amendment A2) and each keeps its id for one
+//!   `(port, protocol, hostname)`;
 //! - route ids follow age: lower id = older route (`creationTimestamp`, then namespace/name),
 //!   which the proxy uses to break ties between equal TLS routes. A route's id is the seconds
 //!   from 2020-01-01 to its creation, raised to one above the previous (older) route's id when
@@ -373,6 +377,25 @@ pub fn listener_id(port: u16, protocol: Option<L4Protocol>) -> ListenerId {
     ListenerId((p << 16) | u32::from(port))
 }
 
+/// Hostname slots of TLS listener ids: 14 bits above the protocol, 0 for no hostname.
+const HOSTNAME_SLOTS: u32 = (1 << 14) - 1;
+
+/// The id slot of a TLS listener hostname before collision probing (1..=16383).
+pub fn hostname_slot(hostname: &str) -> u32 {
+    let h = hostname.trim_end_matches('.').to_ascii_lowercase();
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in h.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    1 + hash % HOSTNAME_SLOTS
+}
+
+/// The id of a TLS listener with a hostname slot.
+pub fn tls_listener_id(port: u16, slot: u32) -> ListenerId {
+    ListenerId((slot << 18) | listener_id(port, Some(L4Protocol::Tls)).0)
+}
+
 /// Start of the route id clock (2020-01-01T00:00:00Z).
 const ROUTE_ID_EPOCH: i64 = 1_577_836_800;
 
@@ -666,9 +689,35 @@ fn eval_listeners<'a>(
                 out[*i].conflict = Some(reasons::HOSTNAME_CONFLICT);
             }
         }
+        let tls = protocols.len() == 1 && protocols.contains("TLS");
+        if tls {
+            let mut named: Vec<(String, usize)> = members
+                .iter()
+                .filter_map(|i| {
+                    out[*i]
+                        .spec
+                        .hostname
+                        .as_deref()
+                        .map(|h| (h.trim_end_matches('.').to_ascii_lowercase(), *i))
+                })
+                .collect();
+            named.sort();
+            let mut used = BTreeSet::new();
+            for (h, i) in named {
+                let mut slot = hostname_slot(&h);
+                while !used.insert(slot) {
+                    slot = slot % HOSTNAME_SLOTS + 1;
+                }
+                out[i].id = tls_listener_id(u16::try_from(out[i].spec.port).unwrap_or(0), slot);
+            }
+        }
         let mut first: Option<usize> = None;
         for i in members {
             if !out[*i].programmable() {
+                continue;
+            }
+            if tls {
+                out[*i].in_topology = true;
                 continue;
             }
             match first {
@@ -1411,7 +1460,7 @@ pub fn plan_gateway(
                     types::PROGRAMMED,
                     false,
                     reasons::PENDING,
-                    format!("spike limitation: listener {first} already serves this port, and a snapshot holds one listener per port"),
+                    format!("listener {first} already serves this port: TCP and UDP listeners have no hostname, so only TLS listeners can share a port"),
                     g,
                 )
             } else if programmed.status {
