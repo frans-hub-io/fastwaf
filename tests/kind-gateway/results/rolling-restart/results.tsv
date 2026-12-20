@@ -1,0 +1,14 @@
+pod 2f8hs: sessions closed by the staged drain	1006	recorded	PASS
+pod 2f8hs: most sessions closed in one second	34 (3.4 % of 1006)	<= 10 % of the pod's sessions	PASS
+pod 2f8hs: drain spread (first to last close)	29.0 s	<= 30 s window	PASS
+pod kvqwn: sessions closed by the staged drain	994	recorded	PASS
+pod kvqwn: most sessions closed in one second	34 (3.4 % of 994)	<= 10 % of the pod's sessions	PASS
+pod kvqwn: drain spread (first to last close)	29.0 s	<= 30 s window	PASS
+broker CONNECTs in the busiest second during the restart	75 (3.8 % of 2000)	<= 15 % of all sessions	PASS
+clients of the restarted pods that reconnected	2000 of 2000	all	PASS
+latest reconnect after the start of its pod's drain (1 s resolution, rounded up)	34.7 s	<= 40 s (window + 10 s)	PASS
+longest gap between a client's close and its reconnect at the broker	5 s	recorded (emqtt-bench reconnects after about 5 s, the probe after 1 s)	PASS
+MQTT 5 probe sessions closed during the restart	200	recorded	PASS
+MQTT 5 probe closes without DISCONNECT 0x8B first	0	0	PASS
+MQTT 5 probe reconnect attempts refused	0	recorded	PASS
+sessions open on the proxies: before / 60 s after the rollout	2000 / 2000	after >= before	PASS

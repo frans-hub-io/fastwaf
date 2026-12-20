@@ -1,0 +1,104 @@
+apiVersion: gateway.networking.k8s.io/v1
+date: "2026-12-20T01:45:19Z"
+gatewayAPIChannel: standard
+gatewayAPIVersion: v1.7.1
+implementation:
+  contact:
+  - https://github.com/frans-hub-io/fastwaf/issues
+  organization: FransHub
+  project: fastwaf-gateway
+  url: https://github.com/frans-hub-io/fastwaf
+  version: spike-1
+kind: ConformanceReport
+mode: default
+profiles:
+- core:
+    failedTests:
+    - GatewayPreserveForeignConditions
+    result: failure
+    skippedTests:
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayObservedGenerationBump
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    - TLSRouteInvalidNoMatchingListener
+    statistics:
+      Failed: 1
+      Passed: 10
+      Skipped: 10
+  extended:
+    result: success
+    statistics:
+      Failed: 0
+      Passed: 4
+      Skipped: 0
+    supportedFeatures:
+    - TLSRouteModeMixed
+    - TLSRouteModeTerminate
+    unsupportedFeatures:
+    - BackendTLSPolicy
+    - BackendTLSPolicySANValidation
+    - ClusterTrustBundle
+    - GatewayAddressEmpty
+    - GatewayAddressRoutability
+    - GatewayAddressRoutabilityCluster
+    - GatewayBackendClientCertificate
+    - GatewayFrontendClientCertificateValidation
+    - GatewayFrontendClientCertificateValidationInsecureFallback
+    - GatewayHTTPListenerIsolation
+    - GatewayHTTPSListenerDetectMisdirectedRequests
+    - GatewayInfrastructure
+    - GatewayListenerFilters
+    - GatewayPort8080
+    - GatewayRouteHostnameIntersectionPrecedence
+    - GatewayStaticAddresses
+    - ListenerSet
+  name: GATEWAY-TLS
+  summary: Core tests failed with 1 test failures. Extended tests succeeded.
+- core:
+    failedTests:
+    - GatewayPreserveForeignConditions
+    result: failure
+    skippedTests:
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayObservedGenerationBump
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    - TCPRouteInvalidNonTCPListener
+    statistics:
+      Failed: 1
+      Passed: 9
+      Skipped: 10
+  name: GATEWAY-TCP
+  summary: Core tests failed with 1 test failures.
+- core:
+    failedTests:
+    - GatewayPreserveForeignConditions
+    - UDPRouteWeightedRouting
+    result: failure
+    skippedTests:
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayObservedGenerationBump
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    statistics:
+      Failed: 2
+      Passed: 10
+      Skipped: 9
+  name: GATEWAY-UDP
+  summary: Core tests failed with 2 test failures.

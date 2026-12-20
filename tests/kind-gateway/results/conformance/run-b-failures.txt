@@ -1,0 +1,4 @@
+--- FAIL: TestRunB (910.57s)
+    --- FAIL: TestRunB/GatewayPreserveForeignConditions (300.02s)
+    --- FAIL: TestRunB/UDPRouteWeightedRouting (551.87s)
+        --- FAIL: TestRunB/UDPRouteWeightedRouting/UDP_traffic_should_be_distributed_across_the_weighted_backends (548.75s)

@@ -1,0 +1,14 @@
+run A (unmodified suite): stops in Setup on the HTTP/HTTPS-only base Gateways	yes (exit 1, profiles None)	recorded (section 5.4 predicts a Setup stall)	PASS
+run A base Gateway all-namespaces Accepted / Programmed	False/ListenersNotValid False/Invalid	recorded	PASS
+run A base Gateway backend-namespaces Accepted / Programmed	False/ListenersNotValid False/Invalid	recorded	PASS
+run A base Gateway same-namespace Accepted / Programmed	False/ListenersNotValid False/Invalid	recorded	PASS
+run A base Gateway same-namespace-with-https-listener Accepted / Programmed	False/ListenersNotValid False/Invalid	recorded	PASS
+run B skip list equals contract section 5.4	11 tests, equal	the 11 tests of 5.4	PASS
+run B exit code	1	recorded	PASS
+run B GATEWAY-TLS core	result failure: 10 passed, 1 failed, 10 skipped; failed: GatewayPreserveForeignConditions	0 failures among tests not skipped	FAIL
+run B GATEWAY-TLS extended	result success: 4 passed, 0 failed, 0 skipped	0 failures among tests not skipped	PASS
+run B GATEWAY-TLS extended features claimed	TLSRouteModeMixed, TLSRouteModeTerminate	recorded	PASS
+run B GATEWAY-TCP core	result failure: 9 passed, 1 failed, 10 skipped; failed: GatewayPreserveForeignConditions	0 failures among tests not skipped	FAIL
+run B GATEWAY-UDP core	result failure: 10 passed, 2 failed, 9 skipped; failed: GatewayPreserveForeignConditions, UDPRouteWeightedRouting	measured, not gated	PASS
+TLSRouteMixedTerminationSameNamespace in run B	PASS	PASS (needed to claim TLSRouteModeMixed)	PASS
+run B top-level tests passed / failed (all profiles)	29 / 2 (GatewayPreserveForeignConditions, UDPRouteWeightedRouting)	recorded	PASS

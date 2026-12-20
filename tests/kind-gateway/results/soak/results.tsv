@@ -1,0 +1,18 @@
+sessions open on the proxies at the start	2000	>= 2000	PASS
+pod dlmtk: RSS from minute 15 (min / mean / max)	47.9 / 48.3 / 51.5 MiB	recorded	PASS
+pod dlmtk: largest RSS deviation from the mean after warm-up	6.54 %	<= 5 %	FAIL
+pod dlmtk: RSS least-squares slope after warm-up	-4.48 % per hour	< 1 % per hour	PASS
+pod dlmtk: sessions closed with a reason other than client during the soak	0	0	PASS
+pod dlmtk: snapshot applies ok / errors during the soak	708 / 0	errors 0	PASS
+pod dlmtk: close reasons at the end (cumulative)	{"revoked": 2, "denied": 2, "client": 734, "error": 200}	recorded	PASS
+pod rggsv: RSS from minute 15 (min / mean / max)	58.4 / 58.6 / 59.1 MiB	recorded	PASS
+pod rggsv: largest RSS deviation from the mean after warm-up	0.81 %	<= 5 %	PASS
+pod rggsv: RSS least-squares slope after warm-up	-1.93 % per hour	< 1 % per hour	PASS
+pod rggsv: sessions closed with a reason other than client during the soak	0	0	PASS
+pod rggsv: snapshot applies ok / errors during the soak	708 / 0	errors 0	PASS
+pod rggsv: close reasons at the end (cumulative)	{"error": 200, "client": 1884, "denied": 2, "stalled": 100, "upstream": 57, "protocol": 47}	recorded	PASS
+broker-side disconnects of bench sessions during the soak	0	0	PASS
+bench reconnects and connect failures (emqtt-bench counters)	0	0	PASS
+bench pods running at the end without restarts	12 of 12	all	PASS
+policy patches by the toggler (a patch, then 5 s; mean period)	714 (5.0 s)	recorded (contract: every 5 s)	PASS
+certificate rotations (every 15 min, the first at minute 15)	3	>= 3 in 60 min	PASS

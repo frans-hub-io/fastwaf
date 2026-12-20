@@ -1,0 +1,78 @@
+{
+ "drains": {
+  "fwgw-e35bbc8144-7c66745bd5-2f8hs": 1006,
+  "fwgw-e35bbc8144-7c66745bd5-kvqwn": 994
+ },
+ "broker_connects_max": 75,
+ "reconnect_gaps": [
+  34.46300005912781,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303,
+  34.66499996185303
+ ],
+ "missing": 0,
+ "probe_downs": 200,
+ "probe_bad": [],
+ "probe_summary": [
+  {
+   "ev": "summary",
+   "connected_at_end": 200,
+   "count": 200,
+   "ts": 1797730478010
+  }
+ ],
+ "bench": {
+  "rr-bench-0": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-1": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-2": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-3": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-4": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-5": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-6": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-7": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  },
+  "rr-bench-8": {
+   "connect_succ": 200,
+   "reconnect_succ": 200
+  }
+ }
+}
