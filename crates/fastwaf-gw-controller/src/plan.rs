@@ -48,12 +48,14 @@ pub use crate::status::{
 
 /// The `controllerName` this controller implements.
 pub const CONTROLLER_NAME: &str = "fastwaf.franshub.io/gateway";
-/// `GatewayClass.status.supportedFeatures` (GW-23), sorted.
-pub const SUPPORTED_FEATURES: [&str; 6] = [
+/// `GatewayClass.status.supportedFeatures` (GW-23, plus `TLSRouteModeMixed` after the kind
+/// conformance run of amendment A2), sorted.
+pub const SUPPORTED_FEATURES: [&str; 7] = [
     "Gateway",
     "ReferenceGrant",
     "TCPRoute",
     "TLSRoute",
+    "TLSRouteModeMixed",
     "TLSRouteModeTerminate",
     "UDPRoute",
 ];

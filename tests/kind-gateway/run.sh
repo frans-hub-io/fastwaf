@@ -110,7 +110,7 @@ done
 
 check "GatewayClass Accepted" "$(wait_for class True 60 cond gatewayclass "" fastwaf Accepted status)" True
 check "GatewayClass SupportedVersion" "$(cond gatewayclass "" fastwaf SupportedVersion status)" True
-check "GatewayClass supportedFeatures" "$(jp gatewayclass fastwaf -o 'jsonpath={.status.supportedFeatures[*].name}')" "Gateway ReferenceGrant TCPRoute TLSRoute TLSRouteModeTerminate UDPRoute"
+check "GatewayClass supportedFeatures" "$(jp gatewayclass fastwaf -o 'jsonpath={.status.supportedFeatures[*].name}')" "Gateway ReferenceGrant TCPRoute TLSRoute TLSRouteModeMixed TLSRouteModeTerminate UDPRoute"
 
 if [[ " $RUNS " == *" smoke "* ]]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=mqtt.example.com" \

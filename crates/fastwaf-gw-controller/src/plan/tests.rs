@@ -161,6 +161,13 @@ fn class_status_reports_features_and_version() {
     assert!(cond(&c.conditions, types::SUPPORTED_VERSION).status);
     assert_eq!(c.supported_features, SUPPORTED_FEATURES);
     assert!(SUPPORTED_FEATURES.windows(2).all(|w| w[0] < w[1]));
+    assert!(
+        c.supported_features
+            .iter()
+            .any(|f| f == "TLSRouteModeMixed"),
+        "Terminate and Passthrough listeners share a port (A2), so the class claims TLSRouteModeMixed \
+         and the conformance suite skips TLSRouteListenerMixedTerminationNotSupported"
+    );
     w.bundle_version = Some("v1.5.1".into());
     let c = plan_class(&w, "fastwaf").unwrap();
     assert_eq!(
