@@ -6,11 +6,24 @@ gate_begin soak
 SOAK_S=${SOAK_SECONDS:-3600}
 svc=$(k -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=gates -o jsonpath='{.items[0].spec.clusterIP}')
 label=fastwaf.franshub.io/gateway=$(gw_label gates)
+load=${SOAK_LOAD:-bench}
 pairs=${SOAK_PAIRS:-4}
 per=${SOAK_PER_POD:-150}
 idle_pods=${SOAK_IDLE_PODS:-2}
 idle=${SOAK_IDLE_PER_POD:-200}
 rate=${SOAK_RATE:-30}
+if [ "$load" = fleet ]; then
+  "$G/sync-harness.sh"
+  hx sh -c 'rm -f /h/fleet-*.jsonl /h/fleet-*.err'
+  fleet_s=$(( SOAK_S + 900 ))
+  subs=$(( pairs * per ))
+  for spec in "sub $subs" "pub $subs" "idle $(( idle_pods * idle ))" "idle-tls $(( idle_pods * idle ))"; do
+    set -- $spec
+    hx sh -c "nohup python3 -u /h/soak_fleet.py $svc $fleet_s $1 $2 0 $rate > /h/fleet-$1.jsonl 2> /h/fleet-$1.err &"
+    [ "$1" = sub ] && sleep $(( 15 + subs / rate ))
+  done
+  sleep $(( 60 + subs / rate ))
+else
 k -n "$GNS" delete pod -l app=bench --ignore-not-found --wait=true > /dev/null
 export BENCH_RUN=soak
 for i in $(seq 0 $(( pairs - 1 ))); do
@@ -32,6 +45,7 @@ for i in $(seq "$idle_pods" $(( 2 * idle_pods - 1 ))); do
 done
 k -n "$GNS" wait --for=condition=Ready pod -l run=soak --timeout=300s > /dev/null
 sleep $(( 60 + idle / rate ))
+fi
 open=$(metrics "$(proxy_pods gates | awk '{print $2}' | paste -sd,)" fastwaf_gw_connections_open | awk '{s+=$NF} END {print s+0}')
 t0=$(date -u +%FT%TZ)
 t0ms=$(now_ms)
@@ -60,12 +74,22 @@ done
 echo "soak_end $(now_ms)" >> "$GOUT/timeline.txt"
 wait "$sampler" || true
 retry 5 k -n "$GNS" logs deploy/broker --since-time="$t0" > "$WORK/soak-broker.log"
-for p in $(k -n "$GNS" get pods -l run=soak -o name); do k -n "$GNS" logs "$p" > "$WORK/soak-${p#pod/}.log" 2>&1 || true; done
-k -n "$GNS" get pods -l run=soak -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' > "$GOUT/bench-pods.txt"
-k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
+if [ "$load" = fleet ]; then
+  for r in sub pub idle idle-tls; do retry 5 hx cat "/h/fleet-$r.jsonl" > "$GOUT/fleet-$r.jsonl" || true; hx cat "/h/fleet-$r.err" > "$GOUT/fleet-$r.err" 2>/dev/null || true; done
+  hx pkill -f soak_fleet.py || true
+  : > "$GOUT/bench-pods.txt"
+else
+  for p in $(k -n "$GNS" get pods -l run=soak -o name); do k -n "$GNS" logs "$p" > "$WORK/soak-${p#pod/}.log" 2>&1 || true; done
+  k -n "$GNS" get pods -l run=soak -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' > "$GOUT/bench-pods.txt"
+  k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
+fi
 SOAK_MIN_SESSIONS=${SOAK_MIN_SESSIONS:-2000} python3 "$G/soak_analyse.py" "$GOUT" "$WORK" "$open" "$toggles" "$rotations" >> "$GOUT/results.tsv"
 cat "$GOUT/results.tsv"
+if [ "$load" = fleet ]; then
+  note "- Load: \`soak_fleet.py\` (raw MQTT clients, asyncio) in four processes in the harness pod: $(( pairs * per )) subscribers (soak/<i>, QoS 1), $(( pairs * per )) publishers (1 message/s each, 256 B, QoS 1, to soak/<i>, so each message has one subscriber), $(( idle_pods * idle )) idle sessions on the TCP listener and $(( idle_pods * idle )) idle sessions on the TLS Terminate listener (SNI mqtt.example.com); even-numbered sessions use MQTT 5, odd-numbered MQTT 3.1.1; a closed session reconnects after 1 s. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."
+else
 note "- Load: emqtt-bench 0.4.25 in $(( 2 * pairs + 2 * idle_pods )) pods: $pairs x $per subscribers (soak/%i, QoS 1), $pairs x $per publishers (1 message/s each, 256 B, QoS 1, to soak/%i, so each message has one subscriber), $idle_pods x $idle idle sessions on the TCP listener and $idle_pods x $idle idle sessions on the TLS Terminate listener (SNI mqtt.example.com); even-numbered pods of each kind use MQTT 5, odd-numbered MQTT 3.1.1. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."
+fi
 note "- Policy toggler: every 5 s the FastWafBrokerPolicy's unrelated rule switches between unrelated/0 and unrelated/1 ($toggles patches); the listener certificate Secret was replaced every 15 min ($rotations rotations)."
 note "- Sampling every 30 s (\`samples.jsonl\`): process RSS and anonymous RSS (resident minus shared) from /proc/self/statm, closes by reason, apply results. The flatness rows use anonymous RSS when the proxy exports \`fastwaf_gw_process_anon_rss_bytes\` (total RSS otherwise, which includes file-backed pages the kernel may reclaim), from minute 15 on; the slope is a least-squares fit, relative to the mean."
 gate_end "${SOAK_TITLE:-Soak gate (laptop scale)}"

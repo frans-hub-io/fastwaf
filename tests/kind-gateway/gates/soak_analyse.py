@@ -76,6 +76,34 @@ for line in open(os.path.join(work, "soak-broker.log")):
     if CLOSE.search(line):
         closes += 1
 row("broker-side disconnects of bench sessions during the soak", closes, "0", closes == 0)
+fleet = sorted(glob.glob(os.path.join(out, "fleet-*.jsonl")))
+if fleet:
+    def at(lines, t):
+        before = [x for x in lines if x["ts"] <= t]
+        return before[-1] if before else None
+    tot = {"closes": 0, "reconnects": 0, "connect_fail": 0, "refused": 0, "nacked": 0, "sent": 0, "acked": 0, "recv": 0}
+    up_end, count, kinds, missing = 0, 0, {}, []
+    for f in fleet:
+        lines = [json.loads(x) for x in open(f) if x.startswith("{")]
+        a, b = at(lines, t0), at(lines, t1)
+        if not a or not b:
+            missing.append(os.path.basename(f))
+            continue
+        for k in tot:
+            if k == "closes":
+                tot[k] += sum(b["closes"].values()) - sum(a["closes"].values())
+                for kk, v in b["closes"].items():
+                    kinds[kk] = kinds.get(kk, 0) + v - a["closes"].get(kk, 0)
+            else:
+                tot[k] += b[k] - a[k]
+        up_end += b["up"]
+        count += b["count"]
+    row("load processes with counters at the start and the end of the soak", f"{len(fleet) - len(missing)} of {len(fleet)}", "all", not missing)
+    row("client-side closes, reconnects, connect failures, refused CONNACKs during the soak (soak_fleet counters)", f"{tot['closes']}, {tot['reconnects']}, {tot['connect_fail']}, {tot['refused']}", "0, 0, 0, 0", tot["closes"] + tot["reconnects"] + tot["connect_fail"] + tot["refused"] == 0)
+    row("sessions up in the load processes at the end of the soak", f"{up_end} of {count}", "all", up_end == count)
+    row("QoS 1 PUBLISH during the soak: sent / acknowledged / refused / received by subscribers", f"{tot['sent']} / {tot['acked']} / {tot['nacked']} / {tot['recv']}", "refused 0", tot["nacked"] == 0)
+    if kinds:
+        row("client-side close kinds during the soak", json.dumps(kinds), "recorded", True)
 lost = 0
 for f in glob.glob(os.path.join(work, "soak-soak-*.log")):
     last = {}
@@ -84,9 +112,10 @@ for f in glob.glob(os.path.join(work, "soak-soak-*.log")):
         if mm:
             last[mm.group(1)] = int(mm.group(2))
     lost += last.get("reconnect_succ", 0) + last.get("connect_fail", 0)
-row("bench reconnects and connect failures (emqtt-bench counters)", lost, "0", lost == 0)
-restarts = [l.split() for l in open(os.path.join(out, "bench-pods.txt")) if l.strip()]
-row("bench pods running at the end without restarts", f"{sum(1 for r in restarts if r[1] == 'Running' and r[2] == '0')} of {len(restarts)}", "all", all(r[1] == "Running" and r[2] == "0" for r in restarts))
+if not fleet:
+    row("bench reconnects and connect failures (emqtt-bench counters)", lost, "0", lost == 0)
+    restarts = [l.split() for l in open(os.path.join(out, "bench-pods.txt")) if l.strip()]
+    row("bench pods running at the end without restarts", f"{sum(1 for r in restarts if r[1] == 'Running' and r[2] == '0')} of {len(restarts)}", "all", all(r[1] == "Running" and r[2] == "0" for r in restarts))
 row("policy patches by the toggler (a patch, then 5 s; mean period)", f"{toggles} ({(t1 - t0) / 1000 / max(toggles, 1):.1f} s)", "recorded (contract: every 5 s)", toggles > 0)
 expected = max(0, (t1 - t0 - 6_000) // 900_000)
 row("certificate rotations (every 15 min, the first at minute 15)", rotations, f">= {expected} in {(t1 - t0) / 60_000:.0f} min", rotations >= expected)
