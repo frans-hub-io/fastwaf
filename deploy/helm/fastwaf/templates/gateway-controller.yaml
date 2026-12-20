@@ -94,6 +94,10 @@ spec:
               value: {{ toJson $g.networkPolicy.monitoringSelectors | quote }}
             - name: FASTWAF_GATEWAY_PROXY_RESOURCES
               value: {{ toJson $g.proxy.resources | quote }}
+            - name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT
+              value: fastwaf-gateway-proxy
+            - name: FASTWAF_GATEWAY_PROXY_SCHEDULING
+              value: {{ toJson (dict "nodeSelector" ($g.proxy.nodeSelector | default dict) "affinity" ($g.proxy.affinity | default dict) "tolerations" ($g.proxy.tolerations | default list)) | quote }}
           ports:
             - name: admin
               containerPort: 9090

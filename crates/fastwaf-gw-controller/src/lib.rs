@@ -61,6 +61,10 @@ pub struct DataPlaneTemplate {
     pub listener_limits: ListenerLimitsIr,
     /// UDP session settings of every Gateway (`gateway.proxy.limits`, amendment A12).
     pub udp: UdpDefaultsIr,
+    /// ServiceAccount of the proxy pods; empty leaves `serviceAccountName` unset.
+    pub service_account: String,
+    /// `nodeSelector`, `affinity` and `tolerations` of the proxy pods, copied as given.
+    pub scheduling: serde_json::Map<String, serde_json::Value>,
 }
 
 impl DataPlaneTemplate {
@@ -97,7 +101,9 @@ pub struct GatewayControllerConfig {
 /// `FASTWAF_GATEWAY_PROXY_TLS_SECRET`, `FASTWAF_CONTROLLER_SAN`, `FASTWAF_GATEWAY_PROXY_SAN`,
 /// `FASTWAF_GATEWAY_CONTROLLER_LABELS` (JSON object), `FASTWAF_GATEWAY_MONITORING_SELECTORS`
 /// (JSON array), `FASTWAF_GATEWAY_IMAGE_PULL_POLICY`, `FASTWAF_GATEWAY_IMAGE_PULL_SECRETS`
-/// (comma-separated), `FASTWAF_GATEWAY_PROXY_RESOURCES` (JSON) and `POD_NAME`.
+/// (comma-separated), `FASTWAF_GATEWAY_PROXY_RESOURCES` (JSON),
+/// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
+/// `nodeSelector`, `affinity`, `tolerations`) and `POD_NAME`.
 pub async fn run(cfg: GatewayControllerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     runtime::run(runtime::with_env_defaults(cfg), shutdown).await
 }

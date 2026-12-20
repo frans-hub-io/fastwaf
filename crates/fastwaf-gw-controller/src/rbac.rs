@@ -7,6 +7,7 @@
 //! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), the Lease and the state ConfigMap by name (create unrestricted) |
 //! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (read) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
+//! | ServiceAccount `fastwaf-gateway-proxy` | release namespace | identity of the data-plane pods, no token, no bindings |
 //!
 //! The data plane has no token and no RBAC.
 
@@ -14,6 +15,8 @@ use serde_json::{Value, json};
 
 /// Name of the ServiceAccount, ClusterRole, Roles and bindings.
 pub const NAME: &str = "fastwaf-gateway-controller";
+/// ServiceAccount of the data-plane pods (no token, no bindings).
+pub const PROXY_SERVICE_ACCOUNT: &str = "fastwaf-gateway-proxy";
 /// Role in each Gateway namespace.
 pub const SECRETS_ROLE: &str = "fastwaf-gateway-controller-secrets";
 /// Unbound ClusterRole for admins who may set listener overrides.
@@ -44,6 +47,14 @@ fn labels() -> Value {
     })
 }
 
+fn proxy_labels() -> Value {
+    json!({
+        "app.kubernetes.io/name": "fastwaf",
+        "app.kubernetes.io/component": "gateway-proxy",
+        "app.kubernetes.io/part-of": "fastwaf",
+    })
+}
+
 fn subject(namespace: &str) -> Value {
     json!([{"kind": "ServiceAccount", "name": NAME, "namespace": namespace}])
 }
@@ -55,6 +66,12 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
             "apiVersion": "v1",
             "kind": "ServiceAccount",
             "metadata": {"name": NAME, "namespace": namespace, "labels": labels()},
+        }),
+        json!({
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": {"name": PROXY_SERVICE_ACCOUNT, "namespace": namespace, "labels": proxy_labels()},
+            "automountServiceAccountToken": false,
         }),
         json!({
             "apiVersion": "rbac.authorization.k8s.io/v1",
@@ -216,7 +233,12 @@ mod tests {
                 .iter()
                 .find(|r| key(r) == key(w))
                 .unwrap_or_else(|| panic!("chart lacks {:?}", key(w)));
-            for field in ["rules", "roleRef", "subjects"] {
+            for field in [
+                "rules",
+                "roleRef",
+                "subjects",
+                "automountServiceAccountToken",
+            ] {
                 assert_eq!(r.get(field), w.get(field), "{field} of {:?}", key(w));
             }
         }

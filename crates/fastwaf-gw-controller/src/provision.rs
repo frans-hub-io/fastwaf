@@ -126,6 +126,26 @@ fn metadata(name: &str, namespace: &str, gateway: &NsName) -> Value {
     })
 }
 
+/// Pod spec keys a template may set for scheduling the proxies.
+pub const SCHEDULING_KEYS: [&str; 3] = ["nodeSelector", "affinity", "tolerations"];
+
+/// Keeps the scheduling keys of `v` that are set and not empty; anything else is dropped.
+pub fn scheduling_fields(v: Value) -> serde_json::Map<String, Value> {
+    let Value::Object(map) = v else {
+        return serde_json::Map::new();
+    };
+    map.into_iter()
+        .filter(|(k, v)| {
+            SCHEDULING_KEYS.contains(&k.as_str())
+                && match v {
+                    Value::Object(o) => !o.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
 /// `terminationGracePeriodSeconds` = accept grace + window + 10 + 5 (GW-12).
 pub fn grace_seconds(t: &DataPlaneTemplate) -> u64 {
     (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000) + 15
@@ -203,6 +223,12 @@ pub fn render(
         "containers": [container],
         "volumes": [{"name": "snapshot-tls", "secret": {"secretName": t.tls_secret, "defaultMode": 0o440}}],
     });
+    if !t.service_account.is_empty() {
+        pod_spec["serviceAccountName"] = json!(t.service_account);
+    }
+    for (k, v) in scheduling_fields(Value::Object(t.scheduling.clone())) {
+        pod_spec[k] = v;
+    }
     if !t.image_pull_secrets.is_empty() {
         pod_spec["imagePullSecrets"] = t
             .image_pull_secrets
@@ -410,6 +436,48 @@ mod tests {
         let p1 = render(&gw("a"), "fastwaf-system", &one, &[], &[]);
         assert!(p1.pdb.is_none());
         assert!(p1.service["spec"].get("externalTrafficPolicy").is_none());
+    }
+
+    #[test]
+    fn proxy_pods_use_the_configured_service_account_and_scheduling() {
+        let plain = render(&gw("a"), "fastwaf-system", &template(), &[], &[]);
+        let pod = &plain.deployment["spec"]["template"]["spec"];
+        for k in [
+            "serviceAccountName",
+            "nodeSelector",
+            "affinity",
+            "tolerations",
+        ] {
+            assert!(pod.get(k).is_none(), "{k} set without configuration");
+        }
+        let mut t = template();
+        t.service_account = "fastwaf-gateway-proxy".into();
+        t.scheduling = scheduling_fields(json!({
+            "nodeSelector": {"kubernetes.io/os": "linux"},
+            "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
+                "nodeSelectorTerms": [{"matchExpressions": [{
+                    "key": "kubernetes.io/hostname", "operator": "In", "values": ["node-a"]}]}]}}},
+            "tolerations": [],
+            "hostNetwork": true,
+            "containers": [],
+        }));
+        let p = render(&gw("a"), "fastwaf-system", &t, &[], &[]);
+        let pod = &p.deployment["spec"]["template"]["spec"];
+        assert_eq!(pod["serviceAccountName"], "fastwaf-gateway-proxy");
+        assert_eq!(pod["automountServiceAccountToken"], false);
+        assert_eq!(pod["nodeSelector"], json!({"kubernetes.io/os": "linux"}));
+        assert_eq!(
+            pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
+                [0]["matchExpressions"][0]["values"],
+            json!(["node-a"])
+        );
+        assert!(pod.get("tolerations").is_none());
+        assert!(pod.get("hostNetwork").is_none());
+        assert_eq!(pod["containers"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            scheduling_fields(json!(["nodeSelector"])),
+            serde_json::Map::new()
+        );
     }
 
     #[test]

@@ -417,6 +417,9 @@ gateway:
       limits:
         cpu: "2"
         memory: 1Gi
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
   networkPolicy:
     monitoringSelectors: []
   alerts:

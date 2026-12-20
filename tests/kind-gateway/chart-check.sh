@@ -92,6 +92,16 @@ reject_limits "udpIdleTimeoutMs above 3600000" --set gateway.proxy.limits.udpIdl
 reject_limits "unknown limit" --set gateway.proxy.limits.maxStreams=1
 echo "limits: flags rendered, out-of-bounds values refused"
 
+grep -A6 '^kind: ServiceAccount$' "$work/on.yaml" | grep -q 'name: fastwaf-gateway-proxy$' || fail "no proxy ServiceAccount rendered"
+grep -A1 'name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT$' "$work/on.yaml" | grep -q 'value: fastwaf-gateway-proxy$' || fail "proxy ServiceAccount not passed to the controller"
+grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/on.yaml" | grep -qF 'value: "{\"affinity\":{},\"nodeSelector\":{},\"tolerations\":[]}"' || fail "default proxy scheduling"
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
+  --set gateway.proxy.nodeSelector.pool=edge --set-json 'gateway.proxy.tolerations=[{"key":"edge","operator":"Exists"}]' \
+  --show-only templates/gateway-controller.yaml > "$work/scheduling.yaml"
+grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/scheduling.yaml" | grep -qF '\"nodeSelector\":{\"pool\":\"edge\"},\"tolerations\":[{\"key\":\"edge\",\"operator\":\"Exists\"}]' || fail "proxy scheduling values not passed to the controller"
+reject_limits "proxy nodeSelector with a non-string value" --set-json 'gateway.proxy.nodeSelector={"pool":1}'
+echo "proxy: ServiceAccount and scheduling passed to the controller"
+
 (cd "$repo" && FASTWAF_GATEWAY_CHART_RENDER="$work/on.yaml" FASTWAF_GATEWAY_CHART_NAMESPACES=app,iot FASTWAF_GATEWAY_CHART_RELEASE_NAMESPACE="$ns" \
   "${cargo[@]}" test -q -p fastwaf-gw-controller --lib rbac::tests::chart_renders_the_generated_rbac > "$work/rbac.log" 2>&1) || { cat "$work/rbac.log" >&2; fail "chart RBAC differs from the generator"; }
 echo "rbac: chart equals the generator"

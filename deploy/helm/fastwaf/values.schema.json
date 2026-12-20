@@ -1068,7 +1068,10 @@
                 "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000}
               }
             },
-            "resources": {"$ref": "#/definitions/resources"}
+            "resources": {"$ref": "#/definitions/resources"},
+            "nodeSelector": {"$ref": "#/definitions/stringMap"},
+            "tolerations": {"type": "array", "items": {"type": "object"}},
+            "affinity": {"type": "object"}
           }
         },
         "networkPolicy": {

@@ -113,6 +113,16 @@ pub(crate) fn with_env_defaults(mut cfg: GatewayControllerConfig) -> GatewayCont
         t.resources = env("FASTWAF_GATEWAY_PROXY_RESOURCES")
             .and_then(|v| serde_json::from_str::<ResourceRequirements>(&v).ok());
     }
+    if t.service_account.is_empty() {
+        t.service_account = env("FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT")
+            .unwrap_or_else(|| rbac::PROXY_SERVICE_ACCOUNT.into());
+    }
+    if t.scheduling.is_empty() {
+        t.scheduling = env("FASTWAF_GATEWAY_PROXY_SCHEDULING")
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .map(provision::scheduling_fields)
+            .unwrap_or_default();
+    }
     if t.replicas <= 0 {
         t.replicas = 2;
     }
