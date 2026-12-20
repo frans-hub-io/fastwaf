@@ -158,7 +158,10 @@ pub fn min_ready_seconds(t: &DataPlaneTemplate) -> u64 {
     (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000)
 }
 
-/// Renders the data plane of `gateway` serving `ports`, allowed to reach `egress`.
+/// Renders the data plane of `gateway` serving `ports`, allowed to reach `egress`. The proxy
+/// container gets `MIMALLOC_ALLOW_THP=0`, so the allocator turns transparent huge pages off when
+/// the process starts; the proxy turns them off again itself before it builds its working set,
+/// which covers a proxy started some other way.
 pub fn render(
     gateway: &NsName,
     controller_namespace: &str,
@@ -188,6 +191,7 @@ pub fn render(
             {"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
             {"name": "FASTWAF_CONTROLLER_SAN", "value": t.controller_san},
             {"name": "FASTWAF_LOG_FORMAT", "value": "json"},
+            {"name": "MIMALLOC_ALLOW_THP", "value": "0"},
         ],
         "ports": container_ports,
         "readinessProbe": {"httpGet": {"path": "/readyz", "port": ADMIN_PORT}, "periodSeconds": 2, "failureThreshold": 1},
@@ -429,6 +433,13 @@ mod tests {
         assert_eq!(p.pdb.as_ref().unwrap()["spec"]["minAvailable"], 1);
         assert_eq!(p.service["spec"]["externalTrafficPolicy"], "Local");
         assert_eq!(p.deployment["spec"]["minReadySeconds"], 35);
+        assert!(
+            c["env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"name": "MIMALLOC_ALLOW_THP", "value": "0"})),
+            "the allocator starts with transparent huge pages off, before the proxy's own switch"
+        );
         assert_eq!(p.objects().len(), 4);
         let mut one = template();
         one.replicas = 1;
