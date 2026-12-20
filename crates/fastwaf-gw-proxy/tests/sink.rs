@@ -299,3 +299,64 @@ async fn only_the_controller_identity_may_sync() {
     assert!(sink.stats().refused >= 1);
     server.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pusher_keeps_bind_errors_of_a_successful_apply_as_warnings() {
+    let (proxy, _sink, server) = start().await;
+    let addr = server.local_addr();
+    let be = backend(None).await;
+    let taken = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let free = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "ok", free, L4Protocol::Tcp);
+    w.listener(2, "busy", busy, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.route(2, RouteKindIr::Tcp, &[2], &[(e, 1)], &[]);
+    let d = certs_dir();
+    let tls = ClientTls::new(
+        TlsFiles::new(
+            d.join("controller.crt"),
+            d.join("controller.key"),
+            d.join("ca.crt"),
+        ),
+        "gw-proxy.example.com",
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let mut config = fastwaf_snapshot::pusher::PusherConfig::new(1);
+    config.formats = vec![2];
+    let pusher = fastwaf_snapshot::SnapshotPusher::new(config, tls);
+    pusher.set_pods([fastwaf_snapshot::pusher::PodEndpoint {
+        name: "gw-0".into(),
+        addr,
+    }]);
+    let (m, o) = w.seal();
+    pusher.publish(m.clone(), &o).await.unwrap();
+    eventually("applied with a warning", Duration::from_secs(10), || {
+        pusher.pods().iter().any(|p| {
+            p.current.is_some_and(|c| c.2 == m.digest)
+                && p.failure.is_none()
+                && p.warnings.iter().any(|e| e.code == "bind")
+        })
+    })
+    .await;
+    let warning = pusher.pods()[0].warnings[0].clone();
+    assert_eq!(warning.object, "listener/2");
+    assert!(!proxy.ctx.ready());
+
+    w.listener_mut(2).port = free_port();
+    let (m2, o2) = w.seal();
+    pusher.publish(m2.clone(), &o2).await.unwrap();
+    eventually("warnings cleared", Duration::from_secs(10), || {
+        pusher
+            .pods()
+            .iter()
+            .any(|p| p.current.is_some_and(|c| c.2 == m2.digest) && p.warnings.is_empty())
+    })
+    .await;
+    assert!(proxy.ctx.ready());
+    drop(taken);
+    server.shutdown().await;
+}

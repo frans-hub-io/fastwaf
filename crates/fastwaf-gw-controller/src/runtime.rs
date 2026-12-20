@@ -756,15 +756,16 @@ impl Ctl {
 }
 
 /// Listener bind failures the pods reported: `Applied.errors` with code `bind` and object
-/// `listener/<id>`. The pusher keeps the errors of a failed apply only (`ok: false`); errors
-/// that come with `ok: true` need a pusher change (see the track C report).
+/// `listener/<id>`. A pod reports them with `ok: true` (the snapshot is applied, the other
+/// listeners serve), which the pusher keeps in `PodStatus.warnings` (contract amendment A1);
+/// errors of a failed apply (`PodStatus.failure`) are read too.
 fn bind_failures(
     statuses: &[fastwaf_snapshot::PodStatus],
 ) -> BTreeMap<fastwaf_gw_model::ListenerId, String> {
     let mut out = BTreeMap::new();
     for s in statuses {
-        let Some(f) = &s.failure else { continue };
-        for e in &f.errors {
+        let failed = s.failure.iter().flat_map(|f| f.errors.iter());
+        for e in s.warnings.iter().chain(failed) {
             if e.code != "bind" {
                 continue;
             }
@@ -1134,6 +1135,20 @@ mod tests {
         assert_eq!(
             f[&fastwaf_gw_model::ListenerId(66419)],
             "pod-a: address in use"
+        );
+        let applied_with_warning = fastwaf_snapshot::PodStatus {
+            name: "pod-b".into(),
+            warnings: vec![fastwaf_snapshot::proto::ApplyError {
+                object: "listener/65736".into(),
+                code: "bind".into(),
+                message: "permission denied".into(),
+            }],
+            ..Default::default()
+        };
+        let f = bind_failures(&[applied_with_warning]);
+        assert_eq!(
+            f[&fastwaf_gw_model::ListenerId(65736)],
+            "pod-b: permission denied"
         );
     }
 

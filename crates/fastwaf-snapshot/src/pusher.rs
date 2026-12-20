@@ -139,6 +139,8 @@ pub struct PodStatus {
     pub objects: HashSet<Digest>,
     /// Last failed apply, cleared by a successful one.
     pub failure: Option<ApplyFailure>,
+    /// Errors that came with the last successful apply (gateway pods: listeners not bound).
+    pub warnings: Vec<ApplyError>,
     /// Last connection or protocol error.
     pub last_error: Option<String>,
     /// Successful `HelloAck`s.
@@ -766,6 +768,7 @@ async fn session(
                     s.current = Some((m.epoch, m.sequence, m.digest));
                     s.objects = f.published.objects.clone();
                     s.failure = None;
+                    s.warnings = a.errors;
                     if let Some(info) = s.info.as_mut() {
                         info.cached.extend(f.published.objects.iter().copied());
                     }

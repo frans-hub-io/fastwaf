@@ -65,8 +65,13 @@ if [ -n "$snapshot" ]; then
   echo "$snapshot" >&2
 fi
 pusher="$(body crates/fastwaf-snapshot/src/pusher.rs | tr -d ' \t')"
-if [ -n "$pusher" ] && [ "$pusher" != $'-manifest.verify()?;\n+manifest.verify_any()?;' ]; then
-  fail "crates/fastwaf-snapshot/src/pusher.rs may only switch publish to verify_any; diff is:"
+expected_pusher='+///Errorsthatcamewiththelastsuccessfulapply(gatewaypods:listenersnotbound).
++pubwarnings:Vec<ApplyError>,
+-manifest.verify()?;
++manifest.verify_any()?;
++s.warnings=a.errors;'
+if [ -n "$pusher" ] && [ "$pusher" != "$expected_pusher" ]; then
+  fail "crates/fastwaf-snapshot/src/pusher.rs may only switch publish to verify_any and keep the errors of a successful apply in PodStatus.warnings; diff is:"
   echo "$pusher" >&2
 fi
 lib_lines="$(body crates/fastwaf-snapshot/src/lib.rs)"
