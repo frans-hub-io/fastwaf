@@ -151,6 +151,15 @@ The controller pushes snapshots to the proxies on port 9444 over mutual TLS:
   `gateway.tls.proxyCertificates.validityDays` (365) and renewed `renewBeforeDays` (30) before it expires, or when
   the CA changes. It pushes a Gateway's snapshot only to a proxy that presents that Gateway's certificate.
 
+The controller certificate that the chart generates is renewed only by `helm upgrade`: run one in the last
+`gateway.tls.helm.renewBeforeDays` (180) days before it expires, since proxies accept snapshots only with a valid
+certificate. To see the date:
+
+```sh
+kubectl -n fastwaf-system get secret fastwaf-gateway-controller-tls -o jsonpath='{.data.tls\.crt}' \
+  | base64 -d | openssl x509 -noout -enddate
+```
+
 The controller manages these Secrets in the release namespace; keep the Secrets of other workloads in other namespaces.
 
 To use your own CA, create a `kubernetes.io/tls` Secret with the CA certificate and key (`tls.crt`, `tls.key`) and a

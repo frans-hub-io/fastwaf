@@ -2808,3 +2808,89 @@ fn the_names_of_an_unserved_listener_do_not_go_to_a_wider_one() {
     let p = plan_gateway(&w, &k, now());
     assert!(!refuses(&p, "admin"), "no other listener has its name");
 }
+
+#[test]
+fn a_listener_that_is_not_served_keeps_the_limits_of_its_policies() {
+    let mut w = world();
+    let gw = |w: &mut GwWorld, secret: &str| {
+        let tls = |name: &str, host: &str, secret: &str| json!({"name": name, "port": 8883, "protocol": "TLS", "hostname": host, "tls": {"certificateRefs": [{"name": secret}]}});
+        let all = json!([
+            tls("admin", "admin.example.com", secret),
+            tls("wide", "*.example.com", "cert")
+        ]);
+        add_gateway(w, gateway("gw", 1, all))
+    };
+    let target = |section: Option<&str>| {
+        let mut t = json!({"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw"});
+        if let Some(s) = section {
+            t["sectionName"] = json!(s);
+        }
+        json!([t])
+    };
+    let t0 = "2026-12-01T00:00:00Z";
+    let all = listener_policy(
+        "all",
+        t0,
+        target(None),
+        json!({"maxConnections": 700, "allowCidrs": ["198.51.100.0/24"], "connectionRatePerSource": {"requests": 10, "periodMs": 1000}}),
+        Value::Null,
+    );
+    let admin = |name: &str, created: &str, limits: Value| {
+        listener_policy(name, created, target(Some("admin")), limits, Value::Null)
+    };
+    let own = admin(
+        "own",
+        t0,
+        json!({"maxConnections": 50, "maxConnectionsPerSource": 20, "allowCidrs": ["203.0.113.0/28"]}),
+    );
+    let later = admin(
+        "later",
+        "2026-12-02T00:00:00Z",
+        json!({"maxConnections": 9}),
+    );
+    let wide = listener_policy(
+        "wide",
+        t0,
+        target(Some("wide")),
+        json!({"allowCidrs": ["198.51.100.0/28"]}),
+        Value::Null,
+    );
+    let limits = |p: &GatewayPlan| -> BTreeMap<String, ListenerLimitsIr> {
+        let t = &p.snapshot.as_ref().unwrap().topology;
+        let of = |l: &ListenerIr| (l.name.clone(), l.limits.clone());
+        t.listeners.iter().map(of).collect()
+    };
+    for (policies, caps) in [
+        (vec![all.clone()], 700),
+        (vec![own.clone(), later.clone()], 50),
+        (vec![all, own, later, wide], 50),
+    ] {
+        w.listener_policies = policies;
+        let k = gw(&mut w, "cert");
+        let served = plan_gateway(&w, &k, now());
+        gw(&mut w, "gone");
+        let p = plan_gateway(&w, &k, now());
+        sealed_valid(&p);
+        let first = &p.snapshot.as_ref().unwrap().topology.listeners[0];
+        assert_eq!(first.name, "admin", "its caps count for the port");
+        assert_eq!(first.tls.as_ref().unwrap().mode, TlsMode::Passthrough);
+        assert_eq!(first.limits.max_connections, caps);
+        assert!(!first.limits.allow_cidrs.is_empty());
+        assert_eq!(limits(&p), limits(&served));
+        if w.listener_policies.len() == 4 {
+            let status =
+                |p: &GatewayPlan| policy_condition(&w, &[p], now(), PolicyKind::Listener, "wide");
+            assert!(status(&p).message.contains("listener admin"));
+            assert_eq!(status(&p), status(&served));
+        }
+        for name in ["own", "later"] {
+            if w.listener_policies.iter().any(|q| q.meta.key.name == name) {
+                let c = policy_condition(&w, &[&p], now(), PolicyKind::Listener, name);
+                assert_eq!(
+                    (c.status, c.reason.as_str()),
+                    (false, reasons::TARGET_NOT_FOUND)
+                );
+            }
+        }
+    }
+}
