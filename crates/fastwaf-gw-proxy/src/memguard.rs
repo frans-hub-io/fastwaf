@@ -4,19 +4,22 @@
 //! not in it, and data that fits a send buffer never blocks a write, so the proxy cannot see it.
 //! The guard reads `memory.current`, `memory.max` and `memory.stat` of the container's cgroup
 //! (v2) every [`TICK`]. Use is `memory.current` without the page cache, which the kernel can
-//! reclaim. Without these files or without a limit the guard is off.
+//! reclaim. Without these files or without a limit, [`MISSES`] times in a row, the guard is off.
 //!
 //! - **Hold**, from [`HOLD_PERCENT`] of the limit until below [`RELEASE_PERCENT`]: the budget
-//!   counts as spent ([`Budget::hold`]).
+//!   counts as spent ([`Budget::hold`]), except for heap that is there already
+//!   ([`Guard::reusable`]).
 //! - **Shed**, from [`SHED_PERCENT`] until below [`HOLD_PERCENT`]: nothing new is reserved, and
 //!   connections are closed with a reset ([`MEMORY`], [`Socket`]), at most [`MAX_CLOSES`] per
 //!   tick, in the order of [`ConnTable::shed`]. What was closed in the last two ticks counts as
-//!   freed, so that memory which shows up late is not asked for twice.
+//!   freed, so that memory which shows up late is not asked for twice. Below [`SHED_PERCENT`],
+//!   when only connections that move data are next, Shed ends in Hold.
 //!
 //! The allocator keeps freed heap memory for new connections and does not return it, so a close
 //! frees only kernel memory at once. The guard therefore estimates a connection by the memory
-//! outside the heap, lets reservations use the heap that is already there, and does not try to
-//! get below the heap plus the distance between the two marks.
+//! outside the heap, of which UDP sessions, which it does not close, have an equal part. It does
+//! not try to get below the memory that no close can free plus the distance between the two
+//! marks, and there is no Shed while closes could free less than [`WORTH_PERCENT`] of the limit.
 //!
 //! [`ConnTable::shed`]: crate::conn::ConnTable::shed
 
@@ -25,13 +28,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::Ctx;
-use crate::conn::{ConnInfo, MEMORY};
+use crate::conn::{BLOCKED_MS, ConnInfo, MEMORY};
 use crate::metrics::l1;
 
 /// Where a container sees its own cgroup.
@@ -42,8 +45,14 @@ pub const TICK: Duration = Duration::from_millis(250);
 pub const HOLD_PERCENT: u64 = 80;
 /// It no longer does below this one.
 pub const RELEASE_PERCENT: u64 = 75;
-/// Connections are closed from this share of the limit.
+/// Connections are closed above this share of the limit.
 pub const SHED_PERCENT: u64 = 87;
+/// Closes help when they can free at least this share of the limit.
+pub const WORTH_PERCENT: u64 = 3;
+/// From the second mark on, so much may be reserved in all out of heap that is there already.
+pub const REUSE_PERCENT: u64 = 5;
+/// Failed readings in a row until the guard is off.
+pub const MISSES: u32 = 5;
 /// Most connections closed per tick.
 pub const MAX_CLOSES: usize = 512;
 
@@ -94,6 +103,10 @@ pub enum State {
 pub struct Guard {
     state: State,
     closed: [u64; 2],
+    /// What closing one connection frees, by the last reading.
+    each: u64,
+    /// Below the second mark, and there is something to close.
+    optional: bool,
 }
 
 /// How many connections to close.
@@ -111,12 +124,18 @@ impl Guard {
         self.state
     }
 
-    /// Takes a reading with `open` connections; [`Guard::closed`] follows.
-    pub fn step(&mut self, m: Sample, open: usize) -> Closes {
+    /// Takes a reading with `open` connections and `udp` UDP sessions; [`Guard::closed`]
+    /// follows.
+    pub fn step(&mut self, m: Sample, open: usize, udp: usize) -> Closes {
         let mark = |percent| m.limit / 100 * percent;
-        let (hold, shed) = (mark(HOLD_PERCENT), mark(SHED_PERCENT));
-        let target = (m.anon + (shed - hold)).clamp(hold, shed);
-        self.state = if m.used >= shed || (self.state == State::Shed && m.used >= target) {
+        let each = m.used.saturating_sub(m.anon) / (open + udp).max(1) as u64;
+        let fixed = m.used - each * open as u64;
+        let hold = mark(HOLD_PERCENT);
+        let shed = mark(SHED_PERCENT).max(fixed + mark(WORTH_PERCENT));
+        let target = (fixed + mark(SHED_PERCENT - HOLD_PERCENT)).clamp(hold, shed);
+        self.each = each.max(1);
+        self.optional = false;
+        self.state = if m.used > shed || (self.state == State::Shed && m.used >= target) {
             State::Shed
         } else if m.used >= hold || (self.state != State::Normal && m.used >= mark(RELEASE_PERCENT))
         {
@@ -124,28 +143,40 @@ impl Guard {
         } else {
             State::Normal
         };
-        if self.state != State::Shed || open == 0 {
+        if self.state != State::Shed {
             return Closes::default();
         }
-        let each = Self::each(m, open);
         let expected = m.used.saturating_sub(self.closed.iter().sum());
         let above = |mark| {
-            let n = expected.saturating_sub(mark).div_ceil(each);
+            let n = expected.saturating_sub(mark).div_ceil(self.each);
             usize::try_from(n).map_or(MAX_CLOSES, |n| n.min(MAX_CLOSES))
         };
-        Closes {
+        let closes = Closes {
             any: above(target),
             active: above(shed),
-        }
+        };
+        self.optional = m.used <= shed && closes.any > 0;
+        closes
     }
 
     /// Records that `n` connections were closed after the last step.
-    pub fn closed(&mut self, m: Sample, open: usize, n: usize) {
-        self.closed = [Self::each(m, open) * n as u64, self.closed[0]];
+    pub fn closed(&mut self, n: usize) {
+        self.closed = [self.each * n as u64, self.closed[0]];
+        if self.optional && n == 0 {
+            self.state = State::Hold;
+        }
     }
 
-    fn each(m: Sample, open: usize) -> u64 {
-        (m.used.saturating_sub(m.anon) / open.max(1) as u64).max(1)
+    /// Up to how much may be reserved in Hold because the heap has grown by `heap` bytes and
+    /// keeps them, with `reserved` bytes reserved now. Reservations that do not find a place in
+    /// that memory make the heap grow, so below the second mark they may only fill the distance
+    /// to it, and from there on all of them together are at most [`REUSE_PERCENT`] of the limit.
+    pub fn reusable(m: Sample, heap: u64, reserved: u64) -> u64 {
+        let mark = |percent| m.limit / 100 * percent;
+        heap.min(match mark(SHED_PERCENT).checked_sub(m.used) {
+            Some(room) if room > 0 => reserved.saturating_add(room),
+            _ => mark(REUSE_PERCENT),
+        })
     }
 }
 
@@ -154,6 +185,7 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
     let mut guard = Guard::default();
     let mut on: Option<bool> = None;
     let mut base = None;
+    let mut misses = 0;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let gauge = |kind, v: u64| {
@@ -165,7 +197,8 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
     loop {
         tick.tick().await;
         let Some(m) = Sample::read(&dir) else {
-            if on != Some(false) {
+            misses += 1;
+            if on != Some(false) && misses >= MISSES {
                 tracing::warn!(dir = %dir.display(), "memory guard off: no cgroup v2 memory files, or no memory limit");
                 on = Some(false);
                 guard = Guard::default();
@@ -175,6 +208,7 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
             }
             continue;
         };
+        misses = 0;
         if on != Some(true) {
             tracing::info!(limit = m.limit, "memory guard on");
             on = Some(true);
@@ -183,7 +217,12 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
         gauge("limit", m.limit);
         let open = ctx.conns.len();
         let before = guard.state();
-        let closes = guard.step(m, open);
+        let closes = guard.step(m, open, ctx.conns.udp.load(Ordering::Acquire));
+        if guard.state() == State::Shed {
+            ctx.budget.refuse();
+        }
+        let closed = ctx.conns.shed(closes, ctx.conns.now_ms());
+        guard.closed(closed.len());
         let state = guard.state();
         if state != before {
             tracing::info!(
@@ -201,24 +240,26 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
         let heap = m.anon.saturating_sub(*base.get_or_insert(m.anon));
         match state {
             State::Normal => ctx.budget.release_hold(),
-            State::Hold => ctx.budget.hold(heap),
-            State::Shed => ctx.budget.refuse(),
+            State::Hold => ctx.budget.hold(Guard::reusable(m, heap, ctx.budget.used())),
+            State::Shed => {}
         }
-        let closed = ctx.conns.shed(closes, ctx.conns.now_ms());
         for c in &closed {
             ctx.audit
                 .evicted(&c.listener_name(), c.route(), c.source, MEMORY);
         }
-        guard.closed(m, open, closed.len());
     }
 }
 
-/// A TCP socket of a connection, reset when it is dropped if the connection asks for it
-/// ([`ConnInfo::reset_on_close`]).
+/// A TCP socket of a connection. It is reset when it is dropped if the connection asks for it
+/// ([`ConnInfo::reset_on_close`]), or when the connection ended with a stalled write
+/// ([`ConnInfo::is_stalled`]) and this is the socket whose peer does not read. The other one is
+/// closed in order, so its peer gets what was written.
 #[derive(Debug)]
 pub struct Socket {
     stream: TcpStream,
     conn: Arc<ConnInfo>,
+    /// Since when a write waits for the peer.
+    waiting: Option<Instant>,
 }
 
 impl Socket {
@@ -227,6 +268,7 @@ impl Socket {
         Socket {
             stream,
             conn: Arc::clone(conn),
+            waiting: None,
         }
     }
 
@@ -238,7 +280,9 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if self.conn.is_reset() {
+        let half = Duration::from_millis(BLOCKED_MS / 2);
+        let unread = self.waiting.is_some_and(|since| since.elapsed() >= half);
+        if self.conn.is_reset() || (self.conn.is_stalled() && unread) {
             let _ = socket2::SockRef::from(&self.stream).set_linger(Some(Duration::ZERO));
         }
     }
@@ -260,7 +304,14 @@ impl AsyncWrite for Socket {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
+        let this = self.get_mut();
+        let r = Pin::new(&mut this.stream).poll_write(cx, buf);
+        if r.is_pending() {
+            this.waiting.get_or_insert_with(Instant::now);
+        } else {
+            this.waiting = None;
+        }
+        r
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -296,13 +347,14 @@ mod tests {
             (751, State::Hold),
             (749, State::Normal),
             (799, State::Normal),
-            (870, State::Shed),
+            (870, State::Hold),
+            (871, State::Shed),
             (801, State::Shed),
             (799, State::Hold),
             (869, State::Hold),
             (749, State::Normal),
         ] {
-            g.step(at(used, 500), 100);
+            g.step(at(used, 500), 100, 0);
             assert_eq!(g.state(), state, "at {used}");
         }
     }
@@ -314,41 +366,82 @@ mod tests {
         let m = at(900, 500);
         let mut total = 0;
         for _ in 0..3 {
-            let n = g.step(m, open).any;
+            let n = g.step(m, open, 0).any;
             assert!(n <= MAX_CLOSES);
             total += n;
-            g.closed(m, open, n);
+            g.closed(n);
         }
         assert_eq!(total, 3 * MAX_CLOSES, "100 MiB at 50 KiB each: 2000");
         let mut g = Guard::default();
         let m = at(880, 368);
-        let first = g.step(m, 1_024).any;
+        let first = g.step(m, 1_024, 0).any;
         assert_eq!(first, 160, "80 MiB at 0.5 MiB each");
-        g.closed(m, 1_024, first);
+        g.closed(first);
         for _ in 0..2 {
-            assert_eq!(g.step(m, 860).any, 0, "nothing freed yet");
-            g.closed(m, 860, 0);
+            assert_eq!(g.step(m, 860, 0).any, 0, "nothing freed yet");
+            g.closed(0);
         }
-        assert!(g.step(m, 860).any > 0, "it was not freed");
+        assert!(g.step(m, 860, 0).any > 0, "it was not freed");
     }
 
     #[test]
     fn active_connections_are_for_the_second_mark_only() {
         let mut g = Guard::default();
-        let c = g.step(at(880, 368), 1_024);
+        let c = g.step(at(880, 368), 1_024, 0);
         assert_eq!((c.any, c.active), (160, 20));
-        g.closed(at(880, 368), 1_024, 0);
-        let c = g.step(at(860, 348), 1_024);
+        g.closed(0);
+        let c = g.step(at(860, 348), 1_024, 0);
         assert_eq!((c.any, c.active), (120, 0));
+        g.closed(1);
+        assert_eq!(g.state(), State::Shed);
+        g.closed(0);
+        assert_eq!(g.state(), State::Hold, "nothing else is left to close");
+        assert_eq!(g.step(at(860, 348), 1_024, 0), Closes::default());
     }
 
     #[test]
     fn a_heap_near_the_marks_does_not_close_every_connection() {
         let mut g = Guard::default();
-        g.step(at(880, 810), 1_000);
+        g.step(at(880, 810), 1_000, 0);
         assert_eq!(g.state(), State::Shed);
-        g.step(at(860, 810), 1_000);
+        g.step(at(860, 810), 1_000, 0);
         assert_eq!(g.state(), State::Hold);
+    }
+
+    #[test]
+    fn no_shed_when_closing_cannot_help() {
+        let shed = |m, open, udp| {
+            let mut g = Guard::default();
+            g.step(m, open, udp);
+            g.state() == State::Shed
+        };
+        assert!(!shed(at(880, 880), 0, 0), "no connection");
+        assert!(!shed(at(990, 300), 0, 500), "UDP sessions only");
+        assert!(!shed(at(909, 880), 1_000, 0), "29 MiB could be freed");
+        assert!(shed(at(911, 880), 1_000, 0));
+        assert!(!shed(at(880, 600), 50, 950), "nearly all of it is UDP");
+        assert!(shed(at(880, 600), 500, 500));
+        let mut g = Guard::default();
+        assert_eq!(g.step(at(880, 380), 500, 500).any, 160, "0.5 MiB each");
+    }
+
+    #[test]
+    fn reused_heap_does_not_pass_the_second_mark_step_by_step() {
+        let of = |used, heap, reserved| {
+            Guard::reusable(at(used, used), heap * MIB, reserved * MIB) / MIB
+        };
+        assert_eq!(of(800, 600, 100), 170, "the distance to the mark");
+        assert_eq!(of(800, 150, 100), 150, "no more than there is");
+        assert_eq!(of(869, 860, 500), 501);
+        assert_eq!(of(870, 860, 0), 50);
+        assert_eq!(of(870, 860, 500), 50, "that much is reserved already");
+        let (mut used, mut reserved) = (800, 0);
+        for _ in 0..100 {
+            let more = of(used, used, reserved).saturating_sub(reserved);
+            reserved += more;
+            used += more;
+        }
+        assert_eq!(used, 870, "a heap that reuses nothing");
     }
 
     #[test]

@@ -143,7 +143,8 @@ reserved as well; a certificate with more names than the limit in the table is r
   [full listener](#full-listeners), and waits up to 1 second for its memory. If its listener has none that may go, it
   takes the place of one of another TCP or TLS listener, but only of a listener that holds more than an equal share: the
   TCP and TLS connections of the pod, the new one included, divided by the number of listeners that hold any. TLS
-  listeners that share a port count as one. So a listener with few connections does not lose them to one with many.
+  listeners that share a port count as one. The share counts connections, not the bytes they reserve. So a listener with
+  few connections does not lose them to one with many.
 - Without such a connection the new one is closed: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it. At most 256 connections of a pod wait at once, 8 of
   one source; the others are refused.
@@ -151,8 +152,8 @@ reserved as well; a certificate with more names than the limit in the table is r
   room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).
 - A direction whose destination does not read stops reading (backpressure); without write progress for
-  `writeStallTimeoutMs` the connection closes (`stalled`), with a TCP reset, so that the kernel does not keep the unsent
-  data.
+  `writeStallTimeoutMs` the connection closes (`stalled`). The side that does not read gets a TCP reset, so that the
+  kernel does not keep the unsent data; the other side is closed in order and gets everything that was written to it.
 
 Watch the budget with `fastwaf_gw_budget_bytes{kind="reserved"}` against `{kind="limit"}`, and size the memory limit
 for your peak connections plus headroom. Raise `maxConnections` only together with memory: the connection cap and the
@@ -165,22 +166,33 @@ included: `memory.current` of its cgroup, without the page cache, against `memor
 
 | Use of the container's memory limit | What the proxy does |
 |---|---|
-| from 80 %, until it is below 75 % | The budget counts as spent: no larger buffers, and a new connection or UDP session [takes the place of another one](#full-listeners) or is refused (`admission`). Only heap memory that the process already holds from earlier connections can still be reserved |
-| from 87 %, until it is below 80 % | Nothing new is accepted, and the proxy closes connections (`memory`), at most 512 every 250 ms. It closes no more than it needs, and counts what it has just closed |
+| from 80 %, until it is below 75 % | The budget counts as spent: no larger buffers, and a new connection or UDP session [takes the place of another one](#full-listeners) or is refused (`admission`). Only heap memory that the process still has from earlier connections can be reserved as well |
+| above 87 %, until it is below 80 % | Nothing new is accepted, and the proxy closes connections (`memory`), at most 512 every 250 ms. It closes no more than it needs, and counts what it has just closed |
 
-The order of closing is:
+The marks hold for the whole pod: one busy listener can bring them about for all of them.
 
-1. Connections with a write that has made no progress for 1 second or longer, because the client or the backend does not
-   read.
-2. Silent connections.
-3. Connections without traffic for 10 seconds.
-4. Any other connection, only while the use is above 87 % and none of the first three kinds is left.
+Connections are closed in this order:
 
-In each step the source with the most connections pays first, with the connection that has been in that state for longest.
-The guard does not close UDP sessions. Every close writes an `l4_evicted` audit event with the reason `memory`.
+1. Those with a write that has made no progress for 1 second or longer, because the client or the backend does not read.
+   The source with the most connections pays first.
+2. Those of sources with more than 16 open connections. The source with the most pays first: its silent connections, then
+   those without traffic for 10 seconds, then the others. The number is counted anew after every close.
+3. Those of all other sources: silent ones, then those without traffic for 10 seconds, then the others.
 
-Connections that the guard closes end with a TCP reset. So do idle connections that make room for a new one from the
-first mark on. After an orderly close the kernel would keep the unsent data of a client that does not read.
+A source is an IPv4 address or an IPv6 /64. A connection that moves data is closed only while the use is above 87 %. When
+the next one in the order moves data and the use is not above 87 %, the proxy stops closing: the budget still counts as
+spent, but no source with fewer connections pays instead. So many clients behind one address can lose active connections, but
+only as many as it takes to get back to 87 %.
+
+Closing also stops when it cannot help: when no connection is open, or when all of them together hold less than 3 % of the
+limit outside the heap. The heap of the process then takes most of the memory. New connections are still accepted there, as
+long as everything reserved is at most 5 % of the limit.
+
+The guard does not close UDP sessions. It counts them when it estimates how much memory a close frees. Every close writes an
+`l4_evicted` audit event with the reason `memory`.
+
+Connections that the guard closes end with a TCP reset on both sides. So do idle connections that make room for a new one
+from the first mark on. After an orderly close the kernel would keep the unsent data of a client that does not read.
 
 With the default budget, normal operation stays below the first mark. 10,000 idle MQTT sessions over TLS reserve at
 most 703 MiB, and their sockets take about 80 MiB of kernel memory: 76 % of a limit of 1 GiB, even if every session used
@@ -188,8 +200,8 @@ its full reservation. Reaching a mark means that many peers read slowly, or that
 connections. The process keeps the heap memory of closed connections for new ones, so its use falls less than the
 number of connections.
 
-The guard needs cgroup v2 and a memory limit. Otherwise it is off: the proxy logs `memory guard off` once, and
-`fastwaf_gw_memory_guard_state` is -1.
+The guard needs cgroup v2 and a memory limit. After five readings in a row without them it is off: the proxy logs
+`memory guard off` once, and `fastwaf_gw_memory_guard_state` is -1. Until then the last state stays.
 
 ## Replicas
 

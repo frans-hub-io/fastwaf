@@ -275,3 +275,111 @@ async fn without_readable_files_the_guard_is_off() {
     assert!(echo_roundtrip(&mut more, b"no longer held").await);
     assert_eq!(proxy.ctx.metrics.closed_total("tcp"), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sources_with_many_connections_pay_before_single_quiet_clients() {
+    let (proxy, _) = start_proxy();
+    let port = world(&proxy, backend(None).await.addr, 60_000).await;
+    let mut quiet = Vec::new();
+    for source in 100..200 {
+        quiet.push(connect_from(source, port).await);
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let mut busy = Vec::new();
+    for source in [2, 3] {
+        for _ in 0..100 {
+            let mut s = connect_from(source, port).await;
+            assert!(echo_roundtrip(&mut s, b"x").await);
+            let stop = Arc::clone(&done);
+            busy.push(tokio::spawn(async move {
+                while !stop.load(Ordering::Acquire) && echo_roundtrip(&mut s, b"x").await {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }));
+        }
+    }
+    let open = |crowd: bool| {
+        let all = proxy.ctx.conns.all();
+        all.iter()
+            .filter(|c| c.source < std::net::IpAddr::from([127, 0, 0, 100]))
+            .count()
+            .abs_diff(if crowd { 0 } else { all.len() })
+    };
+    assert_eq!((open(false), open(true)), (100, 200));
+    let cgroup = Cgroup::new();
+    let usage = |crowd: usize| {
+        cgroup.write(
+            "memory.current",
+            &(60 * MIB + crowd as u64 * 145 * 1024).to_string(),
+        );
+    };
+    usage(200);
+    guard(&proxy, &cgroup);
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        usage(open(true));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(open(false), 100, "the single clients stay");
+    let left = open(true);
+    assert!((100..200).contains(&left), "{left} of the crowd are left");
+    assert_eq!(
+        proxy.ctx.metrics.memory_guard_state.get(),
+        1,
+        "below the second mark the guard only holds"
+    );
+    done.store(true, Ordering::Release);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_is_served_although_the_heap_alone_is_above_the_second_mark() {
+    let (proxy, _) = start_proxy();
+    let port = world(&proxy, backend(None).await.addr, 4_000).await;
+    let cgroup = Cgroup::new();
+    guard(&proxy, &cgroup);
+    eventually("the first reading", Duration::from_secs(3), || {
+        let usage = fastwaf_gw_proxy::metrics::l1("kind", "usage");
+        let gauge = &proxy.ctx.metrics.memory_guard_bytes;
+        gauge.get_or_create(&usage).get() > 0
+    })
+    .await;
+    let heap = 88 * MIB;
+    cgroup.write(
+        "memory.stat",
+        &format!("anon {heap}\nactive_file 0\ninactive_file 0\n"),
+    );
+    cgroup.usage(88);
+    eventually("the guard acts", Duration::from_secs(3), || {
+        proxy.ctx.metrics.memory_guard_state.get() > 0
+    })
+    .await;
+    let mut s = connect_from(2, port).await;
+    assert!(echo_roundtrip(&mut s, b"hello").await);
+    tokio::time::sleep(4 * TICK).await;
+    assert!(echo_roundtrip(&mut s, b"still here").await);
+    assert_eq!(proxy.ctx.metrics.memory_guard_state.get(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_reading_does_not_end_the_hold() {
+    let (proxy, _) = start_proxy();
+    let port = world(&proxy, backend(None).await.addr, 4_000).await;
+    let cgroup = Cgroup::new();
+    guard(&proxy, &cgroup);
+    cgroup.usage(82);
+    state(&proxy, 1).await;
+    loop {
+        let start = std::time::Instant::now();
+        std::fs::remove_file(cgroup.0.join("memory.current")).unwrap();
+        tokio::time::sleep(TICK + TICK / 2).await;
+        let state = proxy.ctx.metrics.memory_guard_state.get();
+        let mut refused = connect_from(2, port).await;
+        let closed = closed_within(&mut refused, TICK).await.is_some();
+        cgroup.usage(82);
+        if start.elapsed() < 3 * TICK + TICK / 2 {
+            assert_eq!((state, closed), (1, true));
+            break;
+        }
+        tokio::time::sleep(2 * TICK).await;
+    }
+}
