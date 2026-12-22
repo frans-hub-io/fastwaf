@@ -1733,6 +1733,8 @@ fn plan_listener_limits(
         .collect();
     policies.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
     let programmed = |i: usize| gateway_ok && listeners[i].in_topology;
+    let refusing = |i: usize| gateway_ok && listeners[i].refusing;
+    let mut refusing_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     let mut gateway_level: Option<&ListenerPolicyView> = None;
     let mut listener_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     for p in &policies {
@@ -1763,13 +1765,18 @@ fn plan_listener_limits(
                         reasons::TARGET_NOT_FOUND,
                         format!("Gateway {key} has no listener {section:?}"),
                     )),
-                    Some(i) if !programmed(i) => notes.push(note(
-                        k,
-                        &p.meta.key,
-                        false,
-                        reasons::TARGET_NOT_FOUND,
-                        format!("listener {section} of Gateway {key} is not programmed"),
-                    )),
+                    Some(i) if !programmed(i) => {
+                        if refusing(i) {
+                            refusing_level.entry(i).or_insert(p);
+                        }
+                        notes.push(note(
+                            k,
+                            &p.meta.key,
+                            false,
+                            reasons::TARGET_NOT_FOUND,
+                            format!("listener {section} of Gateway {key} is not programmed"),
+                        ));
+                    }
                     Some(i) => match listener_level.get(&i) {
                         Some(w) => notes.push(note(
                             k,
@@ -1815,6 +1822,12 @@ fn plan_listener_limits(
                     for (i, l) in list {
                         out[i] = l;
                     }
+                    for i in (0..listeners.len()).filter(|i| refusing(*i)) {
+                        let protocol = listeners[i].protocol;
+                        if let Ok(l) = apply_limit_policy(&out[i], udp_base, maxima, p, protocol) {
+                            out[i] = l;
+                        }
+                    }
                     notes.push(note(
                         k,
                         &p.meta.key,
@@ -1825,6 +1838,13 @@ fn plan_listener_limits(
                 }
                 Err(e) => notes.push(note(k, &p.meta.key, false, reasons::INVALID, e)),
             }
+        }
+    }
+    // A refusing entry shares the port's admission, so its policies count; their status still
+    // says that the listener is not programmed.
+    for (i, p) in refusing_level {
+        if let Ok(l) = apply_limit_policy(&out[i], udp_base, maxima, p, listeners[i].protocol) {
+            out[i] = l;
         }
     }
     for (i, p) in listener_level {
@@ -1838,7 +1858,7 @@ fn plan_listener_limits(
                             .iter()
                             .enumerate()
                             .filter(|(j, o)| {
-                                programmed(*j)
+                                (programmed(*j) || refusing(*j))
                                     && o.protocol == Some(L4Protocol::Tls)
                                     && o.spec.port == l.spec.port
                             })
