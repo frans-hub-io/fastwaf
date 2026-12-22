@@ -6,8 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -39,11 +38,13 @@ use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use crate::endpoints::{self, EndpointGuard};
 use crate::identity::{self, IssuingCa};
+use crate::kinds::{Kind, Kinds, NOT_SYNCED};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
-    BrokerPolicyView, CaConfigMapView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView,
-    GrantView, ListenerOverrideView, ListenerPolicyView, RouteView, SecretView, ServiceView,
+    BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView,
+    ListenerPolicyView, RouteView, ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
@@ -51,8 +52,9 @@ use crate::plan::{
 };
 use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
+use crate::refs::{self, Certificates, ClientCas, RefCache, read_error};
 use crate::status::{RouteParentStatusPatch, render_route_status};
-use crate::tenancy::{ENDPOINTSLICE_CONTROLLER, MANAGED_BY_LABEL, SERVICE_NAME_LABEL};
+use crate::tenancy::SERVICE_NAME_LABEL;
 use crate::{GatewayControllerConfig, rbac};
 
 /// Field manager of every write.
@@ -65,17 +67,6 @@ const TICK: Duration = Duration::from_secs(2);
 const REAPPLY: Duration = Duration::from_secs(300);
 /// A data-plane name held by another Gateway's object is checked again after this long.
 const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
-/// A listener certificate Secret that was read is read again after this long.
-const SECRET_REFRESH: Duration = Duration::from_secs(30);
-/// A listener certificate Secret that was missing or unreadable is read again after this long.
-const SECRET_RETRY: Duration = Duration::from_secs(5);
-/// Listener certificate Secrets, and client CA ConfigMaps, read per reconcile at most; the rest
-/// wait for the next one.
-const SECRET_READS_PER_PASS: usize = 64;
-/// Bytes of listener certificate data the controller keeps at most (contract amendment A27-C).
-pub(crate) const SECRET_CACHE_BYTES: usize = 32 * 1024 * 1024;
-/// Most client CA data (`ca.crt`) the controller holds.
-pub(crate) const CA_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// The issuing CA files are read again after this long.
 const ISSUER_RELOAD: Duration = Duration::from_secs(60);
 
@@ -188,6 +179,7 @@ pub(crate) fn with_env_defaults(
 fn spawn_watch<K>(
     api: Api<K>,
     cfg: watcher::Config,
+    trim: fn(&mut K),
     notify: Arc<Notify>,
     shutdown: CancellationToken,
     what: &'static str,
@@ -197,7 +189,7 @@ where
 {
     let (store, writer) = reflector::store();
     tokio::spawn(async move {
-        let stream = reflector::reflector(writer, watcher(api, cfg)).default_backoff();
+        let stream = reflector::reflector(writer, watcher(api, cfg).modify(trim)).default_backoff();
         let mut stream = std::pin::pin!(stream);
         loop {
             tokio::select! {
@@ -211,80 +203,21 @@ where
         }
     });
     store
-}
-
-fn spawn_dyn_watch(
-    client: &Client,
-    ar: &ApiResource,
-    notify: Arc<Notify>,
-    shutdown: CancellationToken,
-    what: &'static str,
-) -> Store<DynamicObject> {
-    let api: Api<DynamicObject> = Api::all_with(client.clone(), ar);
-    let writer = reflector::store::Writer::<DynamicObject>::new(ar.clone());
-    let store = writer.as_reader();
-    tokio::spawn(async move {
-        let stream = reflector::reflector(writer, watcher(api, watcher::Config::default()))
-            .default_backoff();
-        let mut stream = std::pin::pin!(stream);
-        loop {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                ev = stream.next() => match ev {
-                    Some(Ok(_)) => notify.notify_one(),
-                    Some(Err(e)) => tracing::debug!(watch = what, error = %e, "watch error"),
-                    None => break,
-                },
-            }
-        }
-    });
-    store
-}
-
-/// API resource of a Gateway API or FastWAF kind.
-fn resource(group: &str, version: &str, kind: &str, plural: &str) -> ApiResource {
-    ApiResource {
-        group: group.into(),
-        version: version.into(),
-        api_version: format!("{group}/{version}"),
-        kind: kind.into(),
-        plural: plural.into(),
-    }
 }
 
 fn policy_resource(kind: PolicyKind) -> ApiResource {
-    resource(FASTWAF_GROUP, "v1alpha1", kind.kind_name(), kind.plural())
+    Kind::Policy(kind).resource()
 }
 
 fn route_resource(kind: RouteKindIr) -> ApiResource {
-    match kind {
-        RouteKindIr::Tls => resource(GATEWAY_GROUP, "v1", "TLSRoute", "tlsroutes"),
-        RouteKindIr::Tcp => resource(GATEWAY_GROUP, "v1", "TCPRoute", "tcproutes"),
-        RouteKindIr::Udp => resource(GATEWAY_GROUP, "v1", "UDPRoute", "udproutes"),
-    }
-}
-
-async fn api_has(client: &Client, api_version: &str, plural: &str) -> bool {
-    match client.list_api_group_resources(api_version).await {
-        Ok(list) => list.resources.iter().any(|r| r.name == plural),
-        Err(e) => {
-            tracing::debug!(api_version, error = %e, "API group not served");
-            false
-        }
-    }
+    Kind::Route(kind).resource()
 }
 
 struct Watches {
-    classes: Store<DynamicObject>,
-    gateways: Store<DynamicObject>,
-    routes: Vec<(RouteKindIr, Store<DynamicObject>)>,
-    grants: Option<Store<DynamicObject>>,
-    policies: Option<Store<DynamicObject>>,
-    listener_policies: Option<Store<DynamicObject>>,
-    overrides: Option<Store<DynamicObject>>,
+    kinds: Kinds,
     services: Store<Service>,
     namespaces: Store<PartialObjectMeta<Namespace>>,
-    endpoint_slices: Store<PartialObjectMeta<EndpointSlice>>,
+    endpoint_slices: Store<EndpointSlice>,
     pods: Store<Pod>,
     deployments: Store<Deployment>,
     network_policies: Store<NetworkPolicy>,
@@ -292,21 +225,8 @@ struct Watches {
 }
 
 impl Watches {
+    /// Waits for the caches of the built-in kinds; [`Kinds::check`] covers the others.
     async fn ready(&self) {
-        let _ = self.classes.wait_until_ready().await;
-        let _ = self.gateways.wait_until_ready().await;
-        for (_, r) in &self.routes {
-            let _ = r.wait_until_ready().await;
-        }
-        if let Some(g) = &self.grants {
-            let _ = g.wait_until_ready().await;
-        }
-        for p in [&self.policies, &self.listener_policies, &self.overrides]
-            .into_iter()
-            .flatten()
-        {
-            let _ = p.wait_until_ready().await;
-        }
         let _ = self.services.wait_until_ready().await;
         let _ = self.namespaces.wait_until_ready().await;
         let _ = self.endpoint_slices.wait_until_ready().await;
@@ -319,276 +239,6 @@ impl Watches {
 
 fn to_value<T: serde::Serialize>(o: &T) -> Value {
     serde_json::to_value(o).unwrap_or(Value::Null)
-}
-
-/// The view of a Secret read by name, keeping its data only when it is at most
-/// `MAX_SECRET_BYTES` and fits in `budget` bytes. The Secret's own data is zeroed.
-pub(crate) fn secret_view(key: &NsName, mut s: Secret, budget: usize) -> SecretView {
-    let mut data = s.data.take().unwrap_or_default();
-    let size: usize = data.values().map(|b| b.0.len()).sum();
-    let type_ = s.type_.clone().unwrap_or_default();
-    let mut view = SecretView {
-        key: key.clone(),
-        uid: s.uid().unwrap_or_default(),
-        resource_version: s.resource_version().unwrap_or_default(),
-        type_,
-        cert_pem: Vec::new(),
-        key_pem: Vec::new(),
-        problem: None,
-    };
-    if size > crate::certs::MAX_SECRET_BYTES {
-        view.problem = Some(format!(
-            "Secret is larger than {} bytes",
-            crate::certs::MAX_SECRET_BYTES
-        ));
-    } else if size > budget {
-        view.problem = Some(
-            "the controller's budget for certificate data is used up; reduce the number of distinct certificate Secrets"
-                .into(),
-        );
-    } else if view.type_ == "kubernetes.io/tls" {
-        view.cert_pem = data.get("tls.crt").map(|b| b.0.clone()).unwrap_or_default();
-        view.key_pem = data.get("tls.key").map(|b| b.0.clone()).unwrap_or_default();
-    }
-    for v in data.values_mut() {
-        zeroize::Zeroize::zeroize(&mut v.0);
-    }
-    view
-}
-
-/// The view of a client CA ConfigMap read by name, keeping `ca.crt` only when it is at most
-/// `MAX_CA_BYTES` and fits in `budget` bytes. Other keys are never kept.
-pub(crate) fn ca_view(key: &NsName, mut c: ConfigMap, budget: usize) -> CaConfigMapView {
-    let ca = c.data.take().and_then(|mut d| d.remove("ca.crt"));
-    let size = ca.as_ref().map_or(0, String::len);
-    let problem = if size > crate::certs::MAX_CA_BYTES {
-        Some(format!(
-            "ca.crt is larger than {} bytes",
-            crate::certs::MAX_CA_BYTES
-        ))
-    } else if size > budget {
-        Some(
-            "the controller's budget for client CA data is used up; reduce the number of distinct client CA ConfigMaps"
-                .into(),
-        )
-    } else {
-        None
-    };
-    CaConfigMapView {
-        key: key.clone(),
-        ca_pem: ca.filter(|_| problem.is_none()),
-        problem,
-    }
-}
-
-/// An object kind that listeners reference and the controller reads by name.
-pub(crate) trait Referenced: Clone {
-    /// The Kubernetes object.
-    type Object: Clone
-        + std::fmt::Debug
-        + DeserializeOwned
-        + Resource<Scope = k8s_openapi::NamespaceResourceScope, DynamicType = ()>;
-    /// Most bytes of data the controller keeps over all objects of the kind.
-    const CACHE_BYTES: usize;
-
-    fn view(key: &NsName, object: Self::Object, budget: usize) -> Self;
-    fn bytes(&self) -> usize;
-}
-
-impl Referenced for SecretView {
-    type Object = Secret;
-    const CACHE_BYTES: usize = SECRET_CACHE_BYTES;
-
-    fn view(key: &NsName, object: Secret, budget: usize) -> Self {
-        secret_view(key, object, budget)
-    }
-
-    fn bytes(&self) -> usize {
-        self.cert_pem.len() + self.key_pem.len()
-    }
-}
-
-impl Referenced for CaConfigMapView {
-    type Object = ConfigMap;
-    const CACHE_BYTES: usize = CA_CACHE_BYTES;
-
-    fn view(key: &NsName, object: ConfigMap, budget: usize) -> Self {
-        ca_view(key, object, budget)
-    }
-
-    fn bytes(&self) -> usize {
-        self.ca_pem.as_ref().map_or(0, String::len)
-    }
-}
-
-struct Cached<V> {
-    view: Option<V>,
-    fetched: Instant,
-    retry: bool,
-}
-
-impl<V: Referenced> Cached<V> {
-    fn bytes(&self) -> usize {
-        self.view.as_ref().map_or(0, V::bytes)
-    }
-}
-
-/// Objects read by name (contract amendments A27-C and A37-C): only objects that a Gateway of
-/// our classes references are read, none is listed or watched, and at most
-/// [`Referenced::CACHE_BYTES`] of their data is kept.
-pub(crate) struct RefCache<V> {
-    entries: BTreeMap<NsName, Cached<V>>,
-}
-
-impl<V> Default for RefCache<V> {
-    fn default() -> Self {
-        RefCache {
-            entries: BTreeMap::new(),
-        }
-    }
-}
-
-/// Listener certificate Secrets.
-pub(crate) type SecretCache = RefCache<SecretView>;
-/// Client CA ConfigMaps.
-pub(crate) type CaCache = RefCache<CaConfigMapView>;
-
-impl<V: Referenced> RefCache<V> {
-    /// Bytes of data held.
-    pub(crate) fn bytes(&self) -> usize {
-        self.entries.values().map(Cached::bytes).sum()
-    }
-
-    /// Forgets objects no longer referenced.
-    pub(crate) fn retain(&mut self, wanted: &BTreeSet<NsName>) {
-        self.entries.retain(|k, _| wanted.contains(k));
-    }
-
-    /// Records what a read returned: the object, or `None` when it does not exist or cannot be
-    /// read.
-    pub(crate) fn store(&mut self, key: NsName, object: Option<V::Object>, at: Instant) {
-        let others = self.bytes() - self.entries.get(&key).map_or(0, Cached::bytes);
-        let budget = V::CACHE_BYTES.saturating_sub(others);
-        let view = object.map(|o| V::view(&key, o, budget));
-        self.entries.insert(
-            key,
-            Cached {
-                view,
-                fetched: at,
-                retry: false,
-            },
-        );
-    }
-
-    /// A read failed: an object read before keeps its view and is read again soon.
-    fn failed(&mut self, key: NsName, at: Instant) {
-        match self.entries.get_mut(&key) {
-            Some(c) => {
-                c.fetched = at;
-                c.retry = true;
-            }
-            None => self.store(key, None, at),
-        }
-    }
-
-    /// Keys due for a read: every key never read, then the oldest of the rest, at most
-    /// [`SECRET_READS_PER_PASS`] of those.
-    fn due(&self, wanted: &BTreeSet<NsName>) -> Vec<NsName> {
-        let mut fresh = Vec::new();
-        let mut stale: Vec<(Instant, &NsName)> = Vec::new();
-        for k in wanted {
-            match self.entries.get(k) {
-                None => fresh.push(k.clone()),
-                Some(c) => {
-                    let every = if c.view.is_some() && !c.retry {
-                        SECRET_REFRESH
-                    } else {
-                        SECRET_RETRY
-                    };
-                    if c.fetched.elapsed() >= every {
-                        stale.push((c.fetched, k));
-                    }
-                }
-            }
-        }
-        stale.sort();
-        fresh.extend(
-            stale
-                .into_iter()
-                .take(SECRET_READS_PER_PASS)
-                .map(|(_, k)| k.clone()),
-        );
-        fresh
-    }
-
-    async fn refresh(&mut self, client: &Client, wanted: &BTreeSet<NsName>) {
-        self.retain(wanted);
-        for key in self.due(wanted) {
-            let api: Api<V::Object> = Api::namespaced(client.clone(), &key.namespace);
-            match api.get_opt(&key.name).await {
-                Ok(got) => self.store(key, got, Instant::now()),
-                Err(e) => {
-                    tracing::debug!(object = %key, kind = %V::Object::kind(&()), error = %e, "cannot read a referenced object");
-                    self.failed(key, Instant::now());
-                }
-            }
-        }
-    }
-
-    /// The views held.
-    pub(crate) fn views(&self) -> BTreeMap<NsName, V> {
-        self.entries
-            .iter()
-            .filter_map(|(k, c)| Some((k.clone(), c.view.clone()?)))
-            .collect()
-    }
-}
-
-/// The certificate Secrets the Gateways of `world` reference in namespaces whose Secrets the
-/// controller may read.
-fn referenced_secrets(world: &GwWorld) -> BTreeSet<NsName> {
-    let mut out = BTreeSet::new();
-    for key in world.our_gateways() {
-        let Some(gw) = world.gateways.get(&key) else {
-            continue;
-        };
-        if !world.gateway_namespaces.contains(&key.namespace) {
-            continue;
-        }
-        for l in &gw.listeners {
-            for r in l.tls.iter().flat_map(|t| t.certificate_refs.iter()) {
-                if r.group.is_empty() && r.kind == "Secret" && r.namespace == key.namespace {
-                    out.insert(NsName::new(r.namespace.clone(), r.name.clone()));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The client CA ConfigMaps the Gateways of `world` reference for their listeners, in namespaces
-/// the controller may read.
-fn referenced_cas(world: &GwWorld) -> BTreeSet<NsName> {
-    world
-        .our_gateways()
-        .iter()
-        .filter(|k| world.gateway_namespaces.contains(&k.namespace))
-        .filter_map(|k| world.gateways.get(k))
-        .flat_map(|gw| {
-            gw.listeners
-                .iter()
-                .filter(|l| l.protocol == "TLS")
-                .filter_map(|l| gw.frontend.for_port(l.port))
-                .flat_map(|v| v.ca_refs.iter())
-                .filter(|r| {
-                    r.group.is_empty()
-                        && r.kind == "ConfigMap"
-                        && !r.name.is_empty()
-                        && r.namespace == gw.meta.key.namespace
-                })
-                .map(|r| NsName::new(r.namespace.clone(), r.name.clone()))
-        })
-        .collect()
 }
 
 fn pod_ready(p: &Pod) -> bool {
@@ -617,13 +267,13 @@ struct IdentityRecord {
 
 struct Leading {
     epoch: u64,
-    salt_key: Vec<u8>,
     pushers: HashMap<NsName, GwPusher>,
     applied: HashMap<(String, String), (Value, Instant)>,
     events: HashSet<(String, String, String, String)>,
     identities: HashMap<NsName, IdentityRecord>,
     identity_errors: HashMap<NsName, String>,
     conflicts: HashMap<NsName, Conflict>,
+    owners_unknown: HashMap<NsName, String>,
 }
 
 /// A data-plane object, not in the caches, that belongs to another Gateway.
@@ -635,16 +285,16 @@ struct Conflict {
 }
 
 impl Leading {
-    fn new(epoch: u64, salt_key: Vec<u8>) -> Leading {
+    fn new(epoch: u64) -> Leading {
         Leading {
             epoch,
-            salt_key,
             pushers: HashMap::new(),
             applied: HashMap::new(),
             events: HashSet::new(),
             identities: HashMap::new(),
             identity_errors: HashMap::new(),
             conflicts: HashMap::new(),
+            owners_unknown: HashMap::new(),
         }
     }
 }
@@ -655,12 +305,41 @@ struct Ctl {
     watches: Watches,
     identity: String,
     issuer: (Option<Result<Arc<IssuingCa>, String>>, Option<Instant>),
-    secrets: SecretCache,
-    client_cas: CaCache,
+    secrets: RefCache<Certificates>,
+    client_cas: RefCache<ClientCas>,
+    endpoints: EndpointGuard,
+    notify: Arc<Notify>,
     bundle: (Option<String>, Option<Instant>),
     leading: Option<Leading>,
     recorder: Recorder,
     metrics: Arc<ControllerMetrics>,
+    readiness: Arc<Readiness>,
+}
+
+/// What `/readyz` answers: why the controller is not Ready, or nothing when it is.
+struct Readiness(Mutex<Option<String>>);
+
+impl Readiness {
+    fn new() -> Readiness {
+        Readiness(Mutex::new(Some(NOT_SYNCED.into())))
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, problem: Option<&str>) {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_deref() == problem {
+            return;
+        }
+        match problem {
+            Some(NOT_SYNCED) => tracing::info!("listing a kind that is served again"),
+            Some(why) => tracing::error!(reason = why, "not ready; nothing is written or pushed"),
+            None => tracing::info!("caches synced; ready"),
+        }
+        *current = problem.map(str::to_owned);
+    }
 }
 
 /// Which provisioned object named like `gateway`'s data plane belongs to another Gateway, from
@@ -729,54 +408,48 @@ impl Ctl {
             gateway_namespaces: self.cfg.gateway_namespaces.clone(),
             dataplane: self.cfg.dataplane.clone(),
             bundle_version: bundle,
-            salt_key: leading.salt_key.clone(),
             ..GwWorld::default()
         };
-        for c in w.classes.state() {
+        for c in w.kinds.objects(Kind::GatewayClass) {
             if let Some(v) = ClassView::from_value(&to_value(&*c)) {
                 world.classes.insert(v.name.clone(), v);
             }
         }
-        for g in w.gateways.state() {
+        for g in w.kinds.objects(Kind::Gateway) {
             if let Some(v) = GatewayView::from_value(&to_value(&*g)) {
                 world.gateways.insert(v.meta.key.clone(), v);
             }
         }
-        for (kind, store) in &w.routes {
-            for r in store.state() {
-                if let Some(v) = RouteView::from_value(*kind, &to_value(&*r)) {
+        for kind in [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp] {
+            for r in w.kinds.objects(Kind::Route(kind)) {
+                if let Some(v) = RouteView::from_value(kind, &to_value(&*r)) {
                     world.routes.push(v);
                 }
             }
         }
-        if let Some(g) = &w.grants {
-            world.grants = g
-                .state()
+        fn views<T>(w: &Watches, kind: Kind, view: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+            w.kinds
+                .objects(kind)
                 .iter()
-                .filter_map(|o| GrantView::from_value(&to_value(&**o)))
-                .collect();
+                .filter_map(|o| view(&to_value(&**o)))
+                .collect()
         }
-        if let Some(p) = &w.policies {
-            world.policies = p
-                .state()
-                .iter()
-                .filter_map(|o| BrokerPolicyView::from_value(&to_value(&**o)))
-                .collect();
-        }
-        if let Some(p) = &w.listener_policies {
-            world.listener_policies = p
-                .state()
-                .iter()
-                .filter_map(|o| ListenerPolicyView::from_value(&to_value(&**o)))
-                .collect();
-        }
-        if let Some(p) = &w.overrides {
-            world.overrides = p
-                .state()
-                .iter()
-                .filter_map(|o| ListenerOverrideView::from_value(&to_value(&**o)))
-                .collect();
-        }
+        world.grants = views(w, Kind::ReferenceGrant, GrantView::from_value);
+        world.policies = views(
+            w,
+            Kind::Policy(PolicyKind::Broker),
+            BrokerPolicyView::from_value,
+        );
+        world.listener_policies = views(
+            w,
+            Kind::Policy(PolicyKind::Listener),
+            ListenerPolicyView::from_value,
+        );
+        world.overrides = views(
+            w,
+            Kind::Policy(PolicyKind::Override),
+            ListenerOverrideView::from_value,
+        );
         for s in w.services.state() {
             if let Some(v) = ServiceView::from_value(&to_value(&*s)) {
                 world.services.insert(v.key.clone(), v);
@@ -786,17 +459,6 @@ impl Ctl {
             world
                 .namespaces
                 .insert(n.name_any(), n.labels().clone().into_iter().collect());
-        }
-        for e in w.endpoint_slices.state() {
-            let labels = e.labels();
-            if let (Some(ns), Some(svc)) = (e.namespace(), labels.get(SERVICE_NAME_LABEL))
-                && labels.get(MANAGED_BY_LABEL).map(String::as_str)
-                    != Some(ENDPOINTSLICE_CONTROLLER)
-            {
-                world
-                    .unmanaged_endpoints
-                    .insert(NsName::new(ns, svc.clone()));
-            }
         }
         let pods = w.pods.state();
         let ns = &self.cfg.namespace;
@@ -836,6 +498,7 @@ impl Ctl {
                 );
             obs.name_conflict = foreign_owner(cached, &name, ns, &key)
                 .or_else(|| leading.conflicts.get(&key).map(|c| c.message.clone()));
+            obs.owner_unknown = leading.owners_unknown.get(&key).cloned();
             obs.identity_error = leading.identity_errors.get(&key).cloned();
             if let Some(svc) = world
                 .services
@@ -898,18 +561,43 @@ impl Ctl {
             .collect()
     }
 
+    /// Reconciles when the kinds the plans depend on are served and cached. Otherwise nothing is
+    /// written or pushed, the proxies keep what they have, and `/readyz` says what is missing.
+    async fn pass(&mut self) {
+        let checked = self.watches.kinds.check().await;
+        self.readiness
+            .set(checked.as_ref().err().map(String::as_str));
+        if checked.is_ok() {
+            self.reconcile().await;
+        }
+    }
+
     async fn reconcile(&mut self) {
         let Some(mut leading) = self.leading.take() else {
             return;
         };
         let bundle = self.bundle_version().await;
         let mut world = self.world(&leading, bundle);
-        let wanted = referenced_secrets(&world);
-        self.secrets.refresh(&self.client, &wanted).await;
-        world.secrets = self.secrets.views();
-        let wanted = referenced_cas(&world);
-        self.client_cas.refresh(&self.client, &wanted).await;
-        world.ca_config_maps = self.client_cas.views();
+        if !world.dataplane.tenancy.allow_unmanaged_endpoints {
+            let slices = self.watches.endpoint_slices.state();
+            world.refused_backends = self.endpoints.check(
+                slices.iter().map(Arc::as_ref),
+                &endpoints::backend_services(&world),
+                Instant::now(),
+            );
+        }
+        let (certificates, cas) = refs::wanted(&world);
+        let left = tokio::join!(
+            self.secrets.refresh_from(&self.client, &certificates),
+            self.client_cas.refresh_from(&self.client, &cas),
+        );
+        if left.0 || left.1 {
+            self.notify.notify_one();
+        }
+        world.secrets = self.secrets.loaded();
+        world.unread_secrets = self.secrets.unread(&certificates);
+        world.ca_config_maps = self.client_cas.loaded();
+        world.unread_ca_config_maps = self.client_cas.unread(&cas);
         if let Err(e) = self.issuer() {
             for obs in world.dataplanes.values_mut() {
                 obs.identity_error.get_or_insert_with(|| {
@@ -918,7 +606,7 @@ impl Ctl {
             }
         }
         let now = DateTime::<Utc>::from(std::time::SystemTime::now());
-        let mut plans: Vec<(NsName, GatewayPlan)> = world
+        let plans: Vec<(NsName, GatewayPlan)> = world
             .our_gateways()
             .into_iter()
             .map(|k| {
@@ -940,14 +628,12 @@ impl Ctl {
                 .unwrap_or(Value::Null);
             let rendered = patch.render(&current, now);
             if rendered != current {
-                let api: Api<DynamicObject> = Api::all_with(
-                    self.client.clone(),
-                    &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
-                );
+                let api: Api<DynamicObject> =
+                    Api::all_with(self.client.clone(), &Kind::GatewayClass.resource());
                 write_status(&api, name, &current, rendered, "GatewayClass").await;
             }
         }
-        let gw_ar = resource(GATEWAY_GROUP, "v1", "Gateway", "gateways");
+        let gw_ar = Kind::Gateway.resource();
         for (key, plan) in &plans {
             let Some(gw) = world.gateways.get(key) else {
                 continue;
@@ -997,8 +683,13 @@ impl Ctl {
             }
         }
         self.policy_statuses(&world, &plans, now).await;
-        self.provision(&mut leading, &plans).await;
-        self.snapshots(&mut leading, &mut plans).await;
+        let held: BTreeMap<NsName, String> = plans
+            .iter()
+            .filter(|(_, p)| p.hold.is_some())
+            .filter_map(|(k, _)| Some((k.clone(), world.gateways.get(k)?.meta.uid.clone())))
+            .collect();
+        self.provision(&mut leading, &plans, &held).await;
+        self.snapshots(&mut leading, &plans, &held).await;
         self.events(&mut leading, &plans).await;
         self.metrics
             .set_overrides(&override_series(plans.iter().map(|(k, p)| (k, p))));
@@ -1039,8 +730,14 @@ impl Ctl {
     }
 
     /// Whether an object that is not in the caches exists under `name` and belongs to another
-    /// Gateway (objects without the managed-by label are not watched).
-    async fn foreign_object(&self, kind: &str, obj: &Value, gateway: &NsName) -> Option<String> {
+    /// Gateway (objects without the managed-by label are not watched). `Err` when that cannot be
+    /// found out: such an object must not be written.
+    async fn foreign_object(
+        &self,
+        kind: &str,
+        obj: &Value,
+        gateway: &NsName,
+    ) -> Result<Option<String>, String> {
         let ns = &self.cfg.namespace;
         let name = obj["metadata"]["name"].as_str().unwrap_or_default();
         let api_version = obj["apiVersion"].as_str().unwrap_or_default();
@@ -1048,11 +745,15 @@ impl Ctl {
         let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
         let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), ns, &ar);
         match api.get_metadata_opt(name).await {
-            Ok(Some(m)) => foreign_owner([(kind, m.annotations())], name, ns, gateway),
-            Ok(None) => None,
+            Ok(m) => {
+                Ok(m.and_then(|m| foreign_owner([(kind, m.annotations())], name, ns, gateway)))
+            }
             Err(e) => {
-                tracing::debug!(kind, name, error = %e, "cannot check a data-plane object");
-                None
+                tracing::warn!(kind, name, error = %e, "cannot check a data-plane object");
+                Err(format!(
+                    "the owner of the data-plane {kind} {ns}/{name} cannot be read: {}",
+                    read_error(&e)
+                ))
             }
         }
     }
@@ -1122,8 +823,20 @@ impl Ctl {
         let ns = self.cfg.namespace.clone();
         let api: Api<Secret> = Api::namespaced(self.client.clone(), &ns);
         let name = identity::secret_name(object_name);
-        if !leading.identities.contains_key(key)
-            && let Ok(Some(existing)) = api.get_metadata_opt(&name).await
+        let existing = if leading.identities.contains_key(key) {
+            None
+        } else {
+            api.get_metadata_opt(&name)
+                .await
+                .map_err(|e| format!("reading Secret {ns}/{name}: {}", read_error(&e)))?
+        };
+        if let Some(existing) = &existing
+            && let Some(foreign) =
+                foreign_owner([("Secret", existing.annotations())], &name, &ns, key)
+        {
+            return Err(foreign);
+        }
+        if let Some(existing) = &existing
             && identity::secret_current(
                 &existing.metadata,
                 key,
@@ -1173,7 +886,15 @@ impl Ctl {
         Ok(())
     }
 
-    async fn provision(&mut self, leading: &mut Leading, plans: &[(NsName, GatewayPlan)]) {
+    /// Writes the data-plane objects of the plans and deletes those of Gateways that are gone,
+    /// refused or no longer ours. `held` are the Gateways, with their uid, whose data plane must
+    /// not change now.
+    async fn provision(
+        &mut self,
+        leading: &mut Leading,
+        plans: &[(NsName, GatewayPlan)],
+        held: &BTreeMap<NsName, String>,
+    ) {
         let ns = self.cfg.namespace.clone();
         let ns = &ns;
         let mut wanted: HashSet<(String, String)> = HashSet::new();
@@ -1181,6 +902,7 @@ impl Ctl {
         leading.conflicts.retain(|k, _| live.contains(k));
         leading.identities.retain(|k, _| live.contains(k));
         leading.identity_errors.retain(|k, _| live.contains(k));
+        leading.owners_unknown.clear();
         let due: Vec<(NsName, String, String)> = leading
             .conflicts
             .iter()
@@ -1190,14 +912,16 @@ impl Ctl {
         for (key, kind, api_version) in due {
             let probe = json!({"apiVersion": api_version, "metadata": {"name": provision::object_name(&key)}});
             match self.foreign_object(&kind, &probe, &key).await {
-                Some(message) => {
+                Ok(None) => {
+                    leading.conflicts.remove(&key);
+                }
+                still => {
                     if let Some(c) = leading.conflicts.get_mut(&key) {
-                        c.message = message;
+                        if let Ok(Some(message)) = still {
+                            c.message = message;
+                        }
                         c.checked = Instant::now();
                     }
-                }
-                None => {
-                    leading.conflicts.remove(&key);
                 }
             }
         }
@@ -1205,19 +929,26 @@ impl Ctl {
             let Some(p) = &plan.provision else { continue };
             let mut present: Vec<Option<String>> = Vec::new();
             let mut conflict = None;
+            let mut unknown = None;
             for obj in p.objects() {
                 let kind = obj["kind"].as_str().unwrap_or_default();
                 let uid = self.cached_uid(kind, &p.name);
-                if uid.is_none()
-                    && conflict.is_none()
-                    && let Some(message) = self.foreign_object(kind, obj, key).await
-                {
-                    conflict = Some(Conflict {
-                        kind: kind.to_owned(),
-                        api_version: obj["apiVersion"].as_str().unwrap_or_default().to_owned(),
-                        message,
-                        checked: Instant::now(),
-                    });
+                if uid.is_none() && conflict.is_none() && unknown.is_none() {
+                    match self.foreign_object(kind, obj, key).await {
+                        Ok(None) => {}
+                        Ok(Some(message)) => {
+                            conflict = Some(Conflict {
+                                kind: kind.to_owned(),
+                                api_version: obj["apiVersion"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                message,
+                                checked: Instant::now(),
+                            });
+                        }
+                        Err(e) => unknown = Some(e),
+                    }
                 }
                 present.push(uid);
             }
@@ -1226,7 +957,7 @@ impl Ctl {
                 let kind = obj["kind"].as_str().unwrap_or_default().to_owned();
                 let okey = (kind.clone(), p.name.clone());
                 wanted.insert(okey.clone());
-                if conflict.is_some() {
+                if conflict.is_some() || unknown.is_some() {
                     continue;
                 }
                 let fresh = leading
@@ -1261,6 +992,10 @@ impl Ctl {
                     leading.conflicts.remove(key);
                 }
             }
+            if let Some(e) = unknown {
+                leading.owners_unknown.insert(key.clone(), e);
+                continue;
+            }
             if let Some(dep) = deployment_uid {
                 let gw_uid = p.deployment["metadata"]["annotations"]
                     [provision::GATEWAY_UID_ANNOTATION]
@@ -1290,9 +1025,20 @@ impl Ctl {
                 .map(String::as_str)
                 == Some(MANAGED_BY)
         };
+        let held: HashMap<String, &String> = held
+            .iter()
+            .map(|(k, uid)| (provision::object_name(k), uid))
+            .collect();
+        let keep = |name: &str, annotations: &BTreeMap<String, String>| {
+            held.get(name)
+                .is_some_and(|uid| annotations.get(provision::GATEWAY_UID_ANNOTATION) == Some(*uid))
+        };
         let mut stale: Vec<(&str, String)> = Vec::new();
         for d in self.watches.deployments.state() {
-            if managed(d.labels()) && !wanted.contains(&("Deployment".into(), d.name_any())) {
+            if managed(d.labels())
+                && !wanted.contains(&("Deployment".into(), d.name_any()))
+                && !keep(&d.name_any(), d.annotations())
+            {
                 stale.push(("Deployment", d.name_any()));
             }
         }
@@ -1300,18 +1046,23 @@ impl Ctl {
             if s.namespace().as_deref() == Some(ns.as_str())
                 && managed(s.labels())
                 && !wanted.contains(&("Service".into(), s.name_any()))
+                && !keep(&s.name_any(), s.annotations())
             {
                 stale.push(("Service", s.name_any()));
             }
         }
         for n in self.watches.network_policies.state() {
-            if managed(n.labels()) && !wanted.contains(&("NetworkPolicy".into(), n.name_any())) {
+            if managed(n.labels())
+                && !wanted.contains(&("NetworkPolicy".into(), n.name_any()))
+                && !keep(&n.name_any(), n.annotations())
+            {
                 stale.push(("NetworkPolicy", n.name_any()));
             }
         }
         for p in self.watches.pdbs.state() {
             if managed(p.labels())
                 && !wanted.contains(&("PodDisruptionBudget".into(), p.name_any()))
+                && !keep(&p.name_any(), p.annotations())
             {
                 stale.push(("PodDisruptionBudget", p.name_any()));
             }
@@ -1345,13 +1096,27 @@ impl Ctl {
         }
     }
 
-    async fn snapshots(&mut self, leading: &mut Leading, plans: &mut [(NsName, GatewayPlan)]) {
-        let live: HashSet<NsName> = plans
+    /// Publishes the snapshots of the plans. A held Gateway keeps the snapshot published before,
+    /// if this leader published one; new pods still get it.
+    async fn snapshots(
+        &mut self,
+        leading: &mut Leading,
+        plans: &[(NsName, GatewayPlan)],
+        held: &BTreeMap<NsName, String>,
+    ) {
+        let live: HashSet<&NsName> = plans
             .iter()
             .filter(|(_, p)| p.snapshot.is_some())
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k)
             .collect();
-        leading.pushers.retain(|k, _| live.contains(k));
+        leading
+            .pushers
+            .retain(|k, gp| live.contains(k) || held.get(k) == Some(&gp.uid));
+        for (key, uid) in held {
+            if let Some(gp) = leading.pushers.get(key) {
+                gp.pusher.set_pods(self.pod_endpoints(key, uid));
+            }
+        }
         for (key, plan) in plans.iter() {
             let Some(input) = &plan.snapshot else {
                 continue;
@@ -1552,7 +1317,7 @@ async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<
 
 async fn serve_admin(
     addr: SocketAddr,
-    ready: Arc<AtomicBool>,
+    readiness: Arc<Readiness>,
     metrics: Arc<ControllerMetrics>,
     shutdown: CancellationToken,
 ) {
@@ -1579,12 +1344,11 @@ async fn serve_admin(
         .route(
             "/readyz",
             get(move || {
-                let ready = Arc::clone(&ready);
+                let problem = readiness.problem();
                 async move {
-                    if ready.load(Ordering::Relaxed) {
-                        (StatusCode::OK, "ok")
-                    } else {
-                        (StatusCode::SERVICE_UNAVAILABLE, "caches not synced")
+                    match problem {
+                        None => (StatusCode::OK, "ok".to_owned()),
+                        Some(why) => (StatusCode::SERVICE_UNAVAILABLE, why),
                     }
                 }
             }),
@@ -1615,11 +1379,11 @@ pub(crate) async fn run(
         problems.join("; ")
     );
     fastwaf_snapshot::tls::ensure_crypto_provider();
-    let ready = Arc::new(AtomicBool::new(false));
+    let readiness = Arc::new(Readiness::new());
     let metrics = Arc::new(ControllerMetrics::default());
     tokio::spawn(serve_admin(
         cfg.admin,
-        Arc::clone(&ready),
+        Arc::clone(&readiness),
         Arc::clone(&metrics),
         shutdown.clone(),
     ));
@@ -1627,72 +1391,13 @@ pub(crate) async fn run(
     let n = || Arc::clone(&notify);
     let s = || shutdown.clone();
     let ns = cfg.namespace.clone();
-    let grants = api_has(
-        &client,
-        &format!("{GATEWAY_GROUP}/v1beta1"),
-        "referencegrants",
-    )
-    .await;
-    let fastwaf_api = format!("{FASTWAF_GROUP}/v1alpha1");
-    let policies = api_has(&client, &fastwaf_api, PolicyKind::Broker.plural()).await;
-    let listener_policies = api_has(&client, &fastwaf_api, PolicyKind::Listener.plural()).await;
-    let overrides = api_has(&client, &fastwaf_api, PolicyKind::Override.plural()).await;
-    let policy_watch = |present: bool, kind: PolicyKind| {
-        present.then(|| {
-            spawn_dyn_watch(
-                &client,
-                &policy_resource(kind),
-                Arc::clone(&notify),
-                shutdown.clone(),
-                kind.plural(),
-            )
-        })
-    };
     let managed = format!("app.kubernetes.io/managed-by={MANAGED_BY}");
-    let watches = Watches {
-        classes: spawn_dyn_watch(
-            &client,
-            &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
-            n(),
-            s(),
-            "gatewayclasses",
-        ),
-        gateways: spawn_dyn_watch(
-            &client,
-            &resource(GATEWAY_GROUP, "v1", "Gateway", "gateways"),
-            n(),
-            s(),
-            "gateways",
-        ),
-        routes: [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp]
-            .into_iter()
-            .map(|k| {
-                (
-                    k,
-                    spawn_dyn_watch(&client, &route_resource(k), n(), s(), "routes"),
-                )
-            })
-            .collect(),
-        grants: grants.then(|| {
-            spawn_dyn_watch(
-                &client,
-                &resource(
-                    GATEWAY_GROUP,
-                    "v1beta1",
-                    "ReferenceGrant",
-                    "referencegrants",
-                ),
-                n(),
-                s(),
-                "referencegrants",
-            )
-        }),
-        policies: policy_watch(policies, PolicyKind::Broker),
-        listener_policies: policy_watch(listener_policies, PolicyKind::Listener),
-        overrides: policy_watch(overrides, PolicyKind::Override),
+    let mut watches = Watches {
+        kinds: Kinds::new(client.clone(), n(), s()),
         services: spawn_watch(
             Api::<Service>::all(client.clone()),
             watcher::Config::default(),
+            |_| {},
             n(),
             s(),
             "services",
@@ -1700,13 +1405,15 @@ pub(crate) async fn run(
         namespaces: spawn_watch(
             Api::<PartialObjectMeta<Namespace>>::all(client.clone()),
             watcher::Config::default(),
+            |_| {},
             n(),
             s(),
             "namespaces",
         ),
         endpoint_slices: spawn_watch(
-            Api::<PartialObjectMeta<EndpointSlice>>::all(client.clone()),
+            Api::<EndpointSlice>::all(client.clone()),
             watcher::Config::default().labels(SERVICE_NAME_LABEL),
+            endpoints::trim,
             n(),
             s(),
             "endpointslices",
@@ -1714,6 +1421,7 @@ pub(crate) async fn run(
         pods: spawn_watch(
             Api::<Pod>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&format!("app.kubernetes.io/name={PROXY_NAME}")),
+            |_| {},
             n(),
             s(),
             "pods",
@@ -1721,6 +1429,7 @@ pub(crate) async fn run(
         deployments: spawn_watch(
             Api::<Deployment>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "deployments",
@@ -1728,6 +1437,7 @@ pub(crate) async fn run(
         network_policies: spawn_watch(
             Api::<NetworkPolicy>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "networkpolicies",
@@ -1735,6 +1445,7 @@ pub(crate) async fn run(
         pdbs: spawn_watch(
             Api::<PodDisruptionBudget>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "pdbs",
@@ -1744,14 +1455,18 @@ pub(crate) async fn run(
         () = shutdown.cancelled() => return Ok(()),
         () = watches.ready() => {}
     }
-    ready.store(true, Ordering::Relaxed);
-    tracing::info!(
-        referencegrants = grants,
-        brokerpolicies = policies,
-        listenerpolicies = listener_policies,
-        listeneroverrides = overrides,
-        "caches synced"
-    );
+    loop {
+        let checked = watches.kinds.check().await;
+        readiness.set(checked.as_ref().err().map(String::as_str));
+        if checked.is_ok() {
+            break;
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            () = notify.notified() => {}
+            () = tokio::time::sleep(watches.kinds.wait().max(Duration::from_millis(50))) => {}
+        }
+    }
 
     let pod_name = env("POD_NAME").unwrap_or_else(|| "fastwaf-gateway-controller".into());
     let identity = leader::identity_for(&pod_name);
@@ -1795,12 +1510,15 @@ pub(crate) async fn run(
         watches,
         identity,
         issuer: (None, None),
-        secrets: SecretCache::default(),
-        client_cas: CaCache::default(),
+        secrets: RefCache::new(1, Vec::new()),
+        client_cas: RefCache::new(1, Vec::new()),
+        endpoints: EndpointGuard::default(),
+        notify: Arc::clone(&notify),
         bundle: (None, None),
         leading: None,
         recorder,
         metrics: Arc::clone(&metrics),
+        readiness,
     };
     loop {
         let st = leader_rx.borrow().clone();
@@ -1810,7 +1528,10 @@ pub(crate) async fn run(
                 let mut salt_key = vec![0u8; 32];
                 getrandom::fill(&mut salt_key)
                     .map_err(|e| anyhow::anyhow!("random salt key: {e}"))?;
-                ctl.leading = Some(Leading::new(st.epoch, salt_key));
+                let namespaces = ctl.cfg.gateway_namespaces.len();
+                ctl.secrets = RefCache::new(namespaces, salt_key);
+                ctl.client_cas = RefCache::new(namespaces, Vec::new());
+                ctl.leading = Some(Leading::new(st.epoch));
                 tracing::info!(epoch = st.epoch, "became leader");
             }
             (Some(_), false) => {
@@ -1821,7 +1542,7 @@ pub(crate) async fn run(
             }
             (None, false) => {}
         }
-        ctl.reconcile().await;
+        ctl.pass().await;
         tokio::select! {
             () = shutdown.cancelled() => break,
             () = notify.notified() => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -1834,6 +1555,9 @@ pub(crate) async fn run(
     let _ = election.await;
     Ok(())
 }
+
+#[cfg(test)]
+mod reconcile_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1906,157 +1630,6 @@ mod tests {
         assert_eq!(cfg.dataplane.service_type, "LoadBalancer");
         assert!(cfg.dataplane.proxy_san.ends_with(".fastwaf-system.svc"));
         assert!(!cfg.dataplane.controller_pod_labels.is_empty());
-    }
-
-    fn tls_secret(name: &str, bytes: usize) -> Secret {
-        let half = bytes / 2;
-        Secret {
-            metadata: kube::core::ObjectMeta {
-                name: Some(name.into()),
-                namespace: Some("app".into()),
-                uid: Some(format!("uid-{name}")),
-                resource_version: Some("1".into()),
-                ..Default::default()
-            },
-            type_: Some("kubernetes.io/tls".into()),
-            data: Some(BTreeMap::from([
-                (
-                    "tls.crt".to_owned(),
-                    k8s_openapi::ByteString(vec![b'c'; half]),
-                ),
-                (
-                    "tls.key".to_owned(),
-                    k8s_openapi::ByteString(vec![b'k'; bytes - half]),
-                ),
-            ])),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn certificate_data_held_is_bounded_with_many_large_secrets() {
-        let mut cache = SecretCache::default();
-        let at = Instant::now();
-        let big = 1024 * 1024;
-        for i in 0..200 {
-            cache.store(
-                NsName::new("app", format!("big-{i}")),
-                Some(tls_secret(&format!("big-{i}"), big)),
-                at,
-            );
-        }
-        assert_eq!(cache.bytes(), 0, "Secrets above 64 KiB keep no data");
-        let views = cache.views();
-        assert_eq!(views.len(), 200);
-        assert!(
-            views
-                .values()
-                .all(|v| v.problem.as_deref().is_some_and(|p| p.contains("larger")))
-        );
-        let each = 60 * 1024;
-        let n = SECRET_CACHE_BYTES / each + 100;
-        for i in 0..n {
-            cache.store(
-                NsName::new("app", format!("s-{i}")),
-                Some(tls_secret(&format!("s-{i}"), each)),
-                at,
-            );
-        }
-        assert!(cache.bytes() <= SECRET_CACHE_BYTES, "{}", cache.bytes());
-        let over = cache
-            .views()
-            .values()
-            .filter(|v| v.problem.as_deref().is_some_and(|p| p.contains("budget")))
-            .count();
-        assert!(over >= 100, "{over} Secrets refused over the budget");
-        let wanted: BTreeSet<NsName> = (0..10)
-            .map(|i| NsName::new("app", format!("s-{i}")))
-            .collect();
-        cache.retain(&wanted);
-        assert_eq!(cache.views().len(), 10);
-        assert_eq!(cache.bytes(), 10 * each);
-        cache.failed(NsName::new("app", "s-1"), at);
-        assert_eq!(
-            cache.views().len(),
-            10,
-            "a failed read keeps what was read before"
-        );
-        let many: BTreeSet<NsName> = (0..200)
-            .map(|i| NsName::new("new", format!("n-{i}")))
-            .collect();
-        assert_eq!(
-            cache.due(&many).len(),
-            200,
-            "Secrets never read are all read in the first pass"
-        );
-        cache.store(NsName::new("app", "s-0"), None, at);
-        assert_eq!(
-            cache.views().len(),
-            9,
-            "a Secret that is gone drops its data"
-        );
-        let mut opaque = tls_secret("o", 100);
-        opaque.type_ = Some("Opaque".into());
-        let v = secret_view(&NsName::new("app", "o"), opaque, usize::MAX);
-        assert!(v.cert_pem.is_empty() && v.key_pem.is_empty());
-    }
-
-    fn ca_config_map(name: &str, bytes: usize) -> ConfigMap {
-        ConfigMap {
-            metadata: kube::core::ObjectMeta {
-                name: Some(name.into()),
-                namespace: Some("app".into()),
-                ..Default::default()
-            },
-            data: Some(BTreeMap::from([
-                ("ca.crt".to_owned(), "c".repeat(bytes)),
-                ("other".to_owned(), "o".repeat(1000)),
-            ])),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn client_ca_data_held_is_bounded_and_survives_failed_reads() {
-        let mut cache = CaCache::default();
-        let at = Instant::now();
-        let max = crate::certs::MAX_CA_BYTES;
-        cache.store(
-            NsName::new("app", "big"),
-            Some(ca_config_map("big", max + 1)),
-            at,
-        );
-        assert_eq!(cache.bytes(), 0);
-        assert!(
-            cache.views()[&NsName::new("app", "big")]
-                .problem
-                .as_deref()
-                .is_some_and(|p| p.contains("larger"))
-        );
-        for i in 0..CA_CACHE_BYTES / max + 5 {
-            let name = format!("ca-{i}");
-            cache.store(
-                NsName::new("app", name.as_str()),
-                Some(ca_config_map(&name, max)),
-                at,
-            );
-        }
-        assert_eq!(cache.bytes(), CA_CACHE_BYTES);
-        let refused = cache
-            .views()
-            .values()
-            .filter(|v| v.problem.as_deref().is_some_and(|p| p.contains("budget")))
-            .count();
-        assert_eq!(refused, 5);
-        let first = NsName::new("app", "ca-0");
-        cache.failed(first.clone(), at);
-        assert!(cache.views()[&first].ca_pem.is_some());
-        cache.store(first.clone(), None, at);
-        assert!(!cache.views().contains_key(&first));
-        let mut empty = ca_config_map("empty", 1);
-        empty.data = None;
-        let v = ca_view(&NsName::new("app", "empty"), empty, usize::MAX);
-        assert_eq!((v.ca_pem, v.problem), (None, None));
     }
 
     #[test]

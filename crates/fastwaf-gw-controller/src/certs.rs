@@ -18,6 +18,32 @@ pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 /// Largest accepted `ca.crt` of a client CA ConfigMap.
 pub const MAX_CA_BYTES: usize = 64 * 1024;
 
+/// A listener certificate as the snapshot carries it, shared by the listeners that reference
+/// it. The key is zeroed when the last of them drops it.
+#[derive(Debug)]
+pub struct ListenerCert(TlsCertIr);
+
+impl ListenerCert {
+    /// Takes `cert`.
+    pub fn new(cert: TlsCertIr) -> Self {
+        ListenerCert(cert)
+    }
+}
+
+impl std::ops::Deref for ListenerCert {
+    type Target = TlsCertIr;
+
+    fn deref(&self) -> &TlsCertIr {
+        &self.0
+    }
+}
+
+impl Drop for ListenerCert {
+    fn drop(&mut self) {
+        self.0.key_pem.zeroize();
+    }
+}
+
 /// The CA certificates of a ConfigMap's `ca.crt`, or why they are not usable. Every certificate
 /// must be usable as a trust anchor: the data plane refuses a snapshot whose bundle holds one
 /// that is not.

@@ -67,6 +67,9 @@ pub mod reasons {
     pub const INVALID_CA_CERTIFICATE_KIND: &str = "InvalidCACertificateKind";
     /// `NoValidCACertificate`.
     pub const NO_VALID_CA_CERTIFICATE: &str = "NoValidCACertificate";
+    /// `ReferenceOutdated` (event): a certificate or client CA in use may be older than the
+    /// object it comes from.
+    pub const REFERENCE_OUTDATED: &str = "ReferenceOutdated";
     /// `RefNotPermitted`.
     pub const REF_NOT_PERMITTED: &str = "RefNotPermitted";
     /// `InvalidRouteKinds`.

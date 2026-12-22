@@ -54,7 +54,10 @@ reason `AppProtocol`.
 | Situation | Result |
 |---|---|
 | A proxy pod has no snapshot yet (start, or controller down) | it binds no listener and stays not Ready, so it gets no traffic |
+| The API server does not serve a kind the controller needs, or the controller cannot find out | the controller is not Ready and changes nothing; the proxies keep their snapshot, see [Kinds the controller needs](operations/controller-loss.md#kinds-the-controller-needs) |
 | A snapshot fails validation on the proxy | the last good snapshot keeps serving |
+| A listener's certificate or client CA is missing or not usable | the listener is unbound, the others keep serving; the Gateway keeps its Service and address |
+| A certificate or client CA cannot be read | the version read before stays in use, see [Certificates](operations/certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read) |
 | A backend Service is missing, not permitted or headless | its share of the weight is refused at accept (`backend_invalid`); the route reports `ResolvedRefs=False` |
 | No backend can be dialled within the retry budget | the client is closed; an MQTT client that sent CONNECT gets CONNACK 0x88 Server unavailable (MQTT 3.1.1: return code 3) |
 | The broker closes or resets the connection before its CONNACK, also while the proxy writes the CONNECT | the same CONNACK refusal; counted as `upstream` |
@@ -67,5 +70,7 @@ revoked identity, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, a protocol error), it
 that the broker discards the Will; see
 [Closes the proxy decides and the Will](policy-freshness.md#closes-the-proxy-decides-and-the-will).
 
-The proxy never falls back to forwarding without inspection. The only way to forward a listener's traffic without
-parsing is an explicit, expiring [`Passthrough` override](reference/listeneroverride.md).
+The proxy never falls back to forwarding without inspection. On a listener that can be inspected, the only way to
+forward the traffic of an MQTT route without parsing is an explicit, expiring
+[`Passthrough` override](reference/listeneroverride.md). A TLS `Passthrough` listener carries encrypted traffic that no
+policy can inspect; a route attached to both TLS modes keeps its policy on the `Terminate` listeners.

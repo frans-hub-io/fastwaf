@@ -64,9 +64,19 @@ snapshot is built and pushed as usual.
 
 ## Backends are the pods a Service selects
 
-A backend Service must have a selector, and every EndpointSlice of it must be managed by the Kubernetes EndpointSlice
-controller (label `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`). Otherwise the route
-gets `ResolvedRefs=False` with reason `UnsupportedValue`, and its share of connections is refused. Set
+The controller uses a backend Service only when:
+
+- it has a selector;
+- every EndpointSlice of it is managed by the Kubernetes EndpointSlice controller (label
+  `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`);
+- every endpoint is a pod of the Service's own namespace;
+- no endpoint is already in use, with the same port, by a backend Service in another namespace. The Service that had
+  the endpoint first keeps it.
+
+Otherwise the route gets `ResolvedRefs=False` with reason `UnsupportedValue`, its connections are drained, and its
+share of new connections is refused. A Service refused for its own EndpointSlices is accepted again five minutes after
+the last such slice is gone. The controller decides this from the EndpointSlices and does not read tenants' pods.
+Kubernetes writes EndpointSlices itself; tenants need no write access to them. Set
 `gateway.tenancy.allowUnmanagedEndpoints: true` only when every route owner on the platform may choose the addresses
 behind their Services, for example to reach a broker outside the cluster.
 
@@ -82,8 +92,10 @@ those maxima only for listeners whose clients are known.
   and only in `gateway.namespaces`. It reads the ConfigMaps that `spec.tls.frontend` names as client CAs the same way.
   It has `get` on Secrets and ConfigMaps there, not `list` or `watch`, and reads a referenced object again every 30
   seconds.
-- A Secret larger than 64 KiB is refused, and the controller keeps at most 32 MiB of certificate data in total; a
-  certificate over that budget is refused with `InvalidCertificateRef`.
+- References are read only for Gateways that are accepted, at most 128 distinct objects per Gateway, and in turn from
+  every namespace that has reads due.
+- A Secret larger than 64 KiB is refused. Each namespace has its own budget for the certificate data the controller
+  keeps, see [Certificates](operations/certificates.md#listener-certificates).
 - A listener whose Gateway asks for client certificates is programmed only when every client CA reference is usable; it
   never runs without the check. See [Client certificates](operations/certificates.md#client-certificates).
 - Keys stay in memory, in the controller and in the proxies. Both overwrite the copies they hold with zeros when they

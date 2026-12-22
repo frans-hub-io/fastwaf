@@ -18,12 +18,15 @@ use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
 
 pub mod certs;
+mod endpoints;
 pub mod identity;
+mod kinds;
 pub mod metrics;
 pub mod model;
 pub mod plan;
 pub mod provision;
 pub mod rbac;
+pub mod refs;
 mod runtime;
 pub mod status;
 pub mod tenancy;

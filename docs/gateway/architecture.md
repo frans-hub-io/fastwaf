@@ -18,7 +18,7 @@ involved.
 For each accepted Gateway of its class, the controller creates in the release namespace:
 
 - a Deployment and a Service named `fwgw-<hash>` (the first 58 hex digits of the SHA-256 of the Gateway's namespace
-  and name, so the name is 63 characters), with one Service port per programmed listener;
+  and name, so the name is 63 characters), with one Service port per listener port;
 - a Secret `fwgw-<hash>-tls` with the proxies' snapshot server certificate, owned by the Deployment;
 - a NetworkPolicy: ingress on the listener ports, on 9444 from the controller pods and on 9090 from
   `gateway.networkPolicy.monitoringSelectors`; egress only to the pods each backend Service selects, on their target
@@ -26,12 +26,15 @@ For each accepted Gateway of its class, the controller creates in the release na
 - a PodDisruptionBudget with `minAvailable: 1` when the Gateway has two or more replicas.
 
 Each Gateway gets its own address, may reuse ports another Gateway uses, and receives only its own certificates. A
-parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, its objects are
-deleted by label; the controller sets no finalizers on your objects.
+parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, moves to
+another class or is refused, its objects are deleted by label; the controller sets no finalizers on your objects. They
+stay while the Gateway is accepted, also when none of its listeners can be programmed: the proxies then get a snapshot
+without listeners and bind no port.
 
 Every object carries the annotations `fastwaf.franshub.io/gateway` (`namespace/name`) and
 `fastwaf.franshub.io/gateway-uid`. The controller never takes over an object whose annotation names another Gateway:
-the Gateway then gets `Programmed=False` with reason `NameInUse`. The proxy pods also carry the Gateway's uid as a
+the Gateway then gets `Programmed=False` with reason `NameInUse`. When it cannot read who owns an object, it leaves
+the object alone, reports `Programmed=False` with reason `Pending`, and tries again. The proxy pods also carry the Gateway's uid as a
 label and in their environment, and the controller pushes to a pod only when both match the Gateway.
 
 The Gateway's `status.addresses` come from the Service: the `LoadBalancer` ingress, or the ClusterIP with
@@ -51,8 +54,8 @@ plane refuses.
 - Certificate keys stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
   read-only root file system and no writable volume.
 - Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot. A backend
-  Service must select its pods: Services without a selector, or with EndpointSlices that the EndpointSlice controller
-  does not manage, are refused unless `gateway.tenancy.allowUnmanagedEndpoints` is set.
+  Service must select its pods: Services without a selector, or with
+  [endpoints that are not pods they select](security-model.md#backends-are-the-pods-a-service-selects), are refused unless `gateway.tenancy.allowUnmanagedEndpoints` is set.
 - Each snapshot names its Gateway (namespace, name, uid and generation). A proxy applies only snapshots of the
   Gateway it was started for, and never an older generation of it than the one in force.
 - The controller verifies each proxy's server certificate against the name `<gateway uid>.gateway.<proxy SAN>`, so a
@@ -65,4 +68,5 @@ current snapshot.
 
 Listener ids follow `(port, protocol)` and, for TLS listeners with a hostname, the hostname, so renaming a listener
 does not rebind its port. Route ids follow the route's age: when two TLS routes match a client hello equally, the
-older route wins, as Gateway API requires.
+older route wins, as Gateway API requires. A `TLSRoute` has one entry for its `Terminate` listeners and one for its
+`Passthrough` listeners, each with its own id, so adding a listener of one mode does not touch connections on the other.

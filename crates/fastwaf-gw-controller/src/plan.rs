@@ -17,10 +17,15 @@
 //!   which the proxy uses to break ties between equal TLS routes. A route's id is the seconds
 //!   from 2020-01-01 to its creation, raised to one above the previous (older) route's id when
 //!   that is taken, so an id changes only when routes created within the same few seconds
-//!   appear or go.
+//!   appear or go;
+//! - a TLSRoute has one topology entry per TLS mode of its listeners: the route's id for the
+//!   Terminate listeners, where its traffic can be inspected, and the next id for the
+//!   Passthrough listeners. A TLSRoute reserves both ids, so neither changes when a listener of
+//!   the other mode comes or goes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use fastwaf_core::{Digest, RateLimitIr, RateLimitKey, SnapshotError};
 use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
@@ -29,19 +34,22 @@ use fastwaf_gw_model::ir::{
     AuditIr, BackendIr, ClientAuth, ClientCaIr, ClientRulesIr, EndpointsIr, GatewayRefIr,
     GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
     ListenerTlsIr, MqttLimitsIr, MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr,
-    RouteKindIr, TlsCertIr, TlsMode, UdpDefaultsIr,
+    RouteKindIr, TlsMode, UdpDefaultsIr,
 };
 use fastwaf_snapshot::ObjectKind;
+use rustls::pki_types::CertificateDer;
 use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
+use crate::certs::ListenerCert;
 use crate::model::{
-    BrokerPolicyView, CaConfigMapView, ClassView, FromNamespaces, FrontendValidation,
-    GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView, ListenerPolicyView, ListenerSpec,
-    RouteView, SecretView, ServiceView, route_kind_name, route_kind_of,
+    BrokerPolicyView, ClassView, FromNamespaces, FrontendValidation, GATEWAY_GROUP, GatewayView,
+    GrantView, ListenerOverrideView, ListenerPolicyView, ListenerSpec, RouteView, ServiceView,
+    route_kind_name, route_kind_of,
 };
 pub use crate::provision::ProvisionSpec;
 use crate::provision::{self, EgressTarget, ServingPort};
+use crate::refs::{Loaded, MAX_GATEWAY_REFS, SharedDigests, gateway_refs, is_object_name};
 use crate::status::{Condition, find, reasons, types};
 pub use crate::status::{
     GatewayClassStatusPatch, GatewayStatusPatch, ListenerStatusPatch, PolicyStatusPatch,
@@ -124,6 +132,9 @@ pub struct DataPlaneObservation {
     /// A data-plane object with this Gateway's name belongs to another Gateway; it is never
     /// adopted (contract amendment A23-C).
     pub name_conflict: Option<String>,
+    /// Why the owner of a data-plane object with this Gateway's name is not known. The
+    /// Gateway's objects are not written until it is.
+    pub owner_unknown: Option<String>,
     /// Why the Gateway's proxy certificate cannot be issued (contract amendment A24-C).
     pub identity_error: Option<String>,
 }
@@ -141,8 +152,6 @@ pub struct GwWorld {
     pub dataplane: DataPlaneTemplate,
     /// `gateway.networking.k8s.io/bundle-version` of the Gateway CRD, when readable.
     pub bundle_version: Option<String>,
-    /// Random key of the current leadership; salts certificate objects (GW-18).
-    pub salt_key: Vec<u8>,
     /// GatewayClasses by name.
     pub classes: BTreeMap<String, ClassView>,
     /// Gateways.
@@ -155,19 +164,25 @@ pub struct GwWorld {
     pub services: BTreeMap<NsName, ServiceView>,
     /// Namespace labels by namespace.
     pub namespaces: BTreeMap<String, BTreeMap<String, String>>,
-    /// `kubernetes.io/tls` Secrets of `gateway_namespaces`.
-    pub secrets: BTreeMap<NsName, SecretView>,
-    /// ConfigMaps of `gateway_namespaces` that Gateways name as client CA bundles.
-    pub ca_config_maps: BTreeMap<NsName, CaConfigMapView>,
+    /// Certificates of the Secrets that Gateways reference. A key that is neither here nor in
+    /// `unread_secrets` does not exist.
+    pub secrets: BTreeMap<NsName, Loaded<ListenerCert>>,
+    /// Certificates of the ConfigMaps that Gateways name as client CA bundles. A key that is
+    /// neither here nor in `unread_ca_config_maps` does not exist.
+    pub ca_config_maps: BTreeMap<NsName, Loaded<Vec<CertificateDer<'static>>>>,
+    /// Referenced Secrets that were never read, and why.
+    pub unread_secrets: BTreeMap<NsName, String>,
+    /// Referenced client CA ConfigMaps that were never read, and why.
+    pub unread_ca_config_maps: BTreeMap<NsName, String>,
     /// `FastWafBrokerPolicy` objects.
     pub policies: Vec<BrokerPolicyView>,
     /// `FastWafListenerPolicy` objects.
     pub listener_policies: Vec<ListenerPolicyView>,
     /// `FastWafListenerOverride` objects.
     pub overrides: Vec<ListenerOverrideView>,
-    /// Services with at least one EndpointSlice that the EndpointSlice controller does not
-    /// manage (contract amendment A26-C).
-    pub unmanaged_endpoints: BTreeSet<NsName>,
+    /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
+    /// (contract amendments A26-C and A42-C).
+    pub refused_backends: BTreeMap<NsName, String>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -359,10 +374,17 @@ pub struct GatewayPlan {
     pub gateway_status: GatewayStatusPatch,
     /// Status per route and parent.
     pub route_status: Vec<(RouteKey, Vec<RouteParentStatusPatch>)>,
-    /// Deployment, Service, NetworkPolicy, PDB (rendered objects).
+    /// Deployment, Service, NetworkPolicy, PDB (rendered objects). `None` when the Gateway is
+    /// refused or none of its listeners could ever be served: its data plane is then deleted,
+    /// unless `hold` is set. Listeners that do not resolve keep the data plane.
     pub provision: Option<ProvisionSpec>,
-    /// `None` while the Gateway is not accepted.
+    /// What the data plane serves; set whenever `provision` is, with no listener when none can
+    /// be programmed, so the proxies unbind what is no longer allowed.
     pub snapshot: Option<GatewaySnapshotInput>,
+    /// Why nothing about the data plane may change now: a referenced object was never read
+    /// successfully. `provision` and `snapshot` are then `None` and the data plane stays as it
+    /// is.
+    pub hold: Option<String>,
     /// Events to emit.
     pub events: Vec<EventSpec>,
     /// What this plan decided about the policies and overrides that target the Gateway or its
@@ -529,28 +551,25 @@ struct ListenerEval<'a> {
     resolved: Condition,
     conflict: Option<&'static str>,
     tls_mode: Option<TlsMode>,
-    certs: Vec<TlsCertIr>,
-    client_ca: Option<ClientCaIr>,
+    certs: Vec<Arc<ListenerCert>>,
+    client_ca: Option<Arc<ClientCaIr>>,
+    /// The data plane can serve the listener's port and protocol once its references resolve.
+    servable: bool,
+    /// References that were never read, and why.
+    unread: Vec<String>,
     in_topology: bool,
     shadowed_by: Option<String>,
 }
 
-impl Drop for ListenerEval<'_> {
-    fn drop(&mut self) {
-        zero_certs(&mut self.certs);
-    }
-}
-
-fn zero_certs(certs: &mut Vec<TlsCertIr>) {
-    for c in certs.iter_mut() {
-        zeroize::Zeroize::zeroize(&mut c.key_pem);
-    }
-    certs.clear();
-}
-
 impl ListenerEval<'_> {
+    /// Nothing is known to be wrong with the listener.
     fn programmable(&self) -> bool {
-        self.accepted.status && self.resolved.status && self.conflict.is_none()
+        self.accepted.status && self.conflict.is_none() && (self.resolved.status || self.waiting())
+    }
+
+    /// Only references that were never read keep the listener from resolving.
+    fn waiting(&self) -> bool {
+        !self.unread.is_empty() && self.resolved.reason == reasons::PENDING
     }
 
     fn transport(&self) -> &'static str {
@@ -563,6 +582,7 @@ impl ListenerEval<'_> {
 
 /// Why a listener's client certificate validation cannot be set up. The listener is then not
 /// programmed: it never accepts clients without the check its Gateway asks for.
+#[derive(Clone)]
 struct FrontendProblem {
     /// Reason of `ResolvedRefs=False`.
     unresolved: Option<&'static str>,
@@ -571,14 +591,32 @@ struct FrontendProblem {
     message: String,
 }
 
-/// The client CA bundle of a `spec.tls.frontend` validation. Every reference must resolve.
+/// A `spec.tls.frontend` validation, evaluated once for all listeners it applies to.
+#[derive(Clone, Default)]
+struct FrontendEval {
+    /// Set when every reference resolves.
+    ca: Option<Arc<ClientCaIr>>,
+    problem: Option<FrontendProblem>,
+    /// References that were never read, and why.
+    unread: Vec<String>,
+    /// References whose data may be older than the object, and why.
+    outdated: Vec<String>,
+}
+
+/// Client CA certificates (DER) one Gateway's validations may hold together.
+pub const MAX_GATEWAY_CA_BYTES: usize = 1024 * 1024;
+
+/// Evaluates a `spec.tls.frontend` validation. Every reference must resolve. `room` is what is
+/// left of [`MAX_GATEWAY_CA_BYTES`].
 fn frontend_ca(
     world: &GwWorld,
     ns: &str,
     v: &FrontendValidation,
-) -> Result<ClientCaIr, FrontendProblem> {
+    room: &mut usize,
+) -> FrontendEval {
+    let mut out = FrontendEval::default();
     if v.mode != "AllowValidOnly" {
-        return Err(FrontendProblem {
+        out.problem = Some(FrontendProblem {
             unresolved: None,
             not_accepted: Some(reasons::UNSUPPORTED_VALUE),
             message: format!(
@@ -586,12 +624,16 @@ fn frontend_ca(
                 v.mode
             ),
         });
+        return out;
     }
-    let mut certs = Vec::new();
+    let mut certs: Vec<CertificateDer<'_>> = Vec::new();
+    let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
     let mut valid = 0_usize;
     let mut problems: Vec<(&'static str, String)> = Vec::new();
     for r in &v.ca_refs {
         let shown = format!("{}/{}", r.namespace, r.name);
+        let key = NsName::new(r.namespace.clone(), r.name.clone());
+        let bad = reasons::INVALID_CA_CERTIFICATE_REF;
         if !(r.group.is_empty() && r.kind == "ConfigMap") {
             problems.push((
                 reasons::INVALID_CA_CERTIFICATE_KIND,
@@ -607,26 +649,31 @@ fn frontend_ca(
             ));
         } else if !world.gateway_namespaces.iter().any(|n| n == ns) {
             problems.push((
-                reasons::INVALID_CA_CERTIFICATE_REF,
+                bad,
                 format!("{shown}: namespace {ns} is not in gateway.namespaces, so the controller cannot read its ConfigMaps"),
             ));
+        } else if !is_object_name(&r.name) {
+            problems.push((bad, format!("{shown}: not a valid object name")));
+        } else if let Some(why) = world.unread_ca_config_maps.get(&key) {
+            out.unread.push(format!("{shown}: ConfigMap {why}"));
         } else {
-            match world
-                .ca_config_maps
-                .get(&NsName::new(r.namespace.clone(), r.name.clone()))
-                .ok_or_else(|| "ConfigMap not found".to_owned())
-                .and_then(crate::certs::client_ca)
-            {
-                Ok(c) => {
-                    valid += 1;
-                    for c in c {
-                        if !certs.contains(&c) {
-                            certs.push(c);
-                        }
+            match world.ca_config_maps.get(&key) {
+                None => problems.push((bad, format!("{shown}: ConfigMap not found"))),
+                Some(l) => {
+                    if let Some(why) = &l.outdated {
+                        out.outdated.push(format!("{shown}: {why}"));
                     }
-                }
-                Err(e) => {
-                    problems.push((reasons::INVALID_CA_CERTIFICATE_REF, format!("{shown}: {e}")))
+                    match &l.data {
+                        Ok(list) => {
+                            valid += 1;
+                            for c in list.iter() {
+                                if seen.insert(c.as_ref()) {
+                                    certs.push(CertificateDer::from_slice(c.as_ref()));
+                                }
+                            }
+                        }
+                        Err(e) => problems.push((bad, format!("{shown}: {e}"))),
+                    }
                 }
             }
         }
@@ -637,35 +684,62 @@ fn frontend_ca(
             "client certificate validation needs a caCertificateRef".into(),
         ));
     }
-    match (problems.first(), v.ca_refs.first()) {
-        (None, Some(first)) => Ok(ClientCaIr {
-            source: NsNameIr {
-                namespace: first.namespace.clone(),
-                name: first.name.clone(),
-            },
-            bundle_pem: crate::certs::bundle_pem(&certs),
-        }),
-        (problem, _) => Err(FrontendProblem {
-            unresolved: Some(problem.map_or(reasons::INVALID_CA_CERTIFICATE_REF, |(r, _)| *r)),
-            not_accepted: (valid == 0).then_some(reasons::NO_VALID_CA_CERTIFICATE),
-            message: problems
-                .iter()
-                .map(|(_, m)| m.as_str())
-                .collect::<Vec<_>>()
-                .join("; "),
-        }),
+    let size: usize = certs.iter().map(|c| c.len()).sum();
+    if problems.is_empty() && size > *room {
+        problems.push((
+            reasons::INVALID_CA_CERTIFICATE_REF,
+            format!(
+                "the client CA certificates of the Gateway's validations are larger than {MAX_GATEWAY_CA_BYTES} bytes together"
+            ),
+        ));
     }
+    match (problems.first(), v.ca_refs.first()) {
+        (None, Some(first)) => {
+            if out.unread.is_empty() {
+                *room -= size;
+                out.ca = Some(Arc::new(ClientCaIr {
+                    source: NsNameIr {
+                        namespace: first.namespace.clone(),
+                        name: first.name.clone(),
+                    },
+                    bundle_pem: crate::certs::bundle_pem(&certs),
+                }));
+            }
+        }
+        (problem, _) => {
+            out.problem = Some(FrontendProblem {
+                unresolved: Some(problem.map_or(reasons::INVALID_CA_CERTIFICATE_REF, |(r, _)| *r)),
+                not_accepted: (valid == 0 && out.unread.is_empty())
+                    .then_some(reasons::NO_VALID_CA_CERTIFICATE),
+                message: problems
+                    .iter()
+                    .map(|(_, m)| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            });
+        }
+    }
+    out
 }
 
+/// Evaluates the listeners of `gw`. The references of a refused Gateway are not looked at.
 fn eval_listeners<'a>(
     world: &GwWorld,
     gw: &'a GatewayView,
+    refused: bool,
     events: &mut Vec<EventSpec>,
 ) -> Vec<ListenerEval<'a>> {
     let g = gw.meta.generation;
     let ns = &gw.meta.key.namespace;
+    let over = if refused {
+        BTreeSet::new()
+    } else {
+        gateway_refs(world, gw).over
+    };
+    let mut validations: Vec<(&FrontendValidation, FrontendEval)> = Vec::new();
+    let mut ca_room = MAX_GATEWAY_CA_BYTES;
     let mut out: Vec<ListenerEval<'a>> = Vec::with_capacity(gw.listeners.len());
-    for l in &gw.listeners {
+    for (index, l) in gw.listeners.iter().enumerate() {
         let protocol = match l.protocol.as_str() {
             "TCP" => Some(L4Protocol::Tcp),
             "TLS" => Some(L4Protocol::Tls),
@@ -767,8 +841,43 @@ fn eval_listeners<'a>(
                 }
             }
         }
+        let servable = accepted.status;
+        let terminates = servable && tls_mode == Some(TlsMode::Terminate);
         let mut certs = Vec::new();
-        if accepted.status && tls_mode == Some(TlsMode::Terminate) {
+        let mut client_ca = None;
+        let mut unread = Vec::new();
+        let mut outdated = Vec::new();
+        if terminates && refused {
+            if resolved.status {
+                resolved = Condition::new(
+                    types::RESOLVED_REFS,
+                    false,
+                    reasons::PENDING,
+                    "the Gateway is not accepted, so its references are not read",
+                    g,
+                );
+            }
+        } else if terminates && over.contains(&index) {
+            let message = format!(
+                "the listeners of the Gateway reference more than {MAX_GATEWAY_REFS} distinct certificate Secrets and client CA ConfigMaps; the references of this listener are not read"
+            );
+            if resolved.status {
+                resolved = Condition::new(
+                    types::RESOLVED_REFS,
+                    false,
+                    reasons::INVALID_CERTIFICATE_REF,
+                    message.clone(),
+                    g,
+                );
+            }
+            events.push(EventSpec {
+                warning: true,
+                kind: "Gateway".into(),
+                object: gw.meta.key.clone(),
+                reason: reasons::LIMIT_EXCEEDED.into(),
+                note: format!("listener {}: {message}", l.name),
+            });
+        } else if terminates {
             let refs = l
                 .tls
                 .as_ref()
@@ -781,11 +890,17 @@ fn eval_listeners<'a>(
                     "a Terminate listener needs a certificateRef".into(),
                 ));
             }
+            let mut seen = BTreeSet::new();
             for r in refs {
+                if !seen.insert((&r.group, &r.kind, &r.namespace, &r.name)) {
+                    continue;
+                }
                 let shown = format!("{}/{}", r.namespace, r.name);
+                let key = NsName::new(r.namespace.clone(), r.name.clone());
+                let bad = reasons::INVALID_CERTIFICATE_REF;
                 if !(r.group.is_empty() && r.kind == "Secret") {
                     problems.push((
-                        reasons::INVALID_CERTIFICATE_REF,
+                        bad,
                         format!(
                             "{shown}: only core Secrets are supported, not {}/{}",
                             r.group, r.kind
@@ -798,23 +913,25 @@ fn eval_listeners<'a>(
                     ));
                 } else if !world.gateway_namespaces.iter().any(|n| n == ns) {
                     problems.push((
-                        reasons::INVALID_CERTIFICATE_REF,
+                        bad,
                         format!("{shown}: namespace {ns} is not in gateway.namespaces, so the controller cannot read its Secrets"),
                     ));
+                } else if !is_object_name(&r.name) {
+                    problems.push((bad, format!("{shown}: not a valid object name")));
+                } else if let Some(why) = world.unread_secrets.get(&key) {
+                    unread.push(format!("{shown}: Secret {why}"));
                 } else {
-                    match world
-                        .secrets
-                        .get(&NsName::new(r.namespace.clone(), r.name.clone()))
-                    {
-                        None => problems.push((
-                            reasons::INVALID_CERTIFICATE_REF,
-                            format!("{shown}: Secret not found (or not of type kubernetes.io/tls)"),
-                        )),
-                        Some(s) => match crate::certs::certificate(s, &world.salt_key) {
-                            Ok(c) => certs.push(c),
-                            Err(e) => problems
-                                .push((reasons::INVALID_CERTIFICATE_REF, format!("{shown}: {e}"))),
-                        },
+                    match world.secrets.get(&key) {
+                        None => problems.push((bad, format!("{shown}: Secret not found"))),
+                        Some(s) => {
+                            if let Some(why) = &s.outdated {
+                                outdated.push(format!("{shown}: {why}"));
+                            }
+                            match &s.data {
+                                Ok(c) => certs.push(Arc::clone(c)),
+                                Err(e) => problems.push((bad, format!("{shown}: {e}"))),
+                            }
+                        }
                     }
                 }
             }
@@ -835,17 +952,21 @@ fn eval_listeners<'a>(
                     reason: (*reason).to_owned(),
                     note: format!("listener {}: {message}", l.name),
                 });
-                zero_certs(&mut certs);
+                certs.clear();
             }
-        }
-        let mut client_ca = None;
-        if accepted.status
-            && tls_mode == Some(TlsMode::Terminate)
-            && let Some(v) = gw.frontend.for_port(l.port)
-        {
-            match frontend_ca(world, ns, v) {
-                Ok(ca) => client_ca = Some(ca),
-                Err(e) => {
+            if let Some(v) = gw.frontend.for_port(l.port) {
+                let known = validations
+                    .iter()
+                    .position(|(o, _)| std::ptr::eq(*o, v))
+                    .unwrap_or_else(|| {
+                        validations.push((v, frontend_ca(world, ns, v, &mut ca_room)));
+                        validations.len() - 1
+                    });
+                let eval = &validations[known].1;
+                client_ca = eval.ca.clone();
+                unread.extend(eval.unread.iter().cloned());
+                outdated.extend(eval.outdated.iter().cloned());
+                if let Some(e) = &eval.problem {
                     if resolved.status
                         && let Some(reason) = e.unresolved
                     {
@@ -872,8 +993,30 @@ fn eval_listeners<'a>(
                             .to_owned(),
                         note: format!("listener {}: {}", l.name, e.message),
                     });
-                    zero_certs(&mut certs);
+                    certs.clear();
                 }
+            }
+            if !unread.is_empty() && resolved.status {
+                resolved = Condition::new(
+                    types::RESOLVED_REFS,
+                    false,
+                    reasons::PENDING,
+                    unread.join("; "),
+                    g,
+                );
+            }
+            if !outdated.is_empty() {
+                let message = outdated.join("; ");
+                if resolved.status {
+                    resolved.message = format!("all references resolved, but {message}");
+                }
+                events.push(EventSpec {
+                    warning: true,
+                    kind: "Gateway".into(),
+                    object: gw.meta.key.clone(),
+                    reason: reasons::REFERENCE_OUTDATED.into(),
+                    note: format!("listener {}: {message}", l.name),
+                });
             }
         }
         out.push(ListenerEval {
@@ -887,6 +1030,8 @@ fn eval_listeners<'a>(
             tls_mode,
             certs,
             client_ca,
+            servable,
+            unread,
             in_topology: false,
             shadowed_by: None,
         });
@@ -1073,12 +1218,8 @@ fn resolve_backends<'a>(
         if !world.dataplane.tenancy.allow_unmanaged_endpoints {
             let why = if svc.selector.is_empty() {
                 Some("the Service has no selector")
-            } else if world.unmanaged_endpoints.contains(&svc.key) {
-                Some(
-                    "the Service has EndpointSlices that the EndpointSlice controller does not manage",
-                )
             } else {
-                None
+                world.refused_backends.get(&svc.key).map(String::as_str)
             };
             if let Some(why) = why {
                 problems.push((
@@ -1817,11 +1958,41 @@ impl Objects {
         self.digests.insert(d);
         Ok(d)
     }
+
+    /// Adds the settings and the topology, which complete the snapshot.
+    fn finish(
+        mut self,
+        settings: GwSettingsIr,
+        topology: GwTopologyIr,
+    ) -> Result<GatewaySnapshotInput, Vec<String>> {
+        match (
+            self.add(ObjectKind::GwSettings, &settings),
+            self.add(ObjectKind::GwTopology, &topology),
+        ) {
+            (Ok(settings_digest), Ok(topology_digest)) => Ok(GatewaySnapshotInput {
+                settings,
+                topology,
+                settings_digest,
+                topology_digest,
+                builder: self.builder,
+                digests: self.digests,
+            }),
+            (s, t) => Err([s.err(), t.err()]
+                .into_iter()
+                .flatten()
+                .map(|e| e.to_string())
+                .collect()),
+        }
+    }
 }
 
+/// Where one route attaches: listener indices, the route hostnames each of them serves
+/// (TLSRoute) and the listeners behind each of the route's parentRefs, in status order.
+#[derive(Default)]
 struct Attachment {
     listeners: Vec<usize>,
-    hostnames: BTreeSet<String>,
+    hostnames: BTreeMap<usize, BTreeSet<String>>,
+    by_parent: Vec<Vec<usize>>,
 }
 
 fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
@@ -1831,9 +2002,32 @@ fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
         route_status: Vec::new(),
         provision: None,
         snapshot: None,
+        hold: None,
         events: Vec::new(),
         policy_notes: Vec::new(),
     }
+}
+
+/// Why the controller does not serve `gw` at all, whatever its listeners look like: the class
+/// is not accepted, the controller's settings do not admit the Gateway, or it asks for static
+/// addresses. A refused Gateway has no data plane, and none of its references is read.
+pub(crate) fn refusal(world: &GwWorld, gw: &GatewayView) -> Option<(&'static str, String)> {
+    let class = plan_class(world, &gw.class);
+    if !class.is_some_and(|c| find(&c.conditions, types::ACCEPTED).is_some_and(|c| c.status)) {
+        return Some((
+            reasons::PENDING,
+            format!("GatewayClass {} is not accepted", gw.class),
+        ));
+    }
+    if let Some(p) = gateway_admission(world, gw) {
+        return Some(p);
+    }
+    gw.has_addresses.then(|| {
+        (
+            reasons::UNSUPPORTED_ADDRESS,
+            "spec.addresses is not supported; addresses come from the provisioned Service".into(),
+        )
+    })
 }
 
 /// Plans one Gateway.
@@ -1846,33 +2040,24 @@ pub fn plan_gateway(
         return empty_plan(None);
     };
     let class_status = plan_class(world, &gw.class);
-    let Some(class_patch) = class_status.clone() else {
+    if class_status.is_none() {
         return empty_plan(None);
-    };
+    }
     let g = gw.meta.generation;
+    let refused = refusal(world, gw);
     let mut events = Vec::new();
-    let mut listeners = eval_listeners(world, gw, &mut events);
-    let class_accepted = find(&class_patch.conditions, types::ACCEPTED).is_some_and(|c| c.status);
+    let mut listeners = eval_listeners(world, gw, refused.is_some(), &mut events);
     let any_listener = listeners.iter().any(|l| l.accepted.status);
     let all_listeners = listeners.iter().all(|l| l.accepted.status);
-    let accepted = if !class_accepted {
-        Condition::new(
-            types::ACCEPTED,
-            false,
-            reasons::PENDING,
-            format!("GatewayClass {} is not accepted", gw.class),
-            g,
-        )
-    } else if let Some((reason, message)) = gateway_admission(world, gw) {
-        Condition::new(types::ACCEPTED, false, reason, message, g)
-    } else if gw.has_addresses {
-        Condition::new(
-            types::ACCEPTED,
-            false,
-            reasons::UNSUPPORTED_ADDRESS,
-            "spec.addresses is not supported; addresses come from the provisioned Service",
-            g,
-        )
+    let hold = {
+        let unread: BTreeSet<&str> = listeners
+            .iter()
+            .flat_map(|l| l.unread.iter().map(String::as_str))
+            .collect();
+        (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "))
+    };
+    let accepted = if let Some((reason, message)) = &refused {
+        Condition::new(types::ACCEPTED, false, reason, message.clone(), g)
     } else if !any_listener {
         Condition::new(
             types::ACCEPTED,
@@ -1938,11 +2123,9 @@ pub fn plan_gateway(
         let rg = route.meta.generation;
         let (resolved, backends) = resolve_backends(world, route);
         let mut parents = Vec::new();
-        let mut attachment = Attachment {
-            listeners: Vec::new(),
-            hostnames: BTreeSet::new(),
-        };
+        let mut attachment = Attachment::default();
         for p in refs {
+            let mut through = Vec::new();
             let candidates: Vec<usize> = listeners
                 .iter()
                 .enumerate()
@@ -2004,7 +2187,7 @@ pub fn plan_gateway(
                             if hosts.is_empty() {
                                 continue;
                             }
-                            attachment.hostnames.extend(hosts);
+                            attachment.hostnames.entry(i).or_default().extend(hosts);
                         }
                         matched.push(i);
                     }
@@ -2017,11 +2200,12 @@ pub fn plan_gateway(
                             rg,
                         )
                     } else {
-                        for i in matched {
-                            if !attachment.listeners.contains(&i) {
-                                attachment.listeners.push(i);
+                        for i in &matched {
+                            if !attachment.listeners.contains(i) {
+                                attachment.listeners.push(*i);
                             }
                         }
+                        through = matched;
                         Condition::new(
                             types::ACCEPTED,
                             true,
@@ -2032,6 +2216,7 @@ pub fn plan_gateway(
                     }
                 }
             };
+            attachment.by_parent.push(through);
             parents.push(RouteParentStatusPatch {
                 parent_ref: p.raw.clone(),
                 conditions: vec![cond, resolved.clone()],
@@ -2073,8 +2258,10 @@ pub fn plan_gateway(
     let obs = world.dataplanes.get(gateway).cloned().unwrap_or_default();
     let mut snapshot = None;
     let mut provision = None;
-    if accepted.status {
+    let mut invalid = None;
+    if refused.is_none() && listeners.iter().any(|l| l.servable) {
         let mut builder = Objects::default();
+        let mut shared = SharedDigests::default();
         let mut problems = Vec::new();
         let mut listener_irs = Vec::new();
         for (i, l) in listeners.iter().enumerate().filter(|(_, l)| l.in_topology) {
@@ -2082,19 +2269,21 @@ pub fn plan_gateway(
                 Some(mode) => {
                     let mut digests = Vec::new();
                     for c in &l.certs {
-                        match builder.add(ObjectKind::GwTlsCert, c) {
+                        match shared.get(c, |c| builder.add(ObjectKind::GwTlsCert, &**c)) {
                             Ok(d) => digests.push(d),
                             Err(e) => problems.push(e.to_string()),
                         }
                     }
                     let client_ca = match &l.client_ca {
-                        Some(ca) => match builder.add(ObjectKind::GwClientCa, ca) {
-                            Ok(d) => Some(d),
-                            Err(e) => {
-                                problems.push(e.to_string());
-                                None
+                        Some(ca) => {
+                            match shared.get(ca, |ca| builder.add(ObjectKind::GwClientCa, ca)) {
+                                Ok(d) => Some(d),
+                                Err(e) => {
+                                    problems.push(e.to_string());
+                                    None
+                                }
                             }
-                        },
+                        }
                         None => None,
                     };
                     Some(ListenerTlsIr {
@@ -2132,9 +2321,10 @@ pub fn plan_gateway(
         let mut previous_route: Option<u32> = None;
         let mut route_irs = Vec::new();
         let mut egress = Vec::new();
-        let mut attached: Vec<(RouteKey, Condition)> = Vec::new();
+        let mut attached: Vec<(RouteKey, Condition, BTreeSet<usize>)> = Vec::new();
         for (route, att, backends) in &attachments {
-            let mut ids = Vec::new();
+            let mut inspected: BTreeSet<usize> = BTreeSet::new();
+            let mut sealed: BTreeSet<usize> = BTreeSet::new();
             for i in &att.listeners {
                 let l = &listeners[*i];
                 if !l.in_topology {
@@ -2143,15 +2333,22 @@ pub fn plan_gateway(
                 if route.kind != RouteKindIr::Tls && !taken.insert(*i) {
                     continue;
                 }
-                ids.push(l.id);
+                if l.tls_mode == Some(TlsMode::Passthrough) {
+                    sealed.insert(*i);
+                } else {
+                    inspected.insert(*i);
+                }
             }
-            if ids.is_empty() {
+            if inspected.is_empty() && sealed.is_empty() {
                 continue;
             }
-            ids.sort();
             let raw = route_id(route.meta.created, previous_route);
-            previous_route = Some(raw);
-            let id = RouteId(raw);
+            let sealed_id = raw.saturating_add(1);
+            previous_route = Some(if route.kind == RouteKindIr::Tls {
+                sealed_id
+            } else {
+                raw
+            });
             let mut backend_irs = Vec::new();
             for b in backends {
                 let addresses: Vec<SocketAddr> = b
@@ -2185,11 +2382,6 @@ pub fn plan_gateway(
                     Err(e) => problems.push(e.to_string()),
                 }
             }
-            let passthrough = ids.iter().any(|lid| {
-                listeners.iter().any(|l| {
-                    l.in_topology && l.id == *lid && l.tls_mode == Some(TlsMode::Passthrough)
-                })
-            });
             let mut protocol = None;
             let route_shown = format!("{} {}", route_kind_name(route.kind), route.meta.key);
             let mut candidates: Vec<&BrokerPolicyView> = world
@@ -2205,7 +2397,7 @@ pub fn plan_gateway(
                 })
                 .collect();
             candidates.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
-            if passthrough {
+            if !sealed.is_empty() {
                 for p in &candidates {
                     policy_notes.push(note(
                         PolicyKind::Broker,
@@ -2216,7 +2408,7 @@ pub fn plan_gateway(
                     ));
                 }
             }
-            if route.kind != RouteKindIr::Udp && !passthrough {
+            if route.kind != RouteKindIr::Udp && !inspected.is_empty() {
                 if let Some(winner) = candidates.first() {
                     for p in &candidates[1..] {
                         policy_notes.push(note(
@@ -2251,6 +2443,7 @@ pub fn plan_gateway(
                                     format!("FastWafBrokerPolicy {} applies", p.meta.key),
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             Some(ir)
                         }
@@ -2278,6 +2471,7 @@ pub fn plan_gateway(
                                     format!("FastWafBrokerPolicy {} is not valid; every MQTT operation is denied until it is fixed", p.meta.key),
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             Some(deny_all_policy())
                         }
@@ -2301,6 +2495,7 @@ pub fn plan_gateway(
                                     "MQTT is parsed because a backend port has appProtocol mqtt; no FastWafBrokerPolicy targets this route, so every operation is allowed",
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             default_mqtt_policy()
                         })
@@ -2318,28 +2513,41 @@ pub fn plan_gateway(
                     }
                 }
             }
-            route_irs.push(RouteIr {
-                id,
-                kind: route.kind,
-                namespace: route.meta.key.namespace.clone(),
-                name: route.meta.key.name.clone(),
-                listeners: ids,
-                hostnames: if route.kind == RouteKindIr::Tls {
-                    att.hostnames.iter().cloned().collect()
-                } else {
-                    Vec::new()
-                },
-                backends: backend_irs,
-                protocol,
-            });
+            for (id, on, protocol) in [(raw, &inspected, protocol), (sealed_id, &sealed, None)] {
+                if on.is_empty() {
+                    continue;
+                }
+                let mut ids: Vec<ListenerId> = on.iter().map(|i| listeners[*i].id).collect();
+                ids.sort();
+                let hostnames: BTreeSet<&String> = on
+                    .iter()
+                    .filter_map(|i| att.hostnames.get(i))
+                    .flatten()
+                    .collect();
+                route_irs.push(RouteIr {
+                    id: RouteId(id),
+                    kind: route.kind,
+                    namespace: route.meta.key.namespace.clone(),
+                    name: route.meta.key.name.clone(),
+                    listeners: ids,
+                    hostnames: hostnames.into_iter().cloned().collect(),
+                    backends: backend_irs.clone(),
+                    protocol,
+                });
+            }
         }
         route_irs.sort_by_key(|r| r.id);
-        for (rk, c) in attached {
+        for (rk, c, on) in attached {
+            let through = attachments
+                .iter()
+                .find(|(r, _, _)| route_key(r) == rk)
+                .map(|(_, a, _)| a.by_parent.as_slice())
+                .unwrap_or_default();
             if let Some((_, parents)) = route_status.iter_mut().find(|(k, _)| *k == rk) {
-                for p in parents
-                    .iter_mut()
-                    .filter(|p| find(&p.conditions, types::ACCEPTED).is_some_and(|a| a.status))
-                {
+                for (p, _) in parents.iter_mut().zip(through).filter(|(p, t)| {
+                    find(&p.conditions, types::ACCEPTED).is_some_and(|a| a.status)
+                        && t.iter().any(|i| on.contains(i))
+                }) {
                     p.conditions.push(c.clone());
                 }
             }
@@ -2357,45 +2565,13 @@ pub fn plan_gateway(
             listeners: listener_irs,
             routes: route_irs,
         };
-        match (
-            builder.add(ObjectKind::GwSettings, &settings),
-            builder.add(ObjectKind::GwTopology, &topology),
-        ) {
-            (Ok(s), Ok(t)) if problems.is_empty() => {
-                let serving: Vec<ServingPort> = topology
-                    .listeners
-                    .iter()
-                    .map(|l| ServingPort {
-                        port: l.port,
-                        protocol: if l.protocol == L4Protocol::Udp {
-                            "UDP"
-                        } else {
-                            "TCP"
-                        },
-                    })
-                    .collect();
-                if !serving.is_empty() {
-                    provision = Some(provision::render(
-                        gateway,
-                        &gw.meta.uid,
-                        &world.controller_namespace,
-                        &world.dataplane,
-                        &serving,
-                        &egress,
-                    ));
-                }
-                snapshot = Some(GatewaySnapshotInput {
-                    settings,
-                    topology,
-                    settings_digest: s,
-                    topology_digest: t,
-                    builder: std::mem::take(&mut builder.builder),
-                    digests: std::mem::take(&mut builder.digests),
-                });
-            }
-            (s, t) => {
-                problems.extend(s.err().map(|e| e.to_string()));
-                problems.extend(t.err().map(|e| e.to_string()));
+        let mut built = builder.finish(settings.clone(), topology);
+        if !problems.is_empty() {
+            built = Err(problems);
+        }
+        snapshot = match built {
+            Ok(s) => Some(s),
+            Err(problems) => {
                 events.push(EventSpec {
                     warning: true,
                     kind: "Gateway".into(),
@@ -2403,8 +2579,35 @@ pub fn plan_gateway(
                     reason: "SnapshotInvalid".into(),
                     note: problems.join("; "),
                 });
+                egress.clear();
+                let nothing = GwTopologyIr {
+                    listeners: Vec::new(),
+                    routes: Vec::new(),
+                };
+                invalid = Some(problems.join("; "));
+                Objects::default().finish(settings, nothing).ok()
             }
-        }
+        };
+        let serving: Vec<ServingPort> = listeners
+            .iter()
+            .filter(|l| l.servable)
+            .map(|l| ServingPort {
+                port: u16::try_from(l.spec.port).unwrap_or(0),
+                protocol: l.transport(),
+            })
+            .collect();
+        provision = Some(provision::render(
+            gateway,
+            &gw.meta.uid,
+            &world.controller_namespace,
+            &world.dataplane,
+            &serving,
+            &egress,
+        ));
+    }
+    if hold.is_some() {
+        provision = None;
+        snapshot = None;
     }
 
     if let Some(owner) = &obs.name_conflict {
@@ -2439,15 +2642,28 @@ pub fn plan_gateway(
             owner.clone(),
             g,
         )
-    } else if snapshot.is_none() {
+    } else if let Some(e) = &obs.owner_unknown {
+        Condition::new(types::PROGRAMMED, false, reasons::PENDING, e.clone(), g)
+    } else if let Some(why) = &hold {
+        Condition::new(
+            types::PROGRAMMED,
+            false,
+            reasons::PENDING,
+            format!("{why}; the data plane is not changed until it can be read"),
+            g,
+        )
+    } else if let Some(why) = &invalid {
         Condition::new(
             types::PROGRAMMED,
             false,
             reasons::INVALID,
-            "the Gateway's snapshot cannot be built",
+            format!("the Gateway's snapshot cannot be built, so no listener is served: {why}"),
             g,
         )
-    } else if provision.is_none() {
+    } else if snapshot
+        .as_ref()
+        .is_none_or(|s| s.topology.listeners.is_empty())
+    {
         Condition::new(
             types::PROGRAMMED,
             false,
@@ -2509,6 +2725,14 @@ pub fn plan_gateway(
                     false,
                     reasons::INVALID,
                     "the listener is not valid",
+                    g,
+                )
+            } else if l.waiting() {
+                Condition::new(
+                    types::PROGRAMMED,
+                    false,
+                    reasons::PENDING,
+                    l.resolved.message.clone(),
                     g,
                 )
             } else if let Some(e) = l.in_topology.then(|| obs.bind_failures.get(&l.id)).flatten() {
@@ -2578,6 +2802,7 @@ pub fn plan_gateway(
         route_status,
         provision,
         snapshot,
+        hold,
         events,
         policy_notes,
     }
@@ -2599,19 +2824,19 @@ fn gateway_admission(world: &GwWorld, gw: &GatewayView) -> Option<Problem> {
             ),
         ));
     }
-    let mut same: Vec<&GatewayView> = world
+    let first = NsName::new(ns.clone(), "");
+    let rank = world
         .gateways
-        .values()
-        .filter(|o| {
-            o.meta.key.namespace == *ns
+        .range(first..)
+        .take_while(|(k, _)| k.namespace == *ns)
+        .filter(|(_, o)| {
+            o.meta.age_key() < gw.meta.age_key()
                 && world
                     .classes
                     .get(&o.class)
                     .is_some_and(|c| c.controller_name == world.controller_name)
         })
-        .collect();
-    same.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
-    let rank = same.iter().position(|o| o.meta.key == gw.meta.key)?;
+        .count();
     let max = t.max_gateways_per_namespace;
     (rank >= usize::try_from(max).unwrap_or(usize::MAX)).then(|| {
         (

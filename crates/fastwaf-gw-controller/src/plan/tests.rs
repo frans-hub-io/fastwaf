@@ -60,6 +60,12 @@ fn service(ns: &str, name: &str, ip: &str, port: i64, app_protocol: Option<&str>
     .unwrap()
 }
 
+fn certificate(name: &str, crt: &str, key: &str) -> Loaded<ListenerCert> {
+    Loaded::new(
+        crate::certs::certificate(&secret(NS, name, crt, key), b"salt").map(ListenerCert::new),
+    )
+}
+
 fn world() -> GwWorld {
     let mut w = GwWorld {
         controller_name: CONTROLLER_NAME.into(),
@@ -73,7 +79,6 @@ fn world() -> GwWorld {
             ..DataPlaneTemplate::default()
         },
         bundle_version: Some("v1.7.1".into()),
-        salt_key: b"salt".to_vec(),
         ..GwWorld::default()
     };
     w.classes
@@ -100,11 +105,11 @@ fn world() -> GwWorld {
     );
     w.secrets.insert(
         NsName::new(NS, "cert"),
-        secret(NS, "cert", "server.crt", "server.key"),
+        certificate("cert", "server.crt", "server.key"),
     );
     w.secrets.insert(
         NsName::new(NS, "mismatch"),
-        secret(NS, "mismatch", "server.crt", "controller.key"),
+        certificate("mismatch", "server.crt", "controller.key"),
     );
     w
 }
@@ -401,8 +406,10 @@ fn validation(refs: Value) -> Value {
 }
 
 fn with_ca(w: &mut GwWorld, name: &str, pem: &str) {
-    w.ca_config_maps
-        .insert(NsName::new(NS, name), ca_config_map(NS, name, pem));
+    w.ca_config_maps.insert(
+        NsName::new(NS, name),
+        Loaded::new(crate::certs::client_ca(&ca_config_map(NS, name, pem))),
+    );
 }
 
 fn client_auth(p: &GatewayPlan, name: &str) -> (ClientAuth, Option<String>) {
@@ -1346,18 +1353,24 @@ fn tls_listeners_share_a_port_by_hostname() {
     assert_ne!(ids["a"], ids["b"]);
     assert!(ids.values().all(|id| id.0 & 0xffff != 0));
     sealed_valid(&p);
-    let on_port = s
+    let on_port: Vec<&RouteIr> = s
         .topology
         .routes
         .iter()
-        .find(|r| r.name == "on-port")
-        .unwrap();
+        .filter(|r| r.name == "on-port")
+        .collect();
+    assert_eq!(on_port.len(), 2, "one entry per TLS mode");
+    let listeners_of = |r: &RouteIr| r.listeners.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(
-        on_port.listeners.len(),
-        3,
-        "a, b and any (a listener without a hostname takes every route hostname)"
+        listeners_of(on_port[0]),
+        BTreeSet::from([ids["a"], ids["any"]]),
+        "a listener without a hostname takes every route hostname"
     );
-    assert!(on_port.protocol.is_none(), "b is Passthrough");
+    assert_eq!(listeners_of(on_port[1]), BTreeSet::from([ids["b"]]));
+    assert!(
+        on_port.iter().all(|r| r.protocol.is_none()),
+        "no policy and no appProtocol"
+    );
     applied(&mut w, &k, &p);
     let p = plan_gateway(&w, &k, now());
     for name in ["a", "b", "any"] {
@@ -2114,7 +2127,10 @@ fn backends_must_be_pods_the_service_selects() {
     let mut bare = service(NS, "bare", "198.51.100.20", 1883, None);
     bare.selector.clear();
     w.services.insert(NsName::new(NS, "bare"), bare);
-    w.unmanaged_endpoints.insert(NsName::new(NS, "echo"));
+    w.refused_backends.insert(
+        NsName::new(NS, "echo"),
+        "the Service has EndpointSlices that the EndpointSlice controller does not manage".into(),
+    );
     for (name, port) in [("bare", 1883), ("echo", 8080), ("broker", 1883)] {
         w.routes.push(route(
             RouteKindIr::Tcp,
@@ -2344,4 +2360,298 @@ fn broker_policy_identity_maps_to_the_policy_ir() {
     )
     .unwrap_err();
     assert!(err.contains("spec.mqtt/identity/deny/0"), "{err}");
+}
+
+fn mixed_listeners(terminate: bool, passthrough: bool) -> Value {
+    let mut v = vec![json!({"name": "tcp", "port": 1883, "protocol": "TCP"})];
+    if terminate {
+        v.push(json!({"name": "tls", "port": 8883, "protocol": "TLS", "hostname": "*.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}}));
+    }
+    if passthrough {
+        v.push(json!({"name": "pass", "port": 9443, "protocol": "TLS", "hostname": "pass.example.com", "tls": {"mode": "Passthrough"}}));
+    }
+    Value::Array(v)
+}
+
+fn route_on<'a>(p: &'a GatewayPlan, listener: &str, route: &str) -> &'a RouteIr {
+    let id = topo_listener(p, listener).id;
+    p.snapshot
+        .as_ref()
+        .unwrap()
+        .topology
+        .routes
+        .iter()
+        .find(|r| r.name == route && r.listeners.contains(&id))
+        .unwrap_or_else(|| panic!("{route} is not on {listener}"))
+}
+
+#[test]
+fn a_route_on_terminate_and_passthrough_listeners_is_inspected_where_tls_ends() {
+    let mut w = world();
+    let k = add_gateway(&mut w, gateway("gw", 1, mixed_listeners(true, true)));
+    w.routes = vec![route(
+        RouteKindIr::Tls,
+        NS,
+        "mixed",
+        "2026-01-01T00:00:00Z",
+        json!({
+            "parentRefs": [{"name": "gw", "sectionName": "tls"}, {"name": "gw", "sectionName": "pass"}],
+            "hostnames": ["pass.example.com", "other.example.com"],
+            "rules": backends("broker", 1883)
+        }),
+    )];
+    w.policies = vec![
+        BrokerPolicyView::from_value(&json!({
+            "metadata": {"namespace": NS, "name": "p", "generation": 2, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"targetRefs": [{"kind": "TLSRoute", "name": "mixed"}], "mqtt": {"clients": {"denyIds": ["lost"]}}}
+        }))
+        .unwrap(),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    sealed_valid(&p);
+    let on_tls = route_on(&p, "tls", "mixed");
+    let Some(ProtocolIr::Mqtt { policy, .. }) = &on_tls.protocol else {
+        panic!("the Terminate listener lost its policy");
+    };
+    let (_, bytes) = p.snapshot.as_ref().unwrap().object(policy).unwrap();
+    let GwPolicyIr::Mqtt(ir) = serde_json::from_slice::<GwPolicyIr>(bytes).unwrap();
+    assert_eq!(ir.clients.deny_ids, ["lost"]);
+    assert_eq!(on_tls.hostnames, ["other.example.com", "pass.example.com"]);
+    let on_pass = route_on(&p, "pass", "mixed");
+    assert!(on_pass.protocol.is_none(), "raw where TLS is not ended");
+    assert_eq!(on_pass.hostnames, ["pass.example.com"]);
+    assert_eq!(on_pass.backends, on_tls.backends);
+
+    let c = policy_condition(&w, &[&p], now(), PolicyKind::Broker, "p");
+    assert!(c.status, "{c:?}");
+    assert!(
+        c.message.contains("inspects TLSRoute app/mixed")
+            && c.message.contains("not applied:")
+            && c.message.contains("Passthrough"),
+        "{}",
+        c.message
+    );
+    let ps = parents(&p, "mixed");
+    assert!(cond(&ps[0].conditions, types::POLICY_ATTACHED).status);
+    assert!(
+        find(&ps[1].conditions, types::POLICY_ATTACHED).is_none(),
+        "no inspection through the Passthrough listener's parentRef"
+    );
+    assert_eq!(listener(&p, "tls").attached_routes, 1);
+    assert_eq!(listener(&p, "pass").attached_routes, 1);
+
+    w.policies.clear();
+    let p = plan_gateway(&w, &k, now());
+    assert!(
+        route_on(&p, "tls", "mixed").protocol.is_some(),
+        "appProtocol mqtt is parsed on the Terminate listener too"
+    );
+    assert!(route_on(&p, "pass", "mixed").protocol.is_none());
+}
+
+#[test]
+fn route_ids_do_not_change_when_a_listener_of_the_other_tls_mode_comes_or_goes() {
+    let mut w = world();
+    let tls_route = |name: &str, created: &str, host: &str| {
+        route(
+            RouteKindIr::Tls,
+            NS,
+            name,
+            created,
+            json!({"parentRefs": [{"name": "gw"}], "hostnames": [host], "rules": backends("broker", 1883)}),
+        )
+    };
+    w.routes = vec![
+        tls_route("first", "2026-01-01T00:00:00Z", "pass.example.com"),
+        tls_route("next", "2026-01-01T00:00:01Z", "*.example.com"),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "tcp",
+            "2026-01-01T00:00:02Z",
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tcp"}], "rules": backends("echo", 8080)}),
+        ),
+    ];
+    let mut plan = |terminate, passthrough| {
+        let k = add_gateway(
+            &mut w,
+            gateway("gw", 1, mixed_listeners(terminate, passthrough)),
+        );
+        let p = plan_gateway(&w, &k, now());
+        sealed_valid(&p);
+        p
+    };
+    let both = plan(true, true);
+    let tls_only = plan(true, false);
+    let pass_only = plan(false, true);
+    for r in ["first", "next"] {
+        assert_eq!(
+            route_on(&both, "tls", r).id,
+            route_on(&tls_only, "tls", r).id,
+            "{r} on tls"
+        );
+        assert_eq!(
+            route_on(&both, "pass", r).id,
+            route_on(&pass_only, "pass", r).id,
+            "{r} on pass"
+        );
+        assert_ne!(route_on(&both, "tls", r).id, route_on(&both, "pass", r).id);
+    }
+    assert!(route_on(&both, "tls", "first").id < route_on(&both, "tls", "next").id);
+    assert!(route_on(&both, "pass", "first").id < route_on(&both, "pass", "next").id);
+    for p in [&tls_only, &pass_only] {
+        assert_eq!(
+            route_on(p, "tcp", "tcp").id,
+            route_on(&both, "tcp", "tcp").id
+        );
+    }
+}
+
+fn tls_only(cert: &str) -> Value {
+    json!([{"name": "tls", "port": 8883, "protocol": "TLS", "hostname": "a.example.com", "tls": {"certificateRefs": [{"name": cert}]}}])
+}
+
+#[test]
+fn an_accepted_gateway_keeps_its_data_plane_while_no_listener_resolves() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let mut g = json!({
+        "metadata": {"namespace": NS, "name": "gw", "uid": "uid-gw", "generation": 3},
+        "spec": {
+            "gatewayClassName": "fastwaf",
+            "tls": {"frontend": {"default": validation(json!([ca_ref("devices")]))}},
+            "listeners": tls_only("cert")
+        }
+    });
+    let k = add_gateway(&mut w, GatewayView::from_value(&g).unwrap());
+    let good = plan_gateway(&w, &k, now());
+    applied(&mut w, &k, &good);
+    let good = plan_gateway(&w, &k, now());
+    assert!(cond(&good.gateway_status.conditions, types::PROGRAMMED).status);
+
+    let cert = w.secrets.remove(&NsName::new(NS, "cert")).unwrap();
+    let no_cert = plan_gateway(&w, &k, now());
+    w.secrets.insert(NsName::new(NS, "cert"), cert);
+    w.ca_config_maps.clear();
+    let no_ca = plan_gateway(&w, &k, now());
+    for (what, p) in [("certificate", &no_cert), ("client CA", &no_ca)] {
+        assert_eq!(
+            p.provision, good.provision,
+            "{what} missing: the Deployment, Service, NetworkPolicy and PDB stay as they are"
+        );
+        let s = p.snapshot.as_ref().unwrap_or_else(|| {
+            panic!("{what} missing: the proxies must be told to unbind the listener")
+        });
+        assert!(s.topology.listeners.is_empty() && s.topology.routes.is_empty());
+        sealed_valid(p);
+        let mut w2 = w.clone();
+        applied(&mut w2, &k, p);
+        w2.secrets.clear();
+        let after = plan_gateway(&w2, &k, now());
+        for c in [
+            cond(&after.gateway_status.conditions, types::PROGRAMMED),
+            cond(&listener(&after, "tls").conditions, types::PROGRAMMED),
+        ] {
+            assert!(!c.status, "{what} missing: {c:?}");
+        }
+        assert_eq!(
+            after.gateway_status.addresses.len(),
+            1,
+            "the address stays reported"
+        );
+    }
+
+    g["spec"]["addresses"] = json!([{"value": "203.0.113.9"}]);
+    let k = add_gateway(&mut w, GatewayView::from_value(&g).unwrap());
+    let refused = plan_gateway(&w, &k, now());
+    assert!(refused.provision.is_none() && refused.snapshot.is_none());
+}
+
+#[test]
+fn references_of_a_refused_gateway_are_not_evaluated() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": validation(json!([ca_ref("nope")]))}),
+    );
+    w.dataplane.tenancy.max_gateways_per_namespace = 1;
+    let mut older = gateway("older", 1, tls_only("cert"));
+    older.meta.created = at("2020-01-01T00:00:00Z");
+    w.gateways.get_mut(&k).unwrap().meta.created = at("2026-01-01T00:00:00Z");
+    add_gateway(&mut w, older);
+    let p = plan_gateway(&w, &k, now());
+    let a = cond(&p.gateway_status.conditions, types::ACCEPTED);
+    assert_eq!(
+        (a.status, a.reason.as_str()),
+        (false, reasons::LIMIT_EXCEEDED)
+    );
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    for l in ["a", "b"] {
+        let c = cond(&listener(&p, l).conditions, types::RESOLVED_REFS);
+        assert_eq!((c.status, c.reason.as_str()), (false, reasons::PENDING));
+        assert!(c.message.contains("not accepted"), "{}", c.message);
+    }
+    assert!(cond(&listener(&p, "tcp").conditions, types::RESOLVED_REFS).status);
+}
+
+#[test]
+fn references_of_one_gateway_are_limited() {
+    let mut w = world();
+    let listeners: Vec<Value> = (0..3)
+        .map(|l| {
+            let refs: Vec<Value> = (0..if l == 1 { MAX_GATEWAY_REFS } else { 1 })
+                .map(|i| json!({"name": if l == 1 { format!("many-{i}") } else { "cert".into() }}))
+                .collect();
+            json!({"name": format!("l{l}"), "port": 8883 + l, "protocol": "TLS", "tls": {"certificateRefs": refs}})
+        })
+        .collect();
+    let gw = gateway("gw", 1, json!(listeners));
+    let refs = gateway_refs(&w, &gw);
+    assert_eq!(refs.certificates, [NsName::new(NS, "cert")]);
+    assert_eq!(refs.over, BTreeSet::from([1]));
+    let k = add_gateway(&mut w, gw);
+    let p = plan_gateway(&w, &k, now());
+    let c = cond(&listener(&p, "l1").conditions, types::RESOLVED_REFS);
+    assert_eq!(
+        (c.status, c.reason.as_str()),
+        (false, reasons::INVALID_CERTIFICATE_REF)
+    );
+    assert!(c.message.contains("more than 128"), "{}", c.message);
+    for l in ["l0", "l2"] {
+        assert!(cond(&listener(&p, l).conditions, types::RESOLVED_REFS).status);
+    }
+    assert_eq!(p.snapshot.unwrap().topology.listeners.len(), 2);
+}
+
+#[test]
+fn an_unread_reference_holds_the_whole_gateway() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": validation(json!([ca_ref("devices")]))}),
+    );
+    assert!(plan_gateway(&w, &k, now()).snapshot.is_some());
+    let devices = NsName::new(NS, "devices");
+    w.ca_config_maps.remove(&devices);
+    w.unread_ca_config_maps
+        .insert(devices, "cannot be read: refused".into());
+    let p = plan_gateway(&w, &k, now());
+    assert!(p.snapshot.is_none() && p.provision.is_none());
+    assert!(p.hold.as_ref().unwrap().contains("app/devices"));
+    assert!(cond(&p.gateway_status.conditions, types::ACCEPTED).status);
+    let g = cond(&p.gateway_status.conditions, types::PROGRAMMED);
+    assert_eq!((g.status, g.reason.as_str()), (false, reasons::PENDING));
+    assert!(
+        g.message.contains("cannot be read: refused"),
+        "{}",
+        g.message
+    );
+    let l = listener(&p, "a");
+    for t in [types::RESOLVED_REFS, types::PROGRAMMED] {
+        let c = cond(&l.conditions, t);
+        assert_eq!((c.status, c.reason.as_str()), (false, reasons::PENDING));
+    }
+    assert!(cond(&l.conditions, types::ACCEPTED).status);
 }
