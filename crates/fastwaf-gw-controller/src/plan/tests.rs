@@ -6,7 +6,7 @@ use fastwaf_snapshot::ObjectKind;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::certs::tests::secret;
+use crate::certs::tests::{ca_config_map, secret, test_ca, test_pem};
 use crate::model::{
     BrokerPolicyView, ClassView, GatewayView, GrantView, ListenerOverrideView, ListenerPolicyView,
     RouteView, ServiceView,
@@ -365,6 +365,267 @@ fn certificates_come_only_from_the_gateway_namespace() {
     let c = cond(&listener(&p, "ok").conditions, types::RESOLVED_REFS);
     assert_eq!(c.reason, reasons::INVALID_CERTIFICATE_REF);
     assert!(c.message.contains("gateway.namespaces"));
+}
+
+fn frontend_gateway(w: &mut GwWorld, frontend: Value) -> NsName {
+    let tls = |name: &str, port: u16, host: &str, mode: &str| {
+        let mut l = json!({"name": name, "port": port, "protocol": "TLS", "hostname": host, "tls": {"mode": mode}});
+        if mode == "Terminate" {
+            l["tls"]["certificateRefs"] = json!([{"name": "cert"}]);
+        }
+        l
+    };
+    let g = GatewayView::from_value(&json!({
+        "metadata": {"namespace": NS, "name": "gw", "uid": "uid-gw", "generation": 3},
+        "spec": {
+            "gatewayClassName": "fastwaf",
+            "tls": {"frontend": frontend},
+            "listeners": [
+                tls("a", 8883, "a.example.com", "Terminate"),
+                tls("pass", 8883, "p.example.com", "Passthrough"),
+                tls("b", 8884, "b.example.com", "Terminate"),
+                {"name": "tcp", "port": 1883, "protocol": "TCP"}
+            ]
+        }
+    }))
+    .unwrap();
+    add_gateway(w, g)
+}
+
+fn ca_ref(name: &str) -> Value {
+    json!({"group": "", "kind": "ConfigMap", "name": name})
+}
+
+fn validation(refs: Value) -> Value {
+    json!({"validation": {"caCertificateRefs": refs}})
+}
+
+fn with_ca(w: &mut GwWorld, name: &str, pem: &str) {
+    w.ca_config_maps
+        .insert(NsName::new(NS, name), ca_config_map(NS, name, pem));
+}
+
+fn client_auth(p: &GatewayPlan, name: &str) -> (ClientAuth, Option<String>) {
+    let s = p.snapshot.as_ref().unwrap();
+    let tls = topo_listener(p, name).tls.as_ref().unwrap();
+    let ca = tls.client_ca.map(|d| {
+        let (kind, bytes) = s.object(&d).unwrap();
+        assert_eq!(kind, ObjectKind::GwClientCa);
+        let ca: ClientCaIr = serde_json::from_slice(bytes).unwrap();
+        ca.bundle_pem
+    });
+    (tls.client_auth, ca)
+}
+
+fn handshake(p: &GatewayPlan, listener: &str, client: Option<(&str, &str)>) -> bool {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    fastwaf_snapshot::tls::ensure_crypto_provider();
+    let s = p.snapshot.as_ref().unwrap();
+    let (manifest, objects) = s.seal_at(1, 1, "test", now()).unwrap();
+    let certs = manifest
+        .objects
+        .iter()
+        .filter(|o| o.kind.is_secret())
+        .map(|o| {
+            let c = fastwaf_gw_model::apply::parse_tls_cert(o.digest, objects[&o.digest].to_vec());
+            (o.digest, std::sync::Arc::new(c.unwrap()))
+        })
+        .collect();
+    let snapshot =
+        fastwaf_gw_model::apply::build_gateway_snapshot(&manifest, &objects, &certs, None).unwrap();
+    let id = topo_listener(p, listener).id;
+    let server = snapshot.listener(id).unwrap().tls.clone().unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(
+        CertificateDer::pem_slice_iter(&test_pem("ca.crt")).map(Result::unwrap),
+    );
+    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    let config = match client {
+        Some((crt, key)) => builder
+            .with_client_auth_cert(
+                CertificateDer::pem_slice_iter(&test_pem(crt))
+                    .map(Result::unwrap)
+                    .collect(),
+                PrivateKeyDer::from_pem_slice(&test_pem(key)).unwrap(),
+            )
+            .unwrap(),
+        None => builder.with_no_client_auth(),
+    };
+    let name = "fastwaf-dataplane.fastwaf-system.svc".try_into().unwrap();
+    let mut c = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
+    let mut s = rustls::ServerConnection::new(server).unwrap();
+    for _ in 0..10 {
+        let mut buf = Vec::new();
+        while c.wants_write() {
+            c.write_tls(&mut buf).unwrap();
+        }
+        let mut r = buf.as_slice();
+        while !r.is_empty() {
+            s.read_tls(&mut r).unwrap();
+            if s.process_new_packets().is_err() {
+                return false;
+            }
+        }
+        let mut buf = Vec::new();
+        while s.wants_write() {
+            s.write_tls(&mut buf).unwrap();
+        }
+        let mut r = buf.as_slice();
+        while !r.is_empty() {
+            c.read_tls(&mut r).unwrap();
+            c.process_new_packets().unwrap();
+        }
+    }
+    !s.is_handshaking() && !c.is_handshaking()
+}
+
+#[test]
+fn frontend_validation_requires_client_certificates_of_the_named_ca() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    with_ca(&mut w, "others", &test_ca("ca2.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({
+            "default": validation(json!([ca_ref("devices")])),
+            "perPort": [{"port": 8884, "tls": validation(json!([ca_ref("others")]))}]
+        }),
+    );
+    let p = plan_gateway(&w, &k, now());
+    sealed_valid(&p);
+    for l in ["a", "pass", "b", "tcp"] {
+        assert!(cond(&listener(&p, l).conditions, types::ACCEPTED).status);
+        assert!(cond(&listener(&p, l).conditions, types::RESOLVED_REFS).status);
+    }
+    let (auth, ca) = client_auth(&p, "a");
+    assert_eq!(auth, ClientAuth::Required);
+    let (other_auth, other) = client_auth(&p, "b");
+    assert_eq!(other_auth, ClientAuth::Required);
+    assert_ne!(ca, other);
+    assert_eq!(client_auth(&p, "pass"), (ClientAuth::None, None));
+    assert!(topo_listener(&p, "tcp").tls.is_none());
+    let of_ca = Some(("controller.crt", "controller.key"));
+    assert!(handshake(&p, "a", of_ca));
+    assert!(!handshake(&p, "a", None), "no certificate");
+    assert!(!handshake(&p, "b", of_ca), "a certificate of another CA");
+
+    with_ca(&mut w, "devices", &test_ca("ca2.crt"));
+    let rotated = plan_gateway(&w, &k, now());
+    assert!(!handshake(&rotated, "a", of_ca), "the CA was replaced");
+    with_ca(
+        &mut w,
+        "devices",
+        &format!("{}{}", test_ca("ca2.crt"), test_ca("ca.crt")),
+    );
+    assert!(handshake(&plan_gateway(&w, &k, now()), "a", of_ca));
+}
+
+#[test]
+fn a_per_port_entry_replaces_the_default_validation() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({
+            "default": validation(json!([ca_ref("devices")])),
+            "perPort": [{"port": 8884, "tls": {}}]
+        }),
+    );
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(client_auth(&p, "a").0, ClientAuth::Required);
+    assert_eq!(client_auth(&p, "b"), (ClientAuth::None, None));
+    assert!(handshake(&p, "b", None));
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": {}, "perPort": [{"port": 8884, "tls": validation(json!([ca_ref("devices")]))}]}),
+    );
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(client_auth(&p, "a").0, ClientAuth::None);
+    assert_eq!(client_auth(&p, "b").0, ClientAuth::Required);
+}
+
+#[test]
+fn a_listener_whose_client_ca_does_not_resolve_is_not_programmed() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    with_ca(&mut w, "garbage", "not a certificate");
+    let no_ca = reasons::NO_VALID_CA_CERTIFICATE;
+    let bad_ref = reasons::INVALID_CA_CERTIFICATE_REF;
+    let cases = [
+        (json!([ca_ref("nope")]), bad_ref, Some(no_ca)),
+        (json!([ca_ref("garbage")]), bad_ref, Some(no_ca)),
+        (json!([]), bad_ref, Some(no_ca)),
+        (
+            json!([{"group": "", "kind": "ConfigMap"}]),
+            bad_ref,
+            Some(no_ca),
+        ),
+        (
+            json!([{"group": "", "kind": "Secret", "name": "devices"}]),
+            reasons::INVALID_CA_CERTIFICATE_KIND,
+            Some(no_ca),
+        ),
+        (
+            json!([{"group": "", "kind": "ConfigMap", "name": "devices", "namespace": "other"}]),
+            reasons::REF_NOT_PERMITTED,
+            Some(no_ca),
+        ),
+        (json!([ca_ref("devices"), ca_ref("nope")]), bad_ref, None),
+    ];
+    for (refs, reason, not_accepted) in cases {
+        let k = frontend_gateway(&mut w, json!({"default": validation(refs.clone())}));
+        let p = plan_gateway(&w, &k, now());
+        for l in ["a", "b"] {
+            let cs = &listener(&p, l).conditions;
+            let rr = cond(cs, types::RESOLVED_REFS);
+            assert!(!rr.status && rr.reason == reason, "{refs}: {rr:?}");
+            let acc = cond(cs, types::ACCEPTED);
+            assert_eq!(acc.status, not_accepted.is_none(), "{refs}: {acc:?}");
+            if let Some(r) = not_accepted {
+                assert_eq!(acc.reason, r, "{refs}");
+            }
+            assert!(!cond(cs, types::PROGRAMMED).status);
+        }
+        let names: Vec<&str> = p
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .topology
+            .listeners
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["tcp", "pass"], "{refs}");
+        assert_eq!(p.events.iter().filter(|e| e.reason == reason).count(), 2);
+        sealed_valid(&p);
+    }
+
+    let mut fallback = validation(json!([ca_ref("devices")]));
+    fallback["validation"]["mode"] = json!("AllowInsecureFallback");
+    let k = frontend_gateway(&mut w, json!({"default": fallback}));
+    let p = plan_gateway(&w, &k, now());
+    let acc = cond(&listener(&p, "a").conditions, types::ACCEPTED);
+    assert_eq!(acc.reason, reasons::UNSUPPORTED_VALUE);
+    assert!(
+        acc.message.contains("AllowInsecureFallback"),
+        "{}",
+        acc.message
+    );
+
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": validation(json!([ca_ref("devices")]))}),
+    );
+    w.gateway_namespaces = vec!["elsewhere".into()];
+    let p = plan_gateway(&w, &k, now());
+    let acc = cond(&listener(&p, "a").conditions, types::ACCEPTED);
+    assert_eq!(acc.reason, no_ca);
+    assert!(
+        acc.message.contains("gateway.namespaces"),
+        "{}",
+        acc.message
+    );
 }
 
 #[test]

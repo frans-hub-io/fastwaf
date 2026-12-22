@@ -488,7 +488,7 @@ references: [FastWAF Gateway](../gateway/index.md); tenancy settings: [Security 
 |---|---|---|
 | `gateway.enabled` | `false` | install the gateway controller, its GatewayClass, CRDs and RBAC |
 | `gateway.className` | `fastwaf` | name of the GatewayClass (`controllerName: fastwaf.franshub.io/gateway`) |
-| `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets; the controller may `get` Secrets by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
+| `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets and client CA ConfigMaps; the controller may `get` Secrets and ConfigMaps by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
 | `gateway.tenancy.namespaceSelector` / `namespaces` / `allNamespaces` | `{}` / `[]` / `false` | namespaces whose Gateways of the class are accepted: those matching the selector (empty: labelled `fastwaf.franshub.io/gateway-class=<className>`), those listed, or every namespace. Others get `Accepted=False` with reason `NamespaceNotAllowed` |
 | `gateway.tenancy.maxGatewaysPerNamespace` | `8` | accepted Gateways of FastWAF classes per namespace, oldest first; the rest get `LimitExceeded` |
 | `gateway.tenancy.maxRoutesPerNamespace` / `maxBackendRefsPerRoute` / `maxSnapshotObjects` | `64` / `16` / `4096` | per-Gateway budgets; a route over one gets `Accepted=False` with reason `LimitExceeded` and the rest of the Gateway still builds |

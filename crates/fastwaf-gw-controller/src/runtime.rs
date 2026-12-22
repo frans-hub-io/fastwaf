@@ -42,8 +42,8 @@ use tokio_util::sync::CancellationToken;
 use crate::identity::{self, IssuingCa};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
-    BrokerPolicyView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView, GrantView,
-    ListenerOverrideView, ListenerPolicyView, RouteView, SecretView, ServiceView,
+    BrokerPolicyView, CaConfigMapView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView,
+    GrantView, ListenerOverrideView, ListenerPolicyView, RouteView, SecretView, ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
@@ -69,10 +69,13 @@ const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
 const SECRET_REFRESH: Duration = Duration::from_secs(30);
 /// A listener certificate Secret that was missing or unreadable is read again after this long.
 const SECRET_RETRY: Duration = Duration::from_secs(5);
-/// Listener certificate Secrets read per reconcile at most; the rest wait for the next one.
+/// Listener certificate Secrets, and client CA ConfigMaps, read per reconcile at most; the rest
+/// wait for the next one.
 const SECRET_READS_PER_PASS: usize = 64;
 /// Bytes of listener certificate data the controller keeps at most (contract amendment A27-C).
 pub(crate) const SECRET_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Most client CA data (`ca.crt`) the controller holds.
+pub(crate) const CA_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// The issuing CA files are read again after this long.
 const ISSUER_RELOAD: Duration = Duration::from_secs(60);
 
@@ -353,48 +356,123 @@ pub(crate) fn secret_view(key: &NsName, mut s: Secret, budget: usize) -> SecretV
     view
 }
 
-struct CachedSecret {
-    view: Option<SecretView>,
+/// The view of a client CA ConfigMap read by name, keeping `ca.crt` only when it is at most
+/// `MAX_CA_BYTES` and fits in `budget` bytes. Other keys are never kept.
+pub(crate) fn ca_view(key: &NsName, mut c: ConfigMap, budget: usize) -> CaConfigMapView {
+    let ca = c.data.take().and_then(|mut d| d.remove("ca.crt"));
+    let size = ca.as_ref().map_or(0, String::len);
+    let problem = if size > crate::certs::MAX_CA_BYTES {
+        Some(format!(
+            "ca.crt is larger than {} bytes",
+            crate::certs::MAX_CA_BYTES
+        ))
+    } else if size > budget {
+        Some(
+            "the controller's budget for client CA data is used up; reduce the number of distinct client CA ConfigMaps"
+                .into(),
+        )
+    } else {
+        None
+    };
+    CaConfigMapView {
+        key: key.clone(),
+        ca_pem: ca.filter(|_| problem.is_none()),
+        problem,
+    }
+}
+
+/// An object kind that listeners reference and the controller reads by name.
+pub(crate) trait Referenced: Clone {
+    /// The Kubernetes object.
+    type Object: Clone
+        + std::fmt::Debug
+        + DeserializeOwned
+        + Resource<Scope = k8s_openapi::NamespaceResourceScope, DynamicType = ()>;
+    /// Most bytes of data the controller keeps over all objects of the kind.
+    const CACHE_BYTES: usize;
+
+    fn view(key: &NsName, object: Self::Object, budget: usize) -> Self;
+    fn bytes(&self) -> usize;
+}
+
+impl Referenced for SecretView {
+    type Object = Secret;
+    const CACHE_BYTES: usize = SECRET_CACHE_BYTES;
+
+    fn view(key: &NsName, object: Secret, budget: usize) -> Self {
+        secret_view(key, object, budget)
+    }
+
+    fn bytes(&self) -> usize {
+        self.cert_pem.len() + self.key_pem.len()
+    }
+}
+
+impl Referenced for CaConfigMapView {
+    type Object = ConfigMap;
+    const CACHE_BYTES: usize = CA_CACHE_BYTES;
+
+    fn view(key: &NsName, object: ConfigMap, budget: usize) -> Self {
+        ca_view(key, object, budget)
+    }
+
+    fn bytes(&self) -> usize {
+        self.ca_pem.as_ref().map_or(0, String::len)
+    }
+}
+
+struct Cached<V> {
+    view: Option<V>,
     fetched: Instant,
     retry: bool,
 }
 
-impl CachedSecret {
+impl<V: Referenced> Cached<V> {
     fn bytes(&self) -> usize {
-        self.view
-            .as_ref()
-            .map_or(0, |v| v.cert_pem.len() + v.key_pem.len())
+        self.view.as_ref().map_or(0, V::bytes)
     }
 }
 
-/// Listener certificate Secrets read by name (contract amendment A27-C): only Secrets that a
-/// Gateway of our classes references are read, none is listed or watched, and at most
-/// [`SECRET_CACHE_BYTES`] of their data is kept.
-#[derive(Default)]
-pub(crate) struct SecretCache {
-    entries: BTreeMap<NsName, CachedSecret>,
+/// Objects read by name (contract amendments A27-C and A37-C): only objects that a Gateway of
+/// our classes references are read, none is listed or watched, and at most
+/// [`Referenced::CACHE_BYTES`] of their data is kept.
+pub(crate) struct RefCache<V> {
+    entries: BTreeMap<NsName, Cached<V>>,
 }
 
-impl SecretCache {
-    /// Bytes of certificate data held.
+impl<V> Default for RefCache<V> {
+    fn default() -> Self {
+        RefCache {
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+/// Listener certificate Secrets.
+pub(crate) type SecretCache = RefCache<SecretView>;
+/// Client CA ConfigMaps.
+pub(crate) type CaCache = RefCache<CaConfigMapView>;
+
+impl<V: Referenced> RefCache<V> {
+    /// Bytes of data held.
     pub(crate) fn bytes(&self) -> usize {
-        self.entries.values().map(CachedSecret::bytes).sum()
+        self.entries.values().map(Cached::bytes).sum()
     }
 
-    /// Forgets Secrets no longer referenced.
+    /// Forgets objects no longer referenced.
     pub(crate) fn retain(&mut self, wanted: &BTreeSet<NsName>) {
         self.entries.retain(|k, _| wanted.contains(k));
     }
 
-    /// Records what a read returned: the Secret, or `None` when it does not exist or cannot be
+    /// Records what a read returned: the object, or `None` when it does not exist or cannot be
     /// read.
-    pub(crate) fn store(&mut self, key: NsName, secret: Option<Secret>, at: Instant) {
-        let others = self.bytes() - self.entries.get(&key).map_or(0, CachedSecret::bytes);
-        let budget = SECRET_CACHE_BYTES.saturating_sub(others);
-        let view = secret.map(|s| secret_view(&key, s, budget));
+    pub(crate) fn store(&mut self, key: NsName, object: Option<V::Object>, at: Instant) {
+        let others = self.bytes() - self.entries.get(&key).map_or(0, Cached::bytes);
+        let budget = V::CACHE_BYTES.saturating_sub(others);
+        let view = object.map(|o| V::view(&key, o, budget));
         self.entries.insert(
             key,
-            CachedSecret {
+            Cached {
                 view,
                 fetched: at,
                 retry: false,
@@ -402,7 +480,7 @@ impl SecretCache {
         );
     }
 
-    /// A read failed: a Secret read before keeps its view and is read again soon.
+    /// A read failed: an object read before keeps its view and is read again soon.
     fn failed(&mut self, key: NsName, at: Instant) {
         match self.entries.get_mut(&key) {
             Some(c) => {
@@ -446,11 +524,11 @@ impl SecretCache {
     async fn refresh(&mut self, client: &Client, wanted: &BTreeSet<NsName>) {
         self.retain(wanted);
         for key in self.due(wanted) {
-            let api: Api<Secret> = Api::namespaced(client.clone(), &key.namespace);
+            let api: Api<V::Object> = Api::namespaced(client.clone(), &key.namespace);
             match api.get_opt(&key.name).await {
                 Ok(got) => self.store(key, got, Instant::now()),
                 Err(e) => {
-                    tracing::debug!(secret = %key, error = %e, "cannot read a certificate Secret");
+                    tracing::debug!(object = %key, kind = %V::Object::kind(&()), error = %e, "cannot read a referenced object");
                     self.failed(key, Instant::now());
                 }
             }
@@ -458,7 +536,7 @@ impl SecretCache {
     }
 
     /// The views held.
-    pub(crate) fn views(&self) -> BTreeMap<NsName, SecretView> {
+    pub(crate) fn views(&self) -> BTreeMap<NsName, V> {
         self.entries
             .iter()
             .filter_map(|(k, c)| Some((k.clone(), c.view.clone()?)))
@@ -486,6 +564,31 @@ fn referenced_secrets(world: &GwWorld) -> BTreeSet<NsName> {
         }
     }
     out
+}
+
+/// The client CA ConfigMaps the Gateways of `world` reference for their listeners, in namespaces
+/// the controller may read.
+fn referenced_cas(world: &GwWorld) -> BTreeSet<NsName> {
+    world
+        .our_gateways()
+        .iter()
+        .filter(|k| world.gateway_namespaces.contains(&k.namespace))
+        .filter_map(|k| world.gateways.get(k))
+        .flat_map(|gw| {
+            gw.listeners
+                .iter()
+                .filter(|l| l.protocol == "TLS")
+                .filter_map(|l| gw.frontend.for_port(l.port))
+                .flat_map(|v| v.ca_refs.iter())
+                .filter(|r| {
+                    r.group.is_empty()
+                        && r.kind == "ConfigMap"
+                        && !r.name.is_empty()
+                        && r.namespace == gw.meta.key.namespace
+                })
+                .map(|r| NsName::new(r.namespace.clone(), r.name.clone()))
+        })
+        .collect()
 }
 
 fn pod_ready(p: &Pod) -> bool {
@@ -553,6 +656,7 @@ struct Ctl {
     identity: String,
     issuer: (Option<Result<Arc<IssuingCa>, String>>, Option<Instant>),
     secrets: SecretCache,
+    client_cas: CaCache,
     bundle: (Option<String>, Option<Instant>),
     leading: Option<Leading>,
     recorder: Recorder,
@@ -803,6 +907,9 @@ impl Ctl {
         let wanted = referenced_secrets(&world);
         self.secrets.refresh(&self.client, &wanted).await;
         world.secrets = self.secrets.views();
+        let wanted = referenced_cas(&world);
+        self.client_cas.refresh(&self.client, &wanted).await;
+        world.ca_config_maps = self.client_cas.views();
         if let Err(e) = self.issuer() {
             for obs in world.dataplanes.values_mut() {
                 obs.identity_error.get_or_insert_with(|| {
@@ -1689,6 +1796,7 @@ pub(crate) async fn run(
         identity,
         issuer: (None, None),
         secrets: SecretCache::default(),
+        client_cas: CaCache::default(),
         bundle: (None, None),
         leading: None,
         recorder,
@@ -1891,6 +1999,64 @@ mod tests {
         opaque.type_ = Some("Opaque".into());
         let v = secret_view(&NsName::new("app", "o"), opaque, usize::MAX);
         assert!(v.cert_pem.is_empty() && v.key_pem.is_empty());
+    }
+
+    fn ca_config_map(name: &str, bytes: usize) -> ConfigMap {
+        ConfigMap {
+            metadata: kube::core::ObjectMeta {
+                name: Some(name.into()),
+                namespace: Some("app".into()),
+                ..Default::default()
+            },
+            data: Some(BTreeMap::from([
+                ("ca.crt".to_owned(), "c".repeat(bytes)),
+                ("other".to_owned(), "o".repeat(1000)),
+            ])),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn client_ca_data_held_is_bounded_and_survives_failed_reads() {
+        let mut cache = CaCache::default();
+        let at = Instant::now();
+        let max = crate::certs::MAX_CA_BYTES;
+        cache.store(
+            NsName::new("app", "big"),
+            Some(ca_config_map("big", max + 1)),
+            at,
+        );
+        assert_eq!(cache.bytes(), 0);
+        assert!(
+            cache.views()[&NsName::new("app", "big")]
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("larger"))
+        );
+        for i in 0..CA_CACHE_BYTES / max + 5 {
+            let name = format!("ca-{i}");
+            cache.store(
+                NsName::new("app", name.as_str()),
+                Some(ca_config_map(&name, max)),
+                at,
+            );
+        }
+        assert_eq!(cache.bytes(), CA_CACHE_BYTES);
+        let refused = cache
+            .views()
+            .values()
+            .filter(|v| v.problem.as_deref().is_some_and(|p| p.contains("budget")))
+            .count();
+        assert_eq!(refused, 5);
+        let first = NsName::new("app", "ca-0");
+        cache.failed(first.clone(), at);
+        assert!(cache.views()[&first].ca_pem.is_some());
+        cache.store(first.clone(), None, at);
+        assert!(!cache.views().contains_key(&first));
+        let mut empty = ca_config_map("empty", 1);
+        empty.data = None;
+        let v = ca_view(&NsName::new("app", "empty"), empty, usize::MAX);
+        assert_eq!((v.ca_pem, v.problem), (None, None));
     }
 
     #[test]

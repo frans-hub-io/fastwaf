@@ -61,6 +61,12 @@ pub mod reasons {
     pub const HOSTNAME_CONFLICT: &str = "HostnameConflict";
     /// `InvalidCertificateRef`.
     pub const INVALID_CERTIFICATE_REF: &str = "InvalidCertificateRef";
+    /// `InvalidCACertificateRef`.
+    pub const INVALID_CA_CERTIFICATE_REF: &str = "InvalidCACertificateRef";
+    /// `InvalidCACertificateKind`.
+    pub const INVALID_CA_CERTIFICATE_KIND: &str = "InvalidCACertificateKind";
+    /// `NoValidCACertificate`.
+    pub const NO_VALID_CA_CERTIFICATE: &str = "NoValidCACertificate";
     /// `RefNotPermitted`.
     pub const REF_NOT_PERMITTED: &str = "RefNotPermitted";
     /// `InvalidRouteKinds`.

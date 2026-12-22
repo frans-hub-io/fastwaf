@@ -576,7 +576,7 @@ async fn tenancy_checks(admin: &Client, controller: &Client, certs: &Path) {
     let tenant_cms: Api<ConfigMap> = Api::namespaced(controller.clone(), APP);
     assert!(
         tenant_cms.list(&ListParams::default()).await.is_err(),
-        "the controller has no ConfigMap access in tenant namespaces"
+        "the controller cannot list ConfigMaps in tenant namespaces"
     );
 
     let outside = gateway_named(
@@ -763,6 +763,40 @@ async fn tenancy_checks(admin: &Client, controller: &Client, certs: &Path) {
     })
     .await;
     assert_eq!(missing.1, "InvalidCertificateRef");
+    let mut mtls_gw = tls_gw.clone();
+    mtls_gw["spec"]["tls"] = json!({"frontend": {"default": {"validation": {
+        "caCertificateRefs": [{"group": "", "kind": "ConfigMap", "name": "devices"}]
+    }}}});
+    apply(admin, mtls_gw).await;
+    let no_ca = eventually("missing client CA ConfigMap reported", || async {
+        listener_rr("good").await.filter(|c| c.0 == "False")
+    })
+    .await;
+    assert_eq!(no_ca.1, "InvalidCACertificateRef");
+    let config_maps: Api<ConfigMap> = Api::namespaced(admin.clone(), APP);
+    config_maps
+        .create(
+            &PostParams::default(),
+            &ConfigMap {
+                metadata: kube::core::ObjectMeta {
+                    name: Some("devices".into()),
+                    namespace: Some(APP.into()),
+                    ..Default::default()
+                },
+                data: Some(std::collections::BTreeMap::from([(
+                    "ca.crt".to_owned(),
+                    String::from_utf8(pem("ca.crt")).unwrap(),
+                )])),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let with_ca = eventually("client CA ConfigMap read by name", || async {
+        listener_rr("good").await.filter(|c| c.0 == "True")
+    })
+    .await;
+    assert_eq!(with_ca.1, "ResolvedRefs");
     delete(admin, &tls_gw).await;
 }
 

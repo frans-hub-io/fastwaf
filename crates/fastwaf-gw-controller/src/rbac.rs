@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces and EndpointSlices as metadata only), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
 //! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch), the Lease and the state ConfigMap by name (create unrestricted) |
-//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets (`get` only: referenced listener certificates are read by name, never listed or watched) |
+//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (`get` only: referenced listener certificates and client CA bundles are read by name, never listed or watched) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
 //! | ServiceAccount `fastwaf-gateway-proxy` | release namespace | identity of the data-plane pods, no token, no bindings |
 //!
@@ -137,7 +137,7 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
             "kind": "Role",
             "metadata": {"name": SECRETS_ROLE, "namespace": ns, "labels": labels()},
             "rules": [
-                {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]},
+                {"apiGroups": [""], "resources": ["secrets", "configmaps"], "verbs": ["get"]},
             ],
         }));
         out.push(json!({
@@ -268,11 +268,11 @@ mod tests {
         for ns in ["app", "iot"] {
             let r = rules_of(&objs, "Role", SECRETS_ROLE, Some(ns));
             assert_eq!(r.as_array().unwrap().len(), 1);
-            assert_eq!(r[0]["resources"], json!(["secrets"]));
+            assert_eq!(r[0]["resources"], json!(["secrets", "configmaps"]));
             assert_eq!(
                 r[0]["verbs"],
                 json!(["get"]),
-                "no list or watch of tenant Secrets"
+                "no list or watch of tenant Secrets or ConfigMaps"
             );
         }
         for o in &objs {

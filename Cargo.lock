@@ -1103,6 +1103,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "chrono",
  "fastwaf-controller",
  "fastwaf-core",

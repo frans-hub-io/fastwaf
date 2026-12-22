@@ -71,9 +71,9 @@ Patterns are exact, or a prefix ending in `*`.
 - The certificate must be verified by the listener. `identity` needs a TLS listener that terminates TLS and verifies
   client certificates. A client without a verified client certificate, or whose certificate has no value in `source`,
   is refused: CONNECT gets CONNACK 0x87 Not authorized (MQTT 3.1.1: return code 5), and a later message closes the
-  session. On a listener that does not verify client certificates, every client is refused. The controller does not
-  configure client certificate validation on Gateway listeners yet, so in this release a policy with `identity`
-  refuses every client of its routes.
+  session. On a listener that does not verify client certificates, every client is refused. Set
+  `spec.tls.frontend` on the Gateway to verify them, see
+  [Client certificates](../operations/certificates.md#client-certificates).
 - The identity of a client is the value of `source` that equals its client id (with `bindClientId`), else its username
   (with `bindUsername`), else the first value in the certificate.
 - Every message checks the binding, `allow` and `deny` again. A client that reconnects with another client id keeps

@@ -1,7 +1,8 @@
 # Gateway API conformance
 
 FastWAF Gateway reports **PARTIAL** conformance for Gateway API v1.7.1 in the profiles `GATEWAY-TLS` and
-`GATEWAY-TCP`, and measures `GATEWAY-UDP`. Every test of those profiles that does not need an HTTP listener passes.
+`GATEWAY-TCP`, and measures `GATEWAY-UDP`. Every `GATEWAY-TLS` and `GATEWAY-TCP` test that does not need an HTTP
+listener passes; six `GATEWAY-UDP` tests fail (see [Results](#results)).
 
 ## Why PARTIAL
 
@@ -41,11 +42,14 @@ Kind, Kubernetes v1.37, Gateway API v1.7.1 standard channel:
 |---|---|---|
 | `GATEWAY-TLS` | 10 passed, 0 failed, 11 skipped | 4 passed (`TLSRouteModeTerminate`, `TLSRouteModeMixed`) |
 | `GATEWAY-TCP` | 9 passed, 0 failed, 11 skipped | |
-| `GATEWAY-UDP` (measured) | 10 passed, 1 failed | |
+| `GATEWAY-UDP` (measured) | 5 passed, 6 failed, 10 skipped | |
 
-The UDP failure is `UDPRouteWeightedRouting`: the test sends every flow from one source address, and the default
-limit of 64 UDP sessions per source refuses the flows above it. That is the limit working as configured; a
-`FastWafListenerPolicy` with a higher `udp.maxSessionsPerSource` on the test Gateway's listener lifts it.
+The UDP failures are `UDPRoute`, `UDPRouteMultipleRoutesAttachment`, `UDPRouteParentRefAttachAllListeners`,
+`UDPRouteParentRefPortAndSectionName`, `UDPRouteReferenceGrant` and `UDPRouteWeightedRouting`. These tests send each
+request from a new socket and expect the first reply. Until a client sends a second datagram on the same session,
+FastWAF limits replies to three times the bytes the client sent, and the echo backend's reply is larger than that, so
+it is dropped. A client that retries from the same socket gets the next reply. `UDPRouteWeightedRouting` also exceeds
+the default limit of 64 UDP sessions per source, and raising `udp.maxSessionsPerSource` alone does not make it pass.
 
 `status.supportedFeatures` of the GatewayClass: `Gateway`, `ReferenceGrant`, `TCPRoute`, `TLSRoute`,
 `TLSRouteModeMixed`, `TLSRouteModeTerminate`, `UDPRoute`.

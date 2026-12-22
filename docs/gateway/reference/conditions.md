@@ -29,8 +29,8 @@ controllers are kept.
 
 | Type | Status | Reasons |
 |---|---|---|
-| `Accepted` | False | `UnsupportedProtocol` (not `TCP`, `TLS` or `UDP`), `PortUnavailable` (9090 and 9444 are the proxy's own ports), `UnsupportedValue` (unknown TLS mode) |
-| `ResolvedRefs` | False | `InvalidCertificateRef` (missing Secret, bad PEM, key does not match, larger than 64 KiB, or the namespace is not in `gateway.namespaces`), `RefNotPermitted` (a certificate in another namespace), `InvalidRouteKinds` |
+| `Accepted` | False | `UnsupportedProtocol` (not `TCP`, `TLS` or `UDP`), `PortUnavailable` (9090 and 9444 are the proxy's own ports), `UnsupportedValue` (unknown TLS mode, or client certificate validation mode `AllowInsecureFallback`), `NoValidCACertificate` (no client CA reference is usable) |
+| `ResolvedRefs` | False | `InvalidCertificateRef` (missing Secret, bad PEM, key does not match, larger than 64 KiB, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateRef` (client CA ConfigMap missing, without a usable `ca.crt`, larger than 64 KiB, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateKind` (a client CA that is not a ConfigMap), `RefNotPermitted` (a certificate or client CA in another namespace), `InvalidRouteKinds` |
 | `Conflicted` | True | `ProtocolConflict` (TCP and TLS on one port), `HostnameConflict` (same port, protocol and hostname) |
 | `Programmed` | False | `Invalid` (the listener is not valid, or a proxy pod cannot bind its port; the message has the pod's error), `Pending` (a second TCP or UDP listener on a port: only TLS listeners can share a port) |
 | `fastwaf.franshub.io/Override` | True | `OverrideActive`: a [`FastWafListenerOverride`](listeneroverride.md) is in force. Absent otherwise |

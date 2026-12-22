@@ -237,6 +237,64 @@ pub struct ListenerSpec {
     pub kinds: Option<Vec<GroupKind>>,
 }
 
+/// `validation` of `spec.tls.frontend`: how client certificates are checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontendValidation {
+    /// `caCertificateRefs`, every entry kept as written.
+    pub ca_refs: Vec<CertRef>,
+    /// `mode` (default `AllowValidOnly`).
+    pub mode: String,
+}
+
+/// `spec.tls.frontend`: client certificate validation of a Gateway's listeners.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrontendTls {
+    /// `default.validation`.
+    pub default: Option<FrontendValidation>,
+    /// `perPort[]`: port and its `tls.validation`. An entry replaces the default for its port,
+    /// also when it has no validation.
+    pub per_port: Vec<(i64, Option<FrontendValidation>)>,
+}
+
+impl FrontendTls {
+    fn from_value(v: &Value, ns: &str) -> FrontendTls {
+        let validation = |v: Option<&Value>| {
+            v.filter(|v| !v.is_null()).map(|v| FrontendValidation {
+                ca_refs: array_at(v, "/caCertificateRefs")
+                    .iter()
+                    .map(|r| CertRef {
+                        group: string_at(r, "/group").unwrap_or_default(),
+                        kind: string_at(r, "/kind").unwrap_or_default(),
+                        namespace: string_at(r, "/namespace").unwrap_or_else(|| ns.to_owned()),
+                        name: string_at(r, "/name").unwrap_or_default(),
+                    })
+                    .collect(),
+                mode: string_at(v, "/mode").unwrap_or_else(|| "AllowValidOnly".to_owned()),
+            })
+        };
+        FrontendTls {
+            default: validation(v.pointer("/spec/tls/frontend/default/validation")),
+            per_port: array_at(v, "/spec/tls/frontend/perPort")
+                .iter()
+                .map(|p| {
+                    (
+                        p.get("port").and_then(Value::as_i64).unwrap_or(0),
+                        validation(p.pointer("/tls/validation")),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// The validation that applies to listeners on `port`.
+    pub fn for_port(&self, port: i64) -> Option<&FrontendValidation> {
+        match self.per_port.iter().find(|(p, _)| *p == port) {
+            Some((_, own)) => own.as_ref(),
+            None => self.default.as_ref(),
+        }
+    }
+}
+
 /// A Gateway.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GatewayView {
@@ -246,6 +304,8 @@ pub struct GatewayView {
     pub class: String,
     /// Listeners in spec order.
     pub listeners: Vec<ListenerSpec>,
+    /// `spec.tls.frontend`.
+    pub frontend: FrontendTls,
     /// `spec.addresses` is non-empty.
     pub has_addresses: bool,
     /// `spec.infrastructure` is set.
@@ -318,6 +378,7 @@ impl GatewayView {
         Some(GatewayView {
             class: string_at(v, "/spec/gatewayClassName")?,
             listeners,
+            frontend: FrontendTls::from_value(v, &ns),
             has_addresses: !array_at(v, "/spec/addresses").is_empty(),
             has_infrastructure: v
                 .pointer("/spec/infrastructure")
@@ -628,6 +689,18 @@ impl std::fmt::Debug for SecretView {
             .field("type", &self.type_)
             .finish_non_exhaustive()
     }
+}
+
+/// A ConfigMap that holds a CA bundle.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaConfigMapView {
+    /// Namespace and name.
+    pub key: NsName,
+    /// `data["ca.crt"]`.
+    pub ca_pem: Option<String>,
+    /// Why the data was not kept (too large, over the controller's budget); `ca_pem` is then
+    /// empty.
+    pub problem: Option<String>,
 }
 
 /// A `FastWafBrokerPolicy` (spike name, `fastwaf.franshub.io/v1alpha1`).

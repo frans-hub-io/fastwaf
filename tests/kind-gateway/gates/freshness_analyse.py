@@ -137,7 +137,6 @@ if "identity" in patches:
     row("identity, fail closed: reconnects while identity is set (refused / accepted)", f"{len(refused)} / {len(accepted_during)}", ">= 1 / 0", len(refused) >= 1 and not accepted_during)
     row("identity, fail closed: connected before the patch", len(before), ">= 1", len(before) >= 1)
     row("identity, fail closed: Programmed=True observed after the patch, ms", os.environ.get("FRESH_PROG_IDENTITY", "?"), "recorded", True)
-    row("revoked certificate identity with identity binding (open session closed at its next message)", "not runnable on a cluster: Gateway listeners cannot verify client certificates in this release (the controller sets no client CA)", "closed at its next message", "NOT RUN")
 
 for r in rows:
     print("\t".join(r))

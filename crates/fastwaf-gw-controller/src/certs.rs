@@ -1,17 +1,69 @@
 //! Listener certificate validation (§3.5, GW-19): a `kubernetes.io/tls` Secret of at most
 //! 64 KiB whose key matches the leaf becomes one `GW_TLS_CERT` object. Errors never contain key
-//! material.
+//! material. Client CA bundles (`spec.tls.frontend`) come from ConfigMaps and become one
+//! `GW_CLIENT_CA` object per listener configuration.
 
+use base64::Engine;
 use fastwaf_core::Digest;
 use fastwaf_gw_model::ir::{NsNameIr, TlsCertIr};
+use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use zeroize::Zeroize;
 
-use crate::model::SecretView;
+use crate::model::{CaConfigMapView, SecretView};
 
 /// Largest accepted Secret payload (certificate chain plus key).
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
+/// Largest accepted `ca.crt` of a client CA ConfigMap.
+pub const MAX_CA_BYTES: usize = 64 * 1024;
+
+/// The CA certificates of a ConfigMap's `ca.crt`, or why they are not usable. Every certificate
+/// must be usable as a trust anchor: the data plane refuses a snapshot whose bundle holds one
+/// that is not.
+pub fn client_ca(view: &CaConfigMapView) -> Result<Vec<CertificateDer<'static>>, String> {
+    if let Some(p) = &view.problem {
+        return Err(p.clone());
+    }
+    let Some(pem) = &view.ca_pem else {
+        return Err("the ConfigMap has no key ca.crt".into());
+    };
+    if pem.len() > MAX_CA_BYTES {
+        return Err(format!("ca.crt is larger than {MAX_CA_BYTES} bytes"));
+    }
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|_| "ca.crt is not a PEM certificate bundle".to_owned())?;
+    if certs.is_empty() {
+        return Err("ca.crt holds no certificate".into());
+    }
+    let mut roots = RootCertStore::empty();
+    for (i, c) in certs.iter().enumerate() {
+        roots
+            .add(c.clone())
+            .map_err(|_| format!("certificate {} in ca.crt is not usable as a CA", i + 1))?;
+    }
+    Ok(certs)
+}
+
+/// The certificates as PEM and nothing else: comments, keys or other blocks of the ConfigMap do
+/// not reach the snapshot, and editing them does not change it.
+pub fn bundle_pem(certs: &[CertificateDer<'_>]) -> String {
+    let mut out = String::new();
+    for c in certs {
+        out.push_str("-----BEGIN CERTIFICATE-----\n");
+        let text = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (line, tail) = rest.split_at(rest.len().min(64));
+            out.push_str(line);
+            out.push('\n');
+            rest = tail;
+        }
+        out.push_str("-----END CERTIFICATE-----\n");
+    }
+    out
+}
 
 /// The certificate of a Secret, or why it is not usable.
 pub fn certificate(secret: &SecretView, salt_key: &[u8]) -> Result<TlsCertIr, String> {
@@ -114,6 +166,57 @@ pub(crate) mod tests {
         assert!(!format!("{c:?}").contains("PRIVATE KEY"));
         assert_ne!(certificate(&s, b"other").unwrap().salt, c.salt);
         assert_eq!(certificate(&s, b"k").unwrap().salt, c.salt);
+    }
+
+    pub(crate) fn ca_config_map(ns: &str, name: &str, pem: &str) -> CaConfigMapView {
+        CaConfigMapView {
+            key: NsName::new(ns, name),
+            ca_pem: Some(pem.to_owned()),
+            problem: None,
+        }
+    }
+
+    pub(crate) fn test_ca(file: &str) -> String {
+        String::from_utf8(test_pem(file)).unwrap()
+    }
+
+    #[test]
+    fn client_ca_bundles_keep_certificates_only() {
+        let both = format!(
+            "# devices\n{}{}{}",
+            test_ca("ca.crt"),
+            test_ca("server.key"),
+            test_ca("ca2.crt")
+        );
+        let certs = client_ca(&ca_config_map("app", "ca", &both)).unwrap();
+        assert_eq!(certs.len(), 2);
+        let pem = bundle_pem(&certs);
+        assert!(!pem.contains("KEY") && !pem.contains('#'), "{pem}");
+        assert!(pem.lines().all(|l| l.len() <= 64));
+        assert_eq!(client_ca(&ca_config_map("app", "ca", &pem)).unwrap(), certs);
+    }
+
+    #[test]
+    fn unusable_client_ca_bundles_are_refused() {
+        let e = |v: &CaConfigMapView| client_ca(v).unwrap_err();
+        let mut v = ca_config_map("app", "ca", "");
+        assert!(e(&v).contains("holds no certificate"));
+        v.ca_pem = None;
+        assert!(e(&v).contains("no key ca.crt"));
+        v.ca_pem = Some(test_ca("server.key"));
+        let m = e(&v);
+        assert!(m.contains("holds no certificate"), "{m}");
+        v.ca_pem = Some("-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n".into());
+        assert!(e(&v).contains("not a PEM"));
+        v.ca_pem = Some(format!(
+            "{}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+            test_ca("ca.crt")
+        ));
+        assert!(e(&v).contains("certificate 2 in ca.crt is not usable"));
+        v.ca_pem = Some("x".repeat(MAX_CA_BYTES + 1));
+        assert!(e(&v).contains("larger"));
+        v.problem = Some("over budget".into());
+        assert_eq!(e(&v), "over budget");
     }
 
     #[test]

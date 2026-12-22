@@ -20,6 +20,57 @@ A `TLS` listener in `Terminate` mode needs `certificateRefs` to `kubernetes.io/t
 `Passthrough` listeners need no certificate: the proxy reads the SNI from the client hello and forwards the encrypted
 stream to the backend that the matching `TLSRoute` names.
 
+## Client certificates
+
+`spec.tls.frontend` of the Gateway makes its `TLS` listeners in `Terminate` mode require a client certificate:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mqtt
+  namespace: iot
+spec:
+  gatewayClassName: fastwaf
+  tls:
+    frontend:
+      default:
+        validation:
+          caCertificateRefs:
+            - group: ""
+              kind: ConfigMap
+              name: devices-ca
+  listeners:
+    - name: mqtts
+      port: 8883
+      protocol: TLS
+      hostname: mqtt.example.com
+      tls:
+        certificateRefs:
+          - name: mqtt-cert
+```
+
+- **CA bundle.** Each `caCertificateRefs` entry is a ConfigMap in the Gateway's namespace with PEM certificates under
+  `ca.crt`, at most 64 KiB. The namespace must be listed in `gateway.namespaces`. Several references are trusted
+  together. The proxies receive only the certificates, no other content of the ConfigMap.
+- **Per port.** An entry in `perPort` replaces the default for the listeners on its port. An entry without
+  `validation` turns the check off on that port.
+- **Which listeners.** Gateway API describes the field for HTTPS listeners; FastWAF applies it to `TLS` listeners in
+  `Terminate` mode. `Passthrough` listeners do not end TLS, so the backend must check its clients. `TCP` and `UDP`
+  listeners have no TLS.
+- **Fails closed.** When any reference cannot be used, the listeners it applies to are not programmed: they report
+  `ResolvedRefs=False` with `InvalidCACertificateRef`, `InvalidCACertificateKind` or `RefNotPermitted`, and also
+  `Accepted=False` with `NoValidCACertificate` when no reference is usable.
+- **Mode.** Only `AllowValidOnly` (the default) is supported. `AllowInsecureFallback` gets `Accepted=False` with
+  `UnsupportedValue`.
+- **Rotation.** The controller reads the ConfigMap again every 30 seconds. To replace a CA, first add the new
+  certificate next to the old one, reissue the client certificates, then remove the old one. After a change, TLS
+  session tickets stop working, and an open connection whose client certificate no longer verifies is closed: parsed
+  MQTT connections at their next message, others when the change is applied.
+
+To tie MQTT client ids or usernames to the certificate, see
+[spec.mqtt.identity](../reference/brokerpolicy.md#specmqttidentity).
+
 ## Rotation
 
 Update the Secret (cert-manager does this for you). The controller reads each referenced Secret again every 30

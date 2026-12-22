@@ -26,8 +26,8 @@ use fastwaf_core::{Digest, RateLimitIr, RateLimitKey, SnapshotError};
 use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
 use fastwaf_gw_model::ids::{ListenerId, RouteId};
 use fastwaf_gw_model::ir::{
-    AuditIr, BackendIr, ClientAuth, ClientRulesIr, EndpointsIr, GatewayRefIr, GwPolicyIr,
-    GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
+    AuditIr, BackendIr, ClientAuth, ClientCaIr, ClientRulesIr, EndpointsIr, GatewayRefIr,
+    GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
     ListenerTlsIr, MqttLimitsIr, MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr,
     RouteKindIr, TlsCertIr, TlsMode, UdpDefaultsIr,
 };
@@ -36,9 +36,9 @@ use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
 use crate::model::{
-    BrokerPolicyView, ClassView, FromNamespaces, GATEWAY_GROUP, GatewayView, GrantView,
-    ListenerOverrideView, ListenerPolicyView, ListenerSpec, RouteView, SecretView, ServiceView,
-    route_kind_name, route_kind_of,
+    BrokerPolicyView, CaConfigMapView, ClassView, FromNamespaces, FrontendValidation,
+    GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView, ListenerPolicyView, ListenerSpec,
+    RouteView, SecretView, ServiceView, route_kind_name, route_kind_of,
 };
 pub use crate::provision::ProvisionSpec;
 use crate::provision::{self, EgressTarget, ServingPort};
@@ -157,6 +157,8 @@ pub struct GwWorld {
     pub namespaces: BTreeMap<String, BTreeMap<String, String>>,
     /// `kubernetes.io/tls` Secrets of `gateway_namespaces`.
     pub secrets: BTreeMap<NsName, SecretView>,
+    /// ConfigMaps of `gateway_namespaces` that Gateways name as client CA bundles.
+    pub ca_config_maps: BTreeMap<NsName, CaConfigMapView>,
     /// `FastWafBrokerPolicy` objects.
     pub policies: Vec<BrokerPolicyView>,
     /// `FastWafListenerPolicy` objects.
@@ -528,6 +530,7 @@ struct ListenerEval<'a> {
     conflict: Option<&'static str>,
     tls_mode: Option<TlsMode>,
     certs: Vec<TlsCertIr>,
+    client_ca: Option<ClientCaIr>,
     in_topology: bool,
     shadowed_by: Option<String>,
 }
@@ -555,6 +558,102 @@ impl ListenerEval<'_> {
             Some(L4Protocol::Udp) => "UDP",
             _ => "TCP",
         }
+    }
+}
+
+/// Why a listener's client certificate validation cannot be set up. The listener is then not
+/// programmed: it never accepts clients without the check its Gateway asks for.
+struct FrontendProblem {
+    /// Reason of `ResolvedRefs=False`.
+    unresolved: Option<&'static str>,
+    /// Reason of `Accepted=False`.
+    not_accepted: Option<&'static str>,
+    message: String,
+}
+
+/// The client CA bundle of a `spec.tls.frontend` validation. Every reference must resolve.
+fn frontend_ca(
+    world: &GwWorld,
+    ns: &str,
+    v: &FrontendValidation,
+) -> Result<ClientCaIr, FrontendProblem> {
+    if v.mode != "AllowValidOnly" {
+        return Err(FrontendProblem {
+            unresolved: None,
+            not_accepted: Some(reasons::UNSUPPORTED_VALUE),
+            message: format!(
+                "client certificate validation mode {} is not supported; supported: AllowValidOnly",
+                v.mode
+            ),
+        });
+    }
+    let mut certs = Vec::new();
+    let mut valid = 0_usize;
+    let mut problems: Vec<(&'static str, String)> = Vec::new();
+    for r in &v.ca_refs {
+        let shown = format!("{}/{}", r.namespace, r.name);
+        if !(r.group.is_empty() && r.kind == "ConfigMap") {
+            problems.push((
+                reasons::INVALID_CA_CERTIFICATE_KIND,
+                format!(
+                    "{shown}: only core ConfigMaps are supported as client CA, not {}/{}",
+                    r.group, r.kind
+                ),
+            ));
+        } else if r.namespace != ns {
+            problems.push((
+                reasons::REF_NOT_PERMITTED,
+                format!("{shown}: client CAs are read only from the Gateway's namespace"),
+            ));
+        } else if !world.gateway_namespaces.iter().any(|n| n == ns) {
+            problems.push((
+                reasons::INVALID_CA_CERTIFICATE_REF,
+                format!("{shown}: namespace {ns} is not in gateway.namespaces, so the controller cannot read its ConfigMaps"),
+            ));
+        } else {
+            match world
+                .ca_config_maps
+                .get(&NsName::new(r.namespace.clone(), r.name.clone()))
+                .ok_or_else(|| "ConfigMap not found".to_owned())
+                .and_then(crate::certs::client_ca)
+            {
+                Ok(c) => {
+                    valid += 1;
+                    for c in c {
+                        if !certs.contains(&c) {
+                            certs.push(c);
+                        }
+                    }
+                }
+                Err(e) => {
+                    problems.push((reasons::INVALID_CA_CERTIFICATE_REF, format!("{shown}: {e}")))
+                }
+            }
+        }
+    }
+    if v.ca_refs.is_empty() {
+        problems.push((
+            reasons::INVALID_CA_CERTIFICATE_REF,
+            "client certificate validation needs a caCertificateRef".into(),
+        ));
+    }
+    match (problems.first(), v.ca_refs.first()) {
+        (None, Some(first)) => Ok(ClientCaIr {
+            source: NsNameIr {
+                namespace: first.namespace.clone(),
+                name: first.name.clone(),
+            },
+            bundle_pem: crate::certs::bundle_pem(&certs),
+        }),
+        (problem, _) => Err(FrontendProblem {
+            unresolved: Some(problem.map_or(reasons::INVALID_CA_CERTIFICATE_REF, |(r, _)| *r)),
+            not_accepted: (valid == 0).then_some(reasons::NO_VALID_CA_CERTIFICATE),
+            message: problems
+                .iter()
+                .map(|(_, m)| m.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        }),
     }
 }
 
@@ -739,6 +838,44 @@ fn eval_listeners<'a>(
                 zero_certs(&mut certs);
             }
         }
+        let mut client_ca = None;
+        if accepted.status
+            && tls_mode == Some(TlsMode::Terminate)
+            && let Some(v) = gw.frontend.for_port(l.port)
+        {
+            match frontend_ca(world, ns, v) {
+                Ok(ca) => client_ca = Some(ca),
+                Err(e) => {
+                    if resolved.status
+                        && let Some(reason) = e.unresolved
+                    {
+                        resolved = Condition::new(
+                            types::RESOLVED_REFS,
+                            false,
+                            reason,
+                            e.message.clone(),
+                            g,
+                        );
+                    }
+                    if let Some(reason) = e.not_accepted {
+                        accepted =
+                            Condition::new(types::ACCEPTED, false, reason, e.message.clone(), g);
+                    }
+                    events.push(EventSpec {
+                        warning: true,
+                        kind: "Gateway".into(),
+                        object: gw.meta.key.clone(),
+                        reason: e
+                            .unresolved
+                            .or(e.not_accepted)
+                            .unwrap_or(reasons::INVALID)
+                            .to_owned(),
+                        note: format!("listener {}: {}", l.name, e.message),
+                    });
+                    zero_certs(&mut certs);
+                }
+            }
+        }
         out.push(ListenerEval {
             spec: l,
             id,
@@ -749,6 +886,7 @@ fn eval_listeners<'a>(
             conflict: None,
             tls_mode,
             certs,
+            client_ca,
             in_topology: false,
             shadowed_by: None,
         });
@@ -1949,12 +2087,26 @@ pub fn plan_gateway(
                             Err(e) => problems.push(e.to_string()),
                         }
                     }
+                    let client_ca = match &l.client_ca {
+                        Some(ca) => match builder.add(ObjectKind::GwClientCa, ca) {
+                            Ok(d) => Some(d),
+                            Err(e) => {
+                                problems.push(e.to_string());
+                                None
+                            }
+                        },
+                        None => None,
+                    };
                     Some(ListenerTlsIr {
                         mode,
                         certificates: digests,
-                        client_ca: None,
+                        client_ca,
                         client_sans: Vec::new(),
-                        client_auth: ClientAuth::None,
+                        client_auth: if l.client_ca.is_some() {
+                            ClientAuth::Required
+                        } else {
+                            ClientAuth::None
+                        },
                     })
                 }
                 None => None,
@@ -2485,7 +2637,10 @@ impl<'w> RouteBudget<'w> {
         RouteBudget {
             tenancy: &world.dataplane.tenancy,
             per_namespace: BTreeMap::new(),
-            objects: 2 + listeners.iter().map(|l| l.certs.len()).sum::<usize>(),
+            objects: 2 + listeners
+                .iter()
+                .map(|l| l.certs.len() + usize::from(l.client_ca.is_some()))
+                .sum::<usize>(),
         }
     }
 

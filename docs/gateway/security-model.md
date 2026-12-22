@@ -79,10 +79,13 @@ those maxima only for listeners whose clients are known.
 ## Certificates and Secrets
 
 - The controller reads a listener certificate Secret by name when a Gateway references it, in the Gateway's namespace
-  and only in `gateway.namespaces`. It has `get` on Secrets there, not `list` or `watch`, and no access to
-  ConfigMaps. It reads a referenced Secret again every 30 seconds.
+  and only in `gateway.namespaces`. It reads the ConfigMaps that `spec.tls.frontend` names as client CAs the same way.
+  It has `get` on Secrets and ConfigMaps there, not `list` or `watch`, and reads a referenced object again every 30
+  seconds.
 - A Secret larger than 64 KiB is refused, and the controller keeps at most 32 MiB of certificate data in total; a
   certificate over that budget is refused with `InvalidCertificateRef`.
+- A listener whose Gateway asks for client certificates is programmed only when every client CA reference is usable; it
+  never runs without the check. See [Client certificates](operations/certificates.md#client-certificates).
 - Keys stay in memory, in the controller and in the proxies. Both overwrite the copies they hold with zeros when they
   drop them, as far as the libraries in between allow.
 
