@@ -469,7 +469,13 @@ fn watches(client: &Client, api: &Shared) -> Watches {
         kinds,
         services: typed(api, "services"),
         namespaces: typed(api, "namespaces"),
-        endpoint_slices: typed(api, "endpointslices"),
+        endpoint_slices: {
+            let (store, mut writer) = reflector::store();
+            let mut slices: Vec<EndpointSlice> = listed(api, "endpointslices");
+            slices.iter_mut().for_each(endpoints::judge);
+            fill(&mut writer, slices);
+            store
+        },
         pods: typed(api, "pods"),
         deployments: typed(api, "deployments"),
         network_policies: typed(api, "networkpolicies"),
@@ -921,20 +927,83 @@ async fn endpoints_must_be_pods_of_the_services_namespace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_namespaces_cannot_have_the_same_endpoint() {
+async fn no_namespace_influences_the_backends_of_another() {
     let mut h = Harness::new().await;
     shared_gateway(&h);
-    backend(&h, "team", "first", "203.0.113.1");
-    backend(&h, "app", "second", "203.0.113.2");
+    backend(&h, "team", "x", "203.0.113.200");
+    h.api
+        .lock()
+        .unwrap()
+        .objects
+        .remove("/api/v1/namespaces/team/services/x");
+    let pod = json!({"kind": "Pod", "namespace": "team", "name": "x-0", "uid": "x"});
+    for (n, address) in [("2", "203.0.113.1"), ("3", "203.0.113.2")] {
+        slice(&h, "team", "x", n, address, pod.clone());
+        let mut s = h.api.lock().unwrap();
+        let o = s.objects.get_mut(&slice_path("team", "x", n)).unwrap();
+        o["metadata"]["creationTimestamp"] = json!("2020-01-01T00:00:00Z");
+        o["ports"] = json!([{"protocol": "TCP"}]);
+    }
+    slice(&h, "team", "good", "1", "203.0.113.1", Value::Null);
     h.relist();
     h.ctl.pass().await;
-    assert!(resolved(&h, "team", "first").0 && resolved(&h, "app", "second").0);
-    let pod = json!({"kind": "Pod", "namespace": "app", "name": "second-1", "uid": "pod-second-1"});
-    slice(&h, "app", "second", "2", "203.0.113.1", pod);
+    backend(&h, "app", "good", "203.0.113.1");
     h.relist();
     h.ctl.pass().await;
-    let (ok, message) = resolved(&h, "app", "second");
-    assert!(!ok && message.contains("203.0.113.1"), "{message}");
-    assert!(!message.contains("team"), "{message}");
-    assert!(resolved(&h, "team", "first").0);
+    let r = resolved(&h, "app", "good");
+    assert!(r.0, "{}", r.1);
+
+    h.restart();
+    h.relist();
+    h.ctl.pass().await;
+    let r = resolved(&h, "app", "good");
+    assert!(r.0, "with a new leader: {}", r.1);
+    slice(
+        &h,
+        "app",
+        "good",
+        "1",
+        "203.0.113.2",
+        json!({"kind": "Pod", "namespace": "app", "name": "good-1", "uid": "good-1"}),
+    );
+    h.relist();
+    h.ctl.pass().await;
+    let r = resolved(&h, "app", "good");
+    assert!(r.0, "with a new pod: {}", r.1);
+}
+
+#[test]
+fn a_cached_slice_does_not_grow_with_its_endpoints_and_ports() {
+    let slice = |endpoints: usize, addresses: usize, ports: i32| -> EndpointSlice {
+        let target = json!({"kind": "Pod", "namespace": "app", "name": "p", "uid": "u"});
+        let endpoints: Vec<Value> = (0..endpoints)
+            .map(|e| {
+                let a: Vec<String> = (0..addresses)
+                    .map(|a| format!("2001:db8::{e:x}:{a:x}"))
+                    .collect();
+                json!({"addresses": a, "targetRef": target, "nodeName": "n"})
+            })
+            .collect();
+        let ports: Vec<Value> = (0..ports)
+            .map(|p| json!({"name": format!("p{p}"), "port": p}))
+            .collect();
+        serde_json::from_value(json!({
+            "addressType": "IPv6",
+            "metadata": {
+                "namespace": "app", "name": "s-1",
+                "annotations": {"note": "x".repeat(1000)},
+                "labels": {SERVICE_NAME_LABEL: "s", MANAGED_BY_LABEL: ENDPOINTSLICE_CONTROLLER}
+            },
+            "endpoints": endpoints, "ports": ports
+        }))
+        .unwrap()
+    };
+    let size = |mut s: EndpointSlice| {
+        endpoints::judge(&mut s);
+        assert!(s.endpoints.capacity() == 0 && s.ports.is_none());
+        serde_json::to_vec(&s).unwrap().len()
+    };
+    let small = size(slice(1, 1, 1));
+    assert_eq!(size(slice(1000, 100, 20_000)), small);
+    assert!(small < 500, "{small}");
 }

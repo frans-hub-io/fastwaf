@@ -67,6 +67,8 @@ const TICK: Duration = Duration::from_secs(2);
 const REAPPLY: Duration = Duration::from_secs(300);
 /// A data-plane name held by another Gateway's object is checked again after this long.
 const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
+/// EndpointSlices listed at once; each is reduced to a verdict before the next page is read.
+const SLICE_PAGE: u32 = 20;
 /// The issuing CA files are read again after this long.
 const ISSUER_RELOAD: Duration = Duration::from_secs(60);
 
@@ -580,11 +582,9 @@ impl Ctl {
         let mut world = self.world(&leading, bundle);
         if !world.dataplane.tenancy.allow_unmanaged_endpoints {
             let slices = self.watches.endpoint_slices.state();
-            world.refused_backends = self.endpoints.check(
-                slices.iter().map(Arc::as_ref),
-                &endpoints::backend_services(&world),
-                Instant::now(),
-            );
+            world.refused_backends = self
+                .endpoints
+                .check(slices.iter().map(Arc::as_ref), Instant::now());
         }
         let (certificates, cas) = refs::wanted(&world);
         let left = tokio::join!(
@@ -1412,8 +1412,10 @@ pub(crate) async fn run(
         ),
         endpoint_slices: spawn_watch(
             Api::<EndpointSlice>::all(client.clone()),
-            watcher::Config::default().labels(SERVICE_NAME_LABEL),
-            endpoints::trim,
+            watcher::Config::default()
+                .labels(SERVICE_NAME_LABEL)
+                .page_size(SLICE_PAGE),
+            endpoints::judge,
             n(),
             s(),
             "endpointslices",

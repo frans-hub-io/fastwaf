@@ -69,16 +69,30 @@ The controller uses a backend Service only when:
 - it has a selector;
 - every EndpointSlice of it is managed by the Kubernetes EndpointSlice controller (label
   `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`);
-- every endpoint is a pod of the Service's own namespace;
-- no endpoint is already in use, with the same port, by a backend Service in another namespace. The Service that had
-  the endpoint first keeps it.
+- every endpoint is a pod of the Service's own namespace.
 
 Otherwise the route gets `ResolvedRefs=False` with reason `UnsupportedValue`, its connections are drained, and its
 share of new connections is refused. A Service refused for its own EndpointSlices is accepted again five minutes after
-the last such slice is gone. The controller decides this from the EndpointSlices and does not read tenants' pods.
-Kubernetes writes EndpointSlices itself; tenants need no write access to them. Set
+the last such slice is gone. The controller decides this from the Service's own EndpointSlices only: it does not read
+tenants' pods, and objects in one namespace have no effect on the Services of another. Set
 `gateway.tenancy.allowUnmanagedEndpoints: true` only when every route owner on the platform may choose the addresses
 behind their Services, for example to reach a broker outside the cluster.
+
+### Operating requirement: tenants do not write EndpointSlices or Endpoints
+
+The controller relies on EndpointSlices being written by Kubernetes. Tenants must not have write access to
+EndpointSlices or Endpoints. The default `edit` and `admin` roles of clusters created with Kubernetes 1.22 or later do
+not grant it; a cluster created earlier keeps its roles when it is upgraded, and custom roles may grant it. Check every
+tenant's users, groups and service accounts; each answer must be `no`:
+
+```sh
+for verb in create update patch; do
+  kubectl auth can-i "$verb" endpointslices.discovery.k8s.io --as jane@example.com -n team-a
+  kubectl auth can-i "$verb" endpoints --as jane@example.com -n team-a
+done
+```
+
+For a group add `--as-group`; a service account is `--as system:serviceaccount:<namespace>:<name>`.
 
 ## Limits tenants may set
 
