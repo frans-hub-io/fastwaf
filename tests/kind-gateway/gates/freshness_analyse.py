@@ -51,7 +51,7 @@ rows = []
 
 
 def row(name, got, thr, ok):
-    rows.append((name, str(got), thr, "PASS" if ok else "FAIL"))
+    rows.append((name, str(got), thr, ok if isinstance(ok, str) else "PASS" if ok else "FAIL"))
 
 
 def publisher_phase(label, client, qos, patch, window_end):
@@ -111,6 +111,33 @@ else:
     row("revoked client id: PUBLISHes sent between the apply and the close", len(pubs_between), "<= 1 (closed at its next message)", len(pubs_between) <= 1)
     row("revoked client id: close after the pod's apply event, ms", d["ts"] - t_apply, "recorded (publish interval 100 ms)", True)
     row("revoked client id: closes counted by the proxy (non-client reasons)", int(closed_after - closed_mid), ">= 1", closed_after - closed_mid >= 1)
+wills = [e for e in events if e["ev"] == "recv" and e["topic"] == "t/will/fresh-revoke"]
+row("revoked client id: its Will delivered to the subscriber (A33-P, DISCONNECT 0x00 to the broker first)", len(wills), "0", len(wills) == 0)
+broker = os.path.join(out, "broker.txt")
+if os.path.exists(broker):
+    lines = [l for l in open(broker) if "fresh-revoke" in l]
+    clean = sum(1 for l in lines if " disconnected" in l and "closed its connection" not in l)
+    bare = sum(1 for l in lines if "closed its connection" in l or "has exceeded" in l)
+    row("revoked client id: broker log of its session end (DISCONNECT / bare close)", f"{clean} / {bare}", ">= 1 / 0 before the end of the phase", clean >= 1 and bare == 0)
+
+if "identity" in patches:
+    client = "fresh-id"
+    p4, p4b = patches["identity"], patches["unidentity"]
+    pod = pod_of(client)
+    t_apply = apply_after(pod, p4)
+    pkts = [e for e in events if e["ev"] == "disconnect_packet" and e["client"] == client and e["ts"] >= p4]
+    conns = [e for e in events if e["ev"] == "connect" and e["client"] == client]
+    before = [e for e in conns if e["ts"] < p4]
+    refused = [e for e in conns if p4 <= e["ts"] < p4b and e["rc"] != 0]
+    accepted_during = [e for e in conns if (t_apply or p4) <= e["ts"] < p4b and e["rc"] == 0]
+    first_pkt = pkts[0] if pkts else None
+    pubs_between = [e for e in events if e["ev"] == "pub" and e["client"] == client and t_apply is not None and first_pkt and t_apply <= e["sent"] < first_pkt["ts"]]
+    row("identity on a route whose listener verifies no client certificate (fail closed): open session's DISCONNECT reason", hex(first_pkt["reason"]) if first_pkt else "no DISCONNECT packet", "0x87", bool(first_pkt) and first_pkt["reason"] == 0x87)
+    row("identity, fail closed: PUBLISHes between the apply and the close", len(pubs_between) if first_pkt else "n/a", "<= 1 (closed at its next message)", bool(first_pkt) and len(pubs_between) <= 1)
+    row("identity, fail closed: reconnects while identity is set (refused / accepted)", f"{len(refused)} / {len(accepted_during)}", ">= 1 / 0", len(refused) >= 1 and not accepted_during)
+    row("identity, fail closed: connected before the patch", len(before), ">= 1", len(before) >= 1)
+    row("identity, fail closed: Programmed=True observed after the patch, ms", os.environ.get("FRESH_PROG_IDENTITY", "?"), "recorded", True)
+    row("revoked certificate identity with identity binding (open session closed at its next message)", "not runnable on a cluster: Gateway listeners cannot verify client certificates in this release (the controller sets no client CA)", "closed at its next message", "NOT RUN")
 
 for r in rows:
     print("\t".join(r))

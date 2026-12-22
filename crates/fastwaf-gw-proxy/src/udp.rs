@@ -464,7 +464,7 @@ pub async fn serve(
                     continue;
                 }
             };
-            let rcvbuf = snap.settings.budget.socket_buffer();
+            let rcvbuf = listener.ir.limits.socket_buffer(&snap.settings.budget);
             let Ok(upstream) = upstream_socket(addr, rcvbuf).map(Arc::new) else {
                 ctx.metrics.connection(name, "upstream_unavailable");
                 count("upstream_unavailable");

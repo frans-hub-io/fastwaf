@@ -375,17 +375,19 @@ async fn a_pusher_for_another_gateway_name_cannot_connect() {
         Duration::from_secs(60),
     )
     .unwrap();
-    let refused = other
-        .endpoint(server.local_addr())
-        .unwrap()
-        .connect()
-        .await;
+    let refused = other.endpoint(server.local_addr()).unwrap().connect().await;
     assert!(
         refused.is_err(),
         "the server certificate does not carry the name this pusher expects"
     );
     let own = ClientTls::new(files(), "gw-proxy.example.com", Duration::from_secs(60)).unwrap();
-    assert!(own.endpoint(server.local_addr()).unwrap().connect().await.is_ok());
+    assert!(
+        own.endpoint(server.local_addr())
+            .unwrap()
+            .connect()
+            .await
+            .is_ok()
+    );
     assert_eq!(sink.stats().streams, 0);
     server.shutdown().await;
 }

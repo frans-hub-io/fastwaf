@@ -16,7 +16,8 @@ reconnecting them.
 | `FastWafBrokerPolicy` changed (rules, client lists, QoS, retain, rates) | new policy | judged by the new policy at their **next message** |
 | Override `Observe` set or cleared | applies | next message |
 | Override `Passthrough` set | raw forwarding | switch to raw forwarding at the next frame boundary |
-| Override `Passthrough` cleared | parsed | stay raw until they end (a raw stream has no known frame boundary) |
+| Override `Passthrough` cleared or expired | parsed | raw connections of routes that inspect MQTT go through the [staged drain](operations/rollout.md#staged-drain) (audit reason `override_end`), so their clients reconnect and are parsed |
+| Listener `allowCidrs` or `denyCidrs` changed | new lists | open connections whose source the new lists refuse are closed: TCP and TLS when the change is applied, UDP sessions at the next datagram or within 250 ms (close reason `denied`, audit `l4_refused` with `mode: close`) |
 | `FastWafListenerPolicy` or chart limits changed | new limits | keep the slot and memory they already hold; a lower limit never evicts |
 
 A changed policy starts with fresh rate-limit counters. An unchanged policy keeps them across snapshots.
@@ -31,8 +32,23 @@ message is judged by the new policy. Client identities that are no longer allowe
 Overrides expire on each proxy's clock: when `expiresAt` passes, the proxy enforces on that listener without waiting
 for a new snapshot, and writes an `override_expired` audit event. The controller re-plans every Gateway at least every
 2 seconds and then pushes a snapshot without the override. An open session under an expired `Observe` override is
-enforced at its next message; a session forwarded raw under `Passthrough` stays raw until it ends, as when the
-override is deleted.
+enforced at its next message. Connections forwarded raw under an expired `Passthrough` override are drained, as when
+the override is deleted (see the matrix above).
+
+On a shared TLS port, a connection whose SNI has not yet selected a listener stays open while any listener of the port
+admits its source.
+
+## Closes the proxy decides and the Will
+
+When the proxy ends an MQTT session after its CONNECT reached the broker, whether the broker publishes the client's
+Will depends on why it closes:
+
+| Close | Broker sees | Will |
+|---|---|---|
+| A revoked client identity, a client certificate that no longer verifies, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, or a protocol error | a DISCONNECT with reason 0x00 (normal disconnection), written before the connection is closed | discarded |
+| A [staged drain](operations/rollout.md#staged-drain), a timeout, an idle or write-stall close, or a spent memory budget | the connection closes without a DISCONNECT | published, as for any network loss |
+
+The same holds for connections that are lost without the proxy deciding anything.
 
 ## Example: deny a topic while a client publishes
 

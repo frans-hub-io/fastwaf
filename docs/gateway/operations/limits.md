@@ -12,14 +12,16 @@
 | No write progress | 30 s | `limits.writeStallTimeoutMs` |
 | UDP sessions per listener, per source | 10 000, 64 | `gateway.proxy.limits.udpMaxSessions`, `udpMaxSessionsPerSource`, then `udp.maxSessions`, `udp.maxSessionsPerSource` |
 | UDP idle session | 30 s | `gateway.proxy.limits.udpIdleTimeoutMs`, then `udp.idleTimeoutMs` |
-| UDP sessions without a two-way exchange yet, per listener | a quarter of the UDP sessions | fixed |
-| UDP datagram size, reply ratio | 8 KiB; 3 × received until the client sends again after a reply, then 3 × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
+| UDP sessions without a two-way exchange yet, per listener | a quarter of `udpMaxSessions` (at least 1) | `gateway.proxy.limits.udpMaxUnconfirmedSessions`, then `udp.maxUnconfirmedSessions` |
+| UDP datagram size, reply ratio | 8 KiB; before the client sends again after a reply, at most the smaller of 3 and `replyRatio` × received; then `replyRatio` × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
 | TLS first record, handshake | 1 s, 5 s | fixed |
 | Concurrent TLS handshakes per listener, per source | 1024, 8 | fixed |
-| Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | fixed |
-| Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | fixed |
+| Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
+| Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
 | MQTT packet size before and after CONNACK | 16 KiB, 256 KiB | fixed |
+
+`udpMaxUnconfirmedSessions` is 0 in the chart by default, which means a quarter of `udpMaxSessions`.
 
 Every count is per proxy pod. With N replicas behind a Service, a listener accepts up to N × `maxConnections`, and a
 source that the Service spreads over several pods can hold more than `maxConnectionsPerSource` in total.
@@ -27,6 +29,40 @@ source that the Service spreads over several pods can hold more than `maxConnect
 A `FastWafListenerPolicy` may not go above the platform maxima in `gateway.proxy.limitMaxima`; see
 [Platform maxima](../reference/listenerpolicy.md#platform-maxima). How many Gateways a namespace may own, and how many
 routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Security model](../security-model.md).
+
+## Silent connections
+
+A connection is silent until the first byte has passed in either direction. A connection whose backend speaks first, or
+whose client only receives, is not silent after that byte.
+
+- When a listener is full (`maxConnections`), the oldest silent connection is closed to make room (reason `evicted`);
+  without one, the new connection is refused (`listener_full`).
+- A source (an IPv4 address, or an IPv6 /64) keeps at most `maxSilentConnectionsPerSource` silent connections per
+  listener and proxy pod (default 16). A new connection beyond that closes the source's oldest silent connection, once
+  that one has been silent for 2 seconds. The grace keeps a burst of new connections that are about to speak (a
+  connection pool starting, backends that send a banner) from being cut.
+- Raise the cap when many clients reach the Gateway from one address, for example behind a NAT, or a load balancer that
+  does not keep the client address (see [Client addresses](#client-addresses)).
+
+## Socket buffers
+
+The proxy sets the kernel send and receive buffers (`SO_SNDBUF`, `SO_RCVBUF`) of the client sockets it accepts and of
+its upstream TCP sockets to `socketBufferBytes`, and `SO_RCVBUF` of the upstream socket of every UDP session. This
+stops the kernel from growing them without a bound. The kernel doubles the value, so the default of 32 KiB gives 64 KiB
+per buffer.
+
+Kernel buffers are bounded but not reserved from the pod memory budget. A raw TCP connection can hold up to four
+kernel buffers beside its proxy buffers, so a larger `socketBufferBytes` raises the memory a pod uses at its peak
+without changing what the budget counts. Only the platform can allow more than 32 KiB
+(`gateway.proxy.limitMaxima.socketBufferBytes`). On a TLS port shared by several listeners, an accepted socket gets the value of the port's first listener, as for the
+other [admission caps](../reference/listenerpolicy.md#several-tls-listeners-on-one-port).
+
+## Idle connections
+
+A TCP or TLS connection with no byte in either direction for `idleTimeoutMs` (10 minutes by default) is closed
+(`idle`). That is above the keep-alive interval of common protocols and the idle timeouts of common cloud load
+balancers, so clients that keep their connections alive stay connected. A parsed MQTT session gets at least 1.5 × its
+Keep Alive (the client's, or the Server Keep Alive of an MQTT 5 CONNACK), so a client with a long Keep Alive is not cut.
 
 ## Memory
 

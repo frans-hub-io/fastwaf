@@ -1947,6 +1947,71 @@ fn listener_policies_above_the_platform_maxima_are_invalid() {
 }
 
 #[test]
+fn listener_policies_set_socket_buffers_silent_caps_and_unconfirmed_udp_within_the_maxima() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let section = |s: &str| json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": s}]);
+    w.listener_policies = vec![
+        listener_policy(
+            "udp",
+            "2026-12-01T00:00:00Z",
+            section("udp"),
+            json!({"socketBufferBytes": 16384}),
+            json!({"maxSessions": 1000, "maxUnconfirmedSessions": 50}),
+        ),
+        listener_policy(
+            "mqtt",
+            "2026-12-01T00:00:00Z",
+            section("mqtt"),
+            json!({"maxSilentConnectionsPerSource": 500, "socketBufferBytes": 65536}),
+            Value::Null,
+        ),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    assert!(policy_condition(&w, &[&p], now(), PolicyKind::Listener, "udp").status);
+    let udp = topo_listener(&p, "udp");
+    assert_eq!(udp.limits.socket_buffer_bytes, Some(16_384));
+    assert_eq!(
+        udp.limits.udp.as_ref().unwrap().max_unconfirmed_sessions,
+        Some(50)
+    );
+    let m = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "mqtt");
+    assert!(!m.status);
+    assert_eq!(m.reason, reasons::INVALID);
+    assert!(
+        m.message
+            .contains("socketBufferBytes 65536 is above the platform maximum 32768"),
+        "{}",
+        m.message
+    );
+    let mqtt = topo_listener(&p, "mqtt");
+    assert_eq!(mqtt.limits.socket_buffer_bytes, None);
+    assert_eq!(mqtt.limits.max_silent_per_source, None);
+    w.dataplane.limit_maxima.socket_buffer_bytes = 1 << 20;
+    let p = plan_gateway(&w, &k, now());
+    assert!(policy_condition(&w, &[&p], now(), PolicyKind::Listener, "mqtt").status);
+    let mqtt = topo_listener(&p, "mqtt");
+    assert_eq!(mqtt.limits.socket_buffer_bytes, Some(65_536));
+    assert_eq!(mqtt.limits.max_silent_per_source, Some(500));
+    w.listener_policies[0] = listener_policy(
+        "udp",
+        "2026-12-01T00:00:00Z",
+        section("udp"),
+        Value::Null,
+        json!({"maxSessions": 10, "maxUnconfirmedSessions": 50}),
+    );
+    let p = plan_gateway(&w, &k, now());
+    let u = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "udp");
+    assert!(!u.status);
+    assert!(
+        u.message
+            .contains("udp.maxUnconfirmedSessions must be 1..=maxSessions"),
+        "{}",
+        u.message
+    );
+}
+
+#[test]
 fn a_name_held_by_another_gateway_is_not_provisioned() {
     let mut w = world();
     let k = tcp_only(&mut w, "gw");
@@ -1990,6 +2055,8 @@ fn a_name_held_by_another_gateway_is_not_provisioned() {
         d["metadata"]["annotations"][provision::GATEWAY_UID_ANNOTATION],
         "uid-gw"
     );
+}
+
 #[test]
 fn broker_policy_identity_maps_to_the_policy_ir() {
     use fastwaf_gw_model::ir::{CertField, IdentityIr};

@@ -1085,7 +1085,10 @@
                 "maxConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
                 "udpMaxSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
                 "udpMaxSessionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
-                "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000}
+                "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
+                "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
               }
             },
             "limitMaxima": {
@@ -1102,7 +1105,10 @@
                 "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
                 "udpMaxDatagramBytes": {"type": "integer", "minimum": 1, "maximum": 65507},
                 "udpReplyRatio": {"type": "integer", "minimum": 1, "maximum": 100},
-                "udpReplyAllowanceBytes": {"type": "integer", "minimum": 0, "maximum": 1048576}
+                "udpReplyAllowanceBytes": {"type": "integer", "minimum": 0, "maximum": 1048576},
+                "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
               }
             },
             "resources": {"$ref": "#/definitions/resources"},

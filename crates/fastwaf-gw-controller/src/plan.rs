@@ -1243,6 +1243,8 @@ struct LimitsSpec {
     deny_cidrs: Option<Vec<String>>,
     idle_timeout_ms: Option<u32>,
     write_stall_timeout_ms: Option<u32>,
+    socket_buffer_bytes: Option<u32>,
+    max_silent_connections_per_source: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1262,6 +1264,7 @@ struct UdpSpec {
     max_datagram_bytes: Option<u32>,
     reply_ratio: Option<u32>,
     reply_allowance_bytes: Option<u32>,
+    max_unconfirmed_sessions: Option<u32>,
 }
 
 fn cidrs(list: &[String], field: &str) -> Result<Vec<ipnet::IpNet>, String> {
@@ -1315,6 +1318,12 @@ fn apply_limit_policy(
     if let Some(v) = spec.write_stall_timeout_ms {
         out.write_stall_ms = v;
     }
+    if let Some(v) = spec.socket_buffer_bytes {
+        out.socket_buffer_bytes = Some(v);
+    }
+    if let Some(v) = spec.max_silent_connections_per_source {
+        out.max_silent_per_source = Some(v);
+    }
     if protocol == Some(L4Protocol::Udp) && !p.udp.is_null() {
         let u: UdpSpec =
             serde_json::from_value(p.udp.clone()).map_err(|e| format!("spec.udp: {e}"))?;
@@ -1336,6 +1345,9 @@ fn apply_limit_policy(
         }
         if let Some(v) = u.reply_allowance_bytes {
             udp.reply_allowance = v;
+        }
+        if let Some(v) = u.max_unconfirmed_sessions {
+            udp.max_unconfirmed_sessions = Some(v);
         }
         out.udp = Some(udp);
     }

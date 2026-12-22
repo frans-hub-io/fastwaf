@@ -96,6 +96,16 @@ pub struct GatewayControllerArgs {
     /// UDP session idle timeout in milliseconds (1000 to 3600000).
     #[arg(long, default_value_t = 30_000)]
     pub udp_idle_timeout_ms: u32,
+    /// Unconfirmed UDP sessions per listener and proxy pod; 0 means a quarter of
+    /// udp-max-sessions.
+    #[arg(long, default_value_t = 0)]
+    pub udp_max_unconfirmed_sessions: u32,
+    /// SO_SNDBUF and SO_RCVBUF of client and upstream sockets in bytes (4096 to 4194304).
+    #[arg(long, default_value_t = fastwaf_gw_controller::DEFAULT_SOCKET_BUFFER_BYTES)]
+    pub socket_buffer_bytes: u32,
+    /// Silent connections one source address may hold per listener and proxy pod.
+    #[arg(long, default_value_t = fastwaf_gw_controller::DEFAULT_MAX_SILENT_PER_SOURCE)]
+    pub max_silent_connections_per_source: u32,
     /// Snapshot client certificate (controller SAN).
     #[command(flatten)]
     pub tls: SnapshotTlsArgs,
@@ -179,6 +189,14 @@ impl GatewayControllerArgs {
         t.udp.max_sessions = self.udp_max_sessions;
         t.udp.max_sessions_per_source = self.udp_max_sessions_per_source;
         t.udp.idle_ms = self.udp_idle_timeout_ms;
+        t.udp.max_unconfirmed_sessions =
+            (self.udp_max_unconfirmed_sessions > 0).then_some(self.udp_max_unconfirmed_sessions);
+        t.budget.socket_buffer_bytes = (self.socket_buffer_bytes
+            != fastwaf_gw_controller::DEFAULT_SOCKET_BUFFER_BYTES)
+            .then_some(self.socket_buffer_bytes);
+        t.listener_limits.max_silent_per_source = (self.max_silent_connections_per_source
+            != fastwaf_gw_controller::DEFAULT_MAX_SILENT_PER_SOURCE)
+            .then_some(self.max_silent_connections_per_source);
         t
     }
 }
@@ -333,7 +351,40 @@ mod tests {
         assert_eq!(t.udp.max_sessions, 10_000);
         assert_eq!(t.udp.max_sessions_per_source, 64);
         assert_eq!(t.udp.idle_ms, 30_000);
+        assert_eq!(t.udp.max_unconfirmed_sessions, None);
+        assert_eq!(t.budget.socket_buffer_bytes, None);
+        assert_eq!(t.listener_limits.max_silent_per_source, None);
         assert!(t.limit_problems().is_empty());
+    }
+
+    #[test]
+    fn socket_buffer_silent_and_unconfirmed_flags_reach_the_template_and_are_checked() {
+        let t = parse(&[
+            "--socket-buffer-bytes=16384",
+            "--max-silent-connections-per-source=64",
+            "--udp-max-unconfirmed-sessions=500",
+        ])
+        .unwrap()
+        .dataplane();
+        assert_eq!(t.budget.socket_buffer_bytes, Some(16_384));
+        assert_eq!(t.listener_limits.max_silent_per_source, Some(64));
+        assert_eq!(t.udp.max_unconfirmed_sessions, Some(500));
+        assert!(t.limit_problems().is_empty(), "{:?}", t.limit_problems());
+        let bad = parse(&[
+            "--socket-buffer-bytes=65536",
+            "--max-silent-connections-per-source=0",
+            "--udp-max-unconfirmed-sessions=20000",
+        ])
+        .unwrap()
+        .dataplane();
+        let p = bad.limit_problems();
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(
+            p.iter()
+                .any(|e| e.contains("socketBufferBytes 65536 is above the platform maximum 32768"))
+        );
+        let tiny = parse(&["--socket-buffer-bytes=1024"]).unwrap().dataplane();
+        assert_eq!(tiny.limit_problems().len(), 1);
     }
 
     #[test]

@@ -1,4 +1,7 @@
-"""Rows for one slow-consumer run (see slow_consumer.py). Usage: slow_consumer_analyse.py RUN.json"""
+"""Rows for one slow-consumer run (see slow_consumer.py).
+
+Usage: slow_consumer_analyse.py RUN.json [BROKER_MEMORY.txt [PROXY_CGROUP.txt]]
+"""
 
 import json
 import sys
@@ -57,12 +60,42 @@ rows = [
     (f"N={n}: stalled connections closed with reason stalled", f"{int(closed)} of {n}", f"{n} of {n}", closed == n),
     (f"N={n}: first stalled close after the publisher started", f"{first_close:.1f} s" if first_close is not None else "none", ">= 30 s (write_stall_timeout)", first_close is not None and first_close >= 30),
     (f"N={n}: all stalled connections closed after the publisher started", f"{all_closed:.1f} s" if all_closed is not None else "not all", "recorded", all_closed is not None),
-    (f"N={n}: probe latency through the proxy, p99 while the publisher runs vs baseline", f"{lat['load_p99']:.2f} ms vs {lat['baseline_p99']:.2f} ms (p50 {lat['load_p50']:.2f} vs {lat['baseline_p50']:.2f}; {lat['load_n']} samples)", f"<= {2 * lat['baseline_p99']:.2f} ms (2 x baseline)", lat["load_p99"] <= 2 * lat["baseline_p99"]),
     (f"N={n}: 64 KiB messages published", run["published"], "recorded", True),
 ]
 d = run.get("latency_direct_ms")
-if d:
-    rows.append((f"N={n}: same probe directly to the broker (no proxy), p99 while the publisher runs vs baseline", f"{d['load_p99']:.2f} ms vs {d['baseline_p99']:.2f} ms (p50 {d['load_p50']:.2f} vs {d['baseline_p50']:.2f})", "recorded (diagnostic)", True))
+if d and d.get("load_p99") is not None and lat.get("load_p99") is not None:
+    rows.append((f"N={n}: probe p99 through the proxy vs the same probe directly to the broker, both while the publisher runs (A22)", f"{lat['load_p99']:.2f} ms vs {d['load_p99']:.2f} ms ({lat['load_n']} and {d['load_n']} samples)", f"<= {2 * d['load_p99']:.2f} ms (2 x direct p99, same window)", lat["load_p99"] <= 2 * d["load_p99"]))
+    rows.append((f"N={n}: proxy-added p99 (through minus direct, same window)", f"{lat['load_p99'] - d['load_p99']:.2f} ms (p50 {lat['load_p50'] - d['load_p50']:.2f} ms)", "recorded", True))
+    rows.append((f"N={n}: probe through the proxy, p99 while the publisher runs vs its idle baseline", f"{lat['load_p99']:.2f} ms vs {lat['baseline_p99']:.2f} ms (p50 {lat['load_p50']:.2f} vs {lat['baseline_p50']:.2f})", "recorded (row before A22)", True))
+    rows.append((f"N={n}: probe directly to the broker, p99 while the publisher runs vs its idle baseline", f"{d['load_p99']:.2f} ms vs {d['baseline_p99']:.2f} ms (p50 {d['load_p50']:.2f} vs {d['baseline_p50']:.2f})", "recorded", True))
+else:
+    rows.append((f"N={n}: probe p99 through the proxy vs directly to the broker, same window (A22)", "no direct probe samples", "2 x direct p99", False))
+anon0 = sum(val(b_last, ip, "fastwaf_gw_process_anon_rss_bytes") for ip in ips)
+if anon0:
+    ag = sum(max(0.0, max(val(s, ip, "fastwaf_gw_process_anon_rss_bytes") for s in during) - val(b_last, ip, "fastwaf_gw_process_anon_rss_bytes")) for ip in ips)
+    rows.append((f"N={n}: pod anonymous RSS growth (sum of both pods)", f"{ag / 1048576:.1f} MiB", "recorded", True))
+if len(sys.argv) > 3 and run.get("t0_ms"):
+    t0 = run["t0_ms"]
+    load0 = t0 + marks["load_start"] * 1000
+    base_end = t0 + marks["baseline_end"] * 1000
+    pods = {}
+    for line in open(sys.argv[3]):
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        ts, pod, kv = int(parts[0]), parts[1], parts[2:]
+        vals = dict(zip(kv[0::2], (int(x) for x in kv[1::2])))
+        pods.setdefault(pod, []).append((ts, vals))
+    grow = sock_peak = 0
+    for pod, series in pods.items():
+        b = [v for t, v in series if t <= base_end]
+        d = [v for t, v in series if t >= load0]
+        if b and d:
+            grow += max(0, max(v.get("current", 0) for v in d) - b[-1].get("current", 0))
+            sock_peak += max(v.get("sock", 0) for v in d)
+    if pods:
+        rows.append((f"N={n}: proxy pod cgroup memory.current growth, kernel socket buffers included (sum of both pods)", f"{grow / 1048576:.1f} MiB", "recorded (A29-P: kernel buffers bounded, not reserved)", True))
+        rows.append((f"N={n}: proxy pod cgroup socket memory (memory.stat sock), peak during the load (sum of both pods)", f"{sock_peak / 1048576:.1f} MiB", "recorded", True))
 br = run.get("broker_memory")
 if br:
     rows.append((f"N={n}: broker container memory, before / peak", br, "recorded (diagnostic)", True))

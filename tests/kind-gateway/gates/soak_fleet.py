@@ -5,7 +5,9 @@ Usage: soak_fleet.py HOST SECONDS ROLE COUNT FIRST [RATE]
 ROLE is sub, pub, idle (TCP listener 1883) or idle-tls (TLS Terminate listener 8883, SNI mqtt.example.com).
 Session i (FIRST <= i < FIRST + COUNT) uses client id soak-<ROLE>-<i>, MQTT 5 when i is even and 3.1.1 when
 odd, keep-alive 60 s, and a PINGREQ after 30 s without traffic. sub subscribes to soak/<i> at QoS 1 and
-acknowledges what it receives; pub publishes 256 B at QoS 1 to soak/<i> once a second. Sessions connect at RATE
+acknowledges what it receives; pub publishes 256 B at QoS 1 to soak/<i> once a second; idle-tls subscribes to
+soak/tls/<i> and, after each CONNACK, publishes one 17 KiB QoS 0 message to it and reads it back (one full-size TLS
+record each way), then stays idle. Sessions connect at RATE
 per second (default 100); a closed session reconnects after 1 s. Every 30 s, and at the end, one JSON line with
 cumulative counters: sessions up, closes (by kind), reconnects, connect failures, refused CONNACKs, PUBLISH sent,
 acknowledged and refused, messages received.
@@ -27,6 +29,7 @@ RATE = float(sys.argv[6]) if len(sys.argv) > 6 else 100.0
 PORT = 8883 if ROLE == "idle-tls" else 1883
 END = time.time() + SECONDS
 PAYLOAD = b"x" * 256
+BIG = b"y" * (17 * 1024)
 C = {"up": 0, "closes": {}, "reconnects": 0, "connect_fail": 0, "refused": 0, "sent": 0, "acked": 0, "nacked": 0,
      "recv": 0, "max_up": 0}
 TLS = None
@@ -47,7 +50,7 @@ class Session(asyncio.Protocol):
     def __init__(self, i):
         self.i, self.v5 = i, i % 2 == 0
         self.cid = f"soak-{ROLE}-{i}"
-        self.topic = f"soak/{i}"
+        self.topic = f"soak/tls/{i}" if ROLE == "idle-tls" else f"soak/{i}"
         self.t = None
         self.buf = b""
         self.up = False
@@ -100,6 +103,10 @@ class Session(asyncio.Protocol):
             C["max_up"] = max(C["max_up"], C["up"])
             if ROLE == "sub":
                 self.send(m.subscribe(1, self.topic, qos=1, v5=self.v5))
+            elif ROLE == "idle-tls":
+                self.send(m.subscribe(1, self.topic, qos=0, v5=self.v5))
+        elif t == 9 and ROLE == "idle-tls":
+            self.send(m.publish(self.topic, BIG, v5=self.v5))
         elif t == 3:
             C["recv"] += 1
             if (first >> 1) & 3:

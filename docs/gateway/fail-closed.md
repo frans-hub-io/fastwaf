@@ -18,6 +18,11 @@ These close the connection; with MQTT 5 the client first gets a DISCONNECT with 
 - invalid UTF-8, or U+0000, in a string; wildcards in a PUBLISH topic;
 - a protocol level other than 4 (3.1.1) or 5. MQTT 3.1 (level 3) is refused.
 
+On an MQTT route the proxy dials the broker only after the client's first packet is a CONNECT that the proxy has
+accepted (framing and [policy](reference/brokerpolicy.md)). A CONNECT it refuses gets its CONNACK refusal and never
+reaches the broker. A client that sends nothing never causes a broker connection: it is closed at the 5-second
+CONNECT deadline and counted as `timeout`. Raw routes (TCP without MQTT inspection) dial the backend at accept.
+
 Before the broker accepts the connection, the client may send one CONNECT as its first packet and, with MQTT 5, a few
 AUTH packets, each at most 16 KiB, and the CONNECT must arrive within 5 seconds of the transport (after the TLS
 handshake on a Terminate listener). Packets a client pipelines after its CONNECT are held, not judged, until the
@@ -33,6 +38,7 @@ broker's CONNACK, up to 64 KiB and 32 packets; a refused CONNACK drops them.
 | SUBSCRIBE | denied filters get the failure code in the SUBACK; allowed filters are forwarded |
 | Delivery from the broker | not forwarded; the proxy acknowledges it to the broker |
 | A client identity no longer allowed | closed at its next message (MQTT 5: DISCONNECT 0x87) |
+| A client without a verified certificate identity, on a policy with [`identity`](reference/brokerpolicy.md#specmqttidentity) | CONNECT: CONNACK 0x87 Not authorized (MQTT 3.1.1: return code 5), then close; later messages close the session |
 
 A route with a `FastWafBrokerPolicy` whose `mqtt` section is missing denies every topic operation (`default: DENY`).
 A policy the controller cannot compile is replaced by one that denies every topic operation, and the policy reports
@@ -51,10 +57,15 @@ reason `AppProtocol`.
 | A snapshot fails validation on the proxy | the last good snapshot keeps serving |
 | A backend Service is missing, not permitted or headless | its share of the weight is refused at accept (`backend_invalid`); the route reports `ResolvedRefs=False` |
 | No backend can be dialled within the retry budget | the client is closed; an MQTT client that sent CONNECT gets CONNACK 0x88 Server unavailable (MQTT 3.1.1: return code 3) |
-| The broker closes before its CONNACK | the same CONNACK refusal |
+| The broker closes or resets the connection before its CONNACK, also while the proxy writes the CONNECT | the same CONNACK refusal; counted as `upstream` |
 | No SNI, or an SNI that matches no listener or route on a TLS port | the connection is closed before any byte is forwarded |
 | The memory budget is spent | a new connection is closed right after accept (`admission`); an open one pauses reading until bytes are free, or closes after 30 seconds |
 | A destination does not read | the direction stops reading; after 30 seconds without write progress the connection is closed (`stalled`) |
+
+When the proxy closes an MQTT session after the broker has its CONNECT because of a policy or protocol decision (a
+revoked identity, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, a protocol error), it first sends the broker a DISCONNECT so
+that the broker discards the Will; see
+[Closes the proxy decides and the Will](policy-freshness.md#closes-the-proxy-decides-and-the-will).
 
 The proxy never falls back to forwarding without inspection. The only way to forward a listener's traffic without
 parsing is an explicit, expiring [`Passthrough` override](reference/listeneroverride.md).

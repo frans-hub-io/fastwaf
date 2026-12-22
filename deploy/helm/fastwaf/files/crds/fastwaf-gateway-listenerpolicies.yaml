@@ -168,6 +168,16 @@ spec:
                     minimum: 1000
                     maximum: 600000
                     description: A connection whose queued bytes make no write progress for this long is closed (default 30 s).
+                  socketBufferBytes:
+                    type: integer
+                    minimum: 4096
+                    maximum: 4194304
+                    description: SO_SNDBUF and SO_RCVBUF the proxy asks for on this listener's client sockets and its upstream sockets (UDP upstream sockets get SO_RCVBUF); the kernel doubles the value (default from the chart, 32768). At most the platform maximum, which defaults to 32768.
+                  maxSilentConnectionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Connections without a byte in either direction that one source address (IPv6 per /64) may hold per listener and proxy pod; a new one beyond it closes the source's oldest silent connection once that one has been silent for 2 s (default 16).
                 x-kubernetes-validations:
                 - rule: '!has(self.maxConnections) || !has(self.maxConnectionsPerSource) || self.maxConnectionsPerSource <= self.maxConnections'
                   message: maxConnectionsPerSource must not exceed maxConnections
@@ -205,10 +215,17 @@ spec:
                     type: integer
                     minimum: 0
                     maximum: 1048576
-                    description: See replyRatio (default 4096).
+                    description: See replyRatio (default 4096). Granted only once the session is confirmed; before that a client gets at most min(3, replyRatio) times the bytes received from it.
+                  maxUnconfirmedSessions:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per listener and proxy pod that are not confirmed yet (no client datagram after the backend's first reply). When full, a new session closes the oldest unconfirmed one; confirmed sessions are never closed to make room (default a quarter of maxSessions).
                 x-kubernetes-validations:
                 - rule: '!has(self.maxSessions) || !has(self.maxSessionsPerSource) || self.maxSessionsPerSource <= self.maxSessions'
                   message: maxSessionsPerSource must not exceed maxSessions
+                - rule: '!has(self.maxSessions) || !has(self.maxUnconfirmedSessions) || self.maxUnconfirmedSessions <= self.maxSessions'
+                  message: maxUnconfirmedSessions must not exceed maxSessions
           status:
             type: object
             description: 'Accepted: whether the limits apply to at least one listener.'

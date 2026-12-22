@@ -69,6 +69,8 @@ pub const DEFAULT_SOCKET_BUFFER_BYTES: u32 = 32 * 1024;
 pub const MIN_SOCKET_BUFFER_BYTES: u32 = 4 * 1024;
 /// Largest `budget.socketBufferBytes`.
 pub const MAX_SOCKET_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
+/// Default number of silent connections one source (IPv6 per /64) may hold on a listener.
+pub const DEFAULT_MAX_SILENT_PER_SOURCE: u32 = 16;
 
 /// A namespaced object name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -417,9 +419,29 @@ pub struct ListenerLimitsIr {
     /// listeners; absent keeps the Gateway's settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp: Option<UdpDefaultsIr>,
+    /// `SO_SNDBUF` and `SO_RCVBUF` of this listener's client and upstream sockets, replacing
+    /// `budget.socketBufferBytes` (absent keeps the Gateway's value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_buffer_bytes: Option<u32>,
+    /// Silent connections one source may hold on this listener; absent means
+    /// [`DEFAULT_MAX_SILENT_PER_SOURCE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_silent_per_source: Option<u32>,
 }
 
 impl ListenerLimitsIr {
+    /// The socket buffer size of this listener, `gateway` when the listener sets none.
+    pub fn socket_buffer(&self, gateway: &BudgetIr) -> u32 {
+        self.socket_buffer_bytes
+            .unwrap_or_else(|| gateway.socket_buffer())
+    }
+
+    /// Silent connections one source may hold on this listener.
+    pub fn silent_per_source(&self) -> u32 {
+        self.max_silent_per_source
+            .unwrap_or(DEFAULT_MAX_SILENT_PER_SOURCE)
+    }
+
     /// Problems with these limits.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -441,6 +463,22 @@ impl ListenerLimitsIr {
         {
             out.push("connRatePerSource with zero requests or period".to_owned());
         }
+        if self
+            .socket_buffer_bytes
+            .is_some_and(|b| !(MIN_SOCKET_BUFFER_BYTES..=MAX_SOCKET_BUFFER_BYTES).contains(&b))
+        {
+            out.push(format!(
+                "socketBufferBytes must be {MIN_SOCKET_BUFFER_BYTES}..={MAX_SOCKET_BUFFER_BYTES}"
+            ));
+        }
+        if self
+            .max_silent_per_source
+            .is_some_and(|n| n == 0 || n > MAX_LISTENER_CONNECTIONS)
+        {
+            out.push(format!(
+                "maxSilentPerSource must be 1..={MAX_LISTENER_CONNECTIONS}"
+            ));
+        }
         if let Some(udp) = &self.udp {
             out.extend(udp.problems());
         }
@@ -459,6 +497,8 @@ impl Default for ListenerLimitsIr {
             idle_timeout_ms: 600_000,
             write_stall_ms: 30_000,
             udp: None,
+            socket_buffer_bytes: None,
+            max_silent_per_source: None,
         }
     }
 }
@@ -1398,6 +1438,46 @@ mod tests {
         assert_eq!(l.problems().len(), 1, "{:?}", l.problems());
         let v = serde_json::to_value(&l).unwrap();
         assert_eq!(v["udp"]["maxSessions"], 10);
+    }
+
+    #[test]
+    fn listener_socket_buffer_and_silent_cap_are_optional_and_checked() {
+        let plain = serde_json::to_value(ListenerLimitsIr::default()).unwrap();
+        assert!(plain.get("socketBufferBytes").is_none());
+        assert!(plain.get("maxSilentPerSource").is_none());
+        let budget = BudgetIr {
+            socket_buffer_bytes: Some(8_192),
+            ..BudgetIr::default()
+        };
+        let l = ListenerLimitsIr::default();
+        assert_eq!(
+            l.socket_buffer(&BudgetIr::default()),
+            DEFAULT_SOCKET_BUFFER_BYTES
+        );
+        assert_eq!(l.socket_buffer(&budget), 8_192);
+        assert_eq!(l.silent_per_source(), DEFAULT_MAX_SILENT_PER_SOURCE);
+        let own = ListenerLimitsIr {
+            socket_buffer_bytes: Some(16_384),
+            max_silent_per_source: Some(100),
+            ..ListenerLimitsIr::default()
+        };
+        assert!(own.problems().is_empty());
+        assert_eq!(own.socket_buffer(&budget), 16_384);
+        assert_eq!(own.silent_per_source(), 100);
+        let v = serde_json::to_value(&own).unwrap();
+        assert_eq!(v["socketBufferBytes"], 16_384);
+        assert_eq!(v["maxSilentPerSource"], 100);
+        let bad = ListenerLimitsIr {
+            socket_buffer_bytes: Some(MAX_SOCKET_BUFFER_BYTES + 1),
+            max_silent_per_source: Some(0),
+            ..ListenerLimitsIr::default()
+        };
+        assert_eq!(bad.problems().len(), 2, "{:?}", bad.problems());
+        let low = ListenerLimitsIr {
+            socket_buffer_bytes: Some(MIN_SOCKET_BUFFER_BYTES - 1),
+            ..ListenerLimitsIr::default()
+        };
+        assert_eq!(low.problems().len(), 1);
     }
 
     #[test]

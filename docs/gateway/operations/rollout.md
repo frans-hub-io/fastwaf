@@ -14,10 +14,11 @@ When a proxy pod receives SIGTERM:
 4. Each session stops reading from its client, flushes what it already queued for up to 2 seconds, and says goodbye:
    MQTT 5 clients get DISCONNECT 0x8B (Server shutting down); MQTT 3.1.1 has no such packet, so the connection is
    closed. The upstream side is closed without a DISCONNECT, so the broker publishes the client's Will as for any
-   network loss.
+   network loss. Closes that the proxy decides for a policy reason send the broker a DISCONNECT first; see
+   [Closes the proxy decides and the Will](../policy-freshness.md#closes-the-proxy-decides-and-the-will).
 
 Clients reconnect through the Service to the remaining pods. The same drain applies to the connections of a listener
-or route that a change removes.
+or route that a change removes, and to raw connections of MQTT routes when a `Passthrough` override ends.
 
 ## Deployment settings
 

@@ -719,6 +719,37 @@ async fn udp_unresolved_backend_rejects_its_share_of_sessions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_silent_cap_from_its_limits_evicts_the_sources_oldest_silent() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "quiet", port, L4Protocol::Tcp)
+        .limits
+        .max_silent_per_source = Some(2);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut talker = connect_from(2, port).await;
+    assert!(echo_roundtrip(&mut talker, b"talking").await);
+    let mut first = connect_from(2, port).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut second = connect_from(2, port).await;
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    let mut third = connect_from(2, port).await;
+    assert!(
+        closed_within(&mut first, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "the source's oldest silent connection goes once a third is silent"
+    );
+    assert!(echo_roundtrip(&mut second, b"second").await);
+    assert!(echo_roundtrip(&mut third, b"third").await);
+    assert!(echo_roundtrip(&mut talker, b"still talking").await);
+    assert_eq!(proxy.ctx.metrics.closed_value("quiet", "evicted"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_listener_does_not_evict_connections_whose_backend_spoke_first() {
     let (proxy, log) = start_proxy();
     let banner = backend(Some(b"220 ready\r\n")).await;

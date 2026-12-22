@@ -106,7 +106,8 @@ for the controller name.
 ## MQTT client identity
 
 Topic rules with `%c` and `%u`, and client id lists, use what the client sends in CONNECT. How to tie them to the
-client's certificate is described in the [`FastWafBrokerPolicy` reference](reference/brokerpolicy.md).
+client's certificate is described in the [`spec.mqtt.identity`](reference/brokerpolicy.md#specmqttidentity) section of
+the `FastWafBrokerPolicy` reference.
 
 ## Checklist for the platform team
 

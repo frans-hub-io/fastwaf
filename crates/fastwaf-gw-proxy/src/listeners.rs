@@ -33,8 +33,9 @@
 //! connection rate, `maxConnectionsPerSource`, `maxConnections` (evicting the oldest silent
 //! connection when full), then the pod budget (`connReserveBytes`). A refusal writes an
 //! `l4_refused` audit event. An admitted connection counts as silent until its first byte in
-//! either direction, and a source keeps at most [`crate::conn::MAX_SILENT_PER_SOURCE`] silent
-//! connections. Its socket buffers are capped at `budget.socketBufferBytes`. A Terminate
+//! either direction, and a source keeps at most `limits.maxSilentPerSource` (default
+//! [`crate::conn::MAX_SILENT_PER_SOURCE`]) silent connections. Its socket buffers are capped at
+//! the listener's `limits.socketBufferBytes`, else `budget.socketBufferBytes`. A Terminate
 //! connection reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its
 //! handshake starts; when that fails it closes with `admission`.
 //!
@@ -676,7 +677,8 @@ struct Admitted {
     mode: ListenerMode,
     /// Several TLS listeners share the port: the SNI selects the listener.
     shared: bool,
-    /// `budget.socketBufferBytes` of the snapshot that admitted the connection.
+    /// Socket buffer size of the admitting listener (`limits.socketBufferBytes`, else
+    /// `budget.socketBufferBytes`) in the snapshot that admitted the connection.
     socket_buffer: u32,
     _slot: SlotGuard,
     _reservation: Reservation,
@@ -742,7 +744,7 @@ fn admit(
         return refuse(Refusal::Admission);
     };
     let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
-    if state.register_silent(&guard.conn) {
+    if state.register_silent(&guard.conn, l.ir.limits.silent_per_source()) {
         tracing::debug!(listener = %name, "a source over its silent-connection cap: its oldest silent connection was closed");
     }
     let mode = l.ir.current_mode();
@@ -755,7 +757,7 @@ fn admit(
         name,
         mode,
         shared,
-        socket_buffer: snap.settings.budget.socket_buffer(),
+        socket_buffer: l.ir.limits.socket_buffer(&snap.settings.budget),
         _slot: slot,
         _reservation: reservation,
         guard,
@@ -1073,7 +1075,10 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     };
     let name = conn.listener_name();
     let upstream_settings = snap.settings.upstream.clone();
-    let socket_buffer = snap.settings.budget.socket_buffer();
+    let socket_buffer = snap.listener(a.listener).map_or_else(
+        || snap.settings.budget.socket_buffer(),
+        |l| l.ir.limits.socket_buffer(&snap.settings.budget),
+    );
     let settings = fwd_settings(&snap, a.listener);
     let inspected = route.ir.protocol.is_some();
     let mqtt = match &route.ir.protocol {
@@ -1123,7 +1128,10 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
                 .filter(|r| r.ir.listeners.contains(&listener))
                 .ok_or("no_route")?;
             let up = snap.settings.upstream.clone();
-            let buffer = snap.settings.budget.socket_buffer();
+            let buffer = snap.listener(listener).map_or_else(
+                || snap.settings.budget.socket_buffer(),
+                |l| l.ir.limits.socket_buffer(&snap.settings.budget),
+            );
             let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
             let (stream, service) = dial(route, &up, buffer, &mut rng)
                 .await

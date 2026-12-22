@@ -118,6 +118,8 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
             "idleTimeoutMs",
             "maxConnections",
             "maxConnectionsPerSource",
+            "maxSilentConnectionsPerSource",
+            "socketBufferBytes",
             "writeStallTimeoutMs"
         ]
     );
@@ -128,9 +130,26 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
             "maxDatagramBytes",
             "maxSessions",
             "maxSessionsPerSource",
+            "maxUnconfirmedSessions",
             "replyAllowanceBytes",
             "replyRatio"
         ]
+    );
+    assert_eq!(
+        spec["limits"]["properties"]["socketBufferBytes"]["minimum"],
+        fastwaf_gw_model::ir::MIN_SOCKET_BUFFER_BYTES
+    );
+    assert_eq!(
+        spec["limits"]["properties"]["socketBufferBytes"]["maximum"],
+        fastwaf_gw_model::ir::MAX_SOCKET_BUFFER_BYTES
+    );
+    assert_eq!(
+        spec["limits"]["properties"]["maxSilentConnectionsPerSource"]["maximum"],
+        fastwaf_gw_model::ir::MAX_LISTENER_CONNECTIONS
+    );
+    assert_eq!(
+        spec["udp"]["properties"]["maxUnconfirmedSessions"]["maximum"],
+        fastwaf_gw_model::ir::MAX_UDP_SESSIONS
     );
     assert_eq!(
         spec["limits"]["properties"]["maxConnections"]["maximum"],

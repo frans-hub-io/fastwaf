@@ -36,12 +36,14 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 |---|---|---|
 | `fastwaf_gw_connections_total` | counter | listener, result (`accepted`, `denied`, `limited`, `listener_full`, `source_full`, `admission`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`) |
 | `fastwaf_gw_connections_open` | gauge | listener |
-| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`) |
+| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
 | `fastwaf_gw_admission_refused_total` | counter | listener; connections refused because the pod memory budget was spent |
 | `fastwaf_gw_tls_handshakes_total` | counter | listener, result |
 | `fastwaf_gw_bytes_total` | counter | listener, direction |
 | `fastwaf_gw_udp_sessions` | gauge | listener |
-| `fastwaf_gw_udp_datagrams_total` | counter | listener, direction, result (`ok`, `oversize`, `amplification`, and the refusal results above) |
+| `fastwaf_gw_udp_datagrams_total` | counter | listener, direction, result (`ok`, `oversize`, `amplification`, `dropped`, `error`, and the refusal results above) |
+| `fastwaf_gw_udp_unconfirmed_sessions` | gauge | listener; UDP sessions that have had no two-way exchange yet |
+| `fastwaf_gw_udp_reply_errors_total` | counter | listener, result (`retried`, `closed`); errors reported by a UDP session's upstream socket |
 | `fastwaf_gw_budget_bytes` | gauge | kind (`limit`, `reserved`) |
 | `fastwaf_gw_buffered_bytes` | gauge | bytes in flight over all connections |
 | `fastwaf_gw_conn_buffered_bytes_max`, `fastwaf_gw_conn_buffered_bytes_peak` | gauge | the largest buffer accounting of one connection, now and since start |
@@ -55,6 +57,30 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 | `fastwaf_gw_ready` | gauge | 1 when Ready |
 | `fastwaf_gw_process_resident_memory_bytes`, `fastwaf_gw_process_anon_rss_bytes` | gauge | resident memory, and resident memory without file-backed pages |
 | `fastwaf_gw_audit_events_total` | counter | kind |
+| `fastwaf_gw_audit_dropped_total` | counter | audit events dropped because the audit queue was full |
+
+## Close reasons
+
+`fastwaf_gw_sessions_closed_total` counts every TCP, TLS and UDP session once, under the reason it ended. The reasons
+that need an explanation:
+
+| Reason | Meaning |
+|---|---|
+| `evicted` | TCP or TLS: the listener was full and the oldest connection that had not sent a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)). UDP: a new session closed the oldest unconfirmed session to make room ([`udp.maxUnconfirmedSessions`](listenerpolicy.md#specudp)). Confirmed UDP sessions are never evicted |
+| `denied` | an open connection was closed because a changed `allowCidrs` or `denyCidrs` now refuses its source; UDP sessions of such a source are removed at the next datagram or within 250 ms. Connections refused at accept count in `fastwaf_gw_connections_total{result="denied"}` instead |
+| `upstream_error` | a UDP session ended after its upstream socket kept reporting errors (connection refused, reset, host or network unreachable) without a backend reply, or reported another error. The client's next datagram opens a new session |
+| `timeout` | an MQTT client did not deliver a packet it owed within its deadline. A client that connects and sends nothing closes as `timeout` at the 5-second CONNECT deadline, and the broker is never dialled for it |
+| `drain` | the staged drain closed the connection. The `drain_close` audit event names the cause in `reason`: a rollout or removal, or `override_end` |
+
+`fastwaf_gw_udp_reply_errors_total` counts the errors of a UDP session's upstream socket. `retried` is an error the
+session survived (the send is tried once more; up to 16 errors without a backend reply in between). `closed` is the
+error that ended the session; the session then counts once under `upstream_error`.
+
+`fastwaf_gw_udp_datagrams_total{result="amplification"}` counts replies the proxy did not send to the client because
+they would exceed the reply cap. Until the client has sent a datagram after the backend's first reply (the session is
+unconfirmed), the cap is the smaller of 3 and `replyRatio` times the bytes received from that client, with no
+allowance; see [`spec.udp`](listenerpolicy.md#specudp). `dropped` is a datagram the proxy could not send because the
+socket was full.
 
 ## Controller
 
@@ -74,13 +100,17 @@ Each proxy writes audit events as JSON lines to its standard output, next to its
 | `kind` | When |
 |---|---|
 | `mqtt_decision` | an MQTT operation was denied, rate limited or closed, or allowed with `audit.allows`; with `op`, `topic`, `clientId`, `reason` and `enforced` (`false` under an `Observe` override) |
-| `l4_refused` | a connection was refused by a CIDR list, cap or rate |
+| `l4_refused` | a connection or UDP session was refused at admission: TCP, TLS (after the SNI selected a listener) and UDP. `reason` is the `fastwaf_gw_connections_total` result (`denied`, `limited`, `source_full`, `listener_full`, `admission`). With `mode: close`, an open connection was closed because a changed CIDR list refuses its source (`reason: denied`) |
 | `override_connection` | a connection was accepted on a listener under an override |
 | `override_expired` | an override reached its `expiresAt` on the proxy's clock; the listener enforces again; with `mode` and `reason` (`overrideUntil <unix seconds>`) |
-| `drain_close` | a session was closed by a staged drain |
+| `drain_close` | a session was closed by a staged drain; `reason` is the cause, for example `override_end` when a `Passthrough` override ended and the raw connections of MQTT routes are drained so that clients reconnect and are parsed |
 | `client_cert_recheck` | an open connection was closed because its client certificate no longer verifies after a client CA change |
 
 Events never carry payloads, key material or certificate bytes.
+
+Events go through a queue of 16 384 events to a writer thread, so a slow log pipeline never slows down connections. When
+the queue is full, the event is dropped and `fastwaf_gw_audit_dropped_total` counts it. Alert on a rate above zero,
+and check what reads the pod's standard output.
 
 ## Alerts
 

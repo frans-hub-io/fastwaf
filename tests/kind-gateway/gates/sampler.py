@@ -18,7 +18,7 @@ WANT = ("fastwaf_gw_snapshot_age_seconds", "fastwaf_gw_ready", "fastwaf_gw_liste
         "fastwaf_gw_snapshot_apply_total", "fastwaf_gw_buffered_bytes", "fastwaf_gw_budget_bytes",
         "fastwaf_gw_process_anon_rss_bytes", "fastwaf_gw_process_anon_huge_bytes", "fastwaf_gw_heap_live",
         "fastwaf_gw_conn_buffer_capacity_bytes", "fastwaf_gw_mqtt_session_state_bytes", "fastwaf_gw_object_cache",
-        "fastwaf_gw_keystore_certificates")
+        "fastwaf_gw_keystore_certificates", "fastwaf_gw_override_active")
 
 
 def kubectl(*args, timeout=20):

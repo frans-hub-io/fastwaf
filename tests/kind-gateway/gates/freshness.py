@@ -7,7 +7,8 @@ phases by writing lines on stdin:
   start:  subscriber "fresh-sub" (MQTT 5) on t/#, publisher "fresh-v5" (MQTT 5) sends
           QoS 1 to t/a every 100 ms
   v311:   publisher "fresh-v311" (MQTT 3.1.1) sends QoS 0 to t/a every 100 ms
-  revoke: publisher "fresh-revoke" (MQTT 5) sends QoS 1 to t/b every 100 ms
+  revoke: publisher "fresh-revoke" (MQTT 5, Will on t/will/fresh-revoke) sends QoS 1 to t/b every 100 ms
+  identity: publisher "fresh-id" (MQTT 5) sends QoS 1 to t/c every 100 ms
   end:    stop everything and exit
 """
 
@@ -56,10 +57,12 @@ class Client(mqtt.Client):
         return super()._handle_disconnect()
 
 
-def make(cid: str, v5: bool) -> mqtt.Client:
+def make(cid: str, v5: bool, will: str = "") -> mqtt.Client:
     proto = mqtt.MQTTv5 if v5 else mqtt.MQTTv311
     c = Client(CallbackAPIVersion.VERSION2, client_id=cid, protocol=proto)
     c.reconnect_delay_set(1, 2)
+    if will:
+        c.will_set(will, json.dumps({"c": cid, "will": True}), qos=1)
 
     def on_connect(client, userdata, flags, rc, props):
         sock = client.socket()
@@ -91,10 +94,10 @@ def make(cid: str, v5: bool) -> mqtt.Client:
 
 
 class Publisher(threading.Thread):
-    def __init__(self, cid: str, v5: bool, topic: str, qos: int):
+    def __init__(self, cid: str, v5: bool, topic: str, qos: int, will: str = ""):
         super().__init__(daemon=True)
         self.cid, self.topic, self.qos = cid, topic, qos
-        self.client = make(cid, v5)
+        self.client = make(cid, v5, will)
         self.stop = threading.Event()
 
     def run(self) -> None:
@@ -135,7 +138,9 @@ def main() -> None:
         elif cmd == "v311":
             pubs = [Publisher("fresh-v311", False, "t/a", 0)]
         elif cmd == "revoke":
-            pubs = [Publisher("fresh-revoke", True, "t/b", 1)]
+            pubs = [Publisher("fresh-revoke", True, "t/b", 1, "t/will/fresh-revoke")]
+        elif cmd == "identity":
+            pubs = [Publisher("fresh-id", True, "t/c", 1)]
         elif cmd == "end":
             break
         for p in pubs:

@@ -68,14 +68,16 @@ if "$HELM" template fastwaf "$chart" "${common[@]}" --set metrics.prometheusRule
 fi
 echo "alerts: gateway rules rendered with prometheusRule.enabled"
 
-for arg in --max-connections=10000 --max-connections-per-source=256 --udp-max-sessions=10000 --udp-max-sessions-per-source=64 --udp-idle-timeout-ms=30000; do
+for arg in --max-connections=10000 --max-connections-per-source=256 --udp-max-sessions=10000 --udp-max-sessions-per-source=64 --udp-idle-timeout-ms=30000 --udp-max-unconfirmed-sessions=0 --socket-buffer-bytes=32768 --max-silent-connections-per-source=16; do
   grep -q -- "- $arg\$" "$work/on.yaml" || fail "default limit flag $arg not rendered"
 done
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
   --set gateway.proxy.limits.maxConnections=1000000 --set gateway.proxy.limits.maxConnectionsPerSource=5000 \
   --set gateway.proxy.limits.udpMaxSessionsPerSource=2500 --set gateway.proxy.limits.udpIdleTimeoutMs=120000 \
+  --set gateway.proxy.limits.udpMaxUnconfirmedSessions=500 --set gateway.proxy.limits.socketBufferBytes=16384 \
+  --set gateway.proxy.limits.maxSilentConnectionsPerSource=64 \
   --show-only templates/gateway-controller.yaml > "$work/limits.yaml"
-for arg in --max-connections=1000000 --max-connections-per-source=5000 --udp-max-sessions=10000 --udp-max-sessions-per-source=2500 --udp-idle-timeout-ms=120000; do
+for arg in --max-connections=1000000 --max-connections-per-source=5000 --udp-max-sessions=10000 --udp-max-sessions-per-source=2500 --udp-idle-timeout-ms=120000 --udp-max-unconfirmed-sessions=500 --socket-buffer-bytes=16384 --max-silent-connections-per-source=64; do
   grep -q -- "- $arg\$" "$work/limits.yaml" || fail "limit flag $arg not rendered"
 done
 reject_limits() {
@@ -99,6 +101,11 @@ reject_limits "namespace that is not a DNS label" --set 'gateway.namespaces={App
 reject_limits "override alert duration" --set gateway.alerts.overrideActiveFor=soon
 reject_limits "default above the platform maximum" --set gateway.proxy.limits.maxConnections=5000 --set gateway.proxy.limitMaxima.maxConnections=4000
 reject_limits "UDP reply ratio maximum above 100" --set gateway.proxy.limitMaxima.udpReplyRatio=101
+reject_limits "socket buffer above the platform maximum" --set gateway.proxy.limits.socketBufferBytes=65536
+reject_limits "socket buffer below 4096" --set gateway.proxy.limits.socketBufferBytes=4095
+reject_limits "silent connections per source 0" --set gateway.proxy.limits.maxSilentConnectionsPerSource=0
+reject_limits "silent connections per source above the platform maximum" --set gateway.proxy.limits.maxSilentConnectionsPerSource=200 --set gateway.proxy.limitMaxima.maxSilentConnectionsPerSource=100
+reject_limits "unconfirmed UDP sessions above udpMaxSessions" --set gateway.proxy.limits.udpMaxSessions=10 --set gateway.proxy.limits.udpMaxSessionsPerSource=10 --set gateway.proxy.limits.udpMaxUnconfirmedSessions=11
 reject_limits "unknown tenancy key" --set gateway.tenancy.maxListeners=1
 reject_limits "no Gateways per namespace" --set gateway.tenancy.maxGatewaysPerNamespace=0
 reject_limits "controller Secret without the CA Secret" --set gateway.tls.existingSecrets.controller=own-ctl
@@ -112,6 +119,7 @@ if grep -q 'fastwaf-gateway-proxy-tls\|FASTWAF_GATEWAY_PROXY_TLS_SECRET' "$work/
 fi
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/on.yaml" | grep -qF '\"allNamespaces\":false' || fail "default tenancy not passed to the controller"
 grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"udpReplyRatio\":3' || fail "default limit maxima not passed to the controller"
+grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"socketBufferBytes\":32768' || fail "socket buffer maximum not passed to the controller"
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
   --set gateway.tenancy.allNamespaces=true --set 'gateway.tenancy.namespaces={b,a}' --set-json 'gateway.tenancy.namespaceSelector={"matchLabels":{"team":"iot"}}' \
   --set gateway.tls.existingSecrets.controller=own-ctl --set gateway.tls.existingSecrets.ca=own-ca \

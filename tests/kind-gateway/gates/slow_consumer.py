@@ -32,7 +32,7 @@ WAIT_CLOSE_S = 75.0
 def scrape(ip):
     want = ("fastwaf_gw_process_resident_memory_bytes", "fastwaf_gw_conn_buffered_bytes_max",
             "fastwaf_gw_conn_buffered_bytes_peak", "fastwaf_gw_buffered_bytes", "fastwaf_gw_sessions_closed_total",
-            "fastwaf_gw_connections_open", "fastwaf_gw_budget_bytes")
+            "fastwaf_gw_connections_open", "fastwaf_gw_budget_bytes", "fastwaf_gw_process_anon_rss_bytes")
     out = {}
     try:
         with urllib.request.urlopen(f"http://{ip}:9090/metrics", timeout=3) as r:
@@ -89,8 +89,6 @@ async def stalled(i, conns):
     r, w = await asyncio.open_connection(HOST, PORT)
     w.write(m.connect(f"sc-stalled-{i}", keepalive=0))
     await w.drain()
-    # The proxy refuses packets pipelined before the broker's CONNACK (GW-7), so the client
-    # reads the CONNACK, subscribes, and from then on never reads (not even the SUBACK).
     await m.read_packet(r)
     w.write(m.subscribe(1, "big/#"))
     await w.drain()
@@ -174,7 +172,7 @@ async def main():
         return out
 
     print(json.dumps({
-        "stalled": N, "published": sent, "marks": marks,
+        "stalled": N, "published": sent, "marks": marks, "t0_ms": int(t_start * 1000),
         "latency_ms": summary(probes[0]),
         "latency_direct_ms": summary(probes[1]) if BROKER else None,
         "samples": samples,

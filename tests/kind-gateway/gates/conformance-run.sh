@@ -14,7 +14,7 @@ cname=fwgw-conformance-$run
 "$DOCKER" rm -f "$cname" > /dev/null 2>&1 || true
 "$DOCKER" create --name "$cname" --network kind -v "$GO_CACHE_VOLUME:/go" -w /src \
   -e KUBECONFIG=/src/kubeconfig -e GOFLAGS=-mod=mod "$GO_IMAGE" \
-  sh -c "mkdir -p /out && go test $pkg -run '^$testname\$' -count=1 -v -timeout 60m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report-$run.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=spike-1 --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false $*" > /dev/null
+  sh -c "mkdir -p /out && go test $pkg -run '^$testname\$' -count=1 -v -timeout 60m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report-$run.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=${CONFORMANCE_VERSION:-spike-1} --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false $*" > /dev/null
 "$DOCKER" cp "$H/conformance/." "$cname:/src" > /dev/null 2>&1
 "$DOCKER" cp "$KUBECONFIG" "$cname:/src/kubeconfig" > /dev/null 2>&1
 rc=0

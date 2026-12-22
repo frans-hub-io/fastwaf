@@ -51,8 +51,10 @@ impl BindKey {
 
 /// Most keys a per-listener connection-rate table holds.
 pub const RATE_KEYS: usize = 65_536;
-/// Silent connections one source (IPv6 per /64) may hold on a listener.
-pub const MAX_SILENT_PER_SOURCE: usize = 16;
+/// Silent connections one source (IPv6 per /64) may hold on a listener by default
+/// (`limits.maxSilentPerSource` replaces it).
+pub const MAX_SILENT_PER_SOURCE: usize =
+    fastwaf_gw_model::ir::DEFAULT_MAX_SILENT_PER_SOURCE as usize;
 /// How long a connection must have been silent before the per-source cap evicts it.
 pub const SILENT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -501,19 +503,21 @@ impl ListenerState {
         Ok(guard)
     }
 
-    /// Registers a new connection as silent. When its source then holds more than
-    /// [`MAX_SILENT_PER_SOURCE`] silent connections, the source's oldest one is closed if it
-    /// has been silent for [`SILENT_GRACE`]; returns `true` when one was closed.
-    pub fn register_silent(self: &Arc<Self>, conn: &Arc<ConnInfo>) -> bool {
-        self.register_silent_after(conn, SILENT_GRACE)
+    /// Registers a new connection as silent. When its source then holds more than `cap`
+    /// silent connections, the source's oldest one is closed if it has been silent for
+    /// [`SILENT_GRACE`]; returns `true` when one was closed.
+    pub fn register_silent(self: &Arc<Self>, conn: &Arc<ConnInfo>, cap: u32) -> bool {
+        self.register_silent_after(conn, cap, SILENT_GRACE)
     }
 
     /// [`ListenerState::register_silent`] with the grace `grace`.
     pub fn register_silent_after(
         self: &Arc<Self>,
         conn: &Arc<ConnInfo>,
+        cap: u32,
         grace: std::time::Duration,
     ) -> bool {
+        let cap = usize::try_from(cap.max(1)).unwrap_or(usize::MAX);
         let source = source_key(conn.source);
         let mut idx = lock(&self.silent);
         *lock(&conn.silent_in) = Some(Arc::downgrade(self));
@@ -522,7 +526,7 @@ impl ListenerState {
         let mut evicted = false;
         loop {
             let oldest = match idx.by_source.get(&source) {
-                Some(set) if set.len() > MAX_SILENT_PER_SOURCE => set.first().copied(),
+                Some(set) if set.len() > cap => set.first().copied(),
                 _ => None,
             };
             let Some(oldest) = oldest else { break };
@@ -726,6 +730,8 @@ pub fn listener_for_key(
 mod tests {
     use super::*;
 
+    const CAP: u32 = fastwaf_gw_model::ir::DEFAULT_MAX_SILENT_PER_SOURCE;
+
     #[test]
     fn ipv6_sources_share_a_64() {
         let a: IpAddr = "2001:db8:1:2:3:4:5:6".parse().unwrap();
@@ -774,7 +780,7 @@ mod tests {
         let table = Arc::new(ConnTable::default());
         let metrics = Arc::new(Metrics::default());
         let conn = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
-        state.register_silent(&conn.conn);
+        state.register_silent(&conn.conn, CAP);
         let g3 = state.take_slot(&limits, c).unwrap();
         assert!(conn.conn.kill.is_cancelled());
         drop((g1, g3));
@@ -802,21 +808,21 @@ mod tests {
         let mut held = Vec::new();
         for _ in 0..MAX_SILENT_PER_SOURCE {
             let g = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
-            assert!(!state.register_silent_after(&g.conn, now));
+            assert!(!state.register_silent_after(&g.conn, CAP, now));
             held.push(g);
         }
         let other = table.register(state.key, (ListenerId(1), "l"), b, &metrics);
-        assert!(!state.register_silent_after(&other.conn, now));
+        assert!(!state.register_silent_after(&other.conn, CAP, now));
         let young = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
         assert!(
-            !state.register_silent(&young.conn),
+            !state.register_silent(&young.conn, CAP),
             "connections younger than the grace stay"
         );
         assert!(held.iter().all(|g| !g.conn.kill.is_cancelled()));
         drop(young);
         let next = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
         assert!(
-            state.register_silent_after(&next.conn, now),
+            state.register_silent_after(&next.conn, CAP, now),
             "the source's oldest goes"
         );
         assert!(held[0].conn.kill.is_cancelled());
@@ -825,20 +831,44 @@ mod tests {
         held[1].conn.mark_spoke();
         let again = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
         assert!(
-            !state.register_silent_after(&again.conn, now),
+            !state.register_silent_after(&again.conn, CAP, now),
             "a connection that saw a byte no longer counts"
         );
         for _ in 0..MAX_SILENT_PER_SOURCE - 1 {
             let g = table.register(state.key, (ListenerId(1), "l"), b2, &metrics);
-            assert!(!state.register_silent_after(&g.conn, now));
+            assert!(!state.register_silent_after(&g.conn, CAP, now));
             held.push(g);
         }
         let over = table.register(state.key, (ListenerId(1), "l"), b2, &metrics);
         assert!(
-            state.register_silent_after(&over.conn, now),
+            state.register_silent_after(&over.conn, CAP, now),
             "IPv6 counts per /64"
         );
         assert!(other.conn.kill.is_cancelled());
+    }
+
+    #[test]
+    fn a_configured_silent_cap_replaces_the_default() {
+        let (table, metrics, state) = table_and_state();
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let now = std::time::Duration::ZERO;
+        let mut held = Vec::new();
+        for _ in 0..40 {
+            let g = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+            assert!(!state.register_silent_after(&g.conn, 40, now));
+            held.push(g);
+        }
+        assert!(held.iter().all(|g| !g.conn.kill.is_cancelled()));
+        let over = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(state.register_silent_after(&over.conn, 40, now));
+        assert!(held[0].conn.kill.is_cancelled());
+        let (table, metrics, state) = table_and_state();
+        let first = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(!state.register_silent_after(&first.conn, 1, now));
+        let second = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(state.register_silent_after(&second.conn, 1, now));
+        assert!(first.conn.kill.is_cancelled());
+        assert!(!second.conn.kill.is_cancelled());
     }
 
     #[test]
@@ -852,7 +882,7 @@ mod tests {
                 IpAddr::from([198, 51, 100, i]),
                 &metrics,
             );
-            state.register_silent(&g.conn);
+            state.register_silent(&g.conn, CAP);
             conns.push(g);
         }
         conns[0].conn.mark_spoke();
@@ -882,7 +912,7 @@ mod tests {
                 IpAddr::from(i.to_be_bytes()),
                 &metrics,
             );
-            state.register_silent(&g.conn);
+            state.register_silent(&g.conn, CAP);
             conns.push(g);
         }
         for g in conns.iter().step_by(2) {

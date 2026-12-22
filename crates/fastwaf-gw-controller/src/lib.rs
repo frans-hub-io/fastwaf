@@ -28,6 +28,7 @@ mod runtime;
 pub mod status;
 pub mod tenancy;
 
+pub use fastwaf_gw_model::ir::{DEFAULT_MAX_SILENT_PER_SOURCE, DEFAULT_SOCKET_BUFFER_BYTES};
 pub use plan::CONTROLLER_NAME;
 
 /// The data plane the controller provisions for each accepted Gateway.
@@ -80,6 +81,23 @@ impl DataPlaneTemplate {
     pub fn limit_problems(&self) -> Vec<String> {
         let mut out = self.listener_limits.problems();
         out.extend(self.udp.problems());
+        let buffer = self.budget.socket_buffer();
+        if !(fastwaf_gw_model::ir::MIN_SOCKET_BUFFER_BYTES
+            ..=fastwaf_gw_model::ir::MAX_SOCKET_BUFFER_BYTES)
+            .contains(&buffer)
+        {
+            out.push(format!(
+                "socketBufferBytes must be {}..={}",
+                fastwaf_gw_model::ir::MIN_SOCKET_BUFFER_BYTES,
+                fastwaf_gw_model::ir::MAX_SOCKET_BUFFER_BYTES
+            ));
+        }
+        if buffer > self.limit_maxima.socket_buffer_bytes {
+            out.push(format!(
+                "chart default socketBufferBytes {buffer} is above the platform maximum {}",
+                self.limit_maxima.socket_buffer_bytes
+            ));
+        }
         out.extend(
             self.limit_maxima
                 .exceeded(&self.listener_limits, &self.udp)

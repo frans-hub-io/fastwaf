@@ -69,10 +69,15 @@ for t in "$chart"/templates/gateway-*.yaml; do
   esac
 done
 nslist=$(IFS=,; echo "${gw_namespaces[*]}")
+for n in "${gw_namespaces[@]}"; do k label namespace "$n" "fastwaf.franshub.io/gateway-class=$CLASS" --overwrite > /dev/null; done
+listed=()
+for n in "${gw_namespaces[@]}"; do [ "$n" = "$GNS" ] || listed+=("$n"); done
+tenancy=(--set gateway.tenancy.maxGatewaysPerNamespace=64)
+[ "${#listed[@]}" = 0 ] || tenancy+=(--set "gateway.tenancy.namespaces={$(IFS=,; echo "${listed[*]}")}")
 read -ra chart_extra <<< "${CHART_EXTRA_ARGS:-}"
 "$HELM" template fastwaf "$chart" --namespace "$NS" \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
-  --set "gateway.tenancy.namespaces={$nslist}" --set gateway.tenancy.maxGatewaysPerNamespace=64 \
+  "${tenancy[@]}" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy="$IMAGE_PULL_POLICY" \
   --set gateway.className="$CLASS" --set gateway.controller.replicas="$CONTROLLER_REPLICAS" \
   --set gateway.proxy.replicas="$PROXY_REPLICAS" --set gateway.proxy.serviceType="$SERVICE_TYPE" \

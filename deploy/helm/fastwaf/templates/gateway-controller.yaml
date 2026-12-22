@@ -14,6 +14,14 @@
 {{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) }}
 {{- end }}
 {{- end }}
+{{- if gt (int $lim.udpMaxUnconfirmedSessions) (int $lim.udpMaxSessions) }}
+{{- fail "gateway.proxy.limits.udpMaxUnconfirmedSessions must not exceed udpMaxSessions" }}
+{{- end }}
+{{- range $k := list "socketBufferBytes" "maxSilentConnectionsPerSource" "udpMaxUnconfirmedSessions" }}
+{{- if gt (int (index $lim $k)) (int (index $max $k)) }}
+{{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) }}
+{{- end }}
+{{- end }}
 {{- range $k := list "udpMaxSessions" "udpMaxSessionsPerSource" "udpIdleTimeoutMs" }}
 {{- if gt (int (index $lim $k)) (int (index $max $k)) }}
 {{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) }}
@@ -91,6 +99,9 @@ spec:
             - --udp-max-sessions={{ int $lim.udpMaxSessions }}
             - --udp-max-sessions-per-source={{ int $lim.udpMaxSessionsPerSource }}
             - --udp-idle-timeout-ms={{ int $lim.udpIdleTimeoutMs }}
+            - --udp-max-unconfirmed-sessions={{ int $lim.udpMaxUnconfirmedSessions }}
+            - --socket-buffer-bytes={{ int $lim.socketBufferBytes }}
+            - --max-silent-connections-per-source={{ int $lim.maxSilentConnectionsPerSource }}
             {{- range (uniq $g.namespaces | sortAlpha) }}
             - --gateway-namespace={{ . }}
             {{- end }}

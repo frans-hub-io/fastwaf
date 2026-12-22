@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use fastwaf_gw_model::ir::{
-    ListenerLimitsIr, MAX_LISTENER_CONNECTIONS, MAX_UDP_DATAGRAM, MAX_UDP_IDLE_MS,
-    MAX_UDP_SESSIONS, UdpDefaultsIr,
+    DEFAULT_SOCKET_BUFFER_BYTES, ListenerLimitsIr, MAX_LISTENER_CONNECTIONS, MAX_UDP_DATAGRAM,
+    MAX_UDP_IDLE_MS, MAX_UDP_SESSIONS, UdpDefaultsIr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -155,6 +155,12 @@ pub struct LimitMaxima {
     pub udp_reply_ratio: u32,
     /// `udp.replyAllowanceBytes`.
     pub udp_reply_allowance_bytes: u32,
+    /// `limits.socketBufferBytes`.
+    pub socket_buffer_bytes: u32,
+    /// `limits.maxSilentConnectionsPerSource`.
+    pub max_silent_connections_per_source: u32,
+    /// `udp.maxUnconfirmedSessions` (also when it follows from `udp.maxSessions`).
+    pub udp_max_unconfirmed_sessions: u32,
 }
 
 impl Default for LimitMaxima {
@@ -171,6 +177,9 @@ impl Default for LimitMaxima {
             udp_max_datagram_bytes: MAX_UDP_DATAGRAM,
             udp_reply_ratio: udp.reply_ratio,
             udp_reply_allowance_bytes: udp.reply_allowance,
+            socket_buffer_bytes: DEFAULT_SOCKET_BUFFER_BYTES,
+            max_silent_connections_per_source: MAX_LISTENER_CONNECTIONS,
+            udp_max_unconfirmed_sessions: MAX_UDP_SESSIONS,
         }
     }
 }
@@ -247,6 +256,21 @@ impl LimitMaxima {
             "udp.replyAllowanceBytes",
             u.reply_allowance,
             self.udp_reply_allowance_bytes,
+        );
+        over(
+            &mut out,
+            "udp.maxUnconfirmedSessions",
+            u.unconfirmed_cap(),
+            self.udp_max_unconfirmed_sessions,
+        );
+        if let Some(b) = limits.socket_buffer_bytes {
+            over(&mut out, "socketBufferBytes", b, self.socket_buffer_bytes);
+        }
+        over(
+            &mut out,
+            "maxSilentConnectionsPerSource",
+            limits.silent_per_source(),
+            self.max_silent_connections_per_source,
         );
         out
     }
@@ -363,5 +387,48 @@ mod tests {
             ..LimitMaxima::default()
         };
         assert_eq!(tight.exceeded(&own, &udp).len(), 3);
+    }
+
+    #[test]
+    fn maxima_cover_socket_buffers_silent_connections_and_unconfirmed_udp() {
+        let m = LimitMaxima::default();
+        let udp = UdpDefaultsIr::default();
+        let big = ListenerLimitsIr {
+            socket_buffer_bytes: Some(65_536),
+            max_silent_per_source: Some(500),
+            ..ListenerLimitsIr::default()
+        };
+        let e = m.exceeded(&big, &udp);
+        assert_eq!(
+            e,
+            vec!["socketBufferBytes 65536 is above the platform maximum 32768"]
+        );
+        let small = ListenerLimitsIr {
+            socket_buffer_bytes: Some(8_192),
+            ..ListenerLimitsIr::default()
+        };
+        assert!(
+            m.exceeded(&small, &udp).is_empty(),
+            "lowering is always allowed"
+        );
+        let tight = LimitMaxima {
+            max_silent_connections_per_source: 100,
+            udp_max_unconfirmed_sessions: 1_000,
+            ..LimitMaxima::default()
+        };
+        let e = tight.exceeded(&big, &udp);
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(
+            e.iter()
+                .any(|x| x == "udp.maxUnconfirmedSessions 2500 is above the platform maximum 1000")
+        );
+        assert!(e.iter().any(|x| x == "maxSilentConnectionsPerSource 500 is above the platform maximum 100"));
+        let mut own_udp = udp.clone();
+        own_udp.max_unconfirmed_sessions = Some(1_000);
+        let fits = ListenerLimitsIr {
+            udp: Some(own_udp),
+            ..ListenerLimitsIr::default()
+        };
+        assert!(tight.exceeded(&fits, &udp).is_empty());
     }
 }
