@@ -48,7 +48,7 @@ use crate::model::{
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
-    PolicyKind, RouteKey, plan_class, plan_gateway, plan_policy_statuses,
+    PolicyKind, RouteKey, Served, plan_class, plan_gateway, plan_policy_statuses,
 };
 use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
@@ -67,6 +67,8 @@ const TICK: Duration = Duration::from_secs(2);
 const REAPPLY: Duration = Duration::from_secs(300);
 /// A data-plane name held by another Gateway's object is checked again after this long.
 const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
+/// EndpointSlices listed at once; each is reduced to a verdict before the next page is read.
+const SLICE_PAGE: u32 = 20;
 /// The issuing CA files are read again after this long.
 const ISSUER_RELOAD: Duration = Duration::from_secs(60);
 
@@ -253,6 +255,8 @@ struct GwPusher {
     uid: String,
     sequence: u64,
     published: Option<BTreeSet<Digest>>,
+    /// What the listeners of the published snapshot are served with.
+    served: Served,
     error: Option<String>,
 }
 
@@ -474,7 +478,10 @@ impl Ctl {
                 .get(&key)
                 .map(|g| g.meta.uid.clone())
                 .unwrap_or_default();
-            let mut obs = DataPlaneObservation::default();
+            let mut obs = DataPlaneObservation {
+                absent: !deployments.iter().any(|d| d.name_any() == name),
+                ..DataPlaneObservation::default()
+            };
             let cached = deployments
                 .iter()
                 .filter(|o| o.name_any() == name)
@@ -528,6 +535,9 @@ impl Ctl {
                 .collect();
             obs.ready_pods = ready.len();
             if let Some(gp) = leading.pushers.get(&key) {
+                if gp.uid == uid && gp.published.is_some() {
+                    world.served.insert(key.clone(), gp.served.clone());
+                }
                 let statuses = gp.pusher.pods();
                 obs.bind_failures = bind_failures(&statuses);
                 obs.ready_applied = statuses
@@ -580,11 +590,9 @@ impl Ctl {
         let mut world = self.world(&leading, bundle);
         if !world.dataplane.tenancy.allow_unmanaged_endpoints {
             let slices = self.watches.endpoint_slices.state();
-            world.refused_backends = self.endpoints.check(
-                slices.iter().map(Arc::as_ref),
-                &endpoints::backend_services(&world),
-                Instant::now(),
-            );
+            world.refused_backends = self
+                .endpoints
+                .check(slices.iter().map(Arc::as_ref), Instant::now());
         }
         let (certificates, cas) = refs::wanted(&world);
         let left = tokio::join!(
@@ -1151,6 +1159,7 @@ impl Ctl {
                         uid: uid.clone(),
                         sequence: 0,
                         published: None,
+                        served: BTreeMap::new(),
                         error: None,
                     },
                 );
@@ -1170,6 +1179,7 @@ impl Ctl {
                 Ok(()) => {
                     tracing::info!(gateway = %key, sequence = gp.sequence, objects = digests.len(), "published a gateway snapshot");
                     gp.published = Some(digests);
+                    gp.served = input.served.clone();
                     gp.error = None;
                 }
                 Err(e) => {
@@ -1412,8 +1422,10 @@ pub(crate) async fn run(
         ),
         endpoint_slices: spawn_watch(
             Api::<EndpointSlice>::all(client.clone()),
-            watcher::Config::default().labels(SERVICE_NAME_LABEL),
-            endpoints::trim,
+            watcher::Config::default()
+                .labels(SERVICE_NAME_LABEL)
+                .page_size(SLICE_PAGE),
+            endpoints::judge,
             n(),
             s(),
             "endpointslices",
