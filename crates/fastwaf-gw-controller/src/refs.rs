@@ -31,7 +31,7 @@ use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use kube::{Client, Resource, ResourceExt};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
-use tokio::task::JoinSet;
+use tokio::task::{self, JoinSet};
 use tokio::time::Instant;
 
 use crate::certs::{self, ListenerCert};
@@ -353,8 +353,9 @@ struct Entry<T> {
     error: String,
     /// Reads without an answer in time since the last answer.
     timeouts: u32,
-    /// A read that does not belong to a pass is in flight.
-    reading: bool,
+    /// The read in flight that does not belong to a pass. Only its answer counts, not one to an
+    /// older read of a reference that was removed and added again.
+    reading: Option<task::Id>,
 }
 
 impl<T> Default for Entry<T> {
@@ -366,7 +367,7 @@ impl<T> Default for Entry<T> {
             failures: 0,
             error: String::new(),
             timeouts: 0,
-            reading: false,
+            reading: None,
         }
     }
 }
@@ -538,7 +539,8 @@ impl<R: Referenced> RefCache<R> {
         key: NsName,
         slow: bool,
         job: Fut,
-    ) where
+    ) -> task::Id
+    where
         Fut: Future<Output = Result<Option<R::Object>, String>> + Send + 'static,
     {
         self.reads += 1;
@@ -546,7 +548,9 @@ impl<R: Referenced> RefCache<R> {
             .insert((slow, key.namespace.clone()), self.reads);
         let timeouts = self.entries.get(&key).map_or(0, |e| e.timeouts);
         let time = (READ_TIMEOUT * 2_u32.pow(timeouts.min(8))).min(SLOW_READ_TIMEOUT);
-        reads.spawn(async move { (key, tokio::time::timeout(time, job).await.ok()) });
+        reads
+            .spawn(async move { (key, tokio::time::timeout(time, job).await.ok()) })
+            .id()
     }
 
     /// The keys of `wanted` to read now, in order, at most [`READS_PER_PASS`]: one from every
@@ -560,7 +564,7 @@ impl<R: Referenced> RefCache<R> {
         let mut queues: BTreeMap<&str, Vec<Waiting<'_>>> = BTreeMap::new();
         for (i, k) in wanted.iter().enumerate() {
             let fetched = match self.entries.get(k) {
-                Some(e) if e.reading || !e.due(now) => continue,
+                Some(e) if e.reading.is_some() || !e.due(now) => continue,
                 e if e.is_some_and(|e| e.timeouts > 0) != slow => continue,
                 Some(e) => e.fetched,
                 None => None,
@@ -615,17 +619,21 @@ impl<R: Referenced> RefCache<R> {
         self.last_read
             .retain(|(_, n), _| namespaces.contains(n.as_str()));
         let mut slow = std::mem::take(&mut self.slow);
-        while let Some(read) = slow.try_join_next() {
-            match read {
-                Ok((key, answer)) => {
-                    if let Some(e) = self.entries.get_mut(&key).filter(|e| e.reading) {
-                        e.reading = false;
-                        self.done(&key, answer);
-                    } else if let Some(Ok(Some(object))) = answer {
-                        R::discard(object);
-                    }
+        while let Some(read) = slow.try_join_next_with_id() {
+            let (id, answer) = match read {
+                Ok((id, (_, answer))) => (id, answer),
+                Err(e) => {
+                    tracing::error!(error = %e, "a read ended without a result");
+                    (e.id(), None)
                 }
-                Err(e) => tracing::error!(error = %e, "a read ended without a result"),
+            };
+            let of = self.entries.iter_mut().find(|(_, e)| e.reading == Some(id));
+            if let Some((key, e)) = of {
+                e.reading = None;
+                let key = key.clone();
+                self.done(&key, answer);
+            } else if let Some(Ok(Some(object))) = answer {
+                R::discard(object);
             }
         }
         let free = SLOW_READS.saturating_sub(slow.len());
@@ -636,10 +644,10 @@ impl<R: Referenced> RefCache<R> {
             .take(free)
         {
             let job = read(key.clone());
+            let id = self.start(&mut slow, key.clone(), true, job);
             if let Some(e) = self.entries.get_mut(&key) {
-                e.reading = true;
+                e.reading = Some(id);
             }
-            self.start(&mut slow, key, true, job);
         }
         self.slow = slow;
         let (due, left) = self.due(wanted, Instant::now(), false);
@@ -1127,5 +1135,60 @@ mod tests {
             "{}",
             loaded.len()
         );
+    }
+
+    /// A cache whose next read of `key` is one that goes on between passes.
+    fn expect_slow(cache: &mut Cas, key: &NsName) {
+        let entry = Entry {
+            timeouts: 4,
+            ..Entry::default()
+        };
+        cache.entries.insert(key.clone(), entry);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_for_a_reference_that_was_removed_is_not_used() {
+        let k = NsName::new("app", "k");
+        let wanted = std::slice::from_ref(&k);
+        let mut cache = Cas::new(1, Vec::new());
+        let read = |uid: &'static str, ms: u64| {
+            move |k: NsName| async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let mut c = ca_config_map("app", &k.name, 0);
+                c.metadata.uid = Some(uid.into());
+                Ok(Some(c))
+            }
+        };
+        expect_slow(&mut cache, &k);
+        cache.refresh(wanted, read("old", 8000)).await;
+        cache.refresh(&[], read("none", 0)).await;
+        expect_slow(&mut cache, &k);
+        cache.refresh(wanted, read("new", 9000)).await;
+        tokio::time::sleep(Duration::from_millis(8500)).await;
+        cache.refresh(wanted, read("none", 0)).await;
+        assert!(cache.loaded().is_empty(), "the older answer is dropped");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cache.refresh(wanted, read("none", 0)).await;
+        assert_eq!(cache.entries[&k].version.0, "new");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_is_read_again_after_a_read_without_a_result() {
+        let k = NsName::new("app", "k");
+        let wanted = std::slice::from_ref(&k);
+        let mut cache = Cas::new(1, Vec::new());
+        expect_slow(&mut cache, &k);
+        cache
+            .refresh(wanted, |_| async { panic!("ends without a result") })
+            .await;
+        for _ in 0..3 {
+            tokio::time::sleep(RETRY).await;
+            cache
+                .refresh(wanted, |k| async move {
+                    Ok(Some(ca_config_map("app", &k.name, 0)))
+                })
+                .await;
+        }
+        assert!(cache.loaded().contains_key(&k));
     }
 }
