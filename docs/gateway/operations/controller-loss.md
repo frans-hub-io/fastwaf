@@ -29,7 +29,8 @@ without a restart.
 
 When one of them is missing or removed, the controller does not take that for "no objects": it stops writing status,
 data-plane objects and snapshots, the proxies keep the snapshot they have, and `/readyz` and the controller log name
-the kind. With `gateway.crds.install: false`, install the three FastWAF CustomResourceDefinitions before the chart.
+the kind. Proxy pods that start while the controller is not Ready get no snapshot and stay not Ready until it is. With
+`gateway.crds.install: false`, install the three FastWAF CustomResourceDefinitions before the chart.
 
 `ReferenceGrant` is optional: while it is not served, references to other namespaces are refused.
 
