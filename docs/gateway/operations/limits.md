@@ -17,6 +17,7 @@
 | TLS first record, handshake | 1 s, 5 s | fixed |
 | Concurrent TLS handshakes per listener, per source | 1024, 8 | fixed |
 | Client certificate chain | 8 certificates (the client's own included) and 16 KiB in DER | fixed |
+| Names in a client certificate (common names, DNS and URI names) | 256, and 8 KiB together | fixed |
 | Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
 | Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
@@ -36,7 +37,7 @@ routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Securit
 A connection is silent until the first byte has passed in either direction. A connection whose backend speaks first, or
 whose client only receives, is not silent after that byte.
 
-- A silent connection may be closed to make room on a full listener (reason `evicted`), see
+- A silent connection may be closed to make room on a full listener or when memory is short (reason `evicted`), see
   [Full listeners](#full-listeners).
 - A source (an IPv4 address, or an IPv6 /64) keeps at most `maxSilentConnectionsPerSource` silent connections per
   listener and proxy pod (default 16). A new connection beyond that closes the source's oldest silent connection, once
@@ -50,35 +51,52 @@ whose client only receives, is not silent after that byte.
 
 ## Full listeners
 
-A TCP or TLS listener that holds `maxConnections` closes one connection for a new one, if it finds one that may go:
+When a TCP or TLS listener holds `maxConnections`, the proxy closes one connection for each new one, if one may go. When
+the [memory budget](#memory) is spent, it does the same with the TCP and TLS connections of all listeners of the pod.
+The connection that goes is, in this order:
 
-- **Candidates.** Silent connections, and connections that carried no byte in either direction for 90 seconds, or for
-  half of `idleTimeoutMs` when that is shorter. Bytes the backend sends count like bytes of the client. A connection
-  that carried traffic more recently is never closed for a new one.
-- **Who goes first.** The source (an IPv4 address, or an IPv6 /64) that holds the most connections on the listener and
-  has a candidate; its silent connections go before its idle ones, the oldest first. Between sources that hold equally
-  many, a silent connection goes before an idle one, then the longest idle one.
-- **Who may displace whom.** A new connection never closes one of a source that holds fewer connections than its own
-  source would then hold; it can always replace a candidate of its own source. A source that opens many connections
-  therefore pays with its own.
-- Without a candidate, the new connection is refused (`listener_full`). While a listener holds more connections than a
-  lowered `maxConnections`, idle connections are not candidates either, and the number falls as connections end.
+1. The oldest silent connection of a source that holds more than 16 silent ones (the source with the most first). A
+   source is an IPv4 address or an IPv6 /64.
+2. The oldest silent connection of the listener, whichever source it belongs to. Both count as `evicted`.
+3. An idle connection: one that carried no byte in either direction for the minimum idle time below. The source with the
+   most connections that has an idle one goes first, with the one idle for longest. Sources with a single connection
+   therefore go last. It counts as `evicted_idle` and writes an `l4_evicted` audit event.
 
-An idle connection closed this way counts as `evicted_idle` and writes an `l4_evicted` audit event. An MQTT 5 client gets
-DISCONNECT 0x89 (Server busy), and the broker handles its Will as for a lost connection.
+Otherwise the new connection is refused (`listener_full`, or `admission` when memory is short).
 
-Clients that send or receive something at least every 90 seconds, such as MQTT clients with a Keep Alive of 60 seconds,
-are not affected. On a listener that runs full, set shorter keep-alives, or raise `maxConnections` together with
-memory. Clients behind a NAT count as one source and are asked first. When the memory budget runs out before
-`maxConnections` is reached, new connections are refused with `admission` and no connection is closed for them.
+**Minimum idle time.** 90 seconds, or half of `idleTimeoutMs` when that is shorter. While new connections find no room, it
+halves every 5 seconds down to 10 seconds, so a full listener keeps admitting new clients unless its connections all
+carry traffic more often than that. It rises again by one step for every minute without such a shortage. While it is
+lowered, idle connections go before connections that have been silent for less than 2 seconds, so that a new client has
+time to speak. A connection with traffic within the minimum idle time is never closed for a new one.
 
-A UDP listener that holds `maxSessions` works the same way, with these differences:
+**Who may displace whom.** A new connection closes an idle one of another source only if that source holds more
+connections than the new one's source already does. It can always replace an idle connection of its own source. An idle
+connection of another source that was closed for a source counts as one the source holds for 10 minutes, also when the
+new connection has ended. So a source without other connections can displace the only connection of another source once
+in 10 minutes. When a connection needs the memory of several idle ones, it can close several, at most nine; all of
+them count.
 
-- An unconfirmed session (no two-way exchange yet) of any source goes first (`evicted`). For these, sources are compared
-  by the unconfirmed sessions they hold.
-- Without one, a confirmed session goes that had no datagram in either direction for 30 seconds, or for half of
-  `udp.idleTimeoutMs` when that is shorter (15 seconds by default). It counts as `evicted_idle` with an `l4_evicted`
-  audit event. The client's next datagram opens a new session, with a new source port towards the backend.
+**Which clients this affects.** Only on a full listener or with a spent memory budget, and only those without traffic for
+the minimum idle time: at first 90 seconds, at the lowest 10 seconds. Examples are MQTT clients with a longer Keep Alive
+that publish and receive nothing in between, and unused connections of a pool. Clients behind a NAT count as one source
+and go before clients with one connection. An MQTT 5 client gets DISCONNECT 0x89 (Server busy), and the broker handles
+its Will as for a lost connection. On a listener that runs full, raise `maxConnections` together with memory, or set
+shorter keep-alives.
+
+While a listener holds more connections than a lowered `maxConnections`, or the pod has more memory reserved than a
+lowered budget, no idle connection is closed, and the number falls as connections end.
+
+A UDP listener that holds `maxSessions`, or finds the memory budget spent, follows the same order with its own sessions:
+
+- An unconfirmed session (no two-way exchange yet) takes the place of a silent connection, a confirmed one that of an
+  idle connection.
+- The minimum idle time is 30 seconds, or half of `udp.idleTimeoutMs` when that is shorter (15 seconds by default), and
+  goes down to 2 seconds. While it is lowered, an unconfirmed session younger than 2 seconds goes after the idle
+  confirmed ones, so that its first answer can arrive.
+- Displaced sessions are not counted against a source, because the source address of a datagram is not verified. For the
+  same reason a datagram never closes a TCP connection.
+- The client's next datagram opens a new session, with a new source port towards the backend.
 
 ## Socket buffers
 
@@ -112,17 +130,22 @@ With client certificates, a connection also reserves twice the size of the certi
 3 KiB: nothing for an ECDSA certificate with one intermediate, about 10 KiB for five RSA-4096 certificates. The chain is
 kept to verify it again after a CA change. While the handshake runs, it reserves 64 KiB more. A chain over the limit in the
 table fails the handshake (`fastwaf_gw_tls_handshakes_total{result="cert_chain_too_large"}`). Clients should send only
-their certificate and the intermediates, not the root.
+their certificate and the intermediates, not the root. The names the proxy reads from the client's certificate are
+reserved as well; a certificate with more names than the limit in the table is refused (`cert_names_too_many`).
 
-- When the budget is spent, a new connection is closed right after accept: `fastwaf_gw_admission_refused_total` and
-  `fastwaf_gw_connections_total{result="admission"}` count it.
+- When the budget is spent, a new connection takes the place of a silent or idle one of any TCP or TLS listener, as on
+  a [full listener](#full-listeners), and waits up to 1 second for its memory. Without such a connection it is closed:
+  `fastwaf_gw_admission_refused_total` and `fastwaf_gw_connections_total{result="admission"}` count it. At most 256
+  connections of a pod wait at once; the others are refused.
+- A connection that forwards a lot of data gets larger buffers (up to 60 KiB more per direction) while the budget has
+  room, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).
 - A direction whose destination does not read stops reading (backpressure); without write progress for
   `writeStallTimeoutMs` the connection closes (`stalled`).
 
 Watch the budget with `fastwaf_gw_budget_bytes{kind="reserved"}` against `{kind="limit"}`, and size the memory limit
 for your peak connections plus headroom. Raise `maxConnections` only together with memory: the connection cap and the
-budget both protect the pod, and whichever is reached first refuses.
+budget both protect the pod, and whichever is reached first decides.
 
 ## Replicas
 

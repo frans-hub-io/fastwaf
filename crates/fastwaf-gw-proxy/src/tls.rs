@@ -51,21 +51,21 @@ pub const TLS_CONN_RESERVE: u64 = 40 * 1024;
 /// verifier sees it.
 pub const CLIENT_AUTH_HANDSHAKE_RESERVE: u64 = 64 * 1024;
 
-/// Part of a client chain's two copies that [`TLS_CONN_RESERVE`] already has room for, so a
+/// Part of a client chain's two copies and of the names read from it that [`TLS_CONN_RESERVE`] already has room for, so a
 /// connection with a short chain (an ECDSA certificate and one intermediate) reserves no more
 /// than one without.
 pub const CLIENT_CHAIN_INCLUDED: u64 = 3 * 1024;
 
 /// Bytes reserved on top of [`TLS_CONN_RESERVE`] for a verified client chain until the
 /// connection closes: rustls keeps one copy, and the proxy keeps one to verify it again when
-/// the listener's client authentication changes. The first [`CLIENT_CHAIN_INCLUDED`] bytes are
-/// not counted.
-pub fn client_chain_reserve(chain: &[CertificateDer<'_>]) -> u64 {
+/// the listener's client authentication changes, and `names` bytes of names
+/// ([`crate::certid::names_kept`]). The first [`CLIENT_CHAIN_INCLUDED`] bytes are not counted.
+pub fn client_chain_reserve(chain: &[CertificateDer<'_>], names: u64) -> u64 {
     let one: usize = chain
         .iter()
         .map(|c| c.len() + std::mem::size_of::<CertificateDer<'_>>())
         .sum();
-    (2 * one as u64).saturating_sub(CLIENT_CHAIN_INCLUDED)
+    (2 * one as u64 + names).saturating_sub(CLIENT_CHAIN_INCLUDED)
 }
 
 /// Outcome of a TLS accept (`fastwaf_gw_tls_handshakes_total{result}`).
@@ -85,6 +85,8 @@ pub enum HandshakeResult {
     BadClientCert,
     /// The client certificate chain is over the size or count limit.
     CertChainTooLarge,
+    /// The client certificate has more names than the proxy keeps.
+    CertNamesTooMany,
     /// The client certificate carries none of `clientSans`.
     SanMismatch,
     /// The client sent an alert.
@@ -114,6 +116,7 @@ impl HandshakeResult {
             HandshakeResult::Expired => "expired",
             HandshakeResult::BadClientCert => "bad_client_cert",
             HandshakeResult::CertChainTooLarge => "cert_chain_too_large",
+            HandshakeResult::CertNamesTooMany => "cert_names_too_many",
             HandshakeResult::SanMismatch => "san_mismatch",
             HandshakeResult::PeerAlert => "peer_alert",
             HandshakeResult::Timeout => "timeout",

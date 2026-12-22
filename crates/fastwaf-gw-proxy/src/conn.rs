@@ -11,10 +11,14 @@
 //! evicts the source's oldest; younger ones are left alone, so a burst of new connections that
 //! are about to speak is not cut).
 //!
-//! When a listener is full, [`ListenerState::make_room`] closes one connection for the new one:
-//! a silent one, or one without a byte in either direction for [`evict_after_ms`], of the source
-//! that holds the most connections ([`crate::evict`] has the exact order). Without such a
-//! connection the new one is refused. Every step is O(log n) in the number of connections.
+//! When a listener is full, [`ConnTable::make_room`] closes one connection for the new one: a
+//! silent one, or one without a byte in either direction for [`min_idle`] ([`crate::evict`] has
+//! the exact order). When the pod memory budget is spent, [`ConnTable::make_room_in_pod`] does
+//! the same over the connections of every listener. Without such a connection the new one is
+//! refused. Every step is O(log n) in the number of connections.
+//!
+//! Locks: a listener's connections, the listener list, the pod's pressure and the displacement
+//! table have a lock each, and no code holds two of them at once.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -29,7 +33,9 @@ use fastwaf_gw_model::{CompiledListener, ListenerId, RouteId};
 use ipnet::IpNet;
 use tokio_util::sync::CancellationToken;
 
-use crate::evict::{EvictIndex, Now, Order};
+use crate::evict::{
+    Displaced, EvictIndex, MAX_STEPS, MinIdle, Now, Pressure, Room, Search, Victim,
+};
 use crate::metrics::{Metrics, l1};
 use crate::mqtt::PeerTls;
 
@@ -66,11 +72,17 @@ pub const SILENT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Longest time without a byte in either direction that keeps a connection from being closed for
 /// a new one: one and a half times the 60 s keep-alive interval most clients use.
 pub const EVICT_IDLE_MS: u64 = 90_000;
+/// The same after a lasting shortage of room.
+pub const EVICT_IDLE_FLOOR_MS: u64 = 10_000;
 
-/// How long a connection must have carried no byte before a full listener may close it for a new
-/// one: [`EVICT_IDLE_MS`], or half of the listener's `idleTimeoutMs` when that is shorter.
-pub fn evict_after_ms(limits: &ListenerLimitsIr) -> u64 {
-    (u64::from(limits.idle_timeout_ms) / 2).clamp(1, EVICT_IDLE_MS)
+/// How long a connection must have carried no byte before it may be closed for a new one:
+/// [`EVICT_IDLE_MS`], or half of the listener's `idleTimeoutMs` when that is shorter; lowered
+/// towards [`EVICT_IDLE_FLOOR_MS`] while there is no room.
+pub fn min_idle(limits: &ListenerLimitsIr) -> MinIdle {
+    MinIdle::new(
+        (u64::from(limits.idle_timeout_ms) / 2).clamp(1, EVICT_IDLE_MS),
+        EVICT_IDLE_FLOOR_MS,
+    )
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -196,7 +208,9 @@ impl ConnInfo {
             return;
         }
         if let Some(state) = self.owner.get().and_then(Weak::upgrade) {
-            lock(&state.conns).settle(self.id, self.last_traffic_ms());
+            lock(&state.room)
+                .index
+                .settle(self.id, self.last_traffic_ms());
         }
     }
 
@@ -204,7 +218,7 @@ impl ConnInfo {
         if self.kill.is_cancelled() || self.drain.is_cancelled() {
             Now::Gone
         } else if self.is_silent() {
-            Now::Fresh
+            Now::Fresh(self.opened)
         } else {
             Now::LastTraffic(self.last_traffic_ms())
         }
@@ -379,6 +393,51 @@ impl Drop for CapacityShare<'_> {
     }
 }
 
+fn entry_now(w: &Weak<ConnInfo>) -> Now {
+    w.upgrade().map_or(Now::Gone, |c| c.state_now())
+}
+
+/// Closes the connection chosen to make room: a silent one is cut (`evicted`), an idle one is
+/// asked to close ([`EVICTED_IDLE`]).
+fn close_victim(victim: &Victim<Weak<ConnInfo>>) -> Option<Arc<ConnInfo>> {
+    let conn = victim.value.upgrade()?;
+    if victim.fresh {
+        conn.kill.cancel();
+    } else {
+        conn.close_soon(EVICTED_IDLE);
+    }
+    Some(conn)
+}
+
+/// A new connection's claim to room. Its source counts as holding its other connections, or
+/// the idle connections of others it displaced recently when those are more; what was already
+/// closed for this very connection does not count, so that it can get all the memory it needs.
+#[derive(Clone, Copy, Debug)]
+pub struct Claim {
+    source: IpAddr,
+    registered: bool,
+    closed: usize,
+}
+
+impl Claim {
+    /// The claim of a connection of `source` that is not registered yet.
+    pub fn new(source: IpAddr) -> Self {
+        Claim {
+            source,
+            registered: false,
+            closed: 0,
+        }
+    }
+
+    /// The same claim once the connection is registered.
+    pub fn registered(self) -> Self {
+        Claim {
+            registered: true,
+            ..self
+        }
+    }
+}
+
 /// Closes a silent connection to make room.
 fn evict_silent(w: &Weak<ConnInfo>) -> bool {
     match w.upgrade() {
@@ -398,7 +457,7 @@ pub struct ListenerState {
     pub key: BindKey,
     open: AtomicU32,
     per_source: Mutex<HashMap<IpAddr, u32>>,
-    conns: Mutex<EvictIndex<Weak<ConnInfo>>>,
+    room: Mutex<Room<Weak<ConnInfo>>>,
     handshakes: Mutex<(usize, HashMap<IpAddr, usize>)>,
     rate: Mutex<Option<(RateLimitIr, Arc<LocalLimiter>)>>,
 }
@@ -487,7 +546,7 @@ impl ListenerState {
             key,
             open: AtomicU32::new(0),
             per_source: Mutex::new(HashMap::new()),
-            conns: Mutex::new(EvictIndex::new(Order::LargestSource)),
+            room: Mutex::new(Room::default()),
             handshakes: Mutex::new((0, HashMap::new())),
             rate: Mutex::new(None),
         })
@@ -527,7 +586,7 @@ impl ListenerState {
     }
 
     /// Takes a connection slot of `source` (`maxConnectionsPerSource`). The flag is true when
-    /// the listener was at `maxConnections`: the caller then needs [`ListenerState::make_room`],
+    /// the listener was at `maxConnections`: the caller then needs [`ConnTable::make_room`],
     /// or gives the slot back.
     pub fn take_slot(
         self: &Arc<Self>,
@@ -553,36 +612,6 @@ impl ListenerState {
         Ok((guard, full))
     }
 
-    /// Closes one connection so that a new one of `source` fits at time `at`
-    /// ([`ConnTable::now_ms`]) and returns it: a silent one is cut (`evicted`), one idle for at
-    /// least `min_idle` milliseconds is asked to close ([`EVICTED_IDLE`]). `None` when no
-    /// connection may be closed for this source. While the listener holds more than `max`
-    /// connections (the limit was lowered), only a silent one goes, so the number falls to the
-    /// limit as connections end.
-    pub fn make_room(
-        &self,
-        source: IpAddr,
-        max: u32,
-        at: u64,
-        min_idle: u64,
-    ) -> Option<Arc<ConnInfo>> {
-        let state = |w: &Weak<ConnInfo>| w.upgrade().map_or(Now::Gone, |c| c.state_now());
-        let mut idx = lock(&self.conns);
-        let victim = if idx.len() > usize::try_from(max).unwrap_or(usize::MAX) {
-            idx.pick_fresh(source, state)
-        } else {
-            idx.pick(source, at, min_idle, state)
-        }?;
-        drop(idx);
-        let conn = victim.value.upgrade()?;
-        if victim.fresh {
-            conn.kill.cancel();
-        } else {
-            conn.close_soon(EVICTED_IDLE);
-        }
-        Some(conn)
-    }
-
     /// Registers a new connection, silent for now. When its source then holds more than `cap`
     /// silent connections, the source's oldest one is closed if it has been silent for
     /// [`SILENT_GRACE`]; returns `true` when one was closed.
@@ -600,7 +629,8 @@ impl ListenerState {
         let cap = usize::try_from(cap.max(1)).unwrap_or(usize::MAX);
         let grace = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
         let source = source_key(conn.source);
-        let mut idx = lock(&self.conns);
+        let mut room = lock(&self.room);
+        let idx = &mut room.index;
         let _ = conn.owner.set(Arc::downgrade(self));
         idx.insert(conn.id, source, Arc::downgrade(conn));
         let mut evicted = false;
@@ -621,12 +651,12 @@ impl ListenerState {
 
     /// Removes a connection that has closed.
     pub fn unregister(&self, conn: &ConnInfo) {
-        lock(&self.conns).remove(conn.id);
+        lock(&self.room).index.remove(conn.id);
     }
 
     /// Silent connections now.
     pub fn silent_count(&self) -> usize {
-        lock(&self.conns).fresh_len()
+        lock(&self.room).index.fresh_len()
     }
 
     /// Closes the oldest silent connection of any source; `true` when one was found.
@@ -649,8 +679,9 @@ impl ListenerState {
         &self,
         next: impl Fn(&EvictIndex<Weak<ConnInfo>>) -> Option<u64>,
     ) -> bool {
-        let mut idx = lock(&self.conns);
-        while let Some(id) = next(&idx) {
+        let mut room = lock(&self.room);
+        let idx = &mut room.index;
+        while let Some(id) = next(idx) {
             let Some(conn) = idx.get(id).and_then(Weak::upgrade) else {
                 idx.remove(id);
                 continue;
@@ -699,6 +730,9 @@ pub struct ConnTable {
     next: AtomicU64,
     peak: AtomicU64,
     epoch: Instant,
+    listeners: Mutex<Vec<Weak<ListenerState>>>,
+    pressure: Mutex<Pressure>,
+    displaced: Mutex<Displaced>,
 }
 
 impl Default for ConnTable {
@@ -708,6 +742,9 @@ impl Default for ConnTable {
             next: AtomicU64::new(0),
             peak: AtomicU64::new(0),
             epoch: Instant::now(),
+            listeners: Mutex::new(Vec::new()),
+            pressure: Mutex::new(Pressure::default()),
+            displaced: Mutex::new(Displaced::default()),
         }
     }
 }
@@ -738,6 +775,112 @@ impl Drop for ConnGuard {
 }
 
 impl ConnTable {
+    /// Adds a listener whose connections [`ConnTable::make_room_in_pod`] may close.
+    pub fn add_listener(&self, state: &Arc<ListenerState>) {
+        let mut all = lock(&self.listeners);
+        all.retain(|w| w.strong_count() > 0);
+        all.push(Arc::downgrade(state));
+    }
+
+    fn displaced(&self, claim: &Claim, at: u64) -> usize {
+        lock(&self.displaced)
+            .count(claim.source, at)
+            .saturating_sub(claim.closed)
+    }
+
+    /// Closes the chosen connection; an idle one of another source counts against the claim's.
+    fn close_for(
+        &self,
+        claim: &mut Claim,
+        at: u64,
+        victim: &Victim<Weak<ConnInfo>>,
+    ) -> Option<Arc<ConnInfo>> {
+        let conn = close_victim(victim)?;
+        if !victim.fresh && source_key(conn.source) != claim.source {
+            lock(&self.displaced).add(claim.source, at);
+            claim.closed += 1;
+        }
+        Some(conn)
+    }
+
+    /// Closes one connection of a full listener so that a new one fits, and returns it. `None`
+    /// when no connection may be closed for it. While the listener holds
+    /// more than `maxConnections` (the limit was lowered), only a silent one goes, so the number
+    /// falls to the limit as connections end.
+    pub fn make_room(
+        &self,
+        state: &ListenerState,
+        claim: &mut Claim,
+        limits: &ListenerLimitsIr,
+    ) -> Option<Arc<ConnInfo>> {
+        let at = self.now_ms();
+        let held = self.displaced(claim, at);
+        let max = usize::try_from(limits.max_connections).unwrap_or(usize::MAX);
+        let victim = {
+            let mut room = lock(&state.room);
+            let idle = (room.index.len() <= max).then(|| min_idle(limits));
+            room.choose(claim.source, held, at, idle, entry_now)
+        }?;
+        self.close_for(claim, at, &victim)
+    }
+
+    /// Closes one connection of any TCP or TLS listener so that its memory becomes free for a
+    /// new one, and returns it. The new one's source counts as holding what it holds on every
+    /// listener together. `limits` gives the limits of a listener, `None` when it is gone.
+    /// Listeners are searched one after the other and share [`MAX_STEPS`].
+    pub fn make_room_in_pod(
+        &self,
+        claim: &mut Claim,
+        limits: impl Fn(BindKey) -> Option<MinIdle>,
+    ) -> Option<Arc<ConnInfo>> {
+        let at = self.now_ms();
+        let listeners: Vec<(Arc<ListenerState>, MinIdle)> = lock(&self.listeners)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter_map(|s| limits(s.key).map(|m| (s, m)))
+            .collect();
+        let held: usize = listeners
+            .iter()
+            .map(|(s, _)| lock(&s.room).index.held_by(claim.source))
+            .sum();
+        let held = held
+            .saturating_sub(usize::from(claim.registered))
+            .max(self.displaced(claim, at));
+        let share = u32::try_from(listeners.len().max(1)).unwrap_or(u32::MAX);
+        let steps = (MAX_STEPS / share).max(16);
+        let find = |level| {
+            listeners
+                .iter()
+                .filter_map(|(s, m)| {
+                    let q = Search {
+                        newcomer: claim.source,
+                        held,
+                        at,
+                        level,
+                        min_idle: Some(*m),
+                        steps,
+                    };
+                    let c = lock(&s.room).index.find(&q, entry_now)?;
+                    Some((s, c))
+                })
+                .min_by_key(|(_, c)| c.rank())
+        };
+        let level = lock(&self.pressure).level(at);
+        let mut found = find(level);
+        if found.as_ref().is_none_or(|(_, c)| c.is_short()) {
+            let lowered = {
+                let mut p = lock(&self.pressure);
+                p.shortage(at).then(|| p.level(at))
+            };
+            if let Some(level) = lowered {
+                found = find(level);
+            }
+        }
+        let (state, candidate) = found?;
+        let victim = lock(&state.room).index.take(&candidate)?;
+        self.close_for(claim, at, &victim)
+    }
+
     /// Registers a new connection.
     pub fn register(
         self: &Arc<Self>,
@@ -863,14 +1006,15 @@ mod tests {
 
     /// Admission as the accept loop does it.
     fn admit(
+        table: &ConnTable,
         state: &Arc<ListenerState>,
         limits: &ListenerLimitsIr,
         source: IpAddr,
     ) -> Result<SlotGuard, Refusal> {
         let (slot, full) = state.take_slot(limits, source)?;
         if full
-            && state
-                .make_room(source, limits.max_connections, 0, u64::MAX)
+            && table
+                .make_room(state, &mut Claim::new(source), limits)
                 .is_none()
         {
             return Err(Refusal::ListenerFull);
@@ -892,18 +1036,21 @@ mod tests {
         let a: IpAddr = "198.51.100.1".parse().unwrap();
         let b: IpAddr = "198.51.100.2".parse().unwrap();
         let c: IpAddr = "198.51.100.3".parse().unwrap();
-        let g1 = admit(&state, &limits, a).unwrap();
-        assert_eq!(admit(&state, &limits, a).unwrap_err(), Refusal::SourceFull);
-        let _g2 = admit(&state, &limits, b).unwrap();
+        let table = Arc::new(ConnTable::default());
+        let g1 = admit(&table, &state, &limits, a).unwrap();
         assert_eq!(
-            admit(&state, &limits, c).unwrap_err(),
+            admit(&table, &state, &limits, a).unwrap_err(),
+            Refusal::SourceFull
+        );
+        let _g2 = admit(&table, &state, &limits, b).unwrap();
+        assert_eq!(
+            admit(&table, &state, &limits, c).unwrap_err(),
             Refusal::ListenerFull
         );
-        let table = Arc::new(ConnTable::default());
         let metrics = Arc::new(Metrics::default());
         let conn = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
         state.register(&conn.conn, CAP);
-        let g3 = admit(&state, &limits, c).unwrap();
+        let g3 = admit(&table, &state, &limits, c).unwrap();
         assert!(conn.conn.kill.is_cancelled());
         drop((g1, g3));
         assert_eq!(state.open(), 1);

@@ -84,6 +84,14 @@ async fn n_udp_sessions_fit_their_reservation_and_the_budget() {
     );
     assert_eq!(used, (warm + n) as u64 * UDP_SESSION_RESERVE);
     assert!(used <= proxy.ctx.budget.limit());
-    assert_eq!(round_trip(&extra).await, 0, "session N+1 does not fit");
-    assert_eq!(proxy.ctx.metrics.connections_value("udp", "admission"), 1);
+    assert_eq!(
+        round_trip(&extra).await,
+        1,
+        "session N+1 replaces the oldest unconfirmed one"
+    );
+    assert_eq!(proxy.ctx.metrics.closed_value("udp", "evicted"), 1);
+    assert_eq!(
+        proxy.ctx.budget.used(),
+        (warm + n) as u64 * UDP_SESSION_RESERVE
+    );
 }

@@ -1,9 +1,16 @@
 //! Names of a verified client certificate for the MQTT identity binding: the subject common
 //! names and the DNS and URI subject alternative names, read from the leaf's DER. Only
 //! certificates the handshake verified are read; an element that does not parse is skipped.
-//! [`not_after`] reads when the certificate expires.
+//! [`not_after`] reads when the certificate expires. A certificate with more names than
+//! [`MAX_NAMES`] or [`MAX_NAME_BYTES`] is refused before its names are copied ([`names_kept`]),
+//! so an identity rule never sees only a part of them.
 
 use fastwaf_gw_model::policy::PeerCert;
+
+/// Most names (common names, DNS and URI names together) of a client certificate.
+pub const MAX_NAMES: usize = 256;
+/// Most bytes of those names together.
+pub const MAX_NAME_BYTES: usize = 8 * 1024;
 
 const CN_OID: &[u8] = &[0x55, 0x04, 0x03];
 const SAN_OID: &[u8] = &[0x55, 0x1d, 0x11];
@@ -37,9 +44,9 @@ fn elements(mut b: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
-fn text(tag: u8, value: &[u8]) -> Option<String> {
+fn text(tag: u8, value: &[u8]) -> Option<&str> {
     match tag {
-        0x0c | 0x13 | 0x16 | 0x14 => std::str::from_utf8(value).ok().map(str::to_owned),
+        0x0c | 0x13 | 0x16 | 0x14 => std::str::from_utf8(value).ok(),
         _ => None,
     }
 }
@@ -96,11 +103,43 @@ pub fn not_after(der: &[u8]) -> Option<i64> {
     unix_time(tag, value)
 }
 
+enum Name<'a> {
+    Cn(&'a str),
+    Dns(&'a str),
+    Uri(&'a str),
+}
+
 /// The names of the certificate `der`.
 pub fn peer_cert(der: &[u8]) -> PeerCert {
     let mut out = PeerCert::default();
+    each_name(der, |name| match name {
+        Name::Cn(s) => out.common_names.push(s.to_owned()),
+        Name::Dns(s) => out.dns.push(s.to_owned()),
+        Name::Uri(s) => out.uris.push(s.to_owned()),
+    });
+    out
+}
+
+/// Heap bytes of the names the proxy keeps of the certificate `der` (the DNS names twice, for
+/// `clientSans` and for the policy); `None` when it has more than [`MAX_NAMES`] or
+/// [`MAX_NAME_BYTES`].
+pub fn names_kept(der: &[u8]) -> Option<u64> {
+    let (mut names, mut bytes, mut kept) = (0_usize, 0_usize, 0_usize);
+    each_name(der, |name| {
+        let (s, copies) = match name {
+            Name::Dns(s) => (s, 2),
+            Name::Cn(s) | Name::Uri(s) => (s, 1),
+        };
+        names += 1;
+        bytes += s.len();
+        kept += copies * (2 * std::mem::size_of::<String>() + s.len().next_multiple_of(16));
+    });
+    (names <= MAX_NAMES && bytes <= MAX_NAME_BYTES).then_some(kept as u64)
+}
+
+fn each_name<'a>(der: &'a [u8], mut f: impl FnMut(Name<'a>)) {
     let Some(mut fields) = tbs_fields(der) else {
-        return out;
+        return;
     };
     let subject = fields.nth(4);
     if let Some((0x30, subject)) = subject {
@@ -117,7 +156,7 @@ pub fn peer_cert(der: &[u8]) -> PeerCert {
                     continue;
                 }
                 if let Some(cn) = parts.next().and_then(|(t, v)| text(t, v)) {
-                    out.common_names.push(cn);
+                    f(Name::Cn(cn));
                 }
             }
         }
@@ -148,14 +187,13 @@ pub fn peer_cert(der: &[u8]) -> PeerCert {
                     continue;
                 };
                 match tag {
-                    0x82 => out.dns.push(s.to_owned()),
-                    0x86 => out.uris.push(s.to_owned()),
+                    0x82 => f(Name::Dns(s)),
+                    0x86 => f(Name::Uri(s)),
                     _ => {}
                 }
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

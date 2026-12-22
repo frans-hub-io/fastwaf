@@ -161,6 +161,10 @@ async fn slow_readers_are_bounded_and_closed_as_stalled() {
         s.set_nodelay(true).unwrap();
         stalled.push(s);
     }
+    eventually("every client is accepted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.connections_value("l", "accepted") == n as u64
+    })
+    .await;
     let started = Instant::now();
     let mut max_reserved = 0;
     let mut max_live = 0;
@@ -242,4 +246,25 @@ async fn terminate_connections_reserve_the_rustls_share() {
         proxy.ctx.budget.used() == 0
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quiet_connection_returns_its_grown_buffers() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "l", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut s = connect(port).await;
+    assert!(echo_roundtrip(&mut s, &[7; SMALL_BUF]).await);
+    assert!(proxy.ctx.budget.used() > RESERVE, "a full read grows");
+    eventually("the growth is returned", Duration::from_secs(8), || {
+        proxy.ctx.budget.used() == RESERVE
+    })
+    .await;
+    assert_eq!(proxy.ctx.conns.capacity_totals().0, 2 * SMALL_BUF as u64);
+    assert!(echo_roundtrip(&mut s, &[7; 3 * SMALL_BUF]).await);
 }

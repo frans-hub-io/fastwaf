@@ -129,6 +129,42 @@ async fn the_presented_chain_is_reserved_for_the_life_of_the_connection() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_certificate_with_too_many_names_is_refused_and_the_rest_is_reserved() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let ca = ClientPki::new();
+    let w = mtls_world(&proxy, port, &ca).await;
+    let names = |n: usize, pad: usize| -> Vec<String> {
+        (0..n)
+            .map(|i| format!("{}n{i}.example.com", "x".repeat(pad)))
+            .collect()
+    };
+    let key = KeyPair::generate().unwrap();
+    let many = ca.issue_named(&key, "device", &names(300, 0), NEVER);
+    let long = ca.issue_named(&key, "device", &names(180, 40), NEVER);
+    assert!(many.chain_bytes() < 16 * 1024 && long.chain_bytes() < 16 * 1024);
+    for v in [&TLS12, &TLS13] {
+        assert!(!admitted(port, many.config(&[v])).await, "300 names");
+        assert!(!admitted(port, long.config(&[v])).await, "over 8 KiB");
+    }
+    assert_eq!(handshakes(&proxy, "cert_names_too_many"), 4);
+    assert_eq!(handshakes(&proxy, "ok"), 0);
+    let client = ca.issue_named(&key, "device", &names(200, 0), NEVER);
+    let fixed = u64::from(w.settings.budget.conn_reserve_bytes) + TLS_CONN_RESERVE;
+    let chain = 2 * client.chain_bytes() as u64 - CLIENT_CHAIN_INCLUDED;
+    let mut s = tls_connect(port, SNI, client.config(&[&TLS13]))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut s, b"hello").await);
+    let used = proxy.ctx.budget.used();
+    let bytes: usize = names(200, 0).iter().map(String::len).sum();
+    assert!(
+        used >= fixed + chain + 2 * bytes as u64,
+        "{used} B reserved with {bytes} B of names"
+    );
+}
+
 /// Sleeps until `not_after` (unix seconds) is in the past.
 async fn past(not_after: u64) {
     while now_s() <= not_after {

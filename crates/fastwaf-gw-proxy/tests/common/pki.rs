@@ -90,7 +90,22 @@ impl ClientPki {
     }
 
     pub fn issue_for(&self, key: &KeyPair, cn: &str, not_after: u64) -> ClientCert {
+        self.issue_named(key, cn, &[], not_after)
+    }
+
+    /// [`ClientPki::issue_for`] with the DNS names `dns`.
+    pub fn issue_named(
+        &self,
+        key: &KeyPair,
+        cn: &str,
+        dns: &[String],
+        not_after: u64,
+    ) -> ClientCert {
         let mut p = params(cn, not_after);
+        p.subject_alt_names.extend(
+            dns.iter()
+                .map(|n| rcgen::SanType::DnsName(n.as_str().try_into().unwrap())),
+        );
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         let leaf = p.signed_by(key, &self.issuer).unwrap();
