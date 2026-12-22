@@ -250,9 +250,9 @@ async fn from_the_second_mark_slow_readers_are_reset_and_an_active_client_stays(
         bytes.load(Ordering::Acquire) > before + 1_000_000
     })
     .await;
+    assert_eq!(m.closed_total("tcp"), 9, "only the slow readers");
     done.store(true, Ordering::Release);
     active.await.unwrap();
-    assert_eq!(m.closed_total("tcp"), 9 + m.closed_value("tcp", "client"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
