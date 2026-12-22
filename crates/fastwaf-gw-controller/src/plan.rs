@@ -565,6 +565,8 @@ struct ListenerEval<'a> {
     /// The listener has unread references and those that were read are not enough to serve it,
     /// while the rest of the Gateway is served.
     left_out: bool,
+    /// The listener is not served, and a wider one on its port would take its hostname.
+    refusing: bool,
     in_topology: bool,
     shadowed_by: Option<String>,
 }
@@ -1055,6 +1057,7 @@ fn eval_listeners<'a>(
             servable,
             unread,
             left_out,
+            refusing: false,
             in_topology: false,
             shadowed_by: None,
         });
@@ -1128,7 +1131,45 @@ fn eval_listeners<'a>(
             }
         }
     }
+    keep_names(&mut out);
     out
+}
+
+/// Marks the TLS listeners that are not served but whose hostname a served listener on the same
+/// port also covers, so that the wider listener does not take over their names.
+fn keep_names(listeners: &mut [ListenerEval<'_>]) {
+    let host = |l: &ListenerEval<'_>| {
+        let h = l.spec.hostname.as_deref();
+        h.map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    };
+    for i in 0..listeners.len() {
+        let l = &listeners[i];
+        let Some(name) = host(l).filter(|_| l.servable && !l.in_topology && l.tls_mode.is_some())
+        else {
+            continue;
+        };
+        let port = u16::try_from(l.spec.port).unwrap_or(0);
+        let same_port: Vec<&ListenerEval<'_>> = listeners
+            .iter()
+            .filter(|o| o.spec.port == l.spec.port && o.tls_mode.is_some())
+            .filter(|o| o.in_topology || o.refusing)
+            .collect();
+        let covered = same_port.iter().any(|o| {
+            o.in_topology && intersect_hostname(host(o).as_deref(), &name).as_ref() == Some(&name)
+        });
+        if !covered || same_port.iter().any(|o| host(o).as_ref() == Some(&name)) {
+            continue;
+        }
+        let mut slot = hostname_slot(&name);
+        while same_port
+            .iter()
+            .any(|o| o.id == tls_listener_id(port, slot))
+        {
+            slot = slot % HOSTNAME_SLOTS + 1;
+        }
+        listeners[i].id = tls_listener_id(port, slot);
+        listeners[i].refusing = true;
+    }
 }
 
 fn namespace_allowed(world: &GwWorld, gw: &GatewayView, l: &ListenerSpec, route_ns: &str) -> bool {
@@ -2292,8 +2333,19 @@ pub fn plan_gateway(
         let mut shared = SharedDigests::default();
         let mut problems = Vec::new();
         let mut listener_irs = Vec::new();
-        for (i, l) in listeners.iter().enumerate().filter(|(_, l)| l.in_topology) {
+        for (i, l) in listeners.iter().enumerate() {
+            if !(l.in_topology || l.refusing) {
+                continue;
+            }
             let tls = match l.tls_mode {
+                // Without a route, the proxy closes the connections of a Passthrough listener.
+                Some(_) if l.refusing => Some(ListenerTlsIr {
+                    mode: TlsMode::Passthrough,
+                    certificates: Vec::new(),
+                    client_ca: None,
+                    client_sans: Vec::new(),
+                    client_auth: ClientAuth::None,
+                }),
                 Some(mode) => {
                     let mut digests = Vec::new();
                     for c in &l.certs {
