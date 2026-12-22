@@ -3,7 +3,7 @@
 //!
 //! | Object | Scope | What |
 //! |---|---|---|
-//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces and EndpointSlices as metadata only), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
+//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces as metadata only), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
 //! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch), the Lease and the state ConfigMap by name (create unrestricted) |
 //! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (`get` only: referenced listener certificates and client CA bundles are read by name, never listed or watched) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
