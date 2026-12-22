@@ -18,7 +18,7 @@ involved.
 For each accepted Gateway of its class, the controller creates in the release namespace:
 
 - a Deployment and a Service named `fwgw-<hash>` (the first 58 hex digits of the SHA-256 of the Gateway's namespace
-  and name, so the name is 63 characters), with one Service port per programmed listener;
+  and name, so the name is 63 characters), with one Service port per listener port;
 - a Secret `fwgw-<hash>-tls` with the proxies' snapshot server certificate, owned by the Deployment;
 - a NetworkPolicy: ingress on the listener ports, on 9444 from the controller pods and on 9090 from
   `gateway.networkPolicy.monitoringSelectors`; egress only to the pods each backend Service selects, on their target
@@ -26,12 +26,15 @@ For each accepted Gateway of its class, the controller creates in the release na
 - a PodDisruptionBudget with `minAvailable: 1` when the Gateway has two or more replicas.
 
 Each Gateway gets its own address, may reuse ports another Gateway uses, and receives only its own certificates. A
-parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, its objects are
-deleted by label; the controller sets no finalizers on your objects.
+parser problem or an overload on one Gateway does not reach another. When a Gateway is deleted, moves to
+another class or is refused, its objects are deleted by label; the controller sets no finalizers on your objects. They
+stay while the Gateway is accepted, also when none of its listeners can be programmed: the proxies then get a snapshot
+without listeners and bind no port.
 
 Every object carries the annotations `fastwaf.franshub.io/gateway` (`namespace/name`) and
 `fastwaf.franshub.io/gateway-uid`. The controller never takes over an object whose annotation names another Gateway:
-the Gateway then gets `Programmed=False` with reason `NameInUse`. The proxy pods also carry the Gateway's uid as a
+the Gateway then gets `Programmed=False` with reason `NameInUse`. When it cannot read who owns an object, it leaves
+the object alone, reports `Programmed=False` with reason `Pending`, and tries again. The proxy pods also carry the Gateway's uid as a
 label and in their environment, and the controller pushes to a pod only when both match the Gateway.
 
 The Gateway's `status.addresses` come from the Service: the `LoadBalancer` ingress, or the ClusterIP with

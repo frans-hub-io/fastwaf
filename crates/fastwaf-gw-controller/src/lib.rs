@@ -24,6 +24,7 @@ pub mod model;
 pub mod plan;
 pub mod provision;
 pub mod rbac;
+pub mod refs;
 mod runtime;
 pub mod status;
 pub mod tenancy;

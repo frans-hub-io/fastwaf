@@ -31,4 +31,6 @@ until a controller is back. Spread the controller replicas over nodes with `gate
 ## After an outage
 
 When a controller becomes leader again, it re-reads every object, recomputes every Gateway and pushes the result.
-Status catches up within a few seconds, and expired overrides are removed in the same pass.
+Status catches up within a few seconds, and expired overrides are removed in the same pass. A Gateway whose
+certificates or client CAs the new leader cannot read keeps its proxies and their snapshot unchanged until it can, see
+[Certificates](certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read).

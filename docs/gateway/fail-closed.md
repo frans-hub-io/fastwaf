@@ -55,6 +55,8 @@ reason `AppProtocol`.
 |---|---|
 | A proxy pod has no snapshot yet (start, or controller down) | it binds no listener and stays not Ready, so it gets no traffic |
 | A snapshot fails validation on the proxy | the last good snapshot keeps serving |
+| A listener's certificate or client CA is missing or not usable | the listener is unbound, the others keep serving; the Gateway keeps its Service and address |
+| A certificate or client CA cannot be read | the version read before stays in use, see [Certificates](operations/certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read) |
 | A backend Service is missing, not permitted or headless | its share of the weight is refused at accept (`backend_invalid`); the route reports `ResolvedRefs=False` |
 | No backend can be dialled within the retry budget | the client is closed; an MQTT client that sent CONNECT gets CONNACK 0x88 Server unavailable (MQTT 3.1.1: return code 3) |
 | The broker closes or resets the connection before its CONNACK, also while the proxy writes the CONNECT | the same CONNACK refusal; counted as `upstream` |

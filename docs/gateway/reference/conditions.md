@@ -23,16 +23,16 @@ controllers are kept.
 | `Accepted` | True | `Accepted`, `ListenersNotValid` (some listeners are not valid) |
 | `Accepted` | False | `ListenersNotValid` (none is), `UnsupportedAddress` (`spec.addresses` is set), `Pending` (the class is not accepted), `NamespaceNotAllowed` (the namespace is not admitted for the class, see [Security model](../security-model.md)), `LimitExceeded` (the namespace already has `gateway.tenancy.maxGatewaysPerNamespace` older Gateways of FastWAF classes) |
 | `Programmed` | True | `Programmed`: the Service has an address and a Ready proxy pod has applied the current snapshot |
-| `Programmed` | False | `AddressNotAssigned` (no address yet), `Pending` (waiting for a Ready pod to apply the snapshot, or for the proxies' certificate; the message says which), `NameInUse` (a proxy object with the Gateway's name belongs to another Gateway and is left alone), `Invalid` |
+| `Programmed` | False | `AddressNotAssigned` (no address yet), `Pending` (waiting for a Ready pod to apply the snapshot, for the proxies' certificate, or for a certificate, client CA or proxy object that the controller cannot read; the message says which), `NameInUse` (a proxy object with the Gateway's name belongs to another Gateway and is left alone), `Invalid` (the Gateway is not accepted, no listener can be programmed, or the snapshot cannot be built) |
 
 ## Listener
 
 | Type | Status | Reasons |
 |---|---|---|
 | `Accepted` | False | `UnsupportedProtocol` (not `TCP`, `TLS` or `UDP`), `PortUnavailable` (9090 and 9444 are the proxy's own ports), `UnsupportedValue` (unknown TLS mode, or client certificate validation mode `AllowInsecureFallback`), `NoValidCACertificate` (no client CA reference is usable) |
-| `ResolvedRefs` | False | `InvalidCertificateRef` (missing Secret, bad PEM, key does not match, larger than 64 KiB, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateRef` (client CA ConfigMap missing, without a usable `ca.crt`, larger than 64 KiB, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateKind` (a client CA that is not a ConfigMap), `RefNotPermitted` (a certificate or client CA in another namespace), `InvalidRouteKinds` |
+| `ResolvedRefs` | False | `InvalidCertificateRef` (missing Secret, bad PEM, key does not match, larger than 64 KiB, over the namespace's [budget](../operations/certificates.md#listener-certificates) or the 128 references of a Gateway, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateRef` (client CA ConfigMap missing, without a usable `ca.crt`, larger than 64 KiB, over the budget, or the namespace is not in `gateway.namespaces`), `InvalidCACertificateKind` (a client CA that is not a ConfigMap), `RefNotPermitted` (a certificate or client CA in another namespace), `Pending` (a certificate or client CA was not read: the Gateway is not accepted, or the message has the error of the read), `InvalidRouteKinds` |
 | `Conflicted` | True | `ProtocolConflict` (TCP and TLS on one port), `HostnameConflict` (same port, protocol and hostname) |
-| `Programmed` | False | `Invalid` (the listener is not valid, or a proxy pod cannot bind its port; the message has the pod's error), `Pending` (a second TCP or UDP listener on a port: only TLS listeners can share a port) |
+| `Programmed` | False | `Invalid` (the listener is not valid, or a proxy pod cannot bind its port; the message has the pod's error), `Pending` (a second TCP or UDP listener on a port: only TLS listeners can share a port; or a reference that was not read yet) |
 | `fastwaf.franshub.io/Override` | True | `OverrideActive`: a [`FastWafListenerOverride`](listeneroverride.md) is in force. Absent otherwise |
 
 `attachedRoutes` counts every accepted route, also routes that lose a TCP or UDP listener to an older route.
@@ -72,6 +72,8 @@ kubectl -n iot get fastwaflistenerpolicy edge-mqtts -o jsonpath='{.status.condit
 | Object | Type | Reason | When |
 |---|---|---|---|
 | Gateway | Warning | `InvalidCertificateRef`, `RefNotPermitted` | a listener certificate cannot be used (the message never contains key material) |
+| Gateway | Warning | `LimitExceeded` | a listener is over the number of objects a Gateway may reference |
+| Gateway | Warning | `ReferenceOutdated` | a certificate or client CA in use may be older than its object: the new version cannot be read, or does not fit in the namespace's budget |
 | Gateway | Warning | `ListenerOverride` | a listener override is in force |
 | Gateway | Warning | `SnapshotInvalid` | the Gateway's snapshot cannot be built |
 | Gateway | Warning | `NameInUse` | a proxy object with the Gateway's name belongs to another Gateway |

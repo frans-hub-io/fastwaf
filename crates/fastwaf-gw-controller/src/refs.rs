@@ -1,0 +1,910 @@
+//! Objects that listeners reference and the controller reads by name (contract amendments
+//! A27-C, A37-C and A38-C to A40-C): certificate Secrets and client CA ConfigMaps. None is
+//! listed or watched.
+//!
+//! - Only accepted Gateways cause reads, and one Gateway may name at most
+//!   [`MAX_GATEWAY_REFS`] distinct objects ([`gateway_refs`]).
+//! - Each namespace has its own data budget ([`RefCache`]), which does not
+//!   depend on what other namespaces use.
+//! - A pass reads at most [`READS_PER_PASS`] objects of a kind, taken in turn from every
+//!   namespace that has reads due, and ends after [`PASS_DEADLINE`].
+//! - An object is parsed once per version; every listener shares the result.
+//! - "Not read yet" and "the read failed" are states of their own ([`RefCache::unread`]), apart
+//!   from "does not exist".
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Debug;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fastwaf_core::Digest;
+use k8s_openapi::api::core::v1::{ConfigMap, Secret};
+use kube::{Client, Resource, ResourceExt};
+use rustls::pki_types::CertificateDer;
+use serde::de::DeserializeOwned;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::certs::{self, ListenerCert};
+use crate::model::{CaConfigMapView, CertRef, FrontendValidation, GatewayView, SecretView};
+use crate::plan::{GwWorld, NsName, refusal};
+
+/// Distinct certificate Secrets and client CA ConfigMaps one Gateway may reference.
+pub const MAX_GATEWAY_REFS: usize = 128;
+/// An object that was read is read again after this long.
+const REFRESH: Duration = Duration::from_secs(30);
+/// An object that was missing or whose read failed is read again after this long.
+const RETRY: Duration = Duration::from_secs(5);
+/// Objects of one kind read per pass at most; the rest wait for the next pass.
+const READS_PER_PASS: usize = 128;
+/// Reads in flight at once.
+const PARALLEL_READS: usize = 16;
+/// The reads of one pass end after this long; unfinished ones count as failed.
+const PASS_DEADLINE: Duration = Duration::from_secs(3);
+/// Failed reads in a row after which an object read before is reported as outdated.
+const OUTDATED_AFTER: u32 = 3;
+
+/// An object the controller holds.
+#[derive(Debug)]
+pub struct Loaded<T> {
+    /// The parsed data, shared by every listener that references it, or why it is not usable.
+    pub data: Result<Arc<T>, String>,
+    /// Why `data` may be older than the object in the cluster.
+    pub outdated: Option<String>,
+}
+
+impl<T> Clone for Loaded<T> {
+    fn clone(&self) -> Self {
+        Loaded {
+            data: self.data.clone(),
+            outdated: self.outdated.clone(),
+        }
+    }
+}
+
+impl<T> Loaded<T> {
+    /// Current data.
+    pub fn new(data: Result<T, String>) -> Self {
+        Loaded {
+            data: data.map(Arc::new),
+            outdated: None,
+        }
+    }
+}
+
+/// True for a name an object can have (a DNS subdomain). Gateway API does not check the names
+/// in references.
+pub fn is_object_name(name: &str) -> bool {
+    let alnum = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = name.as_bytes();
+    name.len() <= 253
+        && alnum(bytes.first())
+        && alnum(bytes.last())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
+/// What one Gateway's listeners reference and the controller may read.
+#[derive(Debug, Default)]
+pub struct GatewayRefs {
+    /// Certificate Secrets, in listener order.
+    pub certificates: Vec<NsName>,
+    /// Client CA ConfigMaps, in listener order.
+    pub client_cas: Vec<NsName>,
+    /// Listeners (by index) whose references would exceed [`MAX_GATEWAY_REFS`]; none of their
+    /// references is read for them.
+    pub over: BTreeSet<usize>,
+}
+
+/// The objects the listeners of `gw` reference, up to [`MAX_GATEWAY_REFS`] distinct ones.
+/// Listeners are counted in spec order.
+pub fn gateway_refs(world: &GwWorld, gw: &GatewayView) -> GatewayRefs {
+    let ns = &gw.meta.key.namespace;
+    let mut out = GatewayRefs::default();
+    if !world.gateway_namespaces.contains(ns) {
+        return out;
+    }
+    let readable =
+        |r: &CertRef, kind: &str| r.group.is_empty() && r.kind == kind && r.namespace == *ns;
+    let mut seen: BTreeSet<(bool, &str)> = BTreeSet::new();
+    for (i, l) in gw.listeners.iter().enumerate() {
+        let terminates =
+            l.protocol == "TLS" && l.tls.as_ref().is_none_or(|t| t.mode == "Terminate");
+        if !terminates {
+            continue;
+        }
+        let certs = l
+            .tls
+            .iter()
+            .flat_map(|t| t.certificate_refs.iter())
+            .filter(|r| readable(r, "Secret"))
+            .map(|r| (false, r.name.as_str()));
+        let cas = gw
+            .frontend
+            .for_port(l.port)
+            .into_iter()
+            .flat_map(|v: &FrontendValidation| v.ca_refs.iter())
+            .filter(|r| readable(r, "ConfigMap"))
+            .map(|r| (true, r.name.as_str()));
+        let mut new: Vec<(bool, &str)> = Vec::new();
+        for r in certs.chain(cas) {
+            if is_object_name(r.1) && !seen.contains(&r) && !new.contains(&r) {
+                new.push(r);
+                if seen.len() + new.len() > MAX_GATEWAY_REFS {
+                    break;
+                }
+            }
+        }
+        if seen.len() + new.len() > MAX_GATEWAY_REFS {
+            out.over.insert(i);
+            continue;
+        }
+        for (ca, name) in new {
+            seen.insert((ca, name));
+            let key = NsName::new(ns.clone(), name);
+            if ca {
+                out.client_cas.push(key);
+            } else {
+                out.certificates.push(key);
+            }
+        }
+    }
+    out
+}
+
+/// The certificate Secrets and client CA ConfigMaps of every Gateway the controller serves,
+/// those of older Gateways first. Refused Gateways cause no reads.
+pub(crate) fn wanted(world: &GwWorld) -> (Vec<NsName>, Vec<NsName>) {
+    let mut gateways: Vec<&GatewayView> = world
+        .our_gateways()
+        .iter()
+        .filter_map(|k| world.gateways.get(k))
+        .filter(|gw| refusal(world, gw).is_none())
+        .collect();
+    gateways.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    let (mut certificates, mut cas) = (Vec::new(), Vec::new());
+    let (mut seen_certificates, mut seen_cas) = (BTreeSet::new(), BTreeSet::new());
+    for gw in gateways {
+        let refs = gateway_refs(world, gw);
+        for k in refs.certificates {
+            if seen_certificates.insert(k.clone()) {
+                certificates.push(k);
+            }
+        }
+        for k in refs.client_cas {
+            if seen_cas.insert(k.clone()) {
+                cas.push(k);
+            }
+        }
+    }
+    (certificates, cas)
+}
+
+/// An object kind read by name.
+pub(crate) trait Referenced: 'static {
+    /// The Kubernetes object.
+    type Object: Clone
+        + Debug
+        + DeserializeOwned
+        + Send
+        + Resource<Scope = k8s_openapi::NamespaceResourceScope, DynamicType = ()>;
+    /// What the listeners use.
+    type Data: Send + Sync;
+    /// Bytes of data kept over all namespaces of `gateway.namespaces`.
+    const TOTAL_BYTES: usize;
+    /// Most bytes of data kept for one namespace.
+    const NAMESPACE_BYTES: usize;
+    /// Bytes of data one namespace can always use, whatever the number of namespaces.
+    const NAMESPACE_MIN_BYTES: usize;
+    /// Largest object whose data is parsed.
+    const MAX_OBJECT_BYTES: usize;
+    /// What the data is, for messages.
+    const WHAT: &'static str;
+
+    /// Bytes of data that count against the budget.
+    fn size(object: &Self::Object) -> usize;
+    /// Parses the object. `salt_key` is the key of the current leadership.
+    fn parse(key: &NsName, object: Self::Object, salt_key: &[u8]) -> Result<Self::Data, String>;
+    /// Overwrites data that is not used.
+    fn discard(_object: Self::Object) {}
+}
+
+/// Listener certificate Secrets.
+#[derive(Debug)]
+pub(crate) struct Certificates;
+
+fn zero_data(s: &mut Secret) {
+    for v in s.data.iter_mut().flat_map(|d| d.values_mut()) {
+        zeroize::Zeroize::zeroize(&mut v.0);
+    }
+}
+
+/// The view of a Secret read by name, keeping its data only when it is at most
+/// `MAX_SECRET_BYTES`. The Secret's own data is zeroed.
+pub(crate) fn secret_view(key: &NsName, mut s: Secret) -> SecretView {
+    let size = Certificates::size(&s);
+    let mut view = SecretView {
+        key: key.clone(),
+        uid: s.uid().unwrap_or_default(),
+        resource_version: s.resource_version().unwrap_or_default(),
+        type_: s.type_.clone().unwrap_or_default(),
+        cert_pem: Vec::new(),
+        key_pem: Vec::new(),
+        problem: None,
+    };
+    if size > certs::MAX_SECRET_BYTES {
+        view.problem = Some(format!(
+            "Secret is larger than {} bytes",
+            certs::MAX_SECRET_BYTES
+        ));
+    } else if view.type_ == "kubernetes.io/tls"
+        && let Some(data) = &s.data
+    {
+        view.cert_pem = data.get("tls.crt").map(|b| b.0.clone()).unwrap_or_default();
+        view.key_pem = data.get("tls.key").map(|b| b.0.clone()).unwrap_or_default();
+    }
+    zero_data(&mut s);
+    view
+}
+
+impl Referenced for Certificates {
+    type Object = Secret;
+    type Data = ListenerCert;
+    const TOTAL_BYTES: usize = 32 * 1024 * 1024;
+    const NAMESPACE_BYTES: usize = 2 * 1024 * 1024;
+    const NAMESPACE_MIN_BYTES: usize = 256 * 1024;
+    const MAX_OBJECT_BYTES: usize = certs::MAX_SECRET_BYTES;
+    const WHAT: &'static str = "certificate";
+
+    fn size(object: &Secret) -> usize {
+        object
+            .data
+            .iter()
+            .flat_map(|d| d.values())
+            .map(|b| b.0.len())
+            .sum()
+    }
+
+    fn parse(key: &NsName, object: Secret, salt_key: &[u8]) -> Result<ListenerCert, String> {
+        certs::certificate(&secret_view(key, object), salt_key).map(ListenerCert::new)
+    }
+
+    fn discard(mut object: Secret) {
+        zero_data(&mut object);
+    }
+}
+
+/// Client CA ConfigMaps.
+#[derive(Debug)]
+pub(crate) struct ClientCas;
+
+/// The view of a client CA ConfigMap read by name, keeping `ca.crt` only when it is at most
+/// `MAX_CA_BYTES`. Other keys are never kept.
+pub(crate) fn ca_view(key: &NsName, mut c: ConfigMap) -> CaConfigMapView {
+    let ca = c.data.take().and_then(|mut d| d.remove("ca.crt"));
+    let problem = (ca.as_ref().map_or(0, String::len) > certs::MAX_CA_BYTES)
+        .then(|| format!("ca.crt is larger than {} bytes", certs::MAX_CA_BYTES));
+    CaConfigMapView {
+        key: key.clone(),
+        ca_pem: ca.filter(|_| problem.is_none()),
+        problem,
+    }
+}
+
+impl Referenced for ClientCas {
+    type Object = ConfigMap;
+    type Data = Vec<CertificateDer<'static>>;
+    const TOTAL_BYTES: usize = 8 * 1024 * 1024;
+    const NAMESPACE_BYTES: usize = 512 * 1024;
+    const NAMESPACE_MIN_BYTES: usize = certs::MAX_CA_BYTES;
+    const MAX_OBJECT_BYTES: usize = certs::MAX_CA_BYTES;
+    const WHAT: &'static str = "client CA";
+
+    fn size(object: &ConfigMap) -> usize {
+        object
+            .data
+            .as_ref()
+            .and_then(|d| d.get("ca.crt"))
+            .map_or(0, String::len)
+    }
+
+    fn parse(key: &NsName, object: ConfigMap, _salt_key: &[u8]) -> Result<Self::Data, String> {
+        certs::client_ca(&ca_view(key, object))
+    }
+}
+
+enum State<T> {
+    /// Never read successfully.
+    Unread,
+    /// The last read found no such object.
+    Missing,
+    /// Parsed; `bytes` count against the namespace's budget.
+    Held { loaded: Loaded<T>, bytes: usize },
+    /// Read, but there was no room for its data.
+    NoRoom(Loaded<T>),
+}
+
+struct Entry<T> {
+    state: State<T>,
+    /// uid and resourceVersion of the object in `state`.
+    version: (String, String),
+    /// When the last read ended; `None` before the first one.
+    fetched: Option<Instant>,
+    /// Failed reads since the last good one, and the last error.
+    failures: u32,
+    error: String,
+}
+
+impl<T> Default for Entry<T> {
+    fn default() -> Self {
+        Entry {
+            state: State::Unread,
+            version: Default::default(),
+            fetched: None,
+            failures: 0,
+            error: String::new(),
+        }
+    }
+}
+
+impl<T> Entry<T> {
+    fn bytes(&self) -> usize {
+        match &self.state {
+            State::Held { bytes, .. } => *bytes,
+            _ => 0,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        let every = match &self.state {
+            State::Held { .. } | State::NoRoom(_) if self.failures == 0 => REFRESH,
+            _ => RETRY,
+        };
+        self.fetched
+            .is_none_or(|t| now.saturating_duration_since(t) >= every)
+    }
+}
+
+/// The objects of one kind that the served Gateways reference.
+pub(crate) struct RefCache<R: Referenced> {
+    entries: BTreeMap<NsName, Entry<R::Data>>,
+    /// Bytes of data kept for each namespace at most: an equal share of
+    /// [`Referenced::TOTAL_BYTES`] within fixed bounds. It depends only on the controller's
+    /// settings, so one namespace never takes room from another.
+    namespace_bytes: usize,
+    salt_key: Vec<u8>,
+    turn: usize,
+    #[cfg(test)]
+    parsed: u64,
+}
+
+impl<R: Referenced> RefCache<R> {
+    /// An empty cache for a controller that may read in `namespaces` namespaces. Certificates
+    /// are salted with `salt_key`.
+    pub(crate) fn new(namespaces: usize, salt_key: Vec<u8>) -> Self {
+        RefCache {
+            entries: BTreeMap::new(),
+            namespace_bytes: (R::TOTAL_BYTES / namespaces.max(1))
+                .clamp(R::NAMESPACE_MIN_BYTES, R::NAMESPACE_BYTES),
+            salt_key,
+            turn: 0,
+            #[cfg(test)]
+            parsed: 0,
+        }
+    }
+
+    fn used(&self, namespace: &str) -> usize {
+        self.entries
+            .iter()
+            .filter(|(k, _)| k.namespace == namespace)
+            .map(|(_, e)| e.bytes())
+            .sum()
+    }
+
+    /// Records a read that succeeded: the object, or `None` when it does not exist. Data that
+    /// does not fit in the namespace's budget is refused; it never replaces usable data that is
+    /// held.
+    fn store(&mut self, key: &NsName, object: Option<R::Object>, at: Instant) {
+        let others = self.used(&key.namespace) - self.entries.get(key).map_or(0, Entry::bytes);
+        let limit = self.namespace_bytes;
+        let entry = self.entries.entry(key.clone()).or_default();
+        entry.fetched = Some(at);
+        entry.failures = 0;
+        entry.error.clear();
+        let Some(object) = object else {
+            entry.state = State::Missing;
+            entry.version = Default::default();
+            return;
+        };
+        let version = (
+            object.uid().unwrap_or_default(),
+            object.resource_version().unwrap_or_default(),
+        );
+        if let State::Held { loaded, .. } = &mut entry.state
+            && entry.version == version
+        {
+            loaded.outdated = None;
+            R::discard(object);
+            return;
+        }
+        let size = R::size(&object);
+        if size <= R::MAX_OBJECT_BYTES && others + size > limit {
+            R::discard(object);
+            let why = format!(
+                "the {limit} bytes of {} data the controller keeps for namespace {} are used up; reduce the number of distinct objects its Gateways reference",
+                R::WHAT,
+                key.namespace
+            );
+            match &mut entry.state {
+                State::Held { loaded, .. } if loaded.data.is_ok() => {
+                    loaded.outdated = Some(format!(
+                        "the new version is not used, the version read before still is: {why}"
+                    ));
+                }
+                state => {
+                    *state = State::NoRoom(Loaded {
+                        data: Err(why),
+                        outdated: None,
+                    });
+                }
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.parsed += 1;
+        }
+        let loaded = Loaded::new(R::parse(key, object, &self.salt_key));
+        let bytes = if loaded.data.is_ok() { size } else { 0 };
+        entry.version = version;
+        entry.state = State::Held { loaded, bytes };
+    }
+
+    /// Records a failed read: what was read before stays in use, and the object is read again
+    /// soon.
+    fn failed(&mut self, key: &NsName, error: String, at: Instant) {
+        let entry = self.entries.entry(key.clone()).or_default();
+        entry.fetched = Some(at);
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= OUTDATED_AFTER
+            && let State::Held { loaded, .. } = &mut entry.state
+        {
+            loaded.outdated = Some(format!(
+                "it cannot be read again ({error}); the version read before is still used"
+            ));
+        }
+        entry.error = error;
+    }
+
+    /// The keys of `wanted` to read now, at most [`READS_PER_PASS`]: one from every namespace
+    /// in turn, and within a namespace first those never read, in the given order, then the
+    /// longest waiting. Also whether keys that were never tried are left out.
+    fn due(&mut self, wanted: &[NsName], now: Instant) -> (Vec<NsName>, bool) {
+        /// When the object was last read, its place in `wanted`, and its key.
+        type Waiting<'k> = (Option<Instant>, usize, &'k NsName);
+        let mut queues: BTreeMap<&str, Vec<Waiting<'_>>> = BTreeMap::new();
+        for (i, k) in wanted.iter().enumerate() {
+            let fetched = match self.entries.get(k) {
+                Some(e) if !e.due(now) => continue,
+                Some(e) => e.fetched,
+                None => None,
+            };
+            queues
+                .entry(&k.namespace)
+                .or_default()
+                .push((fetched, i, k));
+        }
+        let mut queues: Vec<_> = queues
+            .into_values()
+            .map(|mut q| {
+                q.sort();
+                q.into_iter()
+            })
+            .collect();
+        if queues.is_empty() {
+            return (Vec::new(), false);
+        }
+        let start = self.turn % queues.len();
+        queues.rotate_left(start);
+        self.turn = start + READS_PER_PASS.min(queues.len());
+        let mut out = Vec::new();
+        while out.len() < READS_PER_PASS {
+            let before = out.len();
+            for q in &mut queues {
+                if out.len() < READS_PER_PASS
+                    && let Some((_, _, k)) = q.next()
+                {
+                    out.push(k.clone());
+                }
+            }
+            if out.len() == before {
+                break;
+            }
+        }
+        let left = queues
+            .iter_mut()
+            .any(|q| q.any(|(fetched, _, _)| fetched.is_none()));
+        (out, left)
+    }
+
+    /// Reads the objects of `wanted` that are due with `read` and forgets the others. Returns
+    /// whether some were never tried yet, so the next pass should not wait.
+    pub(crate) async fn refresh<F, Fut>(&mut self, wanted: &[NsName], read: F) -> bool
+    where
+        F: Fn(NsName) -> Fut,
+        Fut: Future<Output = Result<Option<R::Object>, String>> + Send + 'static,
+    {
+        let keep: BTreeSet<&NsName> = wanted.iter().collect();
+        self.entries.retain(|k, _| keep.contains(k));
+        let (due, left) = self.due(wanted, Instant::now());
+        if due.is_empty() {
+            return false;
+        }
+        let slots = Arc::new(Semaphore::new(PARALLEL_READS));
+        let mut reads = JoinSet::new();
+        for (i, key) in due.iter().enumerate() {
+            let slots = Arc::clone(&slots);
+            let job = read(key.clone());
+            reads.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                (i, job.await)
+            });
+        }
+        let mut results: HashMap<usize, Result<Option<R::Object>, String>> = HashMap::new();
+        let _ = tokio::time::timeout(PASS_DEADLINE, async {
+            while let Some(done) = reads.join_next().await {
+                if let Ok((i, r)) = done {
+                    results.insert(i, r);
+                }
+            }
+        })
+        .await;
+        reads.abort_all();
+        let at = Instant::now();
+        for (i, key) in due.iter().enumerate() {
+            match results.remove(&i) {
+                Some(Ok(object)) => self.store(key, object, at),
+                Some(Err(e)) => self.failed(key, e, at),
+                None => self.failed(key, "the API server did not answer in time".into(), at),
+            }
+        }
+        left
+    }
+
+    /// [`RefCache::refresh`] from the API server.
+    pub(crate) async fn refresh_from(&mut self, client: &Client, wanted: &[NsName]) -> bool {
+        self.refresh(wanted, |key| {
+            let api: kube::Api<R::Object> = kube::Api::namespaced(client.clone(), &key.namespace);
+            async move {
+                api.get_opt(&key.name).await.map_err(|e| {
+                    let kind = R::Object::kind(&());
+                    tracing::debug!(object = %key, %kind, error = %e, "cannot read a referenced object");
+                    read_error(&e)
+                })
+            }
+        })
+        .await
+    }
+
+    /// The objects held.
+    pub(crate) fn loaded(&self) -> BTreeMap<NsName, Loaded<R::Data>> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| match &e.state {
+                State::Held { loaded, .. } | State::NoRoom(loaded) => {
+                    Some((k.clone(), loaded.clone()))
+                }
+                State::Unread | State::Missing => None,
+            })
+            .collect()
+    }
+
+    /// The keys of `wanted` that were never read, and why.
+    pub(crate) fn unread(&self, wanted: &[NsName]) -> BTreeMap<NsName, String> {
+        wanted
+            .iter()
+            .filter_map(|k| match self.entries.get(k) {
+                None => Some((k.clone(), "not read yet".to_owned())),
+                Some(e) => matches!(e.state, State::Unread)
+                    .then(|| (k.clone(), format!("cannot be read: {}", e.error))),
+            })
+            .collect()
+    }
+}
+
+/// A failed API call, for status messages.
+pub(crate) fn read_error(e: &kube::Error) -> String {
+    match e {
+        kube::Error::Api(s) => format!("the API server answered {} {}", s.code, s.reason),
+        _ => "the API server did not answer".into(),
+    }
+}
+
+/// The digest of an object shared by several listeners, computed once per plan.
+#[derive(Default)]
+pub(crate) struct SharedDigests(HashMap<usize, Digest>);
+
+impl SharedDigests {
+    /// The digest of `object`, from `add` the first time.
+    pub(crate) fn get<T, E>(
+        &mut self,
+        object: &Arc<T>,
+        add: impl FnOnce(&T) -> Result<Digest, E>,
+    ) -> Result<Digest, E> {
+        let id = Arc::as_ptr(object).addr();
+        if let Some(d) = self.0.get(&id) {
+            return Ok(*d);
+        }
+        let d = add(object)?;
+        self.0.insert(id, d);
+        Ok(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::certs::tests::test_ca;
+
+    type Certs = RefCache<Certificates>;
+    type Cas = RefCache<ClientCas>;
+
+    fn object(ns: &str, name: &str, version: &str) -> kube::core::ObjectMeta {
+        kube::core::ObjectMeta {
+            name: Some(name.into()),
+            namespace: Some(ns.into()),
+            uid: Some(format!("uid-{name}")),
+            resource_version: Some(version.into()),
+            ..Default::default()
+        }
+    }
+
+    /// A usable certificate Secret with `bytes` bytes of data.
+    fn tls_secret(ns: &str, name: &str, version: &str, bytes: usize) -> Secret {
+        let key = test_ca("server.key");
+        let mut crt = test_ca("server.crt");
+        crt.push_str(&"#".repeat(bytes - key.len() - crt.len()));
+        Secret {
+            metadata: object(ns, name, version),
+            type_: Some("kubernetes.io/tls".into()),
+            data: Some(BTreeMap::from([
+                (
+                    "tls.crt".to_owned(),
+                    k8s_openapi::ByteString(crt.into_bytes()),
+                ),
+                (
+                    "tls.key".to_owned(),
+                    k8s_openapi::ByteString(key.into_bytes()),
+                ),
+            ])),
+            ..Default::default()
+        }
+    }
+
+    fn ca_config_map(ns: &str, name: &str, bytes: usize) -> ConfigMap {
+        let mut ca = test_ca("ca.crt");
+        ca.push_str(&"#".repeat(bytes.saturating_sub(ca.len())));
+        ConfigMap {
+            metadata: object(ns, name, "1"),
+            data: Some(BTreeMap::from([
+                ("ca.crt".to_owned(), ca),
+                ("other".to_owned(), "o".repeat(1000)),
+            ])),
+            ..Default::default()
+        }
+    }
+
+    fn keys(ns: &str, prefix: &str, n: usize) -> Vec<NsName> {
+        (0..n)
+            .map(|i| NsName::new(ns, format!("{prefix}-{i}")))
+            .collect()
+    }
+
+    fn problems<T>(loaded: &BTreeMap<NsName, Loaded<T>>, text: &str) -> usize {
+        loaded
+            .values()
+            .filter(|l| l.data.as_ref().is_err_and(|e| e.contains(text)))
+            .count()
+    }
+
+    async fn never<T>(key: NsName) -> Result<Option<T>, String> {
+        panic!("{key} is read again too early")
+    }
+
+    #[tokio::test]
+    async fn certificate_data_held_is_bounded_with_many_large_secrets() {
+        let mut cache = Certs::new(1, b"salt".to_vec());
+        let at = Instant::now();
+        for k in keys("app", "big", 200) {
+            let s = tls_secret("app", &k.name, "1", 1024 * 1024);
+            cache.store(&k, Some(s), at);
+        }
+        assert_eq!(cache.used("app"), 0, "Secrets above 64 KiB keep no data");
+        assert_eq!(problems(&cache.loaded(), "larger"), 200);
+        let each = 60 * 1024;
+        let fit = cache.namespace_bytes / each;
+        for k in keys("app", "s", fit + 100) {
+            cache.store(&k, Some(tls_secret("app", &k.name, "1", each)), at);
+        }
+        assert_eq!(cache.used("app"), fit * each);
+        assert_eq!(problems(&cache.loaded(), "are used up"), 100);
+        let wanted = keys("app", "s", 10);
+        assert!(!cache.refresh(&wanted, never).await);
+        assert_eq!(cache.loaded().len(), 10);
+        assert_eq!(cache.used("app"), 10 * each);
+        cache.failed(&wanted[1], "x".into(), at);
+        assert_eq!(
+            cache.loaded().len(),
+            10,
+            "a failed read keeps what was read before"
+        );
+        let (due, left) = cache.due(&keys("new", "n", 200), at);
+        assert_eq!(
+            (due.len(), left),
+            (READS_PER_PASS, true),
+            "reads per pass are limited for Secrets never read, too"
+        );
+        cache.store(&wanted[0], None, at);
+        assert_eq!(
+            cache.loaded().len(),
+            9,
+            "a Secret that is gone drops its data"
+        );
+        let mut opaque = tls_secret("app", "o", "1", 10_000);
+        opaque.type_ = Some("Opaque".into());
+        let v = secret_view(&NsName::new("app", "o"), opaque);
+        assert!(v.cert_pem.is_empty() && v.key_pem.is_empty());
+    }
+
+    #[test]
+    fn client_ca_data_held_is_bounded_and_survives_failed_reads() {
+        let mut cache = Cas::new(1, Vec::new());
+        let at = Instant::now();
+        let max = certs::MAX_CA_BYTES;
+        let big = NsName::new("app", "big");
+        cache.store(&big, Some(ca_config_map("app", "big", max + 1)), at);
+        assert_eq!(cache.used("app"), 0);
+        assert_eq!(problems(&cache.loaded(), "larger"), 1);
+        let all = keys("app", "ca", cache.namespace_bytes / max + 5);
+        for k in &all {
+            cache.store(k, Some(ca_config_map("app", &k.name, max)), at);
+        }
+        assert_eq!(cache.used("app"), cache.namespace_bytes);
+        assert_eq!(problems(&cache.loaded(), "are used up"), 5);
+        cache.failed(&all[0], "x".into(), at);
+        assert!(cache.loaded()[&all[0]].data.is_ok());
+        cache.store(&all[0], None, at);
+        assert!(!cache.loaded().contains_key(&all[0]));
+        let mut empty = ca_config_map("app", "empty", 0);
+        empty.data = None;
+        let v = ca_view(&NsName::new("app", "empty"), empty);
+        assert_eq!((v.ca_pem, v.problem), (None, None));
+    }
+
+    #[test]
+    fn one_namespace_cannot_use_up_the_certificate_budget_of_another() {
+        let mut cache = Certs::new(2, b"salt".to_vec());
+        let at = Instant::now();
+        let each = 60 * 1024;
+        for k in keys("busy", "s", Certificates::TOTAL_BYTES / each + 1) {
+            cache.store(&k, Some(tls_secret("busy", &k.name, "1", each)), at);
+        }
+        let quiet = NsName::new("quiet", "cert");
+        for (version, bytes) in [("1", 10_000), ("2", 60_000)] {
+            cache.store(
+                &quiet,
+                Some(tls_secret("quiet", "cert", version, bytes)),
+                at,
+            );
+            let l = &cache.loaded()[&quiet];
+            assert!(l.data.is_ok() && l.outdated.is_none(), "{l:?}");
+        }
+        for n in [1, 20, 10_000] {
+            let c = Certs::new(n, Vec::new());
+            assert!(
+                (Certificates::NAMESPACE_MIN_BYTES..=Certificates::NAMESPACE_BYTES)
+                    .contains(&c.namespace_bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_version_without_room_keeps_the_version_in_use() {
+        let mut cache = Certs::new(1, b"salt".to_vec());
+        let at = Instant::now();
+        let each = 60 * 1024;
+        let all = keys("app", "s", cache.namespace_bytes / each + 1);
+        let (small, others) = all.split_last().unwrap();
+        for k in others {
+            cache.store(k, Some(tls_secret("app", &k.name, "1", each)), at);
+        }
+        cache.store(small, Some(tls_secret("app", &small.name, "1", 5_000)), at);
+        let before = cache.loaded()[small].data.clone().unwrap();
+        cache.store(small, Some(tls_secret("app", &small.name, "2", each)), at);
+        let l = &cache.loaded()[small];
+        assert!(Arc::ptr_eq(&before, l.data.as_ref().unwrap()));
+        assert!(
+            l.outdated.as_ref().unwrap().contains("are used up"),
+            "{l:?}"
+        );
+        let mut broken = tls_secret("app", &small.name, "3", 5_000);
+        broken.data.as_mut().unwrap().remove("tls.key");
+        cache.store(small, Some(broken), at);
+        assert!(
+            cache.loaded()[small].data.is_err(),
+            "a version that fits is always taken, usable or not"
+        );
+    }
+
+    #[test]
+    fn an_object_is_parsed_once_per_version() {
+        let mut cache = Certs::new(1, b"salt".to_vec());
+        let k = NsName::new("app", "c");
+        for version in ["1", "1", "1", "2", "2"] {
+            let s = tls_secret("app", "c", version, 5_000);
+            cache.store(&k, Some(s), Instant::now());
+        }
+        assert_eq!(cache.parsed, 2);
+    }
+
+    #[test]
+    fn reads_are_shared_out_between_namespaces() {
+        let mut cache = Certs::new(1, Vec::new());
+        let at = Instant::now();
+        let mut wanted = keys("busy", "s", 1000);
+        let quiet = NsName::new("quiet", "cert");
+        wanted.push(quiet.clone());
+        let (due, _) = cache.due(&wanted, at);
+        assert!(due.len() == READS_PER_PASS && due.contains(&quiet));
+
+        let mut cache = Certs::new(1, Vec::new());
+        let one_each: Vec<NsName> = (0..200)
+            .map(|i| NsName::new(format!("ns-{i}"), "cert"))
+            .collect();
+        for _ in 0..2 {
+            for k in cache.due(&one_each, at).0 {
+                cache.store(&k, None, at);
+            }
+        }
+        assert!(cache.unread(&one_each).is_empty(), "all read in two passes");
+    }
+
+    #[test]
+    fn unread_failed_and_missing_are_different() {
+        let mut cache = Certs::new(1, b"salt".to_vec());
+        let at = Instant::now();
+        let k = keys("app", "k", 4);
+        cache.failed(&k[1], "the API server answered 403 Forbidden".into(), at);
+        cache.store(&k[2], None, at);
+        cache.store(&k[3], Some(tls_secret("app", "k-3", "1", 5_000)), at);
+        let unread = cache.unread(&k);
+        assert_eq!(unread.len(), 2);
+        assert_eq!(unread[&k[0]], "not read yet");
+        assert!(unread[&k[1]].contains("403"));
+        assert_eq!(cache.loaded().keys().collect::<Vec<_>>(), [&k[3]]);
+        for _ in 0..OUTDATED_AFTER {
+            cache.failed(&k[2], "x".into(), at);
+            cache.failed(&k[3], "x".into(), at);
+        }
+        assert_eq!(cache.unread(&k).len(), 2, "k-2 is known not to exist");
+        let l = &cache.loaded()[&k[3]];
+        assert!(l.data.is_ok() && l.outdated.is_some());
+        assert!(
+            cache.due(&k[3..], at + RETRY).0.contains(&k[3]),
+            "a failed read is repeated sooner"
+        );
+    }
+
+    #[test]
+    fn only_possible_object_names_are_read() {
+        for good in ["a", "cert-1", "a.example.com"] {
+            assert!(is_object_name(good), "{good}");
+        }
+        for bad in ["", "a/b", "..", "-a", "a-", "A", "a?x=1", "a%2fb"] {
+            assert!(!is_object_name(bad), "{bad}");
+        }
+        assert!(!is_object_name(&"a".repeat(254)));
+    }
+}

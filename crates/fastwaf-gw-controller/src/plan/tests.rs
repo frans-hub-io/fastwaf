@@ -60,6 +60,12 @@ fn service(ns: &str, name: &str, ip: &str, port: i64, app_protocol: Option<&str>
     .unwrap()
 }
 
+fn certificate(name: &str, crt: &str, key: &str) -> Loaded<ListenerCert> {
+    Loaded::new(
+        crate::certs::certificate(&secret(NS, name, crt, key), b"salt").map(ListenerCert::new),
+    )
+}
+
 fn world() -> GwWorld {
     let mut w = GwWorld {
         controller_name: CONTROLLER_NAME.into(),
@@ -73,7 +79,6 @@ fn world() -> GwWorld {
             ..DataPlaneTemplate::default()
         },
         bundle_version: Some("v1.7.1".into()),
-        salt_key: b"salt".to_vec(),
         ..GwWorld::default()
     };
     w.classes
@@ -100,11 +105,11 @@ fn world() -> GwWorld {
     );
     w.secrets.insert(
         NsName::new(NS, "cert"),
-        secret(NS, "cert", "server.crt", "server.key"),
+        certificate("cert", "server.crt", "server.key"),
     );
     w.secrets.insert(
         NsName::new(NS, "mismatch"),
-        secret(NS, "mismatch", "server.crt", "controller.key"),
+        certificate("mismatch", "server.crt", "controller.key"),
     );
     w
 }
@@ -401,8 +406,10 @@ fn validation(refs: Value) -> Value {
 }
 
 fn with_ca(w: &mut GwWorld, name: &str, pem: &str) {
-    w.ca_config_maps
-        .insert(NsName::new(NS, name), ca_config_map(NS, name, pem));
+    w.ca_config_maps.insert(
+        NsName::new(NS, name),
+        Loaded::new(crate::certs::client_ca(&ca_config_map(NS, name, pem))),
+    );
 }
 
 fn client_auth(p: &GatewayPlan, name: &str) -> (ClientAuth, Option<String>) {
@@ -2495,4 +2502,153 @@ fn route_ids_do_not_change_when_a_listener_of_the_other_tls_mode_comes_or_goes()
             route_on(&both, "tcp", "tcp").id
         );
     }
+}
+
+fn tls_only(cert: &str) -> Value {
+    json!([{"name": "tls", "port": 8883, "protocol": "TLS", "hostname": "a.example.com", "tls": {"certificateRefs": [{"name": cert}]}}])
+}
+
+#[test]
+fn an_accepted_gateway_keeps_its_data_plane_while_no_listener_resolves() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let mut g = json!({
+        "metadata": {"namespace": NS, "name": "gw", "uid": "uid-gw", "generation": 3},
+        "spec": {
+            "gatewayClassName": "fastwaf",
+            "tls": {"frontend": {"default": validation(json!([ca_ref("devices")]))}},
+            "listeners": tls_only("cert")
+        }
+    });
+    let k = add_gateway(&mut w, GatewayView::from_value(&g).unwrap());
+    let good = plan_gateway(&w, &k, now());
+    applied(&mut w, &k, &good);
+    let good = plan_gateway(&w, &k, now());
+    assert!(cond(&good.gateway_status.conditions, types::PROGRAMMED).status);
+
+    let cert = w.secrets.remove(&NsName::new(NS, "cert")).unwrap();
+    let no_cert = plan_gateway(&w, &k, now());
+    w.secrets.insert(NsName::new(NS, "cert"), cert);
+    w.ca_config_maps.clear();
+    let no_ca = plan_gateway(&w, &k, now());
+    for (what, p) in [("certificate", &no_cert), ("client CA", &no_ca)] {
+        assert_eq!(
+            p.provision, good.provision,
+            "{what} missing: the Deployment, Service, NetworkPolicy and PDB stay as they are"
+        );
+        let s = p.snapshot.as_ref().unwrap_or_else(|| {
+            panic!("{what} missing: the proxies must be told to unbind the listener")
+        });
+        assert!(s.topology.listeners.is_empty() && s.topology.routes.is_empty());
+        sealed_valid(p);
+        let mut w2 = w.clone();
+        applied(&mut w2, &k, p);
+        w2.secrets.clear();
+        let after = plan_gateway(&w2, &k, now());
+        for c in [
+            cond(&after.gateway_status.conditions, types::PROGRAMMED),
+            cond(&listener(&after, "tls").conditions, types::PROGRAMMED),
+        ] {
+            assert!(!c.status, "{what} missing: {c:?}");
+        }
+        assert_eq!(
+            after.gateway_status.addresses.len(),
+            1,
+            "the address stays reported"
+        );
+    }
+
+    g["spec"]["addresses"] = json!([{"value": "203.0.113.9"}]);
+    let k = add_gateway(&mut w, GatewayView::from_value(&g).unwrap());
+    let refused = plan_gateway(&w, &k, now());
+    assert!(refused.provision.is_none() && refused.snapshot.is_none());
+}
+
+#[test]
+fn references_of_a_refused_gateway_are_not_evaluated() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": validation(json!([ca_ref("nope")]))}),
+    );
+    w.dataplane.tenancy.max_gateways_per_namespace = 1;
+    let mut older = gateway("older", 1, tls_only("cert"));
+    older.meta.created = at("2020-01-01T00:00:00Z");
+    w.gateways.get_mut(&k).unwrap().meta.created = at("2026-01-01T00:00:00Z");
+    add_gateway(&mut w, older);
+    let p = plan_gateway(&w, &k, now());
+    let a = cond(&p.gateway_status.conditions, types::ACCEPTED);
+    assert_eq!(
+        (a.status, a.reason.as_str()),
+        (false, reasons::LIMIT_EXCEEDED)
+    );
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    for l in ["a", "b"] {
+        let c = cond(&listener(&p, l).conditions, types::RESOLVED_REFS);
+        assert_eq!((c.status, c.reason.as_str()), (false, reasons::PENDING));
+        assert!(c.message.contains("not accepted"), "{}", c.message);
+    }
+    assert!(cond(&listener(&p, "tcp").conditions, types::RESOLVED_REFS).status);
+}
+
+#[test]
+fn references_of_one_gateway_are_limited() {
+    let mut w = world();
+    let listeners: Vec<Value> = (0..3)
+        .map(|l| {
+            let refs: Vec<Value> = (0..if l == 1 { MAX_GATEWAY_REFS } else { 1 })
+                .map(|i| json!({"name": if l == 1 { format!("many-{i}") } else { "cert".into() }}))
+                .collect();
+            json!({"name": format!("l{l}"), "port": 8883 + l, "protocol": "TLS", "tls": {"certificateRefs": refs}})
+        })
+        .collect();
+    let gw = gateway("gw", 1, json!(listeners));
+    let refs = gateway_refs(&w, &gw);
+    assert_eq!(refs.certificates, [NsName::new(NS, "cert")]);
+    assert_eq!(refs.over, BTreeSet::from([1]));
+    let k = add_gateway(&mut w, gw);
+    let p = plan_gateway(&w, &k, now());
+    let c = cond(&listener(&p, "l1").conditions, types::RESOLVED_REFS);
+    assert_eq!(
+        (c.status, c.reason.as_str()),
+        (false, reasons::INVALID_CERTIFICATE_REF)
+    );
+    assert!(c.message.contains("more than 128"), "{}", c.message);
+    for l in ["l0", "l2"] {
+        assert!(cond(&listener(&p, l).conditions, types::RESOLVED_REFS).status);
+    }
+    assert_eq!(p.snapshot.unwrap().topology.listeners.len(), 2);
+}
+
+#[test]
+fn an_unread_reference_holds_the_whole_gateway() {
+    let mut w = world();
+    with_ca(&mut w, "devices", &test_ca("ca.crt"));
+    let k = frontend_gateway(
+        &mut w,
+        json!({"default": validation(json!([ca_ref("devices")]))}),
+    );
+    assert!(plan_gateway(&w, &k, now()).snapshot.is_some());
+    let devices = NsName::new(NS, "devices");
+    w.ca_config_maps.remove(&devices);
+    w.unread_ca_config_maps
+        .insert(devices, "cannot be read: refused".into());
+    let p = plan_gateway(&w, &k, now());
+    assert!(p.snapshot.is_none() && p.provision.is_none());
+    assert!(p.hold.as_ref().unwrap().contains("app/devices"));
+    assert!(cond(&p.gateway_status.conditions, types::ACCEPTED).status);
+    let g = cond(&p.gateway_status.conditions, types::PROGRAMMED);
+    assert_eq!((g.status, g.reason.as_str()), (false, reasons::PENDING));
+    assert!(
+        g.message.contains("cannot be read: refused"),
+        "{}",
+        g.message
+    );
+    let l = listener(&p, "a");
+    for t in [types::RESOLVED_REFS, types::PROGRAMMED] {
+        let c = cond(&l.conditions, t);
+        assert_eq!((c.status, c.reason.as_str()), (false, reasons::PENDING));
+    }
+    assert!(cond(&l.conditions, types::ACCEPTED).status);
 }

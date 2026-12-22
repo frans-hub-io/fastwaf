@@ -9,8 +9,13 @@ A `TLS` listener in `Terminate` mode needs `certificateRefs` to `kubernetes.io/t
 - **Listed namespaces only.** The controller reads Secrets only in `gateway.namespaces`; a Gateway elsewhere gets
   `InvalidCertificateRef`. Add the namespace to the chart values to allow it.
 - **Read by name.** The controller reads only the Secrets a Gateway references, by name (`get`); it does not list or
-  watch Secrets. It keeps at most 32 MiB of certificate data; a certificate over that budget gets
-  `InvalidCertificateRef`.
+  watch Secrets. Secrets of a Gateway that is not accepted are not read.
+- **Budgets.** The listeners of one Gateway can reference 128 distinct Secrets and client CA ConfigMaps; listeners
+  beyond that get `InvalidCertificateRef`. Each namespace also has its own budget for the data the controller keeps:
+  32 MiB of certificates and 8 MiB of client CAs divided by the number of `gateway.namespaces`, but between 256 KiB
+  and 2 MiB of certificates and between 64 KiB and 512 KiB of client CAs. Older Gateways come first. A new certificate
+  over the budget gets `InvalidCertificateRef`; a renewed one leaves the version already in use in place, with a
+  Warning event `ReferenceOutdated`. Other namespaces never affect the budget.
 - **Checked before use.** The Secret must be at most 64 KiB, parse as PEM, and its key must match the first
   certificate. Otherwise the listener gets `InvalidCertificateRef` and the Gateway a Warning event; the message names
   the problem, never key material.
@@ -79,6 +84,18 @@ seconds (every 5 seconds while it is missing) and pushes a new snapshot when it 
 - new handshakes use the new certificate;
 - open connections keep the certificate they negotiated;
 - `fastwaf_gw_cert_not_after_seconds{listener}` shows the new expiry.
+
+## When a certificate or client CA is missing or cannot be read
+
+| Situation | Result |
+|---|---|
+| The object does not exist or is not usable | its listeners are unbound and their open connections go through the [staged drain](rollout.md#staged-drain); the other listeners keep serving. The Gateway keeps its Deployment, Service and address, also when no listener is left, and the listeners return when the object does |
+| The controller cannot read it (for example, the API server refuses the request), and it was read before | the version read before stays in use; after three failed reads in a row a Warning event `ReferenceOutdated` says so |
+| The controller cannot read it and never has since it became leader | nothing changes for that Gateway until the read succeeds: its proxies keep their snapshot, a new Gateway gets no proxies yet. The listener reports `ResolvedRefs=False` and the Gateway `Programmed=False`, both with reason `Pending` and the error of the read |
+
+Other Gateways are not affected in any of these cases.
+
+## Expiry
 
 The `FastWafGatewayCertificateExpiring` alert fires when a listener certificate expires within
 `gateway.alerts.certExpiringDays` (14 days by default). An expired certificate keeps being served; clients that check

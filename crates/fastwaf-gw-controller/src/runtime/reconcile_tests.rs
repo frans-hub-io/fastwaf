@@ -1,0 +1,543 @@
+//! Reconciles against a fake API server that answers from a map of objects.
+
+use std::sync::Mutex;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+
+use super::*;
+use crate::certs::tests::test_ca;
+use crate::provision::object_name;
+
+const SYSTEM: &str = "fastwaf-system";
+
+#[derive(Clone, Copy)]
+enum Fault {
+    Status(u16),
+    Hang,
+}
+
+#[derive(Default)]
+struct Objects {
+    /// By API path.
+    objects: BTreeMap<String, Value>,
+    /// Method, path prefix and what happens to such requests.
+    faults: Vec<(Method, String, Fault)>,
+    log: Vec<(Method, String)>,
+    uids: u32,
+}
+
+type Shared = Arc<Mutex<Objects>>;
+
+fn merge(into: &mut Value, patch: &Value) {
+    let Some(p) = patch.as_object() else {
+        *into = patch.clone();
+        return;
+    };
+    if !into.is_object() {
+        *into = json!({});
+    }
+    for (k, v) in p {
+        if v.is_null() {
+            into.as_object_mut().unwrap().remove(k);
+        } else {
+            merge(&mut into[k], v);
+        }
+    }
+}
+
+fn failure(code: u16) -> Response {
+    let reason = match code {
+        403 => "Forbidden",
+        404 => "NotFound",
+        _ => "InternalError",
+    };
+    let body = json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "message": "refused by the test", "reason": reason, "code": code});
+    (StatusCode::from_u16(code).unwrap(), body.to_string()).into_response()
+}
+
+async fn answer(State(s): State<Shared>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let path = uri.path().to_owned();
+    let fault = {
+        let mut s = s.lock().unwrap();
+        s.log.push((method.clone(), path.clone()));
+        s.faults
+            .iter()
+            .find(|(m, p, _)| *m == method && path.starts_with(p.as_str()))
+            .map(|(_, _, f)| *f)
+    };
+    match fault {
+        Some(Fault::Status(code)) => return failure(code),
+        Some(Fault::Hang) => std::future::pending::<()>().await,
+        None => {}
+    }
+    let mut s = s.lock().unwrap();
+    match method {
+        Method::GET => match s.objects.get(&path) {
+            Some(o) => o.to_string().into_response(),
+            None => failure(404),
+        },
+        Method::PATCH => {
+            let new: Value = serde_json::from_slice(&body).unwrap();
+            if let Some(object) = path.strip_suffix("/status") {
+                let Some(o) = s.objects.get_mut(object) else {
+                    return failure(404);
+                };
+                merge(&mut o["status"], &new["status"]);
+                return o.to_string().into_response();
+            }
+            let uid = match s.objects.get(&path) {
+                Some(old) => old["metadata"]["uid"].clone(),
+                None => {
+                    s.uids += 1;
+                    json!(format!("made-{}", s.uids))
+                }
+            };
+            let mut o = new;
+            o["metadata"]["uid"] = uid;
+            let out = o.to_string();
+            s.objects.insert(path, o);
+            out.into_response()
+        }
+        Method::DELETE => match s.objects.remove(&path) {
+            Some(o) => o.to_string().into_response(),
+            None => failure(404),
+        },
+        _ => String::from_utf8(body.to_vec()).unwrap().into_response(),
+    }
+}
+
+fn fill<K>(writer: &mut reflector::store::Writer<K>, objects: Vec<K>)
+where
+    K: Resource + Clone + 'static,
+    K::DynamicType: Eq + std::hash::Hash + Clone,
+{
+    writer.apply_watcher_event(&watcher::Event::Init);
+    for o in objects {
+        writer.apply_watcher_event(&watcher::Event::InitApply(o));
+    }
+    writer.apply_watcher_event(&watcher::Event::InitDone);
+}
+
+struct Harness {
+    api: Shared,
+    client: Client,
+    tenancy: crate::tenancy::TenancyConfig,
+    ctl: Ctl,
+}
+
+impl Harness {
+    async fn new() -> Harness {
+        fastwaf_snapshot::tls::ensure_crypto_provider();
+        let api = Shared::default();
+        let app = axum::Router::new()
+            .fallback(answer)
+            .with_state(Arc::clone(&api));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
+        let tenancy = crate::DataPlaneTemplate::default().tenancy;
+        let ctl = controller(&client, &api, &tenancy);
+        let h = Harness {
+            api,
+            client,
+            tenancy,
+            ctl,
+        };
+        h.put(
+            "/apis/gateway.networking.k8s.io/v1/gatewayclasses/fastwaf",
+            json!({"metadata": {"name": "fastwaf", "generation": 1}, "spec": {"controllerName": CONTROLLER_NAME}}),
+        );
+        h.put(
+            "/api/v1/namespaces/app",
+            json!({"metadata": {"name": "app", "labels": {crate::tenancy::CLASS_LABEL: "fastwaf"}}}),
+        );
+        h.certificate("cert");
+        h
+    }
+
+    fn put(&self, path: &str, object: Value) {
+        self.api
+            .lock()
+            .unwrap()
+            .objects
+            .insert(path.to_owned(), object);
+    }
+
+    fn get(&self, path: &str) -> Option<Value> {
+        self.api.lock().unwrap().objects.get(path).cloned()
+    }
+
+    fn fault(&self, method: Method, path: &str, fault: Fault) {
+        self.api
+            .lock()
+            .unwrap()
+            .faults
+            .push((method, path.to_owned(), fault));
+    }
+
+    fn heal(&self) {
+        self.api.lock().unwrap().faults.clear();
+    }
+
+    fn calls(&self, method: &Method, path: &str) -> usize {
+        self.api
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|(m, p)| m == method && p.starts_with(path))
+            .count()
+    }
+
+    fn certificate(&self, name: &str) {
+        self.put(
+            &secret_path("app", name),
+            json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": {"namespace": "app", "name": name, "uid": format!("uid-{name}"), "resourceVersion": "1"},
+                "type": "kubernetes.io/tls",
+                "data": {
+                    "tls.crt": k8s_openapi::ByteString(test_ca("server.crt").into_bytes()),
+                    "tls.key": k8s_openapi::ByteString(test_ca("server.key").into_bytes()),
+                }
+            }),
+        );
+    }
+
+    /// A Gateway with one TLS listener per certificate.
+    fn gateway(&self, name: &str, created: &str, certs: &[String]) -> NsName {
+        let listeners: Vec<Value> = certs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                json!({
+                    "name": format!("l{i}"), "port": 8883, "protocol": "TLS",
+                    "hostname": format!("h{i}.example.com"),
+                    "tls": {"certificateRefs": [{"name": c}]}
+                })
+            })
+            .collect();
+        self.put(
+            &gateway_path(name),
+            json!({
+                "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+                "metadata": {"namespace": "app", "name": name, "uid": format!("uid-{name}"), "generation": 1, "creationTimestamp": created},
+                "spec": {"gatewayClassName": "fastwaf", "listeners": listeners}
+            }),
+        );
+        NsName::new("app", name)
+    }
+
+    /// The same cluster with a new leader that has read nothing yet.
+    fn restart(&mut self) {
+        self.ctl = controller(&self.client, &self.api, &self.tenancy);
+    }
+
+    /// Two passes with fresh caches, as after watch events.
+    async fn settle(&mut self) {
+        for _ in 0..2 {
+            self.ctl.watches = watches(&self.api);
+            tokio::time::timeout(Duration::from_secs(25), self.ctl.reconcile())
+                .await
+                .expect("the reconcile loop is held up");
+        }
+        self.ctl.watches = watches(&self.api);
+    }
+
+    fn condition(&self, gateway: &str, type_: &str) -> (String, String, String) {
+        let g = self.get(&gateway_path(gateway)).unwrap();
+        g["status"]["conditions"]
+            .as_array()
+            .and_then(|cs| cs.iter().find(|c| c["type"] == type_))
+            .map(|c| {
+                let s = |k: &str| c[k].as_str().unwrap_or_default().to_owned();
+                (s("status"), s("reason"), s("message"))
+            })
+            .unwrap_or_else(|| panic!("no {type_} in {g}"))
+    }
+
+    /// Snapshots published for `gateway` by the current leader.
+    fn published(&self, gateway: &NsName) -> u64 {
+        self.ctl
+            .leading
+            .as_ref()
+            .and_then(|l| l.pushers.get(gateway))
+            .map_or(0, |p| p.sequence)
+    }
+}
+
+fn secret_path(ns: &str, name: &str) -> String {
+    format!("/api/v1/namespaces/{ns}/secrets/{name}")
+}
+
+fn gateway_path(name: &str) -> String {
+    format!("/apis/gateway.networking.k8s.io/v1/namespaces/app/gateways/{name}")
+}
+
+fn data_plane(gateway: &NsName) -> [String; 4] {
+    let name = object_name(gateway);
+    [
+        format!("/apis/apps/v1/namespaces/{SYSTEM}/deployments/{name}"),
+        format!("/api/v1/namespaces/{SYSTEM}/services/{name}"),
+        format!("/apis/networking.k8s.io/v1/namespaces/{SYSTEM}/networkpolicies/{name}"),
+        format!("/apis/policy/v1/namespaces/{SYSTEM}/poddisruptionbudgets/{name}"),
+    ]
+}
+
+fn listed<T: DeserializeOwned>(api: &Shared, plural: &str) -> Vec<T> {
+    api.lock()
+        .unwrap()
+        .objects
+        .iter()
+        .filter(|(p, _)| p.rsplit('/').nth(1) == Some(plural))
+        .map(|(_, o)| serde_json::from_value(o.clone()).unwrap())
+        .collect()
+}
+
+fn typed<K>(api: &Shared, plural: &str) -> Store<K>
+where
+    K: Resource<DynamicType = ()> + Clone + DeserializeOwned + 'static,
+{
+    let (store, mut writer) = reflector::store();
+    fill(&mut writer, listed(api, plural));
+    store
+}
+
+fn dynamic(api: &Shared, ar: &ApiResource) -> Store<DynamicObject> {
+    let mut writer = reflector::store::Writer::<DynamicObject>::new(ar.clone());
+    fill(&mut writer, listed(api, &ar.plural));
+    writer.as_reader()
+}
+
+fn watches(api: &Shared) -> Watches {
+    Watches {
+        classes: dynamic(
+            api,
+            &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
+        ),
+        gateways: dynamic(api, &resource(GATEWAY_GROUP, "v1", "Gateway", "gateways")),
+        routes: [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp]
+            .into_iter()
+            .map(|k| (k, dynamic(api, &route_resource(k))))
+            .collect(),
+        grants: None,
+        policies: None,
+        listener_policies: None,
+        overrides: None,
+        services: typed(api, "services"),
+        namespaces: typed(api, "namespaces"),
+        endpoint_slices: typed(api, "endpointslices"),
+        pods: typed(api, "pods"),
+        deployments: typed(api, "deployments"),
+        network_policies: typed(api, "networkpolicies"),
+        pdbs: typed(api, "poddisruptionbudgets"),
+    }
+}
+
+fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyConfig) -> Ctl {
+    let certs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fastwaf-snapshot/tests/certs");
+    let mut cfg = with_env_defaults(GatewayControllerConfig {
+        namespace: SYSTEM.into(),
+        gateway_namespaces: vec!["app".into()],
+        class_name: "fastwaf".into(),
+        dataplane: crate::DataPlaneTemplate::default(),
+        snapshot_tls: fastwaf_snapshot::TlsFiles::new(
+            certs.join("controller.crt"),
+            certs.join("controller.key"),
+            certs.join("ca.crt"),
+        ),
+        admin: "127.0.0.1:0".parse().unwrap(),
+    })
+    .unwrap();
+    cfg.dataplane.tenancy = tenancy.clone();
+    let ca = crate::identity::tests::test_ca();
+    Ctl {
+        client: client.clone(),
+        cfg,
+        watches: watches(api),
+        identity: "test".into(),
+        issuer: (Some(Ok(Arc::new(ca))), Some(Instant::now())),
+        secrets: RefCache::new(1, b"salt".to_vec()),
+        client_cas: RefCache::new(1, Vec::new()),
+        notify: Arc::default(),
+        bundle: (Some("v1.7.1".into()), Some(Instant::now())),
+        leading: Some(Leading::new(1)),
+        recorder: Recorder::new(
+            client.clone(),
+            Reporter {
+                controller: FIELD_MANAGER.into(),
+                instance: None,
+            },
+        ),
+        metrics: Arc::new(ControllerMetrics::default()),
+    }
+}
+
+fn names(prefix: &str, n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("{prefix}-{i}")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_leaves_the_data_plane_as_it_is() {
+    let mut h = Harness::new().await;
+    h.certificate("mine");
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    let b = h.gateway("b", "2026-01-02T00:00:00Z", &["mine".into()]);
+    h.settle().await;
+    let before: Vec<Value> = data_plane(&a).iter().map(|p| h.get(p).unwrap()).collect();
+    assert_eq!(h.published(&a), 1);
+
+    h.restart();
+    h.fault(Method::GET, &secret_path("app", "cert"), Fault::Status(403));
+    h.settle().await;
+    let after: Vec<Option<Value>> = data_plane(&a).iter().map(|p| h.get(p)).collect();
+    assert_eq!(after, before.into_iter().map(Some).collect::<Vec<_>>());
+    assert_eq!(h.published(&a), 0, "nothing is known, so nothing is pushed");
+    let (status, reason, message) = h.condition("a", "Programmed");
+    assert_eq!((status.as_str(), reason.as_str()), ("False", "Pending"));
+    assert!(
+        message.contains("app/cert") && message.contains("403"),
+        "{message}"
+    );
+    assert_eq!(h.condition("a", "Accepted").0, "True");
+    assert_eq!(h.published(&b), 1, "other Gateways go on");
+
+    let c = h.gateway("c", "2026-01-03T00:00:00Z", &["cert".into()]);
+    h.settle().await;
+    assert!(
+        data_plane(&c).iter().all(|p| h.get(p).is_none()),
+        "a new Gateway gets no data plane before its references are read"
+    );
+
+    h.heal();
+    h.restart();
+    h.settle().await;
+    assert_eq!((h.published(&a), h.published(&c)), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_certificate_keeps_the_service_and_unbinds_the_listener() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.settle().await;
+    let service = h.get(&data_plane(&a)[1]).unwrap();
+    h.api
+        .lock()
+        .unwrap()
+        .objects
+        .remove(&secret_path("app", "cert"));
+    h.restart();
+    h.settle().await;
+    assert_eq!(h.get(&data_plane(&a)[1]), Some(service));
+    let gp = &h.ctl.leading.as_ref().unwrap().pushers[&a];
+    let manifest = gp.pusher.published().expect("an empty snapshot is pushed");
+    assert!(
+        manifest
+            .objects
+            .iter()
+            .all(|o| o.kind != fastwaf_snapshot::ObjectKind::GwTlsCert),
+        "{manifest:?}"
+    );
+    assert_eq!(h.condition("a", "Programmed").0, "False");
+
+    h.api.lock().unwrap().objects.remove(&gateway_path("a"));
+    h.settle().await;
+    assert!(data_plane(&a).iter().all(|p| h.get(p).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_of_a_refused_gateway_are_never_read() {
+    let mut h = Harness::new().await;
+    h.tenancy.max_gateways_per_namespace = 1;
+    h.restart();
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.gateway("b", "2026-01-02T00:00:00Z", &names("many", 20));
+    h.settle().await;
+    assert_eq!(h.published(&a), 1);
+    assert_eq!(h.condition("b", "Accepted").0, "False");
+    assert_eq!(h.calls(&Method::GET, &secret_path("app", "many-")), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_that_hang_do_not_hold_up_other_gateways() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.gateway("b", "2026-01-02T00:00:00Z", &names("slow", 60));
+    h.fault(Method::GET, &secret_path("app", "slow-"), Fault::Hang);
+    h.settle().await;
+    assert_eq!(h.published(&a), 1);
+    assert_eq!(h.condition("a", "Accepted").0, "True");
+    assert_eq!(h.condition("b", "Programmed").1, "Pending");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_object_whose_owner_cannot_be_read_is_not_taken() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    let service = &data_plane(&a)[1];
+    let theirs = json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"namespace": "elsewhere", "name": object_name(&a), "uid": "theirs", "annotations": {provision::GATEWAY_ANNOTATION: "other/x"}},
+        "spec": {}
+    });
+    h.put(service, theirs.clone());
+    h.fault(Method::GET, service, Fault::Status(500));
+    h.settle().await;
+    assert_eq!(h.get(service), Some(theirs.clone()));
+    assert_eq!(h.calls(&Method::PATCH, service), 0);
+    let (status, _, message) = h.condition("a", "Programmed");
+    assert_eq!(status, "False");
+    assert!(message.contains("500"), "{message}");
+
+    h.heal();
+    h.settle().await;
+    assert_eq!(h.get(service), Some(theirs));
+    assert!(h.condition("a", "Programmed").2.contains("other/x"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_proxy_certificate_secret_of_another_gateway_is_not_overwritten() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    let secret = secret_path(SYSTEM, &identity::secret_name(&object_name(&a)));
+    let theirs = json!({
+        "apiVersion": "v1", "kind": "Secret",
+        "metadata": {"namespace": SYSTEM, "name": "x", "uid": "theirs", "annotations": {provision::GATEWAY_ANNOTATION: "other/x"}}
+    });
+    h.put(&secret, theirs.clone());
+    h.settle().await;
+    assert_eq!(h.get(&secret), Some(theirs));
+
+    h.restart();
+    h.api.lock().unwrap().objects.remove(&secret);
+    h.fault(Method::GET, &secret, Fault::Status(500));
+    h.settle().await;
+    assert_eq!(h.calls(&Method::PATCH, &secret), 0);
+    h.heal();
+    h.restart();
+    h.settle().await;
+    assert!(h.get(&secret).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recreated_gateway_does_not_inherit_the_data_plane_while_reads_fail() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.settle().await;
+    h.gateway("a", "2026-01-05T00:00:00Z", &["new".into()]);
+    h.api
+        .lock()
+        .unwrap()
+        .objects
+        .get_mut(&gateway_path("a"))
+        .unwrap()["metadata"]["uid"] = json!("uid-second");
+    h.fault(Method::GET, &secret_path("app", "new"), Fault::Status(500));
+    h.settle().await;
+    assert!(data_plane(&a).iter().all(|p| h.get(p).is_none()));
+    assert!(h.ctl.leading.as_ref().unwrap().pushers.is_empty());
+}
