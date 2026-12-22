@@ -2664,70 +2664,52 @@ fn served_tls(p: &GatewayPlan, name: &str) -> Option<ListenerTlsIr> {
 }
 
 #[test]
-fn a_listener_with_unread_references_uses_what_was_published_or_is_left_out() {
+fn a_listener_with_unread_references_uses_the_others_or_is_left_out() {
     let mut w = world();
+    let k = NsName::new(NS, "gw");
+    let trust = |w: &mut GwWorld, names: &[&str]| {
+        let refs: Vec<Value> = names.iter().map(|n| ca_ref(n)).collect();
+        frontend_gateway(w, json!({"default": validation(json!(refs))}));
+        plan_gateway(w, &k, now())
+    };
     with_ca(&mut w, "devices", &test_ca("ca.crt"));
     with_ca(&mut w, "more", &test_ca("ca2.crt"));
-    let both = json!({"default": validation(json!([ca_ref("devices"), ca_ref("more")]))});
-    let k = frontend_gateway(&mut w, both);
-    let first = plan_gateway(&w, &k, now());
-    let published = first.snapshot.as_ref().unwrap().served.clone();
-    let before = served_tls(&first, "a").unwrap();
-    assert!(before.client_ca.is_some());
-
+    let more = served_tls(&trust(&mut w, &["more"]), "a").unwrap();
     let devices = NsName::new(NS, "devices");
-    let read = w.ca_config_maps.remove(&devices).unwrap();
+    w.ca_config_maps.remove(&devices);
     w.unread_ca_config_maps
-        .insert(devices.clone(), "cannot be read: refused".into());
-    assert!(plan_gateway(&w, &k, now()).hold.is_some());
-    w.served.insert(k.clone(), published.clone());
-    let p = plan_gateway(&w, &k, now());
+        .insert(devices, "cannot be read: refused".into());
+    assert!(trust(&mut w, &["devices", "more"]).hold.is_some());
+
+    w.published.insert(k.clone());
+    let p = trust(&mut w, &["more", "devices"]);
     assert!(p.hold.is_none() && p.provision.is_some());
     let after = served_tls(&p, "a").unwrap();
-    assert_eq!(after.client_ca, before.client_ca);
     assert_eq!(after.client_auth, ClientAuth::Required);
+    assert_eq!(after.client_ca, more.client_ca, "only what was read");
     sealed_valid(&p);
     let l = listener(&p, "a");
     for t in [types::RESOLVED_REFS, types::PROGRAMMED] {
         let c = cond(&l.conditions, t);
         assert_eq!((c.status, c.reason.as_str()), (false, reasons::PENDING));
-        assert!(c.message.contains("published before"), "{}", c.message);
+        assert!(c.message.contains("other references"), "{}", c.message);
     }
 
-    let mut without_ca = published.clone();
-    for s in without_ca.values_mut() {
-        s.client_ca = None;
-    }
-    w.served.insert(k.clone(), without_ca);
-    let p = plan_gateway(&w, &k, now());
+    let p = trust(&mut w, &["devices"]);
     assert!(
         served_tls(&p, "a").is_none(),
         "never served without the check the Gateway asks for"
     );
-    assert!(
-        p.snapshot
-            .unwrap()
-            .topology
-            .listeners
-            .iter()
-            .any(|l| l.name == "tcp"),
-        "the other listeners are served"
-    );
+    let served = |p: &GatewayPlan, name: &str| {
+        let t = &p.snapshot.as_ref().unwrap().topology;
+        t.listeners.iter().any(|l| l.name == name)
+    };
+    assert!(served(&p, "tcp"), "the other listeners are served");
 
-    w.unread_ca_config_maps.clear();
-    w.ca_config_maps.insert(devices, read);
-    w.served.insert(k.clone(), published);
     let cert = NsName::new(NS, "cert");
     w.secrets.remove(&cert);
     w.unread_secrets
         .insert(cert, "cannot be read: refused".into());
-    let only = json!({"default": validation(json!([ca_ref("more")]))});
-    frontend_gateway(&mut w, only);
-    let p = plan_gateway(&w, &k, now());
-    let after = served_tls(&p, "a").unwrap();
-    assert_eq!(after.certificates, before.certificates);
-    assert!(
-        after.client_ca.is_some() && after.client_ca != before.client_ca,
-        "a client CA that was removed does not wait for the certificate"
-    );
+    let p = trust(&mut w, &["more"]);
+    assert!(!served(&p, "a") && served(&p, "tcp"));
 }

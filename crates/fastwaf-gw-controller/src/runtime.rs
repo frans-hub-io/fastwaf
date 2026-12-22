@@ -48,7 +48,7 @@ use crate::model::{
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
-    PolicyKind, RouteKey, Served, plan_class, plan_gateway, plan_policy_statuses,
+    PolicyKind, RouteKey, plan_class, plan_gateway, plan_policy_statuses,
 };
 use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
@@ -255,8 +255,6 @@ struct GwPusher {
     uid: String,
     sequence: u64,
     published: Option<BTreeSet<Digest>>,
-    /// What the listeners of the published snapshot are served with.
-    served: Served,
     error: Option<String>,
 }
 
@@ -536,7 +534,7 @@ impl Ctl {
             obs.ready_pods = ready.len();
             if let Some(gp) = leading.pushers.get(&key) {
                 if gp.uid == uid && gp.published.is_some() {
-                    world.served.insert(key.clone(), gp.served.clone());
+                    world.published.insert(key.clone());
                 }
                 let statuses = gp.pusher.pods();
                 obs.bind_failures = bind_failures(&statuses);
@@ -1159,7 +1157,6 @@ impl Ctl {
                         uid: uid.clone(),
                         sequence: 0,
                         published: None,
-                        served: BTreeMap::new(),
                         error: None,
                     },
                 );
@@ -1179,7 +1176,6 @@ impl Ctl {
                 Ok(()) => {
                     tracing::info!(gateway = %key, sequence = gp.sequence, objects = digests.len(), "published a gateway snapshot");
                     gp.published = Some(digests);
-                    gp.served = input.served.clone();
                     gp.error = None;
                 }
                 Err(e) => {
