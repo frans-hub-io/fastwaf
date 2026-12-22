@@ -11,8 +11,11 @@
 //!   first, one object of each in turn, and objects never tried before those tried. A read that
 //!   hangs gives its place back after [`READ_TIMEOUT`], and one that did not start keeps its
 //!   place for the next pass, so every object is read however many others hang.
+//! - An object whose last read had no answer in time is read again in one of [`SLOW_READS`]
+//!   places of their own, with more time after every such failure. These reads go on between
+//!   passes and no pass waits for them; the next pass stores what they brought.
 //! - An object is checked and stored, or dropped, before another read takes its place, so at
-//!   most [`PARALLEL_READS`] unchecked objects of a kind are in memory.
+//!   most [`PARALLEL_READS`] and [`SLOW_READS`] unchecked objects of a kind are in memory.
 //! - An object is parsed once per version; every listener shares the result.
 //! - "Not read yet" and "the read failed" are states of their own ([`RefCache::unread`]), apart
 //!   from "does not exist".
@@ -21,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fastwaf_core::Digest;
 use k8s_openapi::api::core::v1::{ConfigMap, Secret};
@@ -29,6 +32,7 @@ use kube::{Client, Resource, ResourceExt};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::certs::{self, ListenerCert};
 use crate::model::{CaConfigMapView, CertRef, FrontendValidation, GatewayView, SecretView};
@@ -48,6 +52,12 @@ const PARALLEL_READS: usize = 8;
 const PASS_DEADLINE: Duration = Duration::from_secs(3);
 /// A read without an answer after this long has failed.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// Reads of one kind in flight for objects whose last read had no answer in time.
+const SLOW_READS: usize = 4;
+/// The time such a read gets at most; it doubles from [`READ_TIMEOUT`] with every failure.
+const SLOW_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// The error of a read without an answer in time.
+const NO_ANSWER: &str = "the API server did not answer in time";
 /// Failed reads in a row after which an object read before is reported as outdated.
 const OUTDATED_AFTER: u32 = 3;
 
@@ -341,6 +351,10 @@ struct Entry<T> {
     /// Failed reads since the last good one, and the last error.
     failures: u32,
     error: String,
+    /// Reads without an answer in time since the last answer.
+    timeouts: u32,
+    /// A read that does not belong to a pass is in flight.
+    reading: bool,
 }
 
 impl<T> Default for Entry<T> {
@@ -351,6 +365,8 @@ impl<T> Default for Entry<T> {
             fetched: None,
             failures: 0,
             error: String::new(),
+            timeouts: 0,
+            reading: false,
         }
     }
 }
@@ -373,6 +389,9 @@ impl<T> Entry<T> {
     }
 }
 
+/// The key of a read and its answer; `None` when there was none in time.
+type Read<T> = (NsName, Option<Result<Option<T>, String>>);
+
 /// The objects of one kind that the served Gateways reference.
 pub(crate) struct RefCache<R: Referenced> {
     entries: BTreeMap<NsName, Entry<R::Data>>,
@@ -381,9 +400,12 @@ pub(crate) struct RefCache<R: Referenced> {
     /// settings, so one namespace never takes room from another.
     namespace_bytes: usize,
     salt_key: Vec<u8>,
-    /// The read that was last started for each namespace, counted from 1.
-    last_read: BTreeMap<String, u64>,
+    /// The read that was last started for each namespace, counted from 1, apart for the reads
+    /// in `slow`.
+    last_read: BTreeMap<(bool, String), u64>,
     reads: u64,
+    /// Reads that go on between passes.
+    slow: JoinSet<Read<R::Object>>,
     #[cfg(test)]
     parsed: u64,
 }
@@ -399,6 +421,7 @@ impl<R: Referenced> RefCache<R> {
             salt_key,
             last_read: BTreeMap::new(),
             reads: 0,
+            slow: JoinSet::new(),
             #[cfg(test)]
             parsed: 0,
         }
@@ -421,6 +444,7 @@ impl<R: Referenced> RefCache<R> {
         let entry = self.entries.entry(key.clone()).or_default();
         entry.fetched = Some(at);
         entry.failures = 0;
+        entry.timeouts = 0;
         entry.error.clear();
         let Some(object) = object else {
             entry.state = State::Missing;
@@ -487,17 +511,57 @@ impl<R: Referenced> RefCache<R> {
         entry.error = error;
     }
 
+    /// Records the end of a read.
+    fn done(&mut self, key: &NsName, answer: Option<Result<Option<R::Object>, String>>) {
+        let at = Instant::now();
+        let timeouts = self.entries.get(key).map_or(0, |e| e.timeouts);
+        let timeouts = match answer {
+            Some(Ok(object)) => return self.store(key, object, at),
+            Some(Err(e)) => {
+                self.failed(key, e, at);
+                0
+            }
+            None => {
+                self.failed(key, NO_ANSWER.into(), at);
+                timeouts.saturating_add(1)
+            }
+        };
+        if let Some(e) = self.entries.get_mut(key) {
+            e.timeouts = timeouts;
+        }
+    }
+
+    /// Starts the read of `key` in `reads`.
+    fn start<Fut>(
+        &mut self,
+        reads: &mut JoinSet<Read<R::Object>>,
+        key: NsName,
+        slow: bool,
+        job: Fut,
+    ) where
+        Fut: Future<Output = Result<Option<R::Object>, String>> + Send + 'static,
+    {
+        self.reads += 1;
+        self.last_read
+            .insert((slow, key.namespace.clone()), self.reads);
+        let timeouts = self.entries.get(&key).map_or(0, |e| e.timeouts);
+        let time = (READ_TIMEOUT * 2_u32.pow(timeouts.min(8))).min(SLOW_READ_TIMEOUT);
+        reads.spawn(async move { (key, tokio::time::timeout(time, job).await.ok()) });
+    }
+
     /// The keys of `wanted` to read now, in order, at most [`READS_PER_PASS`]: one from every
     /// namespace in turn, starting with the namespace whose last read is longest ago, and within
     /// a namespace first those never tried, in the given order, then the longest waiting. Also
-    /// whether keys that were never tried are left out.
-    fn due(&self, wanted: &[NsName], now: Instant) -> (Vec<NsName>, bool) {
+    /// whether keys that were never tried are left out. Either the keys whose last read had no
+    /// answer in time (`slow`) or the others.
+    fn due(&self, wanted: &[NsName], now: Instant, slow: bool) -> (Vec<NsName>, bool) {
         /// When the object was last read, its place in `wanted`, and its key.
         type Waiting<'k> = (Option<Instant>, usize, &'k NsName);
         let mut queues: BTreeMap<&str, Vec<Waiting<'_>>> = BTreeMap::new();
         for (i, k) in wanted.iter().enumerate() {
             let fetched = match self.entries.get(k) {
-                Some(e) if !e.due(now) => continue,
+                Some(e) if e.reading || !e.due(now) => continue,
+                e if e.is_some_and(|e| e.timeouts > 0) != slow => continue,
                 Some(e) => e.fetched,
                 None => None,
             };
@@ -507,7 +571,10 @@ impl<R: Referenced> RefCache<R> {
                 .push((fetched, i, k));
         }
         let mut queues: Vec<_> = queues.into_iter().collect();
-        queues.sort_by_key(|(ns, _)| self.last_read.get(*ns).copied().unwrap_or(0));
+        queues.sort_by_key(|(ns, _)| {
+            let last = self.last_read.get(&(slow, (*ns).to_owned()));
+            last.copied().unwrap_or(0)
+        });
         let mut queues: Vec<_> = queues
             .into_iter()
             .map(|(_, mut q)| {
@@ -546,29 +613,49 @@ impl<R: Referenced> RefCache<R> {
         self.entries.retain(|k, _| keep.contains(k));
         let namespaces: BTreeSet<&str> = wanted.iter().map(|k| k.namespace.as_str()).collect();
         self.last_read
-            .retain(|n, _| namespaces.contains(n.as_str()));
-        let (due, left) = self.due(wanted, Instant::now());
-        let last_start = tokio::time::Instant::now() + (PASS_DEADLINE - READ_TIMEOUT);
+            .retain(|(_, n), _| namespaces.contains(n.as_str()));
+        let mut slow = std::mem::take(&mut self.slow);
+        while let Some(read) = slow.try_join_next() {
+            match read {
+                Ok((key, answer)) => {
+                    if let Some(e) = self.entries.get_mut(&key).filter(|e| e.reading) {
+                        e.reading = false;
+                        self.done(&key, answer);
+                    } else if let Some(Ok(Some(object))) = answer {
+                        R::discard(object);
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "a read ended without a result"),
+            }
+        }
+        let free = SLOW_READS.saturating_sub(slow.len());
+        for key in self
+            .due(wanted, Instant::now(), true)
+            .0
+            .into_iter()
+            .take(free)
+        {
+            let job = read(key.clone());
+            if let Some(e) = self.entries.get_mut(&key) {
+                e.reading = true;
+            }
+            self.start(&mut slow, key, true, job);
+        }
+        self.slow = slow;
+        let (due, left) = self.due(wanted, Instant::now(), false);
+        let last_start = Instant::now() + (PASS_DEADLINE - READ_TIMEOUT);
         let mut waiting = due.into_iter().peekable();
         let mut reads = JoinSet::new();
         loop {
             while reads.len() < PARALLEL_READS
-                && tokio::time::Instant::now() <= last_start
+                && Instant::now() <= last_start
                 && let Some(key) = waiting.next()
             {
-                self.reads += 1;
-                self.last_read.insert(key.namespace.clone(), self.reads);
                 let job = read(key.clone());
-                reads.spawn(async move {
-                    let answer = tokio::time::timeout(READ_TIMEOUT, job).await;
-                    let answer = answer
-                        .unwrap_or_else(|_| Err("the API server did not answer in time".into()));
-                    (key, answer)
-                });
+                self.start(&mut reads, key, false, job);
             }
             match reads.join_next().await {
-                Some(Ok((key, Ok(object)))) => self.store(&key, object, Instant::now()),
-                Some(Ok((key, Err(e)))) => self.failed(&key, e, Instant::now()),
+                Some(Ok((key, answer))) => self.done(&key, answer),
                 Some(Err(e)) => tracing::error!(error = %e, "a read ended without a result"),
                 None => break,
             }
@@ -745,7 +832,7 @@ mod tests {
             10,
             "a failed read keeps what was read before"
         );
-        let (due, left) = cache.due(&keys("new", "n", 200), at);
+        let (due, left) = cache.due(&keys("new", "n", 200), at, false);
         assert_eq!(
             (due.len(), left),
             (READS_PER_PASS, true),
@@ -861,14 +948,14 @@ mod tests {
         let mut wanted = keys("busy", "s", 1000);
         let quiet = NsName::new("quiet", "cert");
         wanted.push(quiet.clone());
-        let (due, _) = cache.due(&wanted, at);
+        let (due, _) = cache.due(&wanted, at, false);
         assert!(due.len() == READS_PER_PASS && due.contains(&quiet));
 
         let mut cache = Certs::new(1, Vec::new());
         cache.store(&wanted[1], None, at);
         cache.store(&wanted[2], None, at);
         cache.failed(&wanted[0], "x".into(), at + REFRESH);
-        let (due, _) = cache.due(&wanted[..4], at + REFRESH + RETRY);
+        let (due, _) = cache.due(&wanted[..4], at + REFRESH + RETRY, false);
         let order: Vec<&NsName> = [3, 1, 2, 0].into_iter().map(|i| &wanted[i]).collect();
         assert_eq!(
             due.iter().collect::<Vec<_>>(),
@@ -907,7 +994,7 @@ mod tests {
         let l = &cache.loaded()[&k[3]];
         assert!(l.data.is_ok() && l.outdated.is_some());
         assert!(
-            cache.due(&k[3..], at + RETRY).0.contains(&k[3]),
+            cache.due(&k[3..], at + RETRY, false).0.contains(&k[3]),
             "a failed read is repeated sooner"
         );
     }
@@ -967,7 +1054,7 @@ mod tests {
     async fn passes_until_read(wanted: &[NsName], healthy: &NsName) -> usize {
         let mut cache = Cas::new(1, Vec::new());
         for pass in 1..=wanted.len() {
-            let start = tokio::time::Instant::now();
+            let start = Instant::now();
             let left = cache
                 .refresh(wanted, |k| {
                     let answer = (k == *healthy).then(|| ca_config_map("app", &k.name, 0));
@@ -1007,5 +1094,38 @@ mod tests {
         wanted.push(healthy.clone());
         let across = passes_until_read(&wanted, &healthy).await;
         assert!(same <= 4 && across <= 4, "{same} and {across} passes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_api_server_that_is_slow_is_waited_for() {
+        let mut cache = Cas::new(1, Vec::new());
+        let hangs = keys("a-hangs", "k", 40);
+        let slow = keys("slow", "k", 6);
+        let healthy = NsName::new("z", "healthy");
+        let mut wanted = [hangs, slow.clone()].concat();
+        wanted.push(healthy.clone());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
+            let pass = Instant::now();
+            cache
+                .refresh(&wanted, |k| async move {
+                    match k.namespace.as_str() {
+                        "a-hangs" => std::future::pending().await,
+                        "slow" => tokio::time::sleep(Duration::from_millis(1500)).await,
+                        _ => {}
+                    }
+                    Ok(Some(ca_config_map(&k.namespace, &k.name, 0)))
+                })
+                .await;
+            assert!(pass.elapsed() <= PASS_DEADLINE, "{:?}", pass.elapsed());
+            assert!(cache.loaded().contains_key(&healthy), "never held up");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let loaded = cache.loaded();
+        assert!(
+            slow.iter().all(|k| loaded.contains_key(k)),
+            "{}",
+            loaded.len()
+        );
     }
 }

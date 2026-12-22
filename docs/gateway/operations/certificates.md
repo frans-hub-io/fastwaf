@@ -96,10 +96,16 @@ seconds (every 5 seconds while it is missing) and pushes a new snapshot when it 
 |---|---|
 | The object does not exist or is not usable | its listeners are unbound and their open connections go through the [staged drain](rollout.md#staged-drain); the other listeners keep serving. The Gateway keeps its Deployment, Service and address, also when no listener is left, and the listeners return when the object does |
 | The controller cannot read it (for example, the API server refuses the request), and it was read before | the version read before stays in use; after three failed reads in a row a Warning event `ReferenceOutdated` says so |
-| The controller cannot read it and never has since it became leader | the listener reports `ResolvedRefs=False` and `Programmed=False` with reason `Pending` and the error of the read. If the controller has already published a snapshot of the Gateway, a listener served in it keeps the certificate or client CA published before, and one that was not is left out until the read succeeds; other listeners, routes and policies are updated as usual |
+| The controller cannot read it and never has since it became leader | the listener reports `ResolvedRefs=False` and `Programmed=False` with reason `Pending` and the error of the read. If the controller has already published a snapshot of the Gateway, the listener is served with the certificates and client CAs it names that were read, and is left out until the read succeeds when no certificate, or no client CA where client certificates are required, is among them. A certificate or client CA that the Gateway no longer names is not used. Other listeners, routes and policies are updated as usual |
 | The same, and the controller has not published a snapshot of that Gateway since it became leader | nothing changes for that Gateway until the read succeeds, because the controller does not know what the running proxies serve. Its proxies keep their snapshot, and the Gateway reports `Programmed=False` with reason `Pending`. Route, policy and certificate changes, also those that withdraw access, take effect only then. A new Gateway without proxies does not wait: it serves its other listeners, if it has any |
 
 Other Gateways are not affected in any of these cases.
+
+A read gets 1 second. After a read without an answer the next one gets more time, up to 10 seconds, so a slow API server
+delays changes but does not stop them.
+
+To replace a certificate or client CA without an interruption, add the new reference next to the old one, wait for
+`ResolvedRefs=True`, then remove the old one.
 
 ## Expiry
 
@@ -144,6 +150,8 @@ The controller pushes snapshots to the proxies on port 9444 over mutual TLS:
   the release namespace, owned by the Gateway's proxy Deployment, valid for
   `gateway.tls.proxyCertificates.validityDays` (365) and renewed `renewBeforeDays` (30) before it expires, or when
   the CA changes. It pushes a Gateway's snapshot only to a proxy that presents that Gateway's certificate.
+
+The controller manages these Secrets in the release namespace; keep the Secrets of other workloads in other namespaces.
 
 To use your own CA, create a `kubernetes.io/tls` Secret with the CA certificate and key (`tls.crt`, `tls.key`) and a
 Secret with the controller's client certificate (`tls.crt`, `tls.key`, `ca.crt`, signed by that CA, DNS name

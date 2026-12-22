@@ -185,9 +185,8 @@ pub struct GwWorld {
     /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
     /// (contract amendments A26-C and A42-C).
     pub refused_backends: BTreeMap<NsName, String>,
-    /// What the snapshot this leader published last serves the TLS listeners of a Gateway with.
-    /// A Gateway without an entry has had none from this leader yet.
-    pub served: BTreeMap<NsName, Served>,
+    /// Gateways this leader has published a snapshot of.
+    pub published: BTreeSet<NsName>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -228,21 +227,8 @@ pub struct GatewaySnapshotInput {
     pub settings_digest: Digest,
     /// Digest of `topology`.
     pub topology_digest: Digest,
-    /// The references behind the TLS listeners of `topology`.
-    pub served: Served,
     builder: SnapshotBuilder,
     digests: BTreeSet<Digest>,
-}
-
-/// What the listeners that end TLS are served with, by port and hostname: a listener renamed in
-/// the spec is still the same listener for clients.
-pub type Served = BTreeMap<(i64, Option<String>), ServedRefs>;
-
-/// What a listener that ends TLS is served with.
-#[derive(Clone, Debug)]
-pub struct ServedRefs {
-    certs: Vec<Arc<ListenerCert>>,
-    client_ca: Option<Arc<ClientCaIr>>,
 }
 
 impl std::fmt::Debug for GatewaySnapshotInput {
@@ -576,9 +562,11 @@ struct ListenerEval<'a> {
     servable: bool,
     /// References that were never read, and why.
     unread: Vec<String>,
-    /// The listener has unread references and nothing published before to serve it with, while
-    /// the rest of the Gateway is served.
+    /// The listener has unread references and those that were read are not enough to serve it,
+    /// while the rest of the Gateway is served.
     left_out: bool,
+    /// The listener is not served, and a wider one on its port would take its hostname.
+    refusing: bool,
     in_topology: bool,
     shadowed_by: Option<String>,
 }
@@ -630,8 +618,9 @@ struct FrontendEval {
 /// Client CA certificates (DER) one Gateway's validations may hold together.
 pub const MAX_GATEWAY_CA_BYTES: usize = 1024 * 1024;
 
-/// Evaluates a `spec.tls.frontend` validation. Every reference must resolve. `room` is what is
-/// left of [`MAX_GATEWAY_CA_BYTES`].
+/// Evaluates a `spec.tls.frontend` validation. Every reference must resolve; while some are
+/// unread, the client CA holds the certificates of the others. `room` is what is left of
+/// [`MAX_GATEWAY_CA_BYTES`].
 fn frontend_ca(
     world: &GwWorld,
     ns: &str,
@@ -719,7 +708,7 @@ fn frontend_ca(
     }
     match (problems.first(), v.ca_refs.first()) {
         (None, Some(first)) => {
-            if out.unread.is_empty() {
+            if !certs.is_empty() {
                 *room -= size;
                 out.ca = Some(Arc::new(ClientCaIr {
                     source: NsNameIr {
@@ -979,8 +968,6 @@ fn eval_listeners<'a>(
                 });
                 certs.clear();
             }
-            let certs_unread = !unread.is_empty();
-            let mut ca_unread = false;
             if let Some(v) = gw.frontend.for_port(l.port) {
                 let known = validations
                     .iter()
@@ -991,7 +978,6 @@ fn eval_listeners<'a>(
                     });
                 let eval = &validations[known].1;
                 client_ca = eval.ca.clone();
-                ca_unread = !eval.unread.is_empty();
                 unread.extend(eval.unread.iter().cloned());
                 outdated.extend(eval.outdated.iter().cloned());
                 if let Some(e) = &eval.problem {
@@ -1032,22 +1018,14 @@ fn eval_listeners<'a>(
                     unread.join("; "),
                     g,
                 );
-                let nothing = Served::new();
                 let absent = world.dataplanes.get(&gw.meta.key).is_some_and(|o| o.absent);
-                let published = world.served.get(&gw.meta.key);
-                if let Some(published) = published.or(absent.then_some(&nothing)) {
-                    let known = published.get(&(l.port, l.hostname.clone()));
-                    if certs_unread {
-                        certs = known.map(|s| s.certs.clone()).unwrap_or_default();
-                    }
-                    if ca_unread {
-                        client_ca = known.and_then(|s| s.client_ca.clone());
-                    }
-                    left_out = certs.is_empty() || (ca_unread && client_ca.is_none());
+                if absent || world.published.contains(&gw.meta.key) {
+                    let asks = gw.frontend.for_port(l.port).is_some();
+                    left_out = certs.is_empty() || (asks && client_ca.is_none());
                     resolved.message.push_str(if left_out {
                         "; the listener is not served until it can be read"
                     } else {
-                        "; the listener is served with what was published before"
+                        "; the listener is served with its other references"
                     });
                 }
             }
@@ -1079,6 +1057,7 @@ fn eval_listeners<'a>(
             servable,
             unread,
             left_out,
+            refusing: false,
             in_topology: false,
             shadowed_by: None,
         });
@@ -1152,7 +1131,45 @@ fn eval_listeners<'a>(
             }
         }
     }
+    keep_names(&mut out);
     out
+}
+
+/// Marks the TLS listeners that are not served but whose hostname a served listener on the same
+/// port also covers, so that the wider listener does not take over their names.
+fn keep_names(listeners: &mut [ListenerEval<'_>]) {
+    let host = |l: &ListenerEval<'_>| {
+        let h = l.spec.hostname.as_deref();
+        h.map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    };
+    for i in 0..listeners.len() {
+        let l = &listeners[i];
+        let Some(name) = host(l).filter(|_| l.servable && !l.in_topology && l.tls_mode.is_some())
+        else {
+            continue;
+        };
+        let port = u16::try_from(l.spec.port).unwrap_or(0);
+        let same_port: Vec<&ListenerEval<'_>> = listeners
+            .iter()
+            .filter(|o| o.spec.port == l.spec.port && o.tls_mode.is_some())
+            .filter(|o| o.in_topology || o.refusing)
+            .collect();
+        let covered = same_port.iter().any(|o| {
+            o.in_topology && intersect_hostname(host(o).as_deref(), &name).as_ref() == Some(&name)
+        });
+        if !covered || same_port.iter().any(|o| host(o).as_ref() == Some(&name)) {
+            continue;
+        }
+        let mut slot = hostname_slot(&name);
+        while same_port
+            .iter()
+            .any(|o| o.id == tls_listener_id(port, slot))
+        {
+            slot = slot % HOSTNAME_SLOTS + 1;
+        }
+        listeners[i].id = tls_listener_id(port, slot);
+        listeners[i].refusing = true;
+    }
 }
 
 fn namespace_allowed(world: &GwWorld, gw: &GatewayView, l: &ListenerSpec, route_ns: &str) -> bool {
@@ -2021,7 +2038,6 @@ impl Objects {
                 topology,
                 settings_digest,
                 topology_digest,
-                served: BTreeMap::new(),
                 builder: self.builder,
                 digests: self.digests,
             }),
@@ -2104,7 +2120,7 @@ pub fn plan_gateway(
     let unread = (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "));
     let hold = unread
         .clone()
-        .filter(|_| !world.served.contains_key(gateway))
+        .filter(|_| !world.published.contains(gateway))
         .filter(|_| {
             let absent = world.dataplanes.get(gateway).is_some_and(|o| o.absent);
             !(absent && listeners.iter().any(|l| l.in_topology))
@@ -2317,9 +2333,19 @@ pub fn plan_gateway(
         let mut shared = SharedDigests::default();
         let mut problems = Vec::new();
         let mut listener_irs = Vec::new();
-        let mut served = BTreeMap::new();
-        for (i, l) in listeners.iter().enumerate().filter(|(_, l)| l.in_topology) {
+        for (i, l) in listeners.iter().enumerate() {
+            if !(l.in_topology || l.refusing) {
+                continue;
+            }
             let tls = match l.tls_mode {
+                // Without a route, the proxy closes the connections of a Passthrough listener.
+                Some(_) if l.refusing => Some(ListenerTlsIr {
+                    mode: TlsMode::Passthrough,
+                    certificates: Vec::new(),
+                    client_ca: None,
+                    client_sans: Vec::new(),
+                    client_auth: ClientAuth::None,
+                }),
                 Some(mode) => {
                     let mut digests = Vec::new();
                     for c in &l.certs {
@@ -2340,13 +2366,6 @@ pub fn plan_gateway(
                         }
                         None => None,
                     };
-                    if mode == TlsMode::Terminate {
-                        let refs = ServedRefs {
-                            certs: l.certs.clone(),
-                            client_ca: l.client_ca.clone(),
-                        };
-                        served.insert((l.spec.port, l.spec.hostname.clone()), refs);
-                    }
                     Some(ListenerTlsIr {
                         mode,
                         certificates: digests,
@@ -2631,10 +2650,7 @@ pub fn plan_gateway(
             built = Err(problems);
         }
         snapshot = match built {
-            Ok(mut s) => {
-                s.served = served;
-                Some(s)
-            }
+            Ok(s) => Some(s),
             Err(problems) => {
                 events.push(EventSpec {
                     warning: true,

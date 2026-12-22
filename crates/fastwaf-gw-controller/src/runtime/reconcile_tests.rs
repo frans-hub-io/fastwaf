@@ -1073,8 +1073,8 @@ async fn an_unread_reference_does_not_hold_up_other_listeners_and_policies() {
     let now = kinds(&h, &a);
     assert!(!now.contains(&fastwaf_snapshot::ObjectKind::GwPolicy));
     assert!(
-        now.contains(&fastwaf_snapshot::ObjectKind::GwTlsCert),
-        "the served listener keeps the certificate published before"
+        !now.contains(&fastwaf_snapshot::ObjectKind::GwTlsCert),
+        "a certificate that is no longer named is not kept"
     );
     assert_eq!(programmed(&h, "l0"), (json!("False"), json!("Pending")));
 }
@@ -1110,4 +1110,52 @@ async fn a_new_gateway_serves_the_listeners_whose_references_are_read() {
         0,
         "a new leader does not know what the running proxies serve"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_ca_that_is_no_longer_named_is_not_trusted() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    let ca = |name: &str| format!("/api/v1/namespaces/app/configmaps/{name}");
+    h.put(
+        &ca("x"),
+        json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"namespace": "app", "name": "x", "uid": "uid-x"},
+            "data": {"ca.crt": test_ca("ca.crt")}
+        }),
+    );
+    let trust = |h: &Harness, names: &[&str]| {
+        let refs: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"group": "", "kind": "ConfigMap", "name": n}))
+            .collect();
+        let mut s = h.api.lock().unwrap();
+        let g = s.objects.get_mut(&gateway_path("a")).unwrap();
+        g["spec"]["tls"] =
+            json!({"frontend": {"default": {"validation": {"caCertificateRefs": refs}}}});
+    };
+    let cas = |h: &Harness| {
+        let gp = &h.ctl.leading.as_ref().unwrap().pushers[&a];
+        let m = gp.pusher.published().unwrap();
+        let of = |kind| m.objects.iter().filter(|o| o.kind == kind).count();
+        (
+            of(fastwaf_snapshot::ObjectKind::GwClientCa),
+            of(fastwaf_snapshot::ObjectKind::GwTlsCert),
+        )
+    };
+    trust(&h, &["x"]);
+    h.settle().await;
+    assert_eq!(cas(&h), (1, 1));
+
+    h.fault(Method::GET, &ca("y"), Fault::Status(403));
+    trust(&h, &["x", "y"]);
+    h.settle().await;
+    assert_eq!(cas(&h), (1, 1), "x is still named and stays");
+    assert_eq!(h.condition("a", "Accepted").0, "True");
+
+    trust(&h, &["y"]);
+    h.settle().await;
+    assert_eq!(cas(&h), (0, 0), "the listener is not served");
+    assert_eq!(h.condition("a", "Programmed").1, "Pending");
 }
