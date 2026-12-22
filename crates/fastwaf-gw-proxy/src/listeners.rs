@@ -34,9 +34,13 @@
 //!
 //! Admission happens on the accept loop, before any read: CIDR deny/allow, the per-source
 //! connection rate, `maxConnectionsPerSource`, the pod budget (`connReserveBytes`), then
-//! `maxConnections`: a full listener closes a silent or long idle connection of the source that
-//! holds the most ([`crate::conn::ListenerState::make_room`]), or refuses the new one. A refusal
-//! writes an `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`.
+//! `maxConnections`. A full listener closes a silent or idle connection for the new one
+//! ([`crate::conn::ConnTable::make_room`]), or refuses it. When the pod budget is spent, a
+//! connection of any TCP or TLS listener makes room
+//! ([`crate::conn::ConnTable::make_room_in_pod`]) and the new one waits up to [`ROOM_WAIT`] for
+//! the memory, off the accept loop; the TLS share of a handshake is reserved the same way. At
+//! most [`ROOM_WAITERS`] connections wait at once, the others are refused. A refusal writes an
+//! `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`.
 //! An admitted connection counts as silent until its first byte in either direction, and a
 //! source keeps at most `limits.maxSilentPerSource` (default
 //! [`crate::conn::MAX_SILENT_PER_SOURCE`]) silent connections. Its socket buffers are capped at
@@ -68,8 +72,8 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, CLIENT_CERT_EXPIRED, ConnGuard, ConnInfo, EVICTED_IDLE, HandshakeFull, ListenerState,
-    Refusal, SlotGuard, cidr_allowed, evict_after_ms, source_key,
+    BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, HandshakeFull,
+    ListenerState, Refusal, SlotGuard, cidr_allowed, min_idle, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
@@ -89,6 +93,12 @@ pub const BIND_RETRY_MAX: Duration = Duration::from_secs(60);
 pub const CLOCK_STEP: Duration = Duration::from_secs(60);
 /// How much longer than `drain.flushMs` a connection asked to close may take.
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
+/// Connections of the pod that may wait at once for the memory of a closed one.
+pub const ROOM_WAITERS: usize = 256;
+/// Most connections closed for one reservation.
+const ROOM_CLOSES: usize = 4;
+/// How long a reservation waits for the memory of the closed connections.
+pub const ROOM_WAIT: Duration = Duration::from_secs(1);
 
 /// The delay before bind retry number `attempt` (0 first): 1 s, doubled each time, at most
 /// 60 s.
@@ -620,6 +630,7 @@ impl ListenerManager {
             }
             L4Protocol::Tcp | L4Protocol::Tls => {
                 let listener = bind_tcp(self.ctx.bind_ip, key.port)?;
+                self.ctx.conns.add_listener(&state);
                 tokio::spawn(accept_loop(listener, key, state, ctx, stop.clone()))
             }
         };
@@ -698,6 +709,7 @@ struct Admitted {
     socket_buffer: u32,
     _slot: SlotGuard,
     _reservation: Reservation,
+    claim: Claim,
     guard: ConnGuard,
 }
 
@@ -713,69 +725,140 @@ fn override_audit(ctx: &Ctx, name: &str, mode: ListenerMode, ip: IpAddr) {
     }
 }
 
-/// Admission before any read (GW-10, GW-25). On a port shared by several TLS listeners the
-/// peer must be allowed by the CIDR lists of at least one of them, and the caps and the rate
-/// come from the port's first listener; the selected listener's CIDR lists are checked again
-/// after the SNI is known.
-fn admit(
-    ctx: &Arc<Ctx>,
+/// Reserves `bytes` for the connection of `claim`. When the budget is spent, closes connections
+/// of any listener to make room and waits for their memory. A budget that was lowered below
+/// what is reserved closes nothing.
+async fn reserve_making_room(ctx: &Ctx, claim: &mut Claim, bytes: u64) -> Option<Reservation> {
+    if let Some(r) = ctx.budget.try_reserve(bytes) {
+        return Some(r);
+    }
+    let _turn = ctx.room_waiters.try_acquire().ok()?;
+    let step = ROOM_WAIT / u32::try_from(ROOM_CLOSES).unwrap_or(1);
+    for _ in 0..ROOM_CLOSES {
+        let limit = ctx.budget.limit();
+        if bytes > limit || ctx.budget.used() > limit {
+            return None;
+        }
+        let closed = {
+            let snap = ctx.store.load()?;
+            ctx.conns.make_room_in_pod(claim, |key| {
+                let l = snap.listeners_on(key.port, key.protocol).next()?;
+                Some(min_idle(&l.ir.limits))
+            })
+        }?;
+        audit_evicted(ctx, &closed);
+        if let Some(r) = ctx.budget.reserve_wait(bytes, step).await {
+            return Some(r);
+        }
+    }
+    None
+}
+
+fn audit_evicted(ctx: &Ctx, closed: &ConnInfo) {
+    if closed.close_reason() == Some(EVICTED_IDLE) {
+        ctx.audit
+            .evicted(&closed.listener_name(), closed.route(), closed.source);
+    }
+}
+
+/// A connection that holds its slot, before its memory is reserved.
+struct Slotted {
+    key: BindKey,
+    state: Arc<ListenerState>,
+    ip: IpAddr,
+    claim: Claim,
+    slot: SlotGuard,
+    full: bool,
+}
+
+fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
+    ctx.metrics.connection(name, r.label());
+    ctx.audit.refused(name, ip, r.label());
+    if r == Refusal::Admission {
+        ctx.metrics
+            .admission_refused
+            .get_or_create(&l1("listener", name))
+            .inc();
+    }
+}
+
+/// The listener whose caps and rate count on a bound socket, and whether others share it.
+fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&CompiledListener, bool)> {
+    let mut on = snap.listeners_on(key.port, key.protocol);
+    let first = on.next()?;
+    Some((first, on.next().is_some()))
+}
+
+/// Whether the CIDR lists of at least one listener on the socket let `ip` in.
+fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
+    snap.listeners_on(key.port, key.protocol)
+        .any(|l| cidr_allowed(&l.ir.limits, ip))
+}
+
+/// Admission before any read (GW-10, GW-25), up to the connection slot. On a port shared by
+/// several TLS listeners the peer must be allowed by the CIDR lists of at least one of them,
+/// and the caps and the rate come from the port's first listener; the selected listener's CIDR
+/// lists are checked again after the SNI is known.
+fn take_slot(
+    ctx: &Ctx,
+    snap: &GatewaySnapshot,
     key: BindKey,
     state: &Arc<ListenerState>,
     peer: SocketAddr,
-) -> Option<Admitted> {
-    let snap = ctx.store.load()?;
-    let mut on = snap.listeners_on(key.port, key.protocol);
-    let l = on.next()?;
-    let others: Vec<&CompiledListener> = on.collect();
-    let shared = !others.is_empty();
-    let lid = l.ir.id;
-    let name = l.ir.name.clone();
+) -> Option<Slotted> {
+    let (l, _) = first_on(snap, key)?;
     let ip = peer.ip().to_canonical();
     let sk = source_key(ip);
-    let refuse = |r: Refusal| {
-        ctx.metrics.connection(&name, r.label());
-        ctx.audit.refused(&name, ip, r.label());
-        if r == Refusal::Admission {
-            ctx.metrics
-                .admission_refused
-                .get_or_create(&l1("listener", name.clone()))
-                .inc();
+    let taken = if !source_allowed(snap, key, ip) {
+        Err(Refusal::Denied)
+    } else if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
+        Err(Refusal::Limited)
+    } else {
+        state.take_slot(&l.ir.limits, sk)
+    };
+    match taken {
+        Ok((slot, full)) => Some(Slotted {
+            key,
+            state: Arc::clone(state),
+            ip,
+            claim: Claim::new(sk),
+            slot,
+            full,
+        }),
+        Err(r) => {
+            refuse(ctx, &l.ir.name, ip, r);
+            None
         }
-        None
-    };
-    if !cidr_allowed(&l.ir.limits, ip) && !others.iter().any(|o| cidr_allowed(&o.ir.limits, ip)) {
-        return refuse(Refusal::Denied);
     }
-    if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
-        return refuse(Refusal::Limited);
-    }
-    let (slot, full) = match state.take_slot(&l.ir.limits, sk) {
-        Ok(s) => s,
-        Err(r) => return refuse(r),
+}
+
+/// The rest of the admission, once the connection's memory is reserved (`None`: the budget is
+/// spent).
+fn admit(
+    ctx: &Ctx,
+    snap: &GatewaySnapshot,
+    mut s: Slotted,
+    reservation: Option<Reservation>,
+) -> Option<Admitted> {
+    let (l, shared) = first_on(snap, s.key)?;
+    let lid = l.ir.id;
+    let name = l.ir.name.clone();
+    let ip = s.ip;
+    let Some(reservation) = reservation else {
+        refuse(ctx, &name, ip, Refusal::Admission);
+        return None;
     };
-    let Some(reservation) = ctx
-        .budget
-        .try_reserve(u64::from(snap.settings.budget.conn_reserve_bytes))
-    else {
-        return refuse(Refusal::Admission);
-    };
-    if full {
-        let min_idle = evict_after_ms(&l.ir.limits);
-        let Some(closed) = state.make_room(
-            sk,
-            l.ir.limits.max_connections,
-            ctx.conns.now_ms(),
-            min_idle,
-        ) else {
-            return refuse(Refusal::ListenerFull);
+    if s.full {
+        let Some(closed) = ctx.conns.make_room(&s.state, &mut s.claim, &l.ir.limits) else {
+            refuse(ctx, &name, ip, Refusal::ListenerFull);
+            return None;
         };
-        if closed.close_reason() == Some(EVICTED_IDLE) {
-            ctx.audit
-                .evicted(&closed.listener_name(), closed.route(), closed.source);
-        }
+        audit_evicted(ctx, &closed);
     }
-    let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
-    if state.register(&guard.conn, l.ir.limits.silent_per_source()) {
+    let guard = ctx.conns.register(s.key, (lid, &name), ip, &ctx.metrics);
+    if s.state
+        .register(&guard.conn, l.ir.limits.silent_per_source())
+    {
         tracing::debug!(listener = %name, "a source over its silent-connection cap: its oldest silent connection was closed");
     }
     let mode = l.ir.current_mode();
@@ -789,10 +872,24 @@ fn admit(
         mode,
         shared,
         socket_buffer: l.ir.limits.socket_buffer(&snap.settings.budget),
-        _slot: slot,
+        claim: s.claim.registered(),
+        _slot: s.slot,
         _reservation: reservation,
         guard,
     })
+}
+
+/// [`admit`] for a connection that found the budget spent.
+async fn admit_making_room(ctx: &Ctx, mut s: Slotted, bytes: u64) -> Option<Admitted> {
+    let reservation = reserve_making_room(ctx, &mut s.claim, bytes).await;
+    let snap = ctx.store.load()?;
+    let (l, _) = first_on(&snap, s.key)?;
+    if !source_allowed(&snap, s.key, s.ip) {
+        refuse(ctx, &l.ir.name, s.ip, Refusal::Denied);
+        return None;
+    }
+    s.full = s.state.open() > l.ir.limits.max_connections;
+    admit(ctx, &snap, s, reservation)
 }
 
 async fn accept_loop(
@@ -815,32 +912,49 @@ async fn accept_loop(
                 continue;
             }
         };
-        let Some(adm) = admit(&ctx, key, &state, peer) else {
+        let Some(snap) = ctx.store.load() else {
             continue;
         };
-        let _ = stream.set_nodelay(true);
-        crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
+        let Some(slotted) = take_slot(&ctx, &snap, key, &state, peer) else {
+            continue;
+        };
+        let bytes = u64::from(snap.settings.budget.conn_reserve_bytes);
+        if let Some(r) = ctx.budget.try_reserve(bytes) {
+            if let Some(adm) = admit(&ctx, &snap, slotted, Some(r)) {
+                tokio::spawn(run_conn(Arc::clone(&ctx), Arc::clone(&state), adm, stream));
+            }
+            continue;
+        }
         let ctx = Arc::clone(&ctx);
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            let conn = Arc::clone(&adm.guard.conn);
-            let grace = || {
-                let flush = ctx.store.load().map_or(0, |s| s.settings.drain.flush_ms);
-                Duration::from_millis(u64::from(flush)) + CLOSE_GRACE
-            };
-            let label = tokio::select! {
-                l = serve_conn(&ctx, &state, &adm, stream) => l,
-                () = conn.kill.cancelled() => "evicted",
-                () = conn.overdue(grace) => "drain",
-            };
-            let label = match conn.close_reason() {
-                Some(reason) if matches!(label, "evicted" | "drain") => reason,
-                _ => label,
-            };
-            ctx.metrics.close(&conn.listener_name(), label);
-            drop(adm);
+            if let Some(adm) = admit_making_room(&ctx, slotted, bytes).await {
+                run_conn(ctx, state, adm, stream).await;
+            }
         });
     }
+}
+
+/// Serves an admitted connection and counts its close.
+async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
+    let conn = Arc::clone(&adm.guard.conn);
+    let grace = || {
+        let flush = ctx.store.load().map_or(0, |s| s.settings.drain.flush_ms);
+        Duration::from_millis(u64::from(flush)) + CLOSE_GRACE
+    };
+    let label = tokio::select! {
+        l = serve_conn(&ctx, &state, &adm, stream) => l,
+        () = conn.kill.cancelled() => "evicted",
+        () = conn.overdue(grace) => "drain",
+    };
+    let label = match conn.close_reason() {
+        Some(reason) if matches!(label, "evicted" | "drain") => reason,
+        _ => label,
+    };
+    ctx.metrics.close(&conn.listener_name(), label);
+    drop(adm);
 }
 
 fn fwd_settings(snap: &GatewaySnapshot, listener: ListenerId) -> FwdSettings {
@@ -1100,7 +1214,9 @@ async fn accept_tls(
     } else {
         TLS_CONN_RESERVE
     };
-    let Some(mut tls_budget) = ctx.budget.try_reserve(handshake_reserve) else {
+    let Some(mut tls_budget) =
+        reserve_making_room(ctx, &mut adm.claim.clone(), handshake_reserve).await
+    else {
         ctx.metrics
             .admission_refused
             .get_or_create(&l1("listener", conn.listener_name()))

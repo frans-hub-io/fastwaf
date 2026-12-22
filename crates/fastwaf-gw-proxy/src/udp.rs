@@ -11,12 +11,13 @@
 //! those exist per listener.
 //!
 //! When `maxUnconfirmedSessions` is reached, an unconfirmed session makes room for a new one
-//! (closed with `evicted`). When `maxSessions` is reached, an unconfirmed session does, and when
-//! there is none, a confirmed one without a datagram in either direction for [`evict_after_ms`]
-//! (`evicted_idle`). The source that holds the most pays first, and a new session never closes
-//! one of a source that holds fewer ([`crate::evict`]). Without such a session the new one is
-//! refused (`listener_full`). While there are more sessions than a lowered `maxSessions`, no
-//! confirmed one is closed.
+//! (closed with `evicted`). When `maxSessions` is reached, or the pod memory budget is spent, an
+//! unconfirmed session does, and when there is none, a confirmed one without a datagram in either
+//! direction for [`min_idle`] (`evicted_idle`); [`crate::evict`] has the exact order. Without
+//! such a session the new one is refused (`listener_full`, `admission`). While there are more
+//! sessions than a lowered `maxSessions`, no confirmed one is closed. A session only makes room
+//! for sessions of its own listener: a datagram's source address can be forged, so it closes no
+//! TCP connection, and displacements are not counted against it.
 //!
 //! Anti-amplification: an unconfirmed session sends its client at most
 //! 3 × the bytes received from it (`replyRatio` when lower); a confirmed one at most
@@ -59,7 +60,7 @@ use crate::budget::Reservation;
 use crate::conn::{
     BindKey, EVICTED_IDLE, ListenerState, cidr_allowed, listener_for_key, source_key,
 };
-use crate::evict::{EvictIndex, Now, Order};
+use crate::evict::{MinIdle, Now, Room};
 use crate::metrics::{Metrics, l1, l2, l3};
 
 /// Heap held per session: the session record, its reply task, the upstream socket's
@@ -72,6 +73,8 @@ pub const UDP_SESSION_RESERVE: u64 = UDP_SESSION_HEAP + 4 * 1024;
 /// Longest time without a datagram that keeps a confirmed session from being closed for a new
 /// one.
 pub const EVICT_IDLE_MS: u64 = 30_000;
+/// The same after a lasting shortage of room.
+pub const EVICT_IDLE_FLOOR_MS: u64 = 2_000;
 /// Reply bytes per received byte before a session is confirmed.
 pub const UNCONFIRMED_REPLY_RATIO: u64 = 3;
 /// Upstream errors without a reply in between that a session survives.
@@ -89,6 +92,7 @@ struct Session {
     route: RouteId,
     service: (NsNameIr, u16),
     seq: u64,
+    opened: u64,
     rx: AtomicU64,
     tx: AtomicU64,
     last: AtomicU64,
@@ -150,16 +154,20 @@ pub fn reply_allowed(confirmed: bool, rx: u64, ratio: u64, allowance: u64) -> u6
     }
 }
 
-/// How long a confirmed session must have been without a datagram before a full listener may
-/// close it for a new one: [`EVICT_IDLE_MS`], or half of `idleMs` when that is shorter.
-pub fn evict_after_ms(udp: &UdpDefaultsIr) -> u64 {
-    (u64::from(udp.idle_ms) / 2).clamp(1, EVICT_IDLE_MS)
+/// How long a confirmed session must have been without a datagram before it may be closed for a
+/// new one: [`EVICT_IDLE_MS`], or half of `idleMs` when that is shorter; lowered towards
+/// [`EVICT_IDLE_FLOOR_MS`] while there is no room.
+pub fn min_idle(udp: &UdpDefaultsIr) -> MinIdle {
+    MinIdle::new(
+        (u64::from(udp.idle_ms) / 2).clamp(1, EVICT_IDLE_MS),
+        EVICT_IDLE_FLOOR_MS,
+    )
 }
 
 /// The sessions of one listener.
 struct Table {
     sessions: HashMap<SocketAddr, Arc<Session>>,
-    index: EvictIndex<SocketAddr>,
+    room: Room<SocketAddr>,
     next: u64,
 }
 
@@ -167,50 +175,59 @@ impl Table {
     fn new() -> Self {
         Table {
             sessions: HashMap::new(),
-            index: EvictIndex::new(Order::FreshFirst),
+            room: Room::default(),
             next: 0,
         }
     }
 
     fn remove(&mut self, addr: &SocketAddr) -> Option<Arc<Session>> {
         let s = self.sessions.remove(addr)?;
-        self.index.remove(s.seq);
+        self.room.index.remove(s.seq);
         Some(s)
     }
 
     fn confirm(&mut self, s: &Session) {
         if !s.confirmed.swap(true, Ordering::AcqRel) {
-            self.index.settle(s.seq, s.last.load(Ordering::Relaxed));
+            self.room
+                .index
+                .settle(s.seq, s.last.load(Ordering::Relaxed));
         }
     }
 
     fn insert(&mut self, from: SocketAddr, s: Arc<Session>) {
-        self.index.insert(s.seq, source_key(s.source), from);
+        self.room.index.insert(s.seq, source_key(s.source), from);
         self.sessions.insert(from, s);
     }
 
-    /// Closes one session so that a new one of `source` fits, and returns it with whether it
-    /// was unconfirmed. Without `any`, only an unconfirmed session may go.
+    /// Closes one session so that a new one of `source` fits; `false` when none may go. Without
+    /// `min_idle`, only an unconfirmed session may.
     fn make_room(
         &mut self,
         source: IpAddr,
-        any: bool,
         now: u64,
-        min_idle: u64,
-    ) -> Option<(Arc<Session>, bool)> {
+        min_idle: Option<MinIdle>,
+        ctx: &Ctx,
+        name: &str,
+    ) -> bool {
         let sessions = &self.sessions;
         let state = |addr: &SocketAddr| match sessions.get(addr) {
             None => Now::Gone,
-            Some(s) if !s.confirmed.load(Ordering::Acquire) => Now::Fresh,
+            Some(s) if !s.confirmed.load(Ordering::Acquire) => Now::Fresh(s.opened),
             Some(s) => Now::LastTraffic(s.last.load(Ordering::Relaxed)),
         };
-        let victim = if any {
-            self.index.pick(source, now, min_idle, state)
+        let Some(victim) = self.room.choose(source, 0, now, min_idle, state) else {
+            return false;
+        };
+        let Some(session) = self.sessions.remove(&victim.value) else {
+            return false;
+        };
+        if victim.fresh {
+            ctx.metrics.close(name, "evicted");
         } else {
-            self.index.pick_fresh(source, state)
-        }?;
-        let session = self.sessions.remove(&victim.value)?;
-        Some((session, victim.fresh))
+            ctx.metrics.close(name, EVICTED_IDLE);
+            ctx.audit.evicted(name, Some(session.route), session.source);
+        }
+        true
     }
 
     fn sweep(
@@ -236,7 +253,7 @@ impl Table {
         ctx.metrics
             .udp_unconfirmed
             .get_or_create(&l1("listener", name))
-            .set(self.index.fresh_len() as i64);
+            .set(self.room.index.fresh_len() as i64);
     }
 }
 
@@ -457,7 +474,7 @@ pub async fn serve(
                 Some("denied")
             } else if !state.rate_allows(limits.conn_rate_per_source.as_ref(), sk) {
                 Some("limited")
-            } else if table.index.held_by(sk) >= source_cap {
+            } else if table.room.index.held_by(sk) >= source_cap {
                 Some("source_full")
             } else {
                 None
@@ -491,24 +508,23 @@ pub async fn serve(
                 }
             };
             let full = table.sessions.len() >= max;
-            if full || table.index.fresh_len() >= unconfirmed_cap {
-                let min_idle = evict_after_ms(udp);
-                let any = table.sessions.len() == max;
-                let closed = table.make_room(sk, any, ms_since(epoch), min_idle);
-                if let Some((session, unconfirmed)) = &closed {
-                    if *unconfirmed {
-                        ctx.metrics.close(name, "evicted");
-                    } else {
-                        ctx.metrics.close(name, EVICTED_IDLE);
-                        ctx.audit.evicted(name, Some(session.route), session.source);
-                    }
-                }
-                if closed.is_none() || table.sessions.len() >= max {
+            let now = ms_since(epoch);
+            if full || table.room.index.fresh_len() >= unconfirmed_cap {
+                let idle = (table.sessions.len() == max).then(|| min_idle(udp));
+                let closed = table.make_room(sk, now, idle, &ctx, name);
+                if !closed || table.sessions.len() >= max {
                     refuse("listener_full");
                     continue;
                 }
             }
-            let Some(reservation) = ctx.budget.try_reserve(UDP_SESSION_RESERVE) else {
+            let mut reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);
+            if reservation.is_none()
+                && ctx.budget.used() <= ctx.budget.limit()
+                && table.make_room(sk, now, Some(min_idle(udp)), &ctx, name)
+            {
+                reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);
+            }
+            let Some(reservation) = reservation else {
                 ctx.metrics
                     .admission_refused
                     .get_or_create(&l1("listener", name))
@@ -555,6 +571,7 @@ pub async fn serve(
                 route: route.ir.id,
                 service: (service.clone(), port),
                 seq,
+                opened: now,
                 rx: AtomicU64::new(0),
                 tx: AtomicU64::new(0),
                 last: AtomicU64::new(ms_since(epoch)),
