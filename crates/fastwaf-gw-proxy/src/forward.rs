@@ -174,7 +174,7 @@ where
         bytes.inc_by(n as u64);
         conn.touch();
         if n == buf.len() && grown.is_none() {
-            if let Some(r) = budget.try_reserve((LARGE_BUF - SMALL_BUF) as u64) {
+            if let Some(r) = budget.try_reserve_spare((LARGE_BUF - SMALL_BUF) as u64) {
                 grown = Some(r);
                 buf.resize(LARGE_BUF, 0);
                 share.set(buf.capacity() as u64);

@@ -212,7 +212,7 @@ pub struct Search {
     pub level: u32,
     /// The minimum idle time; `None` when no settled entry may go.
     pub min_idle: Option<MinIdle>,
-    /// Most steps.
+    /// The steps left; searches take them off.
     pub steps: u32,
 }
 
@@ -223,6 +223,8 @@ pub struct Victim<T> {
     pub key: u64,
     /// Whether it was still fresh.
     pub fresh: bool,
+    /// Entries its source held, itself included; 0 for a fresh one that was taken by age.
+    pub held: usize,
     /// The owner's handle.
     pub value: T,
 }
@@ -493,16 +495,27 @@ impl<T> EvictIndex<T> {
 
     /// The entry that goes first for the newcomer of `q`; it stays in the index until
     /// [`EvictIndex::take`].
-    pub fn find(&mut self, q: &Search, now: impl Fn(&T) -> Now) -> Option<Candidate> {
+    pub fn find(&mut self, q: &mut Search, now: impl Fn(&T) -> Now) -> Option<Candidate> {
         let mut steps = q.steps;
-        let fresh = self.fresh_candidate(q, &mut steps, &now);
+        let found = self.find_within(q, &mut steps, now);
+        q.steps = steps;
+        found
+    }
+
+    fn find_within(
+        &mut self,
+        q: &Search,
+        steps: &mut u32,
+        now: impl Fn(&T) -> Now,
+    ) -> Option<Candidate> {
+        let fresh = self.fresh_candidate(q, steps, &now);
         let (Some(min_idle), true) = (
             q.min_idle,
             fresh.is_none_or(|f| f.class == Class::YoungFresh),
         ) else {
             return fresh;
         };
-        self.idle_candidate(q, min_idle.at(q.level), &mut steps, &now)
+        self.idle_candidate(q, min_idle.at(q.level), steps, &now)
             .or(fresh)
     }
 
@@ -515,6 +528,7 @@ impl<T> EvictIndex<T> {
         self.remove(c.key).map(|value| Victim {
             key: c.key,
             fresh: c.is_fresh(),
+            held: c.held,
             value,
         })
     }
@@ -557,10 +571,11 @@ impl<T> Room<T> {
             min_idle,
             steps: MAX_STEPS,
         };
-        let mut found = self.index.find(&q, &now);
+        let mut found = self.index.find(&mut q, &now);
         if min_idle.is_some() && found.is_none_or(|c| c.is_short()) && self.pressure.shortage(at) {
             q.level = self.pressure.level(at);
-            found = self.index.find(&q, &now);
+            q.steps = MAX_STEPS;
+            found = self.index.find(&mut q, &now);
         }
         self.index.take(&found?)
     }

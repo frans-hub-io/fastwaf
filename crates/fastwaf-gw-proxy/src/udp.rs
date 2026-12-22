@@ -509,8 +509,9 @@ pub async fn serve(
             };
             let full = table.sessions.len() >= max;
             let now = ms_since(epoch);
-            if full || table.room.index.fresh_len() >= unconfirmed_cap {
-                let idle = (table.sessions.len() == max).then(|| min_idle(udp));
+            let below_cap = table.room.index.fresh_len() < unconfirmed_cap;
+            if full || !below_cap {
+                let idle = (below_cap && table.sessions.len() == max).then(|| min_idle(udp));
                 let closed = table.make_room(sk, now, idle, &ctx, name);
                 if !closed || table.sessions.len() >= max {
                     refuse("listener_full");
@@ -518,9 +519,10 @@ pub async fn serve(
                 }
             }
             let mut reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);
+            let below_cap = table.room.index.fresh_len() < unconfirmed_cap;
             if reservation.is_none()
                 && ctx.budget.used() <= ctx.budget.limit()
-                && table.make_room(sk, now, Some(min_idle(udp)), &ctx, name)
+                && table.make_room(sk, now, below_cap.then(|| min_idle(udp)), &ctx, name)
             {
                 reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);
             }

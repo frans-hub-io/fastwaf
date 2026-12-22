@@ -36,10 +36,11 @@
 //! connection rate, `maxConnectionsPerSource`, the pod budget (`connReserveBytes`), then
 //! `maxConnections`. A full listener closes a silent or idle connection for the new one
 //! ([`crate::conn::ConnTable::make_room`]), or refuses it. When the pod budget is spent, a
-//! connection of any TCP or TLS listener makes room
+//! connection of the listener, or of one that holds more than its share, makes room
 //! ([`crate::conn::ConnTable::make_room_in_pod`]) and the new one waits up to [`ROOM_WAIT`] for
 //! the memory, off the accept loop; the TLS share of a handshake is reserved the same way. At
-//! most [`ROOM_WAITERS`] connections wait at once, the others are refused. A refusal writes an
+//! most [`ROOM_WAITERS`] connections wait at once, [`ROOM_WAITERS_PER_SOURCE`] of one source;
+//! the others are refused. A refusal writes an
 //! `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`.
 //! An admitted connection counts as silent until its first byte in either direction, and a
 //! source keeps at most `limits.maxSilentPerSource` (default
@@ -72,8 +73,8 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, HandshakeFull,
-    ListenerState, Refusal, SlotGuard, cidr_allowed, min_idle, source_key,
+    BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, ListenerState, Refusal,
+    SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
@@ -95,6 +96,8 @@ pub const CLOCK_STEP: Duration = Duration::from_secs(60);
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// Connections of the pod that may wait at once for the memory of a closed one.
 pub const ROOM_WAITERS: usize = 256;
+/// Those of one source.
+pub const ROOM_WAITERS_PER_SOURCE: usize = 8;
 /// Most connections closed for one reservation.
 const ROOM_CLOSES: usize = 4;
 /// How long a reservation waits for the memory of the closed connections.
@@ -111,7 +114,7 @@ pub fn bind_retry_delay(attempt: u32) -> Duration {
 
 /// Waits until the system clock reaches `until_ms` (unix milliseconds), reading it again at
 /// least every [`CLOCK_STEP`] so a changed clock is noticed.
-async fn clock_reaches(until_ms: u64) {
+pub(crate) async fn clock_reaches(until_ms: u64) {
     loop {
         let left = until_ms.saturating_sub(crate::audit::now_ms());
         if left == 0 {
@@ -725,14 +728,26 @@ fn override_audit(ctx: &Ctx, name: &str, mode: ListenerMode, ip: IpAddr) {
     }
 }
 
-/// Reserves `bytes` for the connection of `claim`. When the budget is spent, closes connections
-/// of any listener to make room and waits for their memory. A budget that was lowered below
-/// what is reserved closes nothing.
-async fn reserve_making_room(ctx: &Ctx, claim: &mut Claim, bytes: u64) -> Option<Reservation> {
+/// A turn to wait for the memory of a closed connection.
+fn wait_turn(ctx: &Ctx, source: IpAddr) -> Option<SourceSlot> {
+    ctx.room_waiters
+        .take(ROOM_WAITERS, ROOM_WAITERS_PER_SOURCE, source)
+        .ok()
+}
+
+/// Reserves `bytes` for the connection of `claim` on `key`. When the budget is spent, closes
+/// connections to make room and waits for their memory. A budget that was lowered below what is
+/// reserved closes nothing.
+async fn reserve_making_room(
+    ctx: &Ctx,
+    key: BindKey,
+    claim: &mut Claim,
+    bytes: u64,
+) -> Option<Reservation> {
     if let Some(r) = ctx.budget.try_reserve(bytes) {
         return Some(r);
     }
-    let _turn = ctx.room_waiters.try_acquire().ok()?;
+    let _turn = wait_turn(ctx, claim.source())?;
     let step = ROOM_WAIT / u32::try_from(ROOM_CLOSES).unwrap_or(1);
     for _ in 0..ROOM_CLOSES {
         let limit = ctx.budget.limit();
@@ -741,7 +756,7 @@ async fn reserve_making_room(ctx: &Ctx, claim: &mut Claim, bytes: u64) -> Option
         }
         let closed = {
             let snap = ctx.store.load()?;
-            ctx.conns.make_room_in_pod(claim, |key| {
+            ctx.conns.make_room_in_pod(key, claim, |key| {
                 let l = snap.listeners_on(key.port, key.protocol).next()?;
                 Some(min_idle(&l.ir.limits))
             })
@@ -881,7 +896,7 @@ fn admit(
 
 /// [`admit`] for a connection that found the budget spent.
 async fn admit_making_room(ctx: &Ctx, mut s: Slotted, bytes: u64) -> Option<Admitted> {
-    let reservation = reserve_making_room(ctx, &mut s.claim, bytes).await;
+    let reservation = reserve_making_room(ctx, s.key, &mut s.claim, bytes).await;
     let snap = ctx.store.load()?;
     let (l, _) = first_on(&snap, s.key)?;
     if !source_allowed(&snap, s.key, s.ip) {
@@ -1123,8 +1138,8 @@ async fn accept_tls(
     let mut hs = take();
     let made_room = match &hs {
         Ok(_) => false,
-        Err(HandshakeFull::Source) => state.evict_oldest_silent_of(sk, conn.id),
-        Err(HandshakeFull::Listener) => state.evict_oldest_silent_except(conn.id),
+        Err(SlotsFull::Source) => state.evict_oldest_silent_of(sk, conn.id),
+        Err(SlotsFull::All) => state.evict_oldest_silent_except(conn.id),
     };
     if made_room {
         let until = tokio::time::Instant::now() + Duration::from_millis(100);
@@ -1215,7 +1230,7 @@ async fn accept_tls(
         TLS_CONN_RESERVE
     };
     let Some(mut tls_budget) =
-        reserve_making_room(ctx, &mut adm.claim.clone(), handshake_reserve).await
+        reserve_making_room(ctx, conn.key, &mut adm.claim.clone(), handshake_reserve).await
     else {
         ctx.metrics
             .admission_refused
@@ -1473,5 +1488,22 @@ mod tests {
         assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(bind_retry_delay(31), BIND_RETRY_MAX);
         assert_eq!(bind_retry_delay(u32::MAX), BIND_RETRY_MAX);
+    }
+
+    #[test]
+    fn a_source_has_a_few_turns_to_wait_for_memory() {
+        let proxy = crate::Proxy::new(crate::ProxyOptions::default());
+        let ip = |n: u8| IpAddr::from([198, 51, 100, n]);
+        let own: Vec<_> = (0..ROOM_WAITERS_PER_SOURCE)
+            .map(|_| wait_turn(&proxy.ctx, ip(1)).unwrap())
+            .collect();
+        assert!(wait_turn(&proxy.ctx, ip(1)).is_none());
+        let others: Vec<_> = (2..)
+            .flat_map(|n| std::iter::repeat_n(ip(n), ROOM_WAITERS_PER_SOURCE))
+            .map_while(|ip| wait_turn(&proxy.ctx, ip))
+            .collect();
+        assert_eq!(own.len() + others.len(), ROOM_WAITERS);
+        drop(own);
+        assert!(wait_turn(&proxy.ctx, ip(1)).is_some());
     }
 }

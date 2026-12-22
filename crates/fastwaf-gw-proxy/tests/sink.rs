@@ -1,6 +1,8 @@
 #![allow(missing_docs)]
 
 mod common;
+#[path = "common/pki.rs"]
+mod pki;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -34,16 +36,20 @@ struct Raw {
 impl Raw {
     async fn open(addr: SocketAddr, client: &str, epoch: u64) -> Result<Raw, tonic::Status> {
         let d = certs_dir();
-        let tls = ClientTls::new(
-            TlsFiles::new(
-                d.join(format!("{client}.crt")),
-                d.join(format!("{client}.key")),
-                d.join("ca.crt"),
-            ),
-            "gw-proxy.example.com",
-            Duration::from_secs(60),
-        )
-        .unwrap();
+        let files = TlsFiles::new(
+            d.join(format!("{client}.crt")),
+            d.join(format!("{client}.key")),
+            d.join("ca.crt"),
+        );
+        Self::open_with(addr, files, epoch).await
+    }
+
+    async fn open_with(
+        addr: SocketAddr,
+        files: TlsFiles,
+        epoch: u64,
+    ) -> Result<Raw, tonic::Status> {
+        let tls = ClientTls::new(files, "gw-proxy.example.com", Duration::from_secs(60)).unwrap();
         let channel = tls
             .endpoint(addr)
             .unwrap()
@@ -117,6 +123,16 @@ async fn start() -> (
     fastwaf_gw_proxy::sink::GatewaySink,
     fastwaf_snapshot::SinkServer,
 ) {
+    start_with(certs_dir().join("ca.crt")).await
+}
+
+async fn start_with(
+    client_ca: std::path::PathBuf,
+) -> (
+    fastwaf_gw_proxy::Proxy,
+    fastwaf_gw_proxy::sink::GatewaySink,
+    fastwaf_snapshot::SinkServer,
+) {
     let (proxy, _) = start_proxy();
     let d = certs_dir();
     let listener = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
@@ -127,7 +143,7 @@ async fn start() -> (
             uid: "uid-0".into(),
         },
         listener,
-        TlsFiles::new(d.join("sink.crt"), d.join("sink.key"), d.join("ca.crt")),
+        TlsFiles::new(d.join("sink.crt"), d.join("sink.key"), client_ca),
         SAN,
     )
     .await
@@ -409,6 +425,49 @@ async fn only_the_controller_identity_may_sync() {
     drop(ok);
     assert!(sink.stats().refused >= 1);
     server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_ends_when_the_controller_certificate_expires() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("controller-expiry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pki = pki::ClientPki::new();
+    std::fs::write(dir.join("ca.crt"), pki.root_pem()).unwrap();
+    let files = |name: &str, not_after: u64| {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = pki.issue_named(&key, name, &[SAN.to_owned()], not_after);
+        let (crt, key) = (
+            dir.join(format!("{name}.crt")),
+            dir.join(format!("{name}.key")),
+        );
+        std::fs::write(&crt, &cert.leaf_pem).unwrap();
+        std::fs::write(&key, &cert.key_pem).unwrap();
+        TlsFiles::new(crt, key, certs_dir().join("ca.crt"))
+    };
+    let (_proxy, _sink, server) = start_with(dir.join("ca.crt")).await;
+    let addr = server.local_addr();
+
+    let end = pki::now_s() + 4;
+    let mut short = Raw::open_with(addr, files("short", end), 1).await.unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(10), short.rx.message())
+        .await
+        .expect("the stream ends with the certificate")
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+    assert!(pki::now_s() >= end, "not before");
+
+    let mut long = Raw::open_with(addr, files("long", pki::NEVER), 2)
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), long.rx.message())
+            .await
+            .is_err(),
+        "a stream with a valid certificate stays"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

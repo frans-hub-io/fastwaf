@@ -37,6 +37,8 @@ pub struct ClientPki {
 pub struct ClientCert {
     pub chain: Vec<CertificateDer<'static>>,
     pub key: Vec<u8>,
+    pub leaf_pem: String,
+    pub key_pem: String,
 }
 
 fn params(cn: &str, not_after: u64) -> CertificateParams {
@@ -114,7 +116,13 @@ impl ClientPki {
         ClientCert {
             chain,
             key: key.serialize_der(),
+            leaf_pem: leaf.pem(),
+            key_pem: key.serialize_pem(),
         }
+    }
+
+    pub fn root_pem(&self) -> &str {
+        &self.root_pem
     }
 
     /// The `GW_CLIENT_CA` object of the root.

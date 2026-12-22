@@ -14,8 +14,9 @@
 //! When a listener is full, [`ConnTable::make_room`] closes one connection for the new one: a
 //! silent one, or one without a byte in either direction for [`min_idle`] ([`crate::evict`] has
 //! the exact order). When the pod memory budget is spent, [`ConnTable::make_room_in_pod`] does
-//! the same over the connections of every listener. Without such a connection the new one is
-//! refused. Every step is O(log n) in the number of connections.
+//! the same with the listener's connections, else with those of a listener that holds more than
+//! its share of the pod's. Without such a connection the new one is refused. Every step is
+//! O(log n) in the number of connections.
 //!
 //! Locks: a listener's connections, the listener list, the pod's pressure and the displacement
 //! table have a lock each, and no code holds two of them at once.
@@ -34,7 +35,7 @@ use ipnet::IpNet;
 use tokio_util::sync::CancellationToken;
 
 use crate::evict::{
-    Displaced, EvictIndex, MAX_STEPS, MinIdle, Now, Pressure, Room, Search, Victim,
+    Candidate, Displaced, EvictIndex, MAX_STEPS, MinIdle, Now, Pressure, Room, Search, Victim,
 };
 use crate::metrics::{Metrics, l1};
 use crate::mqtt::PeerTls;
@@ -409,9 +410,27 @@ fn close_victim(victim: &Victim<Weak<ConnInfo>>) -> Option<Arc<ConnInfo>> {
     Some(conn)
 }
 
+/// The connection that goes first: of the listener `own`, else of the others.
+fn find_room(
+    searches: &mut [(Arc<ListenerState>, Search)],
+    own: BindKey,
+) -> Option<(Arc<ListenerState>, Candidate)> {
+    [true, false].into_iter().find_map(|first| {
+        searches
+            .iter_mut()
+            .filter(|(s, _)| (s.key == own) == first)
+            .filter_map(|(s, q)| {
+                let c = lock(&s.room).index.find(q, entry_now)?;
+                Some((Arc::clone(s), c))
+            })
+            .min_by_key(|(_, c)| c.rank())
+    })
+}
+
 /// A new connection's claim to room. Its source counts as holding its other connections, or
-/// the idle connections of others it displaced recently when those are more; what was already
-/// closed for this very connection does not count, so that it can get all the memory it needs.
+/// the idle connections of others it displaced recently when those are more. Those closed for
+/// this very connection do not count, so that it can get the memory it needs, except the one
+/// that was its source's only one: a connection closes at most one such.
 #[derive(Clone, Copy, Debug)]
 pub struct Claim {
     source: IpAddr,
@@ -427,6 +446,11 @@ impl Claim {
             registered: false,
             closed: 0,
         }
+    }
+
+    /// The source.
+    pub fn source(&self) -> IpAddr {
+        self.source
     }
 
     /// The same claim once the connection is registered.
@@ -458,7 +482,7 @@ pub struct ListenerState {
     open: AtomicU32,
     per_source: Mutex<HashMap<IpAddr, u32>>,
     room: Mutex<Room<Weak<ConnInfo>>>,
-    handshakes: Mutex<(usize, HashMap<IpAddr, usize>)>,
+    handshakes: Arc<SourceSlots>,
     rate: Mutex<Option<(RateLimitIr, Arc<LocalLimiter>)>>,
 }
 
@@ -490,13 +514,41 @@ impl Refusal {
     }
 }
 
-/// Which cap left no handshake slot.
+/// Which cap of [`SourceSlots`] left no slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HandshakeFull {
-    /// `maxHandshakesPerSource`: only the source's own connections may make room.
+pub enum SlotsFull {
+    /// The source's cap.
     Source,
-    /// `maxHandshakes` of the listener.
-    Listener,
+    /// The cap of all sources together.
+    All,
+}
+
+/// Slots with a cap for all sources together and one per source.
+#[derive(Debug, Default)]
+pub struct SourceSlots(Mutex<(usize, HashMap<IpAddr, usize>)>);
+
+impl SourceSlots {
+    /// A slot for `source`. When both caps are reached, the source's own is reported.
+    pub fn take(
+        self: &Arc<Self>,
+        max: usize,
+        per_source: usize,
+        source: IpAddr,
+    ) -> Result<SourceSlot, SlotsFull> {
+        let mut h = lock(&self.0);
+        if h.1.get(&source).copied().unwrap_or(0) >= per_source {
+            return Err(SlotsFull::Source);
+        }
+        if h.0 >= max {
+            return Err(SlotsFull::All);
+        }
+        h.0 += 1;
+        *h.1.entry(source).or_insert(0) += 1;
+        Ok(SourceSlot {
+            slots: Arc::clone(self),
+            source,
+        })
+    }
 }
 
 /// Holds one connection slot of a listener (and its source) until dropped.
@@ -519,16 +571,16 @@ impl Drop for SlotGuard {
     }
 }
 
-/// Holds one handshake slot until dropped.
+/// Holds one slot of [`SourceSlots`] until dropped.
 #[derive(Debug)]
-pub struct HandshakeGuard {
-    state: Arc<ListenerState>,
+pub struct SourceSlot {
+    slots: Arc<SourceSlots>,
     source: IpAddr,
 }
 
-impl Drop for HandshakeGuard {
+impl Drop for SourceSlot {
     fn drop(&mut self) {
-        let mut h = lock(&self.state.handshakes);
+        let mut h = lock(&self.slots.0);
         h.0 -= 1;
         if let Some(n) = h.1.get_mut(&self.source) {
             *n -= 1;
@@ -547,7 +599,7 @@ impl ListenerState {
             open: AtomicU32::new(0),
             per_source: Mutex::new(HashMap::new()),
             room: Mutex::new(Room::default()),
-            handshakes: Mutex::new((0, HashMap::new())),
+            handshakes: Arc::default(),
             rate: Mutex::new(None),
         })
     }
@@ -700,26 +752,14 @@ impl ListenerState {
     /// A handshake slot (`maxHandshakes` per listener, `maxHandshakesPerSource` per source).
     /// When both caps are reached, the source's own is reported.
     pub fn take_handshake(
-        self: &Arc<Self>,
+        &self,
         max: u32,
         per_source: u32,
         source: IpAddr,
-    ) -> Result<HandshakeGuard, HandshakeFull> {
-        let mut h = lock(&self.handshakes);
+    ) -> Result<SourceSlot, SlotsFull> {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
         let per_source = usize::try_from(per_source).unwrap_or(usize::MAX);
-        if h.1.get(&source).copied().unwrap_or(0) >= per_source {
-            return Err(HandshakeFull::Source);
-        }
-        if h.0 >= max {
-            return Err(HandshakeFull::Listener);
-        }
-        h.0 += 1;
-        *h.1.entry(source).or_insert(0) += 1;
-        Ok(HandshakeGuard {
-            state: Arc::clone(self),
-            source,
-        })
+        self.handshakes.take(max, per_source, source)
     }
 }
 
@@ -789,6 +829,7 @@ impl ConnTable {
     }
 
     /// Closes the chosen connection; an idle one of another source counts against the claim's.
+    /// `None` when it has ended meanwhile.
     fn close_for(
         &self,
         claim: &mut Claim,
@@ -798,7 +839,7 @@ impl ConnTable {
         let conn = close_victim(victim)?;
         if !victim.fresh && source_key(conn.source) != claim.source {
             lock(&self.displaced).add(claim.source, at);
-            claim.closed += 1;
+            claim.closed += usize::from(victim.held > 1);
         }
         Some(conn)
     }
@@ -824,61 +865,77 @@ impl ConnTable {
         self.close_for(claim, at, &victim)
     }
 
-    /// Closes one connection of any TCP or TLS listener so that its memory becomes free for a
-    /// new one, and returns it. The new one's source counts as holding what it holds on every
-    /// listener together. `limits` gives the limits of a listener, `None` when it is gone.
-    /// Listeners are searched one after the other and share [`MAX_STEPS`].
+    /// Closes one TCP or TLS connection so that its memory becomes free for a new one on the
+    /// listener `own`, and returns it. The listener's own connections go first. Those of another
+    /// one go only while it holds more than its share: the connections of all listeners, the new
+    /// one included, divided by the number of listeners that hold any. The new one's source
+    /// counts as holding what it holds on every listener together. `limits` gives the limits of a
+    /// listener, `None` when it is gone. The listeners share [`MAX_STEPS`].
     pub fn make_room_in_pod(
         &self,
+        own: BindKey,
         claim: &mut Claim,
         limits: impl Fn(BindKey) -> Option<MinIdle>,
     ) -> Option<Arc<ConnInfo>> {
         let at = self.now_ms();
-        let listeners: Vec<(Arc<ListenerState>, MinIdle)> = lock(&self.listeners)
+        let listeners: Vec<_> = lock(&self.listeners)
             .iter()
             .filter_map(Weak::upgrade)
             .filter_map(|s| limits(s.key).map(|m| (s, m)))
             .collect();
-        let held: usize = listeners
-            .iter()
-            .map(|(s, _)| lock(&s.room).index.held_by(claim.source))
-            .sum();
+        let new = usize::from(!claim.registered);
+        let (mut held, mut total) = (0, 0);
+        let mut open = Vec::with_capacity(listeners.len());
+        for (s, _) in &listeners {
+            let index = &lock(&s.room).index;
+            let n = index.len() + if s.key == own { new } else { 0 };
+            held += index.held_by(claim.source);
+            total += n;
+            open.push(n);
+        }
         let held = held
             .saturating_sub(usize::from(claim.registered))
             .max(self.displaced(claim, at));
+        let holding = open.iter().filter(|n| **n > 0).count();
         let share = u32::try_from(listeners.len().max(1)).unwrap_or(u32::MAX);
         let steps = (MAX_STEPS / share).max(16);
-        let find = |level| {
-            listeners
-                .iter()
-                .filter_map(|(s, m)| {
-                    let q = Search {
-                        newcomer: claim.source,
-                        held,
-                        at,
-                        level,
-                        min_idle: Some(*m),
-                        steps,
-                    };
-                    let c = lock(&s.room).index.find(&q, entry_now)?;
-                    Some((s, c))
-                })
-                .min_by_key(|(_, c)| c.rank())
-        };
         let level = lock(&self.pressure).level(at);
-        let mut found = find(level);
-        if found.as_ref().is_none_or(|(_, c)| c.is_short()) {
-            let lowered = {
-                let mut p = lock(&self.pressure);
-                p.shortage(at).then(|| p.level(at))
-            };
-            if let Some(level) = lowered {
-                found = find(level);
+        let mut searches: Vec<(Arc<ListenerState>, Search)> = listeners
+            .into_iter()
+            .zip(open)
+            .filter(|((s, _), n)| s.key == own || n * holding > total)
+            .map(|((s, min_idle), _)| {
+                let q = Search {
+                    newcomer: claim.source,
+                    held,
+                    at,
+                    level,
+                    min_idle: Some(min_idle),
+                    steps,
+                };
+                (s, q)
+            })
+            .collect();
+        loop {
+            let mut found = find_room(&mut searches, own);
+            if found.as_ref().is_none_or(|(_, c)| c.is_short()) {
+                let lowered = {
+                    let mut p = lock(&self.pressure);
+                    p.shortage(at).then(|| p.level(at))
+                };
+                if let Some(level) = lowered {
+                    for (_, q) in &mut searches {
+                        (q.level, q.steps) = (level, steps);
+                    }
+                    found = find_room(&mut searches, own);
+                }
+            }
+            let (state, candidate) = found?;
+            let victim = lock(&state.room).index.take(&candidate);
+            if let Some(conn) = victim.and_then(|v| self.close_for(claim, at, &v)) {
+                return Some(conn);
             }
         }
-        let (state, candidate) = found?;
-        let victim = lock(&state.room).index.take(&candidate)?;
-        self.close_for(claim, at, &victim)
     }
 
     /// Registers a new connection.
@@ -1065,6 +1122,43 @@ mod tests {
                 protocol: L4Protocol::Tcp,
             }),
         )
+    }
+
+    #[test]
+    fn connections_that_make_room_at_once_each_find_another_one() {
+        const THREADS: u8 = 8;
+        const EACH: u8 = 8;
+        for _ in 0..50 {
+            let (table, metrics, state) = table_and_state();
+            table.add_listener(&state);
+            let open: Vec<_> = (0..THREADS * EACH)
+                .map(|n| {
+                    let source = IpAddr::from([198, 51, 100, n]);
+                    let g = table.register(state.key, (ListenerId(1), "l"), source, &metrics);
+                    state.register(&g.conn, CAP);
+                    g
+                })
+                .collect();
+            let start = std::sync::Barrier::new(usize::from(THREADS));
+            let limits = ListenerLimitsIr::default();
+            let room = &|thread: u8| {
+                let mut claim = Claim::new(IpAddr::from([203, 0, 113, thread]));
+                start.wait();
+                (0..EACH)
+                    .filter(|_| {
+                        table
+                            .make_room_in_pod(state.key, &mut claim, |_| Some(min_idle(&limits)))
+                            .is_some()
+                    })
+                    .count()
+            };
+            let made: usize = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..THREADS).map(|t| s.spawn(move || room(t))).collect();
+                threads.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(made, open.len());
+            assert!(open.iter().all(|g| g.conn.kill.is_cancelled()));
+        }
     }
 
     #[test]
@@ -1261,16 +1355,13 @@ mod tests {
         let h1 = state.take_handshake(2, 1, a).unwrap();
         assert_eq!(
             state.take_handshake(2, 1, a).unwrap_err(),
-            HandshakeFull::Source
+            SlotsFull::Source
         );
         let _h2 = state.take_handshake(2, 1, b).unwrap();
-        assert_eq!(
-            state.take_handshake(2, 2, a).unwrap_err(),
-            HandshakeFull::Listener
-        );
+        assert_eq!(state.take_handshake(2, 2, a).unwrap_err(), SlotsFull::All);
         assert_eq!(
             state.take_handshake(2, 1, a).unwrap_err(),
-            HandshakeFull::Source
+            SlotsFull::Source
         );
         drop(h1);
         assert!(state.take_handshake(2, 1, a).is_ok());
