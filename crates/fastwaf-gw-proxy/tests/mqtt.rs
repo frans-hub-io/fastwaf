@@ -1510,3 +1510,126 @@ async fn an_idle_session_closed_for_a_new_one_gets_a_disconnect() {
         "the broker sees a network loss, so it applies the Will"
     );
 }
+
+/// The client reads nothing, so the proxy's DISCONNECT to it stalls. The broker is slow: what it
+/// gets is still in the proxy's socket when the connection ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_does_not_read_does_not_cost_the_broker_its_disconnect() {
+    use fastwaf_gw_proxy::memguard::Socket;
+    const PIPE: usize = 256;
+    let (proxy, _) = start_proxy();
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    sock.set_recv_buffer_size(4096).unwrap();
+    sock.bind((LOCAL, 0).into()).unwrap();
+    let addr = sock.local_addr().unwrap();
+    let l = sock.listen(1).unwrap();
+    let mut w = mqtt_world(addr, free_port(), allow_all());
+    w.apply(&proxy).await;
+    let (ended, wait) = tokio::sync::oneshot::channel::<()>();
+    let (fill, filled) = tokio::sync::oneshot::channel::<()>();
+    let broker = tokio::spawn(async move {
+        let (mut io, _) = l.accept().await.unwrap();
+        let mut first = [0_u8; 512];
+        assert!(io.read(&mut first).await.unwrap() > 0);
+        let connack = Packet::ConnAck(ConnAck {
+            session_present: false,
+            reason_code: 0,
+            properties: Properties::default(),
+        });
+        io.write_all(&enc(&connack, Version::V5)).await.unwrap();
+        filled.await.unwrap();
+        let mut publish = vec![0x30, 0xFD, 0x01, 0, 3, b't', b'/', b'b', 0];
+        publish.resize(PIPE, 7);
+        io.write_all(&publish).await.unwrap();
+        wait.await.unwrap();
+        let mut rest = Vec::new();
+        let r = io.read_to_end(&mut rest).await;
+        (r.map_err(|e| e.kind()), rest)
+    });
+
+    let conn = proxy.ctx.conns.register(
+        fastwaf_gw_proxy::conn::BindKey {
+            port: 1,
+            protocol: L4Protocol::Tcp,
+        },
+        (fastwaf_gw_model::ListenerId(1), "mqtt"),
+        LOCAL,
+        &proxy.ctx.metrics,
+    );
+    let judge = fastwaf_gw_proxy::mqtt::SnapshotJudge {
+        store: Arc::clone(&proxy.ctx.store),
+        listener: fastwaf_gw_model::ListenerId(1),
+        listener_name: "mqtt".into(),
+        route: fastwaf_gw_model::RouteId(1),
+        source: LOCAL,
+        tls_peer_sans: Vec::new(),
+        audit: proxy.ctx.audit.clone(),
+        epoch: proxy.ctx.epoch,
+        peer: None,
+        peer_cert: None,
+    };
+    let settings = fastwaf_gw_proxy::forward::FwdSettings {
+        idle: Duration::from_secs(60),
+        write_stall: Duration::from_secs(20),
+        read_stall: Duration::from_secs(20),
+        flush: Duration::from_millis(1_200),
+    };
+    let (client, io) = tokio::io::duplex(PIPE);
+    let info = Arc::clone(&conn.conn);
+    let ctx = Arc::clone(&proxy.ctx);
+    let down = prometheus_client::metrics::counter::Counter::default();
+    let count = down.clone();
+    let served = tokio::spawn(async move {
+        let dial = || async {
+            let up = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket2::SockRef::from(&up)
+                .set_send_buffer_size(1 << 20)
+                .unwrap();
+            Ok::<_, &'static str>(Socket::new(up, &info))
+        };
+        fastwaf_gw_proxy::mqtt::serve(
+            io,
+            dial,
+            fastwaf_mqtt::Session::new(Limits::default(), Instant::now()),
+            judge,
+            &info,
+            &ctx.budget,
+            settings,
+            fastwaf_gw_proxy::mqtt::Counters {
+                up: &Default::default(),
+                down: &count,
+            },
+        )
+        .await
+    });
+    let mut c = Client::raw(Box::new(client), Version::V5);
+    c.connect("dev-1").await;
+    let payload = Bytes::from(vec![7_u8; 1_000]);
+    for _ in 0..150 {
+        let p = Packet::Publish(Publish {
+            dup: false,
+            qos: QoS::AtMostOnce,
+            retain: false,
+            topic: s("t/a"),
+            packet_id: None,
+            properties: Properties::default(),
+            payload: payload.clone(),
+        });
+        c.send(&p).await;
+    }
+    let before = down.get();
+    fill.send(()).unwrap();
+    eventually("the client's pipe is full", Duration::from_secs(5), || {
+        down.get() == before + PIPE as u64
+    })
+    .await;
+    c.io.write_all(&[0x30, 0x03, 0x00, 0x01, b'#'])
+        .await
+        .unwrap();
+    assert_eq!(served.await.unwrap(), "protocol");
+    ended.send(()).unwrap();
+    let (r, rest) = broker.await.unwrap();
+    assert!(r.is_ok(), "the broker's side is closed in order: {r:?}");
+    assert!(rest.len() > 150_000);
+    assert!(rest.ends_with(&[0xE0, 0x00]), "DISCONNECT comes last");
+}

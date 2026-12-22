@@ -45,7 +45,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fastwaf_gw_model::ir::{NsNameIr, UdpDefaultsIr};
@@ -86,6 +86,22 @@ thread_local! {
     static REPLY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0_u8; RECV_BUF]);
 }
 
+/// One open session in [`crate::conn::ConnTable`]'s count.
+struct Counted(Arc<AtomicUsize>);
+
+impl Counted {
+    fn new(n: &Arc<AtomicUsize>) -> Self {
+        n.fetch_add(1, Ordering::AcqRel);
+        Counted(Arc::clone(n))
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct Session {
     upstream: Arc<UdpSocket>,
     source: IpAddr,
@@ -102,6 +118,7 @@ struct Session {
     errors: AtomicU32,
     task: JoinHandle<()>,
     _reservation: Reservation,
+    _counted: Counted,
 }
 
 impl Drop for Session {
@@ -583,6 +600,7 @@ pub async fn serve(
                 failed: AtomicBool::new(false),
                 errors: AtomicU32::new(0),
                 _reservation: reservation,
+                _counted: Counted::new(&ctx.conns.udp),
             });
             table.insert(from, Arc::clone(&session));
             table.gauges(&ctx, name);

@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
@@ -35,7 +35,8 @@ use ipnet::IpNet;
 use tokio_util::sync::CancellationToken;
 
 use crate::evict::{
-    Candidate, Displaced, EvictIndex, MAX_STEPS, MinIdle, Now, Pressure, Room, Search, Victim,
+    Candidate, Displaced, EvictIndex, FRESH_FLOOR, MAX_STEPS, MinIdle, Now, Pressure, Room, Search,
+    Victim,
 };
 use crate::memguard::Closes;
 use crate::metrics::{Metrics, l1};
@@ -146,6 +147,7 @@ pub struct ConnInfo {
     /// Since when the write of each direction makes no progress; 0 without one.
     blocked: [AtomicU64; 2],
     reset: AtomicBool,
+    stalled: AtomicBool,
     epoch: Instant,
     peer_tls: Mutex<Option<PeerTls>>,
     close_reason: Mutex<Option<&'static str>>,
@@ -267,7 +269,7 @@ impl ConnInfo {
         self.last_activity.load(Ordering::Relaxed)
     }
 
-    /// The connection's sockets are to be reset, not closed in order: after an orderly close the
+    /// Both sockets are to be reset, not closed in order: after an orderly close the
     /// kernel keeps unsent data, and the memory it takes, for minutes when the peer does not
     /// read it.
     pub fn reset_on_close(&self) {
@@ -277,6 +279,11 @@ impl ConnInfo {
     /// See [`ConnInfo::reset_on_close`].
     pub fn is_reset(&self) -> bool {
         self.reset.load(Ordering::Acquire)
+    }
+
+    /// A write ended because its peer took nothing for [`BLOCKED_MS`] or longer.
+    pub fn is_stalled(&self) -> bool {
+        self.stalled.load(Ordering::Acquire)
     }
 
     /// A write in one direction begins; it lasts until the value is dropped.
@@ -452,10 +459,10 @@ impl Writing<'_> {
     }
 
     /// The write failed because the peer took nothing. After [`BLOCKED_MS`] it is not going to
-    /// read the rest either.
+    /// read the rest either, and the socket is reset ([`crate::memguard::Socket`]).
     pub fn stalled(&self) {
         if self.conn.blocked_since(self.conn.clock()).is_some() {
-            self.conn.reset_on_close();
+            self.conn.stalled.store(true, Ordering::Release);
         }
     }
 }
@@ -473,9 +480,12 @@ fn entry_now(w: &Weak<ConnInfo>) -> Now {
 }
 
 /// Closes the connection chosen to make room: a silent one is cut (`evicted`), an idle one is
-/// asked to close ([`EVICTED_IDLE`]).
-fn close_victim(victim: &Victim<Weak<ConnInfo>>) -> Option<Arc<ConnInfo>> {
+/// asked to close ([`EVICTED_IDLE`]). `reset`: its sockets are reset.
+fn close_victim(victim: &Victim<Weak<ConnInfo>>, reset: bool) -> Option<Arc<ConnInfo>> {
     let conn = victim.value.upgrade()?;
+    if reset {
+        conn.reset_on_close();
+    }
     if victim.fresh {
         conn.kill.cancel();
     } else {
@@ -849,6 +859,8 @@ pub struct ConnTable {
     displaced: Mutex<Displaced>,
     /// The memory guard holds: connections closed to make room are reset.
     pub(crate) tight: AtomicBool,
+    /// Open UDP sessions.
+    pub(crate) udp: Arc<AtomicUsize>,
 }
 
 impl Default for ConnTable {
@@ -862,6 +874,7 @@ impl Default for ConnTable {
             pressure: Mutex::new(Pressure::default()),
             displaced: Mutex::new(Displaced::default()),
             tight: AtomicBool::new(false),
+            udp: Arc::default(),
         }
     }
 }
@@ -913,10 +926,7 @@ impl ConnTable {
         at: u64,
         victim: &Victim<Weak<ConnInfo>>,
     ) -> Option<Arc<ConnInfo>> {
-        let conn = close_victim(victim)?;
-        if self.tight.load(Ordering::Acquire) {
-            conn.reset_on_close();
-        }
+        let conn = close_victim(victim, self.tight.load(Ordering::Acquire))?;
         if !victim.fresh && source_key(conn.source) != claim.source {
             lock(&self.displaced).add(claim.source, at);
             claim.closed += usize::from(victim.held > 1);
@@ -1018,11 +1028,19 @@ impl ConnTable {
         }
     }
 
-    /// Closes connections for the memory guard and returns them. First those with a blocked
-    /// write ([`BLOCKED_MS`]), then silent ones, then those without traffic for the lowest
-    /// minimum idle time; up to `closes.active` in all, also those that move data. Within each
-    /// group the source with the most connections pays first, counted anew after every close,
-    /// with the connection that has been in that state for longest at `at` ([`ConnTable::now_ms`]).
+    /// Closes up to `closes.any` connections for the memory guard and returns them, in this
+    /// order:
+    ///
+    /// 1. those with a blocked write ([`BLOCKED_MS`]), of the largest source first;
+    /// 2. those of the largest source, as long as it holds more than [`FRESH_FLOOR`]: its silent
+    ///    ones, those without traffic for [`EVICT_IDLE_FLOOR_MS`], then the others;
+    /// 3. silent ones of the other sources, then idle ones, then the others.
+    ///
+    /// A source's size is the number of its open connections, counted anew after every close.
+    /// Of connections in the same state the one that has been in it for longest at `at`
+    /// ([`ConnTable::now_ms`]) goes first. A connection that moves data goes only as one of the
+    /// first `closes.active`; when it is the next one after that, the search ends, so that
+    /// sources with fewer connections do not pay in its place.
     pub fn shed(&self, closes: Closes, at: u64) -> Vec<Arc<ConnInfo>> {
         if closes.any == 0 {
             return Vec::new();
@@ -1047,12 +1065,20 @@ impl ConnTable {
             })
             .collect();
         order.sort_unstable_by_key(|(class, _, since, _, c)| (*class, *since, c.id));
-        for (_, rank, _, source, _) in &mut order {
+        for (_, size, _, source, _) in &mut order {
             let n = held.entry(*source).or_default();
-            *rank = usize::MAX - *n;
+            *size = *n;
             *n -= 1;
         }
-        order.sort_unstable_by_key(|(class, rank, since, _, c)| (*class, *rank, *since, c.id));
+        order.sort_unstable_by_key(|(class, size, since, _, c)| {
+            let rank = usize::MAX - *size;
+            let (group, first, second) = match *class {
+                0 => (0, rank, 0),
+                class if *size > FRESH_FLOOR => (1, rank, usize::from(class)),
+                class => (2, usize::from(class), rank),
+            };
+            (group, first, second, *since, c.id)
+        });
         order
             .into_iter()
             .take(closes.any)
@@ -1096,6 +1122,7 @@ impl ConnTable {
             last_activity: AtomicU64::new(now),
             blocked: Default::default(),
             reset: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
             epoch: self.epoch,
             peer_tls: Mutex::new(None),
             close_reason: Mutex::new(None),
@@ -1292,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_guard_closes_blocked_silent_idle_and_then_active_connections() {
+    fn the_memory_guard_closes_connections_of_small_sources_by_their_state() {
         let (table, metrics, state) = table_and_state();
         let at = 100_000;
         let conn = |source: u8, last: u64| {
@@ -1337,6 +1364,88 @@ mod tests {
         );
         assert_eq!(ids(9, 1), [id(&active[1])]);
         assert!(!active[0].conn.kill.is_cancelled());
+    }
+
+    #[test]
+    fn the_memory_guard_closes_connections_of_large_sources_first() {
+        use crate::memguard::{Guard, Sample, State};
+        let (table, metrics, state) = table_and_state();
+        let at = 100_000;
+        let conn = |last_byte: u8, last: u64| {
+            let source = IpAddr::from([198, 51, 100, last_byte]);
+            let g = table.register(state.key, (ListenerId(1), "l"), source, &metrics);
+            g.conn.silent.store(last == 0, Ordering::Release);
+            g.conn.last_activity.store(last, Ordering::Release);
+            g
+        };
+        let idle: Vec<_> = (100..200).map(|source| conn(source, 1_000)).collect();
+        let mut large: Vec<_> = (0..200).map(|i| conn(1 + i % 2, at - 1)).collect();
+        let quiet = [conn(3, 0), conn(3, 1_000)];
+        large.extend((0..18).map(|_| conn(3, at)));
+
+        const MIB: u64 = 1024 * 1024;
+        let mut guard = Guard::default();
+        let mut used = 890;
+        for _ in 0..40 {
+            let m = Sample {
+                used: used * MIB,
+                limit: 1_000 * MIB,
+                anon: 300 * MIB,
+            };
+            let closes = guard.step(m, table.len(), 0);
+            let closed = table.shed(closes, at);
+            guard.closed(closed.len());
+            used -= closed.len() as u64;
+            for c in &closed {
+                assert_ne!(
+                    c.last_traffic_ms(),
+                    1_000,
+                    "idle ones of small sources stay"
+                );
+                lock(&table.map).remove(&c.id);
+            }
+        }
+        assert!(idle.iter().all(|g| !g.conn.kill.is_cancelled()));
+        assert!(quiet.iter().all(|g| !g.conn.kill.is_cancelled()));
+        assert!(
+            (865..=870).contains(&used),
+            "down to the second mark: {used}"
+        );
+        assert_eq!(guard.state(), State::Hold);
+
+        let closes = Closes {
+            any: 400,
+            active: 400,
+        };
+        let order: Vec<_> = table
+            .shed(closes, at)
+            .iter()
+            .map(|c| (c.source, c.id))
+            .collect();
+        let source = |i: usize| order[i].0;
+        let third = IpAddr::from([198, 51, 100, 3]);
+        let first = order.iter().position(|(s, _)| *s == third).unwrap();
+        assert_eq!(order[first].1, quiet[0].conn.id, "silent, then idle");
+        assert_eq!(
+            order.iter().filter(|(s, _)| *s == third).nth(1).unwrap().1,
+            quiet[1].conn.id
+        );
+        let large_part = order
+            .iter()
+            .position(|(s, _)| idle.iter().any(|g| g.conn.source == *s))
+            .unwrap();
+        assert!((0..large_part).all(|i| source(i) < IpAddr::from([198, 51, 100, 4])));
+        assert_eq!(
+            order.len() - large_part,
+            100 + 3 * FRESH_FLOOR,
+            "at the floor they are small sources"
+        );
+        assert!(
+            order[large_part..large_part + 100]
+                .iter()
+                .all(|(s, _)| *s >= IpAddr::from([198, 51, 100, 100])),
+            "idle ones before active ones"
+        );
     }
 
     #[test]
