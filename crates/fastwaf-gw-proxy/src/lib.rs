@@ -154,7 +154,7 @@ pub struct Ctx {
     /// Process clock origin.
     pub epoch: Instant,
     /// Turns to wait for the memory of a connection closed to make room.
-    pub(crate) room_waiters: tokio::sync::Semaphore,
+    pub(crate) room_waiters: Arc<conn::SourceSlots>,
     memory_limit: Option<u64>,
     rng: Mutex<SplitMix>,
 }
@@ -245,7 +245,7 @@ impl Proxy {
             bind_ip: opts.bind_ip,
             seed,
             epoch: Instant::now(),
-            room_waiters: tokio::sync::Semaphore::new(listeners::ROOM_WAITERS),
+            room_waiters: Arc::default(),
             memory_limit: opts.memory_limit,
             rng: Mutex::new(SplitMix::new(seed ^ 0x5EED)),
         });

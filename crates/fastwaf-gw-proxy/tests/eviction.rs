@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
 //! Which connection or UDP session makes room when a limit is reached: handshake slots,
-//! `maxConnections` and `udp.maxSessions`.
+//! `maxConnections`, `udp.maxSessions` and the memory budget.
 
 mod common;
 
@@ -571,10 +571,10 @@ async fn budget_world(proxy: &fastwaf_gw_proxy::Proxy, ports: [u16; 3], bytes: u
 async fn a_spent_memory_budget_makes_room_on_every_listener() {
     let (proxy, log) = start_proxy();
     let ports = [free_port(), free_port(), free_port()];
-    let mut w = budget_world(&proxy, ports, 4 * RESERVE).await;
-    let mut single = talking(2, ports[1]).await;
+    let mut w = budget_world(&proxy, ports, 6 * RESERVE).await;
+    let mut single = talking(2, ports[0]).await;
     let mut held = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..5 {
         held.push(talking(3, ports[0]).await);
         tokio::time::sleep(SETTLE).await;
     }
@@ -590,12 +590,16 @@ async fn a_spent_memory_budget_makes_room_on_every_listener() {
         .await
         .expect("room for the TLS state as well");
     assert!(echo_roundtrip(&mut tls, b"hello").await);
-    assert!(is_closed(&mut held[1]).await);
+    for s in &mut held[1..4] {
+        assert!(is_closed(s).await, "32 KiB, then 40 KiB");
+    }
     assert!(is_open(&mut newcomer).await);
+    assert!(is_open(&mut single).await);
+    assert!(is_open(&mut held[4]).await);
     let m = &proxy.ctx.metrics;
     assert_eq!(m.connections_value("other", "admission"), 1);
-    assert!(m.closed_value("full", "evicted_idle") >= 2);
-    assert!(proxy.ctx.budget.used() <= 4 * RESERVE);
+    assert_eq!(m.closed_value("full", "evicted_idle"), 4);
+    assert!(proxy.ctx.budget.used() <= 6 * RESERVE);
     assert!(proxy.ctx.budget.used() >= RESERVE + TLS_CONN_RESERVE);
     assert!(audit_count(&log, "l4_evicted") >= 2);
 
@@ -611,6 +615,120 @@ async fn a_spent_memory_budget_makes_room_on_every_listener() {
         "a lowered budget closes no connection"
     );
     let _ = is_open(&mut single).await;
+}
+
+/// Keeps `conns` active until `stop`.
+fn keep_active(
+    mut conns: Vec<TcpStream>,
+    stop: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<Vec<TcpStream>> {
+    tokio::spawn(async move {
+        while !stop.load(Ordering::Acquire) {
+            for s in &mut conns {
+                assert!(is_open(s).await, "an active connection stays");
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        conns
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_smaller_listener_keeps_its_idle_connections_while_another_spends_the_budget() {
+    let (proxy, _) = start_proxy();
+    let ports = [free_port(), free_port(), free_port()];
+    let mut w = budget_world(&proxy, ports, 9 * RESERVE).await;
+    w.listener_mut(2).limits.allow_cidrs = vec!["127.0.0.0/29".parse().unwrap()];
+    w.apply(&proxy).await;
+    let mut quiet = Vec::new();
+    for last in 2..5 {
+        quiet.push(talking(last, ports[1]).await);
+        tokio::time::sleep(SETTLE).await;
+    }
+    let mut active = Vec::new();
+    for last in 10..16 {
+        active.push(talking(last, ports[0]).await);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = keep_active(active, Arc::clone(&stop));
+    tokio::time::sleep(IDLE).await;
+    let m = &proxy.ctx.metrics;
+    for last in 20..30 {
+        let mut refused = connect_from(last, ports[0]).await;
+        assert!(is_closed(&mut refused).await);
+    }
+    assert_eq!(m.connections_value("full", "admission"), 10);
+    assert_eq!(m.closed_value("other", "evicted_idle"), 0);
+    let mut newcomer = talking(5, ports[1]).await;
+    assert!(is_open(&mut newcomer).await, "its own listener makes room");
+    assert_eq!(m.closed_value("other", "evicted_idle"), 1);
+    assert_eq!(m.closed_value("full", "evicted_idle"), 0);
+    stop.store(true, Ordering::Release);
+    active.await.unwrap();
+    for s in &mut quiet[1..] {
+        assert!(is_open(s).await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spent_budget_makes_room_on_the_newcomers_own_listener_first() {
+    let (proxy, _) = start_proxy();
+    let ports = [free_port(), free_port(), free_port()];
+    budget_world(&proxy, ports, 9 * RESERVE).await;
+    let mut quiet = Vec::new();
+    for last in 2..5 {
+        quiet.push(talking(last, ports[1]).await);
+        tokio::time::sleep(SETTLE).await;
+    }
+    let mut idle = Vec::new();
+    for last in 10..16 {
+        idle.push(talking(last, ports[0]).await);
+        tokio::time::sleep(SETTLE).await;
+    }
+    tokio::time::sleep(IDLE).await;
+    for last in 20..24 {
+        idle.push(talking(last, ports[0]).await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("full", "evicted_idle"), 4);
+    assert_eq!(m.closed_value("other", "evicted_idle"), 0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = keep_active(quiet, Arc::clone(&stop));
+    for s in &mut idle[4..] {
+        assert!(is_open(s).await);
+    }
+    tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
+    let mut newcomer = talking(5, ports[1]).await;
+    assert!(
+        is_open(&mut newcomer).await,
+        "the larger listener makes room"
+    );
+    assert_eq!(m.closed_value("full", "evicted_idle"), 5);
+    stop.store(true, Ordering::Release);
+    active.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_connection_closes_at_most_one_that_is_its_sources_only_one() {
+    let (proxy, _) = start_proxy();
+    let ports = [free_port(), free_port(), free_port()];
+    budget_world(&proxy, ports, 5 * RESERVE).await;
+    let mut idle = Vec::new();
+    for last in 2..7 {
+        idle.push(talking(last, ports[0]).await);
+        tokio::time::sleep(SETTLE).await;
+    }
+    tokio::time::sleep(IDLE).await;
+    assert!(
+        !tls_echo(connect_from(20, ports[2]).await).await,
+        "it needs the memory of three"
+    );
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    assert!(is_closed(&mut idle[0]).await);
+    for s in &mut idle[1..] {
+        assert!(is_open(s).await);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

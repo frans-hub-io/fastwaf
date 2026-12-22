@@ -7,7 +7,7 @@
 //! reservations already held stay, only new ones see the new limit.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -72,6 +72,16 @@ pub struct Budget {
     limit: AtomicU64,
     used: AtomicU64,
     freed: Notify,
+    waiting: AtomicUsize,
+}
+
+/// Counts one reservation that waits, until dropped.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Budget {
@@ -81,6 +91,7 @@ impl Budget {
             limit: AtomicU64::new(limit),
             used: AtomicU64::new(0),
             freed: Notify::new(),
+            waiting: AtomicUsize::new(0),
         })
     }
 
@@ -124,6 +135,15 @@ impl Budget {
         }
     }
 
+    /// [`Budget::try_reserve`] for memory the caller can do without: `None` also while a
+    /// reservation waits for its bytes.
+    pub fn try_reserve_spare(self: &Arc<Self>, bytes: u64) -> Option<Reservation> {
+        if self.waiting.load(Ordering::Acquire) > 0 {
+            return None;
+        }
+        self.try_reserve(bytes)
+    }
+
     /// Reserves `bytes`, waiting up to `timeout` for other reservations to be released.
     pub async fn reserve_wait(
         self: &Arc<Self>,
@@ -131,6 +151,8 @@ impl Budget {
         timeout: Duration,
     ) -> Option<Reservation> {
         let deadline = tokio::time::Instant::now() + timeout;
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let _waiting = Waiting(&self.waiting);
         loop {
             let notified = self.freed.notified();
             tokio::pin!(notified);
@@ -237,6 +259,26 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn spare_memory_is_not_given_out_while_a_reservation_waits() {
+        let b = Budget::new(100);
+        let _held = b.try_reserve(80).unwrap();
+        assert!(b.try_reserve_spare(10).is_some());
+        let b2 = Arc::clone(&b);
+        let waiter =
+            tokio::spawn(
+                async move { b2.reserve_wait(60, Duration::from_secs(5)).await.is_some() },
+            );
+        while b.waiting.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(b.try_reserve_spare(10).is_none());
+        assert!(b.try_reserve(10).is_some());
+        waiter.abort();
+        assert!(waiter.await.is_err());
+        assert!(b.try_reserve_spare(10).is_some());
     }
 
     #[test]

@@ -52,7 +52,8 @@ whose client only receives, is not silent after that byte.
 ## Full listeners
 
 When a TCP or TLS listener holds `maxConnections`, the proxy closes one connection for each new one, if one may go. When
-the [memory budget](#memory) is spent, it does the same with the TCP and TLS connections of all listeners of the pod.
+the [memory budget](#memory) is spent, it does the same with the connections of the new connection's listener, and
+under a condition with those of [other listeners](#memory).
 The connection that goes is, in this order:
 
 1. The oldest silent connection of a source that holds more than 16 silent ones (the source with the most first). A
@@ -62,7 +63,8 @@ The connection that goes is, in this order:
    most connections that has an idle one goes first, with the one idle for longest. Sources with a single connection
    therefore go last. It counts as `evicted_idle` and writes an `l4_evicted` audit event.
 
-Otherwise the new connection is refused (`listener_full`, or `admission` when memory is short).
+Otherwise the new connection is refused (`listener_full`, or `admission` when memory is short). For a listener that
+untrusted networks can reach, set `allowCidrs`, client certificates or `connectionRatePerSource`.
 
 **Minimum idle time.** 90 seconds, or half of `idleTimeoutMs` when that is shorter. While new connections find no room, it
 halves every 5 seconds down to 10 seconds, so a full listener keeps admitting new clients unless its connections all
@@ -75,7 +77,8 @@ connections than the new one's source already does. It can always replace an idl
 connection of another source that was closed for a source counts as one the source holds for 10 minutes, also when the
 new connection has ended. So a source without other connections can displace the only connection of another source once
 in 10 minutes. When a connection needs the memory of several idle ones, it can close several, at most nine; all of
-them count.
+them count. At most one of them is the only connection of another source on its listener; if that does not free enough
+memory, the new connection is refused.
 
 **Which clients this affects.** Only on a full listener or with a spent memory budget, and only those without traffic for
 the minimum idle time: at first 90 seconds, at the lowest 10 seconds. Examples are MQTT clients with a longer Keep Alive
@@ -135,12 +138,16 @@ table fails the handshake (`fastwaf_gw_tls_handshakes_total{result="cert_chain_t
 their certificate and the intermediates, not the root. The names the proxy reads from the client's certificate are
 reserved as well; a certificate with more names than the limit in the table is refused (`cert_names_too_many`).
 
-- When the budget is spent, a new connection takes the place of a silent or idle one of any TCP or TLS listener, as on
-  a [full listener](#full-listeners), and waits up to 1 second for its memory. Without such a connection it is closed:
-  `fastwaf_gw_admission_refused_total` and `fastwaf_gw_connections_total{result="admission"}` count it. At most 256
-  connections of a pod wait at once; the others are refused.
+- When the budget is spent, a new connection takes the place of a silent or idle one of its own listener, as on a
+  [full listener](#full-listeners), and waits up to 1 second for its memory. If its listener has none that may go, it
+  takes the place of one of another TCP or TLS listener, but only of a listener that holds more than an equal share: the
+  TCP and TLS connections of the pod, the new one included, divided by the number of listeners that hold any. TLS
+  listeners that share a port count as one. So a listener with few connections does not lose them to one with many.
+- Without such a connection the new one is closed: `fastwaf_gw_admission_refused_total` and
+  `fastwaf_gw_connections_total{result="admission"}` count it. At most 256 connections of a pod wait at once, 8 of
+  one source; the others are refused.
 - A connection that forwards a lot of data gets larger buffers (up to 60 KiB more per direction) while the budget has
-  room, and gives them back after 5 seconds without data.
+  room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).
 - A direction whose destination does not read stops reading (backpressure); without write progress for
   `writeStallTimeoutMs` the connection closes (`stalled`).
