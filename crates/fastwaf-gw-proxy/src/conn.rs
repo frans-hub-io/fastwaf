@@ -118,6 +118,9 @@ pub struct ConnInfo {
     pub kill: CancellationToken,
 }
 
+/// Close reason of a connection whose client certificate expired.
+pub const CLIENT_CERT_EXPIRED: &str = "client_cert_expired";
+
 const NO_ROUTE: u64 = u64::MAX;
 
 impl ConnInfo {
@@ -271,7 +274,30 @@ impl ConnInfo {
         self.kill.cancel();
     }
 
-    /// The reason given to [`ConnInfo::close_now`].
+    /// Asks the connection to close through its drain path (a raw stream stops reading and
+    /// flushes, an MQTT session says goodbye) and counts the close under `reason` instead of
+    /// `drain`. `false` when it is closing already. [`ConnInfo::overdue`] bounds how long it
+    /// may take.
+    pub fn close_soon(&self, reason: &'static str) -> bool {
+        if self.drain.is_cancelled() || self.kill.is_cancelled() {
+            return false;
+        }
+        lock(&self.close_reason).get_or_insert(reason);
+        self.drain.cancel();
+        true
+    }
+
+    /// Resolves when a connection asked to close by [`ConnInfo::close_soon`] has not done so
+    /// `grace` later.
+    pub async fn overdue(&self, grace: impl FnOnce() -> std::time::Duration) {
+        self.drain.cancelled().await;
+        if self.close_reason().is_none() {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(grace()).await;
+    }
+
+    /// The reason given to [`ConnInfo::close_now`] or [`ConnInfo::close_soon`].
     pub fn close_reason(&self) -> Option<&'static str> {
         *lock(&self.close_reason)
     }
@@ -987,6 +1013,29 @@ mod tests {
         assert_eq!(conn.buf_capacity(), 0);
         drop(g);
         assert_eq!(table.capacity_totals(), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_connection_asked_to_close_becomes_overdue() {
+        let (table, metrics, state) = table_and_state();
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let grace = std::time::Duration::from_secs(3);
+        let g = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        assert!(g.conn.close_soon("why"));
+        assert!(!g.conn.close_soon("again"));
+        assert_eq!(g.conn.close_reason(), Some("why"));
+        let start = tokio::time::Instant::now();
+        g.conn.overdue(|| grace).await;
+        assert_eq!(start.elapsed(), grace);
+        let g = table.register(state.key, (ListenerId(1), "l"), a, &metrics);
+        g.conn.drain.cancel();
+        assert!(!g.conn.close_soon("late"));
+        assert!(
+            tokio::time::timeout(grace * 10, g.conn.overdue(|| grace))
+                .await
+                .is_err(),
+            "a staged drain has its own window"
+        );
     }
 
     #[test]

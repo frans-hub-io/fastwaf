@@ -36,7 +36,7 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 |---|---|---|
 | `fastwaf_gw_connections_total` | counter | listener, result (`accepted`, `denied`, `limited`, `listener_full`, `source_full`, `admission`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`) |
 | `fastwaf_gw_connections_open` | gauge | listener |
-| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
+| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `client_cert_expired`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
 | `fastwaf_gw_admission_refused_total` | counter | listener; connections refused because the pod memory budget was spent |
 | `fastwaf_gw_tls_handshakes_total` | counter | listener, result (`ok`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `cert_chain_too_large`, `san_mismatch`, `peer_alert`, `timeout`, `limited`, `bad_hello`, `protocol`, `io`) |
 | `fastwaf_gw_bytes_total` | counter | listener, direction |
@@ -68,6 +68,8 @@ that need an explanation:
 |---|---|
 | `evicted` | TCP or TLS: the listener was full and the oldest connection that had not sent a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)). UDP: a new session closed the oldest unconfirmed session to make room ([`udp.maxUnconfirmedSessions`](listenerpolicy.md#specudp)). Confirmed UDP sessions are never evicted |
 | `denied` | an open connection was closed because a changed `allowCidrs` or `denyCidrs` now refuses its source; UDP sessions of such a source are removed at the next datagram or within 250 ms. Connections refused at accept count in `fastwaf_gw_connections_total{result="denied"}` instead |
+| `client_cert` | the client certificate no longer verifies after a change of the client CA, or the chain of a resumed TLS session no longer does |
+| `client_cert_expired` | the client certificate expired while the connection was open, or the client resumed a TLS session with a certificate that has expired since |
 | `upstream_error` | a UDP session ended after its upstream socket kept reporting errors (connection refused, reset, host or network unreachable) without a backend reply, or reported another error. The client's next datagram opens a new session |
 | `timeout` | an MQTT client did not deliver a packet it owed within its deadline. A client that connects and sends nothing closes as `timeout` at the 5-second CONNECT deadline, and the broker is never dialled for it |
 | `drain` | the staged drain closed the connection. The `drain_close` audit event names the cause in `reason`: a rollout or removal, or `override_end` |
@@ -105,6 +107,7 @@ Each proxy writes audit events as JSON lines to its standard output, next to its
 | `override_expired` | an override reached its `expiresAt` on the proxy's clock; the listener enforces again; with `mode` and `reason` (`overrideUntil <unix seconds>`) |
 | `drain_close` | a session was closed by a staged drain; `reason` is the cause, for example `override_end` when a `Passthrough` override ended and the raw connections of MQTT routes are drained so that clients reconnect and are parsed |
 | `client_cert_recheck` | an open connection was closed because its client certificate no longer verifies after a client CA change |
+| `client_cert_expired` | an open connection was closed because its client certificate expired (`mode: close`), or a client resumed a TLS session with an expired certificate (`mode: refuse`) |
 
 Events never carry payloads, key material or certificate bytes.
 

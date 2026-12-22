@@ -191,6 +191,8 @@ impl Metrics {
             "tls",
             "sni",
             "client_san",
+            "client_cert",
+            "client_cert_expired",
             "protocol",
             "server",
             "denied",

@@ -1,11 +1,14 @@
 #![allow(missing_docs)]
 
-//! Client certificates on Terminate listeners: the size of the presented chain and what is
-//! reserved for it.
+//! Client certificates on Terminate listeners: the size of the presented chain, what is
+//! reserved for it, and the end of access when the certificate expires.
 
 mod common;
 #[path = "common/pki.rs"]
 mod pki;
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::*;
 use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, RouteKindIr};
@@ -35,7 +38,7 @@ async fn mtls_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, ca: &ClientPki) 
     w
 }
 
-async fn admitted(port: u16, config: std::sync::Arc<rustls::ClientConfig>) -> bool {
+async fn admitted(port: u16, config: Arc<rustls::ClientConfig>) -> bool {
     match tls_connect(port, SNI, config).await {
         Ok(mut s) => echo_roundtrip(&mut s, b"hello").await,
         Err(_) => false,
@@ -114,9 +117,157 @@ async fn the_presented_chain_is_reserved_for_the_life_of_the_connection() {
             "{attempt}: {used}"
         );
         drop(s);
-        eventually("released", std::time::Duration::from_secs(2), || {
+        eventually("released", Duration::from_secs(2), || {
             proxy.ctx.budget.used() == 0
         })
         .await;
     }
+}
+
+/// Sleeps until `not_after` (unix seconds) is in the past.
+async fn past(not_after: u64) {
+    while now_s() <= not_after {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn closed(proxy: &fastwaf_gw_proxy::Proxy, reason: &str) -> u64 {
+    proxy.ctx.metrics.closed_value("mtls", reason)
+}
+
+fn kind(s: &tokio_rustls::client::TlsStream<tokio::net::TcpStream>) -> rustls::HandshakeKind {
+    s.get_ref().1.handshake_kind().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_client_certificate_does_not_resume() {
+    let (proxy, log) = start_proxy();
+    let port = free_port();
+    let ca = ClientPki::new();
+    mtls_world(&proxy, port, &ca).await;
+    let until = now_s() + 3;
+    let client = ca.issue("device", until);
+    let configs = [client.config(&[&TLS12]), client.config(&[&TLS13])];
+    for config in &configs {
+        assert!(admitted(port, Arc::clone(config)).await);
+        let mut s = tls_connect(port, SNI, Arc::clone(config)).await.unwrap();
+        assert_eq!(kind(&s), rustls::HandshakeKind::Resumed);
+        assert!(
+            echo_roundtrip(&mut s, b"valid").await,
+            "a valid certificate resumes"
+        );
+    }
+    past(until).await;
+    for config in &configs {
+        assert!(!admitted(port, Arc::clone(config)).await);
+    }
+    eventually("closes counted", Duration::from_secs(2), || {
+        closed(&proxy, "client_cert_expired") == 2
+    })
+    .await;
+    assert_eq!(handshakes(&proxy, "expired"), 2);
+    assert_eq!(audit_count(&log, "client_cert_expired"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chain_with_an_expired_intermediate_does_not_resume() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let until = now_s() + 3;
+    let ca = ClientPki::with(&KeyPair::generate().unwrap(), 1, until);
+    mtls_world(&proxy, port, &ca).await;
+    let config = ca.issue("device", NEVER).config(&[&TLS13]);
+    assert!(admitted(port, Arc::clone(&config)).await);
+    past(until).await;
+    assert!(!admitted(port, config).await);
+    eventually("close counted", Duration::from_secs(2), || {
+        closed(&proxy, "client_cert") == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_connection_closes_when_its_client_certificate_expires() {
+    let (proxy, log) = start_proxy();
+    let port = free_port();
+    let ca = ClientPki::new();
+    let mut w = mtls_world(&proxy, port, &ca).await;
+    w.listener_mut(1).tls.as_mut().unwrap().client_auth = ClientAuth::Optional;
+    w.apply(&proxy).await;
+    let until = now_s() + 3;
+    let mut lasting = tls_connect(port, SNI, ca.issue("lasting", NEVER).config(&[&TLS13]))
+        .await
+        .unwrap();
+    let mut anonymous = tls_connect(port, SNI, client_config(None)).await.unwrap();
+    let mut expiring = tls_connect(port, SNI, ca.issue("expiring", until).config(&[&TLS13]))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut expiring, b"valid").await);
+    let ended = async {
+        while echo_roundtrip(&mut expiring, b"busy").await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("a connection that keeps sending closes too");
+    assert!(now_s() > until, "not before the certificate expires");
+    assert!(now_s() <= until + 3);
+    eventually("close counted", Duration::from_secs(2), || {
+        closed(&proxy, "client_cert_expired") == 1
+    })
+    .await;
+    assert_eq!(audit_count(&log, "client_cert_expired"), 1);
+    assert!(echo_roundtrip(&mut lasting, b"still valid").await);
+    assert!(echo_roundtrip(&mut anonymous, b"no certificate").await);
+    drop(anonymous);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_does_not_read_is_closed_at_expiry_too() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let ca = ClientPki::new();
+    let mut w = mtls_world(&proxy, port, &ca).await;
+    let (firehose, _) = firehose().await;
+    let e = w.endpoints("firehose", firehose);
+    w.route(1, RouteKindIr::Tls, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let until = now_s() + 3;
+    let s = tls_connect(port, SNI, ca.issue("device", until).config(&[&TLS13]))
+        .await
+        .unwrap();
+    past(until).await;
+    eventually("close counted", Duration::from_secs(4), || {
+        closed(&proxy, "client_cert_expired") == 1
+    })
+    .await;
+    assert!(proxy.ctx.conns.is_empty());
+    drop(s);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expiry_is_ignored_once_the_listener_asks_for_no_client_certificate() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let ca = ClientPki::new();
+    let mut w = mtls_world(&proxy, port, &ca).await;
+    let until = now_s() + 3;
+    let mut s = tls_connect(port, SNI, ca.issue("device", until).config(&[&TLS13]))
+        .await
+        .unwrap();
+    assert!(echo_roundtrip(&mut s, b"valid").await);
+    {
+        let tls = w.listener_mut(1).tls.as_mut().unwrap();
+        tls.client_ca = None;
+        tls.client_auth = ClientAuth::None;
+    }
+    w.apply(&proxy).await;
+    past(until).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(echo_roundtrip(&mut s, b"open to anyone").await);
+    let config = client_config(None);
+    assert!(admitted(port, Arc::clone(&config)).await);
+    let s = tls_connect(port, SNI, config).await.unwrap();
+    assert_eq!(kind(&s), rustls::HandshakeKind::Resumed);
 }

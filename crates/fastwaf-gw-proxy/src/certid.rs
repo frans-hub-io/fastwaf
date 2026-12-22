@@ -1,6 +1,7 @@
 //! Names of a verified client certificate for the MQTT identity binding: the subject common
 //! names and the DNS and URI subject alternative names, read from the leaf's DER. Only
 //! certificates the handshake verified are read; an element that does not parse is skipped.
+//! [`not_after`] reads when the certificate expires.
 
 use fastwaf_gw_model::policy::PeerCert;
 
@@ -43,19 +44,64 @@ fn text(tag: u8, value: &[u8]) -> Option<String> {
     }
 }
 
-/// The names of the certificate `der`.
-pub fn peer_cert(der: &[u8]) -> PeerCert {
-    let mut out = PeerCert::default();
-    let Some((0x30, cert, _)) = tlv(der) else {
-        return out;
+/// The fields of the certificate's `TBSCertificate` from the serial number on.
+fn tbs_fields(der: &[u8]) -> Option<impl Iterator<Item = (u8, &[u8])>> {
+    let (0x30, cert, _) = tlv(der)? else {
+        return None;
     };
-    let Some((0x30, tbs, _)) = tlv(cert) else {
-        return out;
+    let (0x30, tbs, _) = tlv(cert)? else {
+        return None;
     };
     let mut fields = elements(tbs).peekable();
     if fields.peek().is_some_and(|(tag, _)| *tag == 0xa0) {
         fields.next();
     }
+    Some(fields)
+}
+
+/// Unix seconds of a `UTCTime` or `GeneralizedTime` in the form RFC 5280 requires (seconds and
+/// `Z`).
+fn unix_time(tag: u8, value: &[u8]) -> Option<i64> {
+    let digits = value.strip_suffix(b"Z")?;
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = |d: &[u8]| d.iter().fold(0_i64, |n, b| n * 10 + i64::from(b - b'0'));
+    let (year, rest) = match (tag, digits.len()) {
+        (0x17, 12) => {
+            let yy = n(&digits[..2]);
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &digits[2..])
+        }
+        (0x18, 14) => (n(&digits[..4]), &digits[4..]),
+        _ => return None,
+    };
+    let (month, day) = (n(&rest[..2]), n(&rest[2..4]));
+    let (hour, minute, second) = (n(&rest[4..6]), n(&rest[6..8]), n(&rest[8..10]));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days =
+        365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + day_of_year - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// `notAfter` of the certificate `der`, in unix seconds; `None` when it cannot be read.
+pub fn not_after(der: &[u8]) -> Option<i64> {
+    let (0x30, validity) = tbs_fields(der)?.nth(3)? else {
+        return None;
+    };
+    let (tag, value) = elements(validity).nth(1)?;
+    unix_time(tag, value)
+}
+
+/// The names of the certificate `der`.
+pub fn peer_cert(der: &[u8]) -> PeerCert {
+    let mut out = PeerCert::default();
+    let Some(mut fields) = tbs_fields(der) else {
+        return out;
+    };
     let subject = fields.nth(4);
     if let Some((0x30, subject)) = subject {
         for (tag, set) in elements(subject) {
@@ -117,6 +163,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn certificate_times_are_unix_seconds() {
+        for (tag, text, want) in [
+            (0x17, "700101000000Z", Some(0)),
+            (0x17, "000229235959Z", Some(951_868_799)),
+            (0x17, "491231235959Z", Some(2_524_607_999)),
+            (0x17, "500101000000Z", Some(-631_152_000)),
+            (0x18, "20261222120000Z", Some(1_797_940_800)),
+            (0x18, "21000301000000Z", Some(4_107_542_400)),
+            (0x18, "99991231235959Z", Some(253_402_300_799)),
+            (0x17, "7001010000Z", None),
+            (0x17, "700101000000", None),
+            (0x18, "20261322120000Z", None),
+            (0x18, "2026122212000xZ", None),
+            (0x18, "", None),
+        ] {
+            assert_eq!(unix_time(tag, text.as_bytes()), want, "{text}");
+        }
+        assert_eq!(not_after(&[0x30, 0x03, 0x30, 0x01, 0x00]), None);
+    }
+
+    #[test]
     fn truncated_input_gives_no_names() {
         assert_eq!(peer_cert(&[]), PeerCert::default());
         assert_eq!(peer_cert(&[0x30, 0x82, 0xff]), PeerCert::default());
@@ -127,6 +194,7 @@ mod tests {
         for n in 0..64 {
             let junk: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
             let _ = peer_cert(&junk);
+            let _ = not_after(&junk);
         }
     }
 }

@@ -17,6 +17,9 @@
 //!   authentication changed has its kept client chain verified again; one that no longer
 //!   passes is closed at once (`client_cert_recheck` audit event, close reason
 //!   `client_cert`), the others stay open (MQTT connections re-check at their next message);
+//! - every open connection whose client certificate expires is asked to close then, on the
+//!   system clock (`client_cert_expired` audit event and close reason); a resumed session is
+//!   verified again before it is accepted;
 //! - every open connection whose source the listener's `denyCidrs` (or `allowCidrs`) now
 //!   refuses is closed at once (`l4_refused` audit event with mode `close`, close reason
 //!   `denied`);
@@ -46,6 +49,7 @@
 //! passed through or terminated with that listener's configuration.
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -62,8 +66,8 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, ConnGuard, ConnInfo, HandshakeFull, ListenerState, Refusal, SlotGuard, cidr_allowed,
-    source_key,
+    BindKey, CLIENT_CERT_EXPIRED, ConnGuard, ConnInfo, HandshakeFull, ListenerState, Refusal,
+    SlotGuard, cidr_allowed, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
@@ -78,8 +82,11 @@ pub const BACKLOG: u32 = 1024;
 pub const BIND_RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Longest delay between two bind retries.
 pub const BIND_RETRY_MAX: Duration = Duration::from_secs(60);
-/// Longest sleep of an override expiry timer before it reads the system clock again.
-pub const OVERRIDE_CLOCK_STEP: Duration = Duration::from_secs(60);
+/// Longest sleep of a timer on the system clock (an override's end, a client certificate's
+/// expiry) before it reads the clock again.
+pub const CLOCK_STEP: Duration = Duration::from_secs(60);
+/// How much longer than `drain.flushMs` a connection asked to close may take.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
 
 /// The delay before bind retry number `attempt` (0 first): 1 s, doubled each time, at most
 /// 60 s.
@@ -88,6 +95,18 @@ pub fn bind_retry_delay(attempt: u32) -> Duration {
         .checked_mul(1_u32.checked_shl(attempt).unwrap_or(u32::MAX))
         .unwrap_or(BIND_RETRY_MAX)
         .min(BIND_RETRY_MAX)
+}
+
+/// Waits until the system clock reaches `until_ms` (unix milliseconds), reading it again at
+/// least every [`CLOCK_STEP`] so a changed clock is noticed.
+async fn clock_reaches(until_ms: u64) {
+    loop {
+        let left = until_ms.saturating_sub(crate::audit::now_ms());
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(left).min(CLOCK_STEP)).await;
+    }
 }
 
 struct Bound {
@@ -531,16 +550,9 @@ impl ListenerManager {
             let me = self.me.clone();
             tokio::spawn(async move {
                 let until_ms = u64::try_from(key.2.saturating_mul(1000)).unwrap_or(0);
-                loop {
-                    let left = until_ms.saturating_sub(crate::audit::now_ms());
-                    if left == 0 {
-                        break;
-                    }
-                    let step = Duration::from_millis(left).min(OVERRIDE_CLOCK_STEP);
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        () = tokio::time::sleep(step) => {}
-                    }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = clock_reaches(until_ms) => {}
                 }
                 if let Some(manager) = me.upgrade() {
                     manager.override_expired(&key);
@@ -795,12 +807,17 @@ async fn accept_loop(
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             let conn = Arc::clone(&adm.guard.conn);
+            let grace = || {
+                let flush = ctx.store.load().map_or(0, |s| s.settings.drain.flush_ms);
+                Duration::from_millis(u64::from(flush)) + CLOSE_GRACE
+            };
             let label = tokio::select! {
                 l = serve_conn(&ctx, &state, &adm, stream) => l,
                 () = conn.kill.cancelled() => "evicted",
+                () = conn.overdue(grace) => "drain",
             };
             let label = match conn.close_reason() {
-                Some(reason) if label == "evicted" => reason,
+                Some(reason) if matches!(label, "evicted" | "drain") => reason,
                 _ => label,
             };
             ctx.metrics.close(&conn.listener_name(), label);
@@ -860,6 +877,8 @@ struct Accepted {
     sans: Vec<String>,
     peer: Option<crate::mqtt::PeerTls>,
     peer_cert: Option<fastwaf_gw_model::policy::PeerCert>,
+    /// `notAfter` of the client certificate, unix seconds.
+    client_expires: Option<i64>,
     /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]) and its
     /// client chain, held until the connection closes.
     _tls_budget: Option<Reservation>,
@@ -886,10 +905,59 @@ async fn serve_conn(
             sans: Vec::new(),
             peer: None,
             peer_cert: None,
+            client_expires: None,
             _tls_budget: None,
         }
     };
-    forward_accepted(ctx, accepted, &adm.guard.conn).await
+    let conn = &adm.guard.conn;
+    let client_expires = accepted.client_expires;
+    tokio::select! {
+        label = forward_accepted(ctx, accepted, conn) => label,
+        never = close_at_expiry(ctx, conn, client_expires) => match never {},
+    }
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(crate::audit::now_ms() / 1000).unwrap_or(i64::MAX)
+}
+
+fn client_cert_expired(ctx: &Ctx, conn: &ConnInfo, mode: &'static str) {
+    ctx.audit.emit(AuditEvent {
+        kind: CLIENT_CERT_EXPIRED,
+        listener: conn.listener_name(),
+        route: conn.route().map(|r| r.0),
+        source: Some(conn.source),
+        mode: Some(mode),
+        enforced: Some(true),
+        ..AuditEvent::default()
+    });
+}
+
+/// Asks the connection to close once its client certificate has expired (close reason
+/// `client_cert_expired`, amendment A40-P), unless the listener asks for no client certificate
+/// any more. Never returns: the connection ends through its drain.
+async fn close_at_expiry(ctx: &Ctx, conn: &ConnInfo, expires: Option<i64>) -> Infallible {
+    if let Some(last) = expires {
+        let until_ms = u64::try_from(last.saturating_add(1).saturating_mul(1000)).unwrap_or(0);
+        loop {
+            clock_reaches(until_ms).await;
+            let snap = ctx.store.load();
+            let asks = snap
+                .as_ref()
+                .and_then(|s| s.listener(conn.listener_id()))
+                .and_then(|l| l.ir.tls.as_ref())
+                .is_none_or(|t| t.client_auth != ClientAuth::None);
+            if asks {
+                break;
+            }
+            drop(snap);
+            tokio::time::sleep(CLOCK_STEP).await;
+        }
+        if conn.close_soon(CLIENT_CERT_EXPIRED) {
+            client_cert_expired(ctx, conn, "close");
+        }
+    }
+    std::future::pending().await
 }
 
 /// The TLS part of a connection (GW-14): handshake slots, the first byte, then either the
@@ -977,7 +1045,7 @@ async fn accept_tls(
         } else {
             (first_listener, Vec::new(), None)
         };
-    let accepted = |client, sni, sans, peer, peer_cert, tls_budget| Accepted {
+    let accepted = |client, sni, sans, peer, peer_cert, client_expires, tls_budget| Accepted {
         client,
         listener: listener.id,
         mode: listener.mode,
@@ -985,6 +1053,7 @@ async fn accept_tls(
         sans,
         peer,
         peer_cert,
+        client_expires,
         _tls_budget: tls_budget,
     };
     if listener.tls_mode == Some(TlsMode::Passthrough) {
@@ -996,6 +1065,7 @@ async fn accept_tls(
             Client::Plain(stream, prefix),
             Some(sni),
             Vec::new(),
+            None,
             None,
             None,
             None,
@@ -1028,14 +1098,32 @@ async fn accept_tls(
             return Err("tls");
         }
     };
+    let session = tls.get_ref().1;
+    let chain = session.peer_certificates().unwrap_or_default();
+    let client_expires = match chain.first().map(|leaf| crate::certid::not_after(leaf)) {
+        None => None,
+        Some(Some(t)) if unix_now() <= t => Some(t),
+        Some(_) => {
+            handshake(HandshakeResult::Expired);
+            client_cert_expired(ctx, conn, "refuse");
+            return Err(CLIENT_CERT_EXPIRED);
+        }
+    };
+    if session.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
+        && let Some(snap) = ctx.store.load()
+        && let Some(l) = snap.listener(listener.id)
+        && !crate::mqtt::chain_still_verifies(chain, l)
+    {
+        handshake(HandshakeResult::BadClientCert);
+        return Err("client_cert");
+    }
     if !client_san_allowed(&tls, &listener.client_sans) {
         handshake(HandshakeResult::SanMismatch);
         return Err("client_san");
     }
     handshake(HandshakeResult::Ok);
-    let sni = tls.get_ref().1.server_name().map(str::to_owned);
+    let sni = session.server_name().map(str::to_owned);
     let sans = peer_sans(&tls);
-    let chain = tls.get_ref().1.peer_certificates().unwrap_or_default();
     tls_budget.shrink_to(TLS_CONN_RESERVE + client_chain_reserve(chain));
     let peer_cert = chain.first().map(|leaf| crate::certid::peer_cert(leaf));
     let peer = listener
@@ -1051,6 +1139,7 @@ async fn accept_tls(
         sans,
         peer,
         peer_cert,
+        client_expires,
         Some(tls_budget),
     ))
 }
