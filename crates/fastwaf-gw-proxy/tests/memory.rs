@@ -161,6 +161,10 @@ async fn slow_readers_are_bounded_and_closed_as_stalled() {
         s.set_nodelay(true).unwrap();
         stalled.push(s);
     }
+    eventually("every client is accepted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.connections_value("l", "accepted") == n as u64
+    })
+    .await;
     let started = Instant::now();
     let mut max_reserved = 0;
     let mut max_live = 0;
