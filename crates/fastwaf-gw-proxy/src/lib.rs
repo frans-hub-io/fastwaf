@@ -30,6 +30,7 @@ pub mod evict;
 pub mod forward;
 pub mod hello;
 pub mod keystore;
+pub mod linger;
 pub mod listeners;
 pub mod memguard;
 pub mod metrics;

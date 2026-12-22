@@ -35,7 +35,7 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 | Metric | Type | Labels |
 |---|---|---|
 | `fastwaf_gw_connections_total` | counter | listener, result (`accepted`, `denied`, `limited`, `listener_full`, `source_full`, `admission`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`) |
-| `fastwaf_gw_connections_open` | gauge | listener |
+| `fastwaf_gw_connections_open` | gauge | listener; [finished connections](../operations/limits.md#finished-connections) with unsent data included |
 | `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `evicted_idle`, `memory`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `client_cert_expired`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
 | `fastwaf_gw_admission_refused_total` | counter | listener; connections and UDP sessions refused because the pod memory budget was spent and nothing could make room |
 | `fastwaf_gw_tls_handshakes_total` | counter | listener, result (`ok`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `cert_chain_too_large`, `cert_names_too_many`, `san_mismatch`, `peer_alert`, `timeout`, `limited`, `bad_hello`, `protocol`, `io`) |
@@ -63,12 +63,14 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 
 ## Close reasons
 
-`fastwaf_gw_sessions_closed_total` counts every TCP, TLS and UDP session once, under the reason it ended. The reasons
+`fastwaf_gw_sessions_closed_total` counts every TCP, TLS and UDP session once, under the reason it ended, and when its
+sockets are closed. The reasons
 that need an explanation:
 
 | Reason | Meaning |
 |---|---|
-| `evicted` | TCP or TLS: the listener, its TLS handshake slots or the memory budget were full and a connection that had not carried a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)). UDP: a new session closed an unconfirmed session to make room ([`udp.maxUnconfirmedSessions` or `udp.maxSessions`](listenerpolicy.md#specudp), or the memory budget) |
+| `stalled` | a write to the client or the backend made no progress for `writeStallTimeoutMs`, or the connection had ended and its peer did not take the remaining data (see [Finished connections](../operations/limits.md#finished-connections)) |
+| `evicted` | TCP or TLS: the listener, its TLS handshake slots or the memory budget were full and a connection that had not carried a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)); also a finished connection with unsent data that made room. UDP: a new session closed an unconfirmed session to make room ([`udp.maxUnconfirmedSessions` or `udp.maxSessions`](listenerpolicy.md#specudp), or the memory budget) |
 | `evicted_idle` | TCP or TLS: the listener or the memory budget was full and a connection without traffic for a while was closed for a new one (see [Limits](../operations/limits.md#full-listeners)). UDP: the same for a confirmed session |
 | `memory` | the [memory guard](../operations/limits.md#memory-guard) closed the connection because the container was close to its memory limit |
 | `denied` | an open connection was closed because a changed `allowCidrs` or `denyCidrs` now refuses its source; UDP sessions of such a source are removed at the next datagram or within 250 ms. Connections refused at accept count in `fastwaf_gw_connections_total{result="denied"}` instead |

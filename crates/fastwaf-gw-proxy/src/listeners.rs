@@ -77,6 +77,7 @@ use crate::conn::{
     SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
+use crate::linger::Ended;
 use crate::memguard::Socket;
 use crate::metrics::{l1, l2};
 use crate::tls::{
@@ -954,7 +955,8 @@ async fn accept_loop(
     }
 }
 
-/// Serves an admitted connection and counts its close.
+/// Serves an admitted connection, waits until its peers have taken their data
+/// ([`crate::linger`]) and counts its close.
 async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
@@ -968,6 +970,14 @@ async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, strea
         l = serve_conn(&ctx, &state, &adm, stream) => l,
         () = conn.kill.cancelled() => "evicted",
         () = conn.overdue(grace) => "drain",
+    };
+    let stall = ctx.store.load().map_or(Duration::ZERO, |s| {
+        fwd_settings(&s, conn.listener_id()).write_stall
+    });
+    let label = match crate::linger::finish(&ctx.conns.probe, &conn, stall).await {
+        Ended::Sent => label,
+        Ended::Stalled if conn.close_reason().is_none() => "stalled",
+        Ended::Stalled | Ended::Killed => "evicted",
     };
     let label = match conn.close_reason() {
         Some(reason) if matches!(label, "evicted" | "drain") => reason,
@@ -1158,7 +1168,7 @@ async fn accept_tls(
         return Err("tls");
     };
     let first = Duration::from_millis(u64::from(tls_settings.first_byte_ms));
-    if let Err(r) = first_byte(stream.get_ref(), first).await {
+    if let Err(r) = first_byte(&stream, first).await {
         handshake(r);
         return Err("tls");
     }

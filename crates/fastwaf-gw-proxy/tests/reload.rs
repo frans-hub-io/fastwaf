@@ -181,7 +181,10 @@ async fn row_backends_and_weights_change_only_new_connections() {
         closed_within(&mut on_a, DRAIN_WAIT).await.is_some(),
         "its backend left the route: staged drain"
     );
-    assert_eq!(proxy.ctx.metrics.closed_value("l", "drain"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("l", "drain") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -463,7 +466,10 @@ async fn shutdown_spreads_closes_over_the_window() {
     assert!(slots.values().all(|c| *c <= per_slot + 1), "{slots:?}");
     assert!(slots.len() >= 3, "spread over the window: {slots:?}");
     assert_eq!(audit_count(&log, "drain_close"), total_n);
-    assert_eq!(proxy.ctx.metrics.closed_value("l", "drain"), total_n as u64);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("l", "drain") == total_n as u64
+    })
+    .await;
     let _ = Arc::clone(&proxy.ctx);
 }
 
