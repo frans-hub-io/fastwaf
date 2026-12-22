@@ -134,6 +134,16 @@ async fn tcp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, banner:
     w
 }
 
+/// Waits until `full` has closed `n` idle connections: a newcomer can be served before the
+/// connection that made room has ended.
+async fn evicted_idle(proxy: &fastwaf_gw_proxy::Proxy, n: u64) {
+    let m = &proxy.ctx.metrics;
+    eventually("idle connections closed", Duration::from_secs(2), || {
+        m.closed_value("full", "evicted_idle") == n
+    })
+    .await;
+}
+
 async fn talking(last: u8, port: u16) -> TcpStream {
     let mut s = connect_from(last, port).await;
     assert!(echo_roundtrip(&mut s, b"hello").await);
@@ -174,7 +184,7 @@ async fn a_full_listener_closes_the_longest_idle_connection_of_the_largest_sourc
     assert!(is_open(&mut held[2]).await);
     assert!(is_open(&mut newcomer).await);
     let m = &proxy.ctx.metrics;
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    evicted_idle(&proxy, 1).await;
     assert_eq!(m.closed_value("full", "evicted"), 0);
     assert_eq!(m.connections_value("full", "listener_full"), 0);
     let events = log.lock().unwrap().clone();
@@ -208,7 +218,7 @@ async fn a_backend_that_speaks_first_does_not_keep_an_idle_connection() {
     assert!(is_open(&mut held[1]).await);
     let m = &proxy.ctx.metrics;
     assert_eq!(m.connections_value("full", "listener_full"), 1);
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    evicted_idle(&proxy, 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -265,7 +275,7 @@ async fn a_source_does_not_displace_sources_that_hold_fewer_connections() {
     }
     let m = &proxy.ctx.metrics;
     assert_eq!(m.connections_value("full", "listener_full"), 6);
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    evicted_idle(&proxy, 1).await;
     assert_eq!(m.closed_value("full", "evicted"), 0);
 }
 
@@ -282,7 +292,7 @@ async fn a_source_replaces_its_own_idle_connection() {
     assert!(is_open(&mut own[1]).await);
     assert!(is_open(&mut other).await);
     assert!(is_open(&mut more).await);
-    assert_eq!(proxy.ctx.metrics.closed_value("full", "evicted_idle"), 1);
+    evicted_idle(&proxy, 1).await;
 }
 
 /// A UDP listener with `max` sessions, `unconfirmed` of them unconfirmed, whose confirmed
@@ -761,7 +771,7 @@ async fn a_source_that_connects_and_leaves_closes_one_idle_connection_of_others(
     tokio::time::sleep(IDLE).await;
     let m = &proxy.ctx.metrics;
     let brief = talking(9, port).await;
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    evicted_idle(&proxy, 1).await;
     drop(brief);
     eventually(
         "the brief connection is gone",
@@ -780,12 +790,8 @@ async fn a_source_that_connects_and_leaves_closes_one_idle_connection_of_others(
     }
     assert!(is_open(&mut filler).await);
     tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
-    let _another = talking(11, port).await;
-    assert_eq!(
-        m.closed_value("full", "evicted_idle"),
-        2,
-        "another source still can"
-    );
+    let _another = talking(11, port).await; // another source still can
+    evicted_idle(&proxy, 2).await;
 }
 
 /// Runs `client` until it reports success, and returns how long that took.
