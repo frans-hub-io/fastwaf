@@ -78,6 +78,7 @@ uid=$(k -n "$NS" get pod "$pod" -o jsonpath='{.metadata.uid}' | tr - _)
 cg=$("$DOCKER" exec "$CLUSTER-control-plane" sh -c "find /sys/fs/cgroup -type d -name '*pod$uid.slice' | head -1")
 limit=$("$DOCKER" exec "$CLUSTER-control-plane" cat "$cg/memory.max")
 restarts() { k -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}'; }
+guard() { metrics "$ip" fastwaf_gw_memory_guard_state fastwaf_gw_memory_guard_bytes fastwaf_gw_sessions_closed_total fastwaf_gw_budget_bytes 2> /dev/null || true; }
 r0=$(restarts)
 "$DOCKER" exec "$CLUSTER-control-plane" sh -c "while [ -d $cg ]; do echo \$(date +%s%3N) current \$(cat $cg/memory.current) \$(grep -E '^(anon|sock|kernel) ' $cg/memory.stat); sleep 1; done" > "$GOUT/cgroup.txt" 2> /dev/null &
 sampler=$!
@@ -85,10 +86,14 @@ sleep 5
 k -n "$GNS" exec harness -- sh -c "ulimit -n 65536 2>/dev/null; python3 -u /h/slow_readers.py read $ip $port $N $SECS" > "$GOUT/readers.jsonl" 2> "$GOUT/readers.err" || true
 "$DOCKER" run --rm --network host --entrypoint cat fwgw-gates/harness:pinned /proc/sys/net/ipv4/tcp_mem > "$GOUT/node-tcp.txt" || true
 "$DOCKER" exec "$CLUSTER-control-plane" cat /proc/net/sockstat >> "$GOUT/node-tcp.txt" || true
+guard > "$GOUT/metrics-load.txt"
+sleep "${AFTER_SECONDS:-60}"
+guard > "$GOUT/metrics-after.txt"
+k -n "$GNS" exec harness -- sh -c "python3 -u /h/slow_readers.py read $ip $port 20 8 500 65536" > "$GOUT/after.jsonl" 2> "$GOUT/after.err" || true
 r1=$(restarts)
 last=$(k -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')
 kill "$sampler" 2> /dev/null || true
 python3 "$G/socket_memory_analyse.py" "$GOUT" "$limit" "$N" "$r0" "$r1" "$last" | tee "$GOUT/results.tsv"
 note "- $N connections from the harness pod straight to one proxy pod, over a TCP route without inspection. The backend always has data to send; every client has a 4 KiB receive buffer and reads 1 KiB a second for $SECS s. A FastWafListenerPolicy raises the per-source caps, because all connections come from one address; every other limit is the chart default."
-note "- The proxy pod's cgroup is sampled every second on the node (\`cgroup.txt\`): \`memory.current\` includes the kernel's socket buffers. \`node-tcp.txt\` has the node's \`tcp_mem\` limits, which also bound the buffers of all sockets together."
+note "- The proxy pod's cgroup is sampled every second on the node (\`cgroup.txt\`): \`memory.current\` includes the kernel's socket buffers. \`node-tcp.txt\` has the node's \`tcp_mem\` limits, which also bound the buffers of all sockets together. After the load the gate waits 60 s and opens 20 new connections (\`after.jsonl\`); \`metrics-*.txt\` has the memory guard's metrics."
 gate_end "Socket-memory gate"

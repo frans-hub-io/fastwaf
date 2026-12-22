@@ -36,4 +36,10 @@ if top and load:
     n = min(load, key=lambda e: abs(e["ts"] - top[0]))["open"]
     if n:
         row("memory.current per open connection at the peak", f"{(top[1]['current'] - mem[0][1]['current']) / n / 1024:.0f} KiB ({n} open)", "recorded", True)
+after_path = os.path.join(out, "after.jsonl")
+new = [json.loads(l) for l in open(after_path) if l.startswith("{")] if os.path.exists(after_path) else []
+if mem:
+    row("proxy pod memory.current / anon 60 s after the load", f"{mib(mem[-1][1]['current'])} / {mib(mem[-1][1].get('anon', 0))}", "recorded", True)
+served = new[-1]["open"] if new else 0
+row("new connections served 60 s after the load / opened", f"{served} / 20", "20", served == 20 and new[-1]["bytes"] > 0)
 row("proxy container restarts during the gate", f"{after - before}{' (' + last + ')' if last else ''}", "0", after == before)
