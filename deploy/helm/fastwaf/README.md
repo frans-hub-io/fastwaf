@@ -417,7 +417,7 @@ starts keeps no label and is not removed automatically; find it with
 the GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy` and
 `FastWafListenerOverride`, and their RBAC. The controller provisions one proxy Deployment and Service per Gateway of
 the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
-references: [FastWAF Gateway](../../../docs/gateway/index.md).
+references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings: [Security model](../../../docs/gateway/security-model.md).
 
 | Key | Default | Description |
 |---|---|---|
