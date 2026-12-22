@@ -54,6 +54,7 @@ reason `AppProtocol`.
 | Situation | Result |
 |---|---|
 | A proxy pod has no snapshot yet (start, or controller down) | it binds no listener and stays not Ready, so it gets no traffic |
+| The API server does not serve a kind the controller needs, or the controller cannot find out | the controller is not Ready and changes nothing; the proxies keep their snapshot, see [Kinds the controller needs](operations/controller-loss.md#kinds-the-controller-needs) |
 | A snapshot fails validation on the proxy | the last good snapshot keeps serving |
 | A listener's certificate or client CA is missing or not usable | the listener is unbound, the others keep serving; the Gateway keeps its Service and address |
 | A certificate or client CA cannot be read | the version read before stays in use, see [Certificates](operations/certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read) |

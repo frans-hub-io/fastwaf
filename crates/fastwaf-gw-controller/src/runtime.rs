@@ -6,8 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -40,10 +39,11 @@ use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::identity::{self, IssuingCa};
+use crate::kinds::{Kind, Kinds, NOT_SYNCED};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
-    BrokerPolicyView, ClassView, FASTWAF_GROUP, GATEWAY_GROUP, GatewayView, GrantView,
-    ListenerOverrideView, ListenerPolicyView, RouteView, ServiceView,
+    BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView,
+    ListenerPolicyView, RouteView, ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
@@ -203,75 +203,16 @@ where
     store
 }
 
-fn spawn_dyn_watch(
-    client: &Client,
-    ar: &ApiResource,
-    notify: Arc<Notify>,
-    shutdown: CancellationToken,
-    what: &'static str,
-) -> Store<DynamicObject> {
-    let api: Api<DynamicObject> = Api::all_with(client.clone(), ar);
-    let writer = reflector::store::Writer::<DynamicObject>::new(ar.clone());
-    let store = writer.as_reader();
-    tokio::spawn(async move {
-        let stream = reflector::reflector(writer, watcher(api, watcher::Config::default()))
-            .default_backoff();
-        let mut stream = std::pin::pin!(stream);
-        loop {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                ev = stream.next() => match ev {
-                    Some(Ok(_)) => notify.notify_one(),
-                    Some(Err(e)) => tracing::debug!(watch = what, error = %e, "watch error"),
-                    None => break,
-                },
-            }
-        }
-    });
-    store
-}
-
-/// API resource of a Gateway API or FastWAF kind.
-fn resource(group: &str, version: &str, kind: &str, plural: &str) -> ApiResource {
-    ApiResource {
-        group: group.into(),
-        version: version.into(),
-        api_version: format!("{group}/{version}"),
-        kind: kind.into(),
-        plural: plural.into(),
-    }
-}
-
 fn policy_resource(kind: PolicyKind) -> ApiResource {
-    resource(FASTWAF_GROUP, "v1alpha1", kind.kind_name(), kind.plural())
+    Kind::Policy(kind).resource()
 }
 
 fn route_resource(kind: RouteKindIr) -> ApiResource {
-    match kind {
-        RouteKindIr::Tls => resource(GATEWAY_GROUP, "v1", "TLSRoute", "tlsroutes"),
-        RouteKindIr::Tcp => resource(GATEWAY_GROUP, "v1", "TCPRoute", "tcproutes"),
-        RouteKindIr::Udp => resource(GATEWAY_GROUP, "v1", "UDPRoute", "udproutes"),
-    }
-}
-
-async fn api_has(client: &Client, api_version: &str, plural: &str) -> bool {
-    match client.list_api_group_resources(api_version).await {
-        Ok(list) => list.resources.iter().any(|r| r.name == plural),
-        Err(e) => {
-            tracing::debug!(api_version, error = %e, "API group not served");
-            false
-        }
-    }
+    Kind::Route(kind).resource()
 }
 
 struct Watches {
-    classes: Store<DynamicObject>,
-    gateways: Store<DynamicObject>,
-    routes: Vec<(RouteKindIr, Store<DynamicObject>)>,
-    grants: Option<Store<DynamicObject>>,
-    policies: Option<Store<DynamicObject>>,
-    listener_policies: Option<Store<DynamicObject>>,
-    overrides: Option<Store<DynamicObject>>,
+    kinds: Kinds,
     services: Store<Service>,
     namespaces: Store<PartialObjectMeta<Namespace>>,
     endpoint_slices: Store<PartialObjectMeta<EndpointSlice>>,
@@ -282,21 +223,8 @@ struct Watches {
 }
 
 impl Watches {
+    /// Waits for the caches of the built-in kinds; [`Kinds::check`] covers the others.
     async fn ready(&self) {
-        let _ = self.classes.wait_until_ready().await;
-        let _ = self.gateways.wait_until_ready().await;
-        for (_, r) in &self.routes {
-            let _ = r.wait_until_ready().await;
-        }
-        if let Some(g) = &self.grants {
-            let _ = g.wait_until_ready().await;
-        }
-        for p in [&self.policies, &self.listener_policies, &self.overrides]
-            .into_iter()
-            .flatten()
-        {
-            let _ = p.wait_until_ready().await;
-        }
         let _ = self.services.wait_until_ready().await;
         let _ = self.namespaces.wait_until_ready().await;
         let _ = self.endpoint_slices.wait_until_ready().await;
@@ -382,6 +310,33 @@ struct Ctl {
     leading: Option<Leading>,
     recorder: Recorder,
     metrics: Arc<ControllerMetrics>,
+    readiness: Arc<Readiness>,
+}
+
+/// What `/readyz` answers: why the controller is not Ready, or nothing when it is.
+struct Readiness(Mutex<Option<String>>);
+
+impl Readiness {
+    fn new() -> Readiness {
+        Readiness(Mutex::new(Some(NOT_SYNCED.into())))
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, problem: Option<&str>) {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_deref() == problem {
+            return;
+        }
+        match problem {
+            Some(NOT_SYNCED) => tracing::info!("listing a kind that is served again"),
+            Some(why) => tracing::error!(reason = why, "not ready; nothing is written or pushed"),
+            None => tracing::info!("caches synced; ready"),
+        }
+        *current = problem.map(str::to_owned);
+    }
 }
 
 /// Which provisioned object named like `gateway`'s data plane belongs to another Gateway, from
@@ -452,51 +407,46 @@ impl Ctl {
             bundle_version: bundle,
             ..GwWorld::default()
         };
-        for c in w.classes.state() {
+        for c in w.kinds.objects(Kind::GatewayClass) {
             if let Some(v) = ClassView::from_value(&to_value(&*c)) {
                 world.classes.insert(v.name.clone(), v);
             }
         }
-        for g in w.gateways.state() {
+        for g in w.kinds.objects(Kind::Gateway) {
             if let Some(v) = GatewayView::from_value(&to_value(&*g)) {
                 world.gateways.insert(v.meta.key.clone(), v);
             }
         }
-        for (kind, store) in &w.routes {
-            for r in store.state() {
-                if let Some(v) = RouteView::from_value(*kind, &to_value(&*r)) {
+        for kind in [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp] {
+            for r in w.kinds.objects(Kind::Route(kind)) {
+                if let Some(v) = RouteView::from_value(kind, &to_value(&*r)) {
                     world.routes.push(v);
                 }
             }
         }
-        if let Some(g) = &w.grants {
-            world.grants = g
-                .state()
+        fn views<T>(w: &Watches, kind: Kind, view: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+            w.kinds
+                .objects(kind)
                 .iter()
-                .filter_map(|o| GrantView::from_value(&to_value(&**o)))
-                .collect();
+                .filter_map(|o| view(&to_value(&**o)))
+                .collect()
         }
-        if let Some(p) = &w.policies {
-            world.policies = p
-                .state()
-                .iter()
-                .filter_map(|o| BrokerPolicyView::from_value(&to_value(&**o)))
-                .collect();
-        }
-        if let Some(p) = &w.listener_policies {
-            world.listener_policies = p
-                .state()
-                .iter()
-                .filter_map(|o| ListenerPolicyView::from_value(&to_value(&**o)))
-                .collect();
-        }
-        if let Some(p) = &w.overrides {
-            world.overrides = p
-                .state()
-                .iter()
-                .filter_map(|o| ListenerOverrideView::from_value(&to_value(&**o)))
-                .collect();
-        }
+        world.grants = views(w, Kind::ReferenceGrant, GrantView::from_value);
+        world.policies = views(
+            w,
+            Kind::Policy(PolicyKind::Broker),
+            BrokerPolicyView::from_value,
+        );
+        world.listener_policies = views(
+            w,
+            Kind::Policy(PolicyKind::Listener),
+            ListenerPolicyView::from_value,
+        );
+        world.overrides = views(
+            w,
+            Kind::Policy(PolicyKind::Override),
+            ListenerOverrideView::from_value,
+        );
         for s in w.services.state() {
             if let Some(v) = ServiceView::from_value(&to_value(&*s)) {
                 world.services.insert(v.key.clone(), v);
@@ -619,6 +569,17 @@ impl Ctl {
             .collect()
     }
 
+    /// Reconciles when the kinds the plans depend on are served and cached. Otherwise nothing is
+    /// written or pushed, the proxies keep what they have, and `/readyz` says what is missing.
+    async fn pass(&mut self) {
+        let checked = self.watches.kinds.check().await;
+        self.readiness
+            .set(checked.as_ref().err().map(String::as_str));
+        if checked.is_ok() {
+            self.reconcile().await;
+        }
+    }
+
     async fn reconcile(&mut self) {
         let Some(mut leading) = self.leading.take() else {
             return;
@@ -667,14 +628,12 @@ impl Ctl {
                 .unwrap_or(Value::Null);
             let rendered = patch.render(&current, now);
             if rendered != current {
-                let api: Api<DynamicObject> = Api::all_with(
-                    self.client.clone(),
-                    &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
-                );
+                let api: Api<DynamicObject> =
+                    Api::all_with(self.client.clone(), &Kind::GatewayClass.resource());
                 write_status(&api, name, &current, rendered, "GatewayClass").await;
             }
         }
-        let gw_ar = resource(GATEWAY_GROUP, "v1", "Gateway", "gateways");
+        let gw_ar = Kind::Gateway.resource();
         for (key, plan) in &plans {
             let Some(gw) = world.gateways.get(key) else {
                 continue;
@@ -1358,7 +1317,7 @@ async fn apply(client: &Client, namespace: &str, obj: &Value) -> anyhow::Result<
 
 async fn serve_admin(
     addr: SocketAddr,
-    ready: Arc<AtomicBool>,
+    readiness: Arc<Readiness>,
     metrics: Arc<ControllerMetrics>,
     shutdown: CancellationToken,
 ) {
@@ -1385,12 +1344,11 @@ async fn serve_admin(
         .route(
             "/readyz",
             get(move || {
-                let ready = Arc::clone(&ready);
+                let problem = readiness.problem();
                 async move {
-                    if ready.load(Ordering::Relaxed) {
-                        (StatusCode::OK, "ok")
-                    } else {
-                        (StatusCode::SERVICE_UNAVAILABLE, "caches not synced")
+                    match problem {
+                        None => (StatusCode::OK, "ok".to_owned()),
+                        Some(why) => (StatusCode::SERVICE_UNAVAILABLE, why),
                     }
                 }
             }),
@@ -1421,11 +1379,11 @@ pub(crate) async fn run(
         problems.join("; ")
     );
     fastwaf_snapshot::tls::ensure_crypto_provider();
-    let ready = Arc::new(AtomicBool::new(false));
+    let readiness = Arc::new(Readiness::new());
     let metrics = Arc::new(ControllerMetrics::default());
     tokio::spawn(serve_admin(
         cfg.admin,
-        Arc::clone(&ready),
+        Arc::clone(&readiness),
         Arc::clone(&metrics),
         shutdown.clone(),
     ));
@@ -1433,69 +1391,9 @@ pub(crate) async fn run(
     let n = || Arc::clone(&notify);
     let s = || shutdown.clone();
     let ns = cfg.namespace.clone();
-    let grants = api_has(
-        &client,
-        &format!("{GATEWAY_GROUP}/v1beta1"),
-        "referencegrants",
-    )
-    .await;
-    let fastwaf_api = format!("{FASTWAF_GROUP}/v1alpha1");
-    let policies = api_has(&client, &fastwaf_api, PolicyKind::Broker.plural()).await;
-    let listener_policies = api_has(&client, &fastwaf_api, PolicyKind::Listener.plural()).await;
-    let overrides = api_has(&client, &fastwaf_api, PolicyKind::Override.plural()).await;
-    let policy_watch = |present: bool, kind: PolicyKind| {
-        present.then(|| {
-            spawn_dyn_watch(
-                &client,
-                &policy_resource(kind),
-                Arc::clone(&notify),
-                shutdown.clone(),
-                kind.plural(),
-            )
-        })
-    };
     let managed = format!("app.kubernetes.io/managed-by={MANAGED_BY}");
-    let watches = Watches {
-        classes: spawn_dyn_watch(
-            &client,
-            &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
-            n(),
-            s(),
-            "gatewayclasses",
-        ),
-        gateways: spawn_dyn_watch(
-            &client,
-            &resource(GATEWAY_GROUP, "v1", "Gateway", "gateways"),
-            n(),
-            s(),
-            "gateways",
-        ),
-        routes: [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp]
-            .into_iter()
-            .map(|k| {
-                (
-                    k,
-                    spawn_dyn_watch(&client, &route_resource(k), n(), s(), "routes"),
-                )
-            })
-            .collect(),
-        grants: grants.then(|| {
-            spawn_dyn_watch(
-                &client,
-                &resource(
-                    GATEWAY_GROUP,
-                    "v1beta1",
-                    "ReferenceGrant",
-                    "referencegrants",
-                ),
-                n(),
-                s(),
-                "referencegrants",
-            )
-        }),
-        policies: policy_watch(policies, PolicyKind::Broker),
-        listener_policies: policy_watch(listener_policies, PolicyKind::Listener),
-        overrides: policy_watch(overrides, PolicyKind::Override),
+    let mut watches = Watches {
+        kinds: Kinds::new(client.clone(), n(), s()),
         services: spawn_watch(
             Api::<Service>::all(client.clone()),
             watcher::Config::default(),
@@ -1550,14 +1448,18 @@ pub(crate) async fn run(
         () = shutdown.cancelled() => return Ok(()),
         () = watches.ready() => {}
     }
-    ready.store(true, Ordering::Relaxed);
-    tracing::info!(
-        referencegrants = grants,
-        brokerpolicies = policies,
-        listenerpolicies = listener_policies,
-        listeneroverrides = overrides,
-        "caches synced"
-    );
+    loop {
+        let checked = watches.kinds.check().await;
+        readiness.set(checked.as_ref().err().map(String::as_str));
+        if checked.is_ok() {
+            break;
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            () = notify.notified() => {}
+            () = tokio::time::sleep(watches.kinds.wait().max(Duration::from_millis(50))) => {}
+        }
+    }
 
     let pod_name = env("POD_NAME").unwrap_or_else(|| "fastwaf-gateway-controller".into());
     let identity = leader::identity_for(&pod_name);
@@ -1608,6 +1510,7 @@ pub(crate) async fn run(
         leading: None,
         recorder,
         metrics: Arc::clone(&metrics),
+        readiness,
     };
     loop {
         let st = leader_rx.borrow().clone();
@@ -1631,7 +1534,7 @@ pub(crate) async fn run(
             }
             (None, false) => {}
         }
-        ctl.reconcile().await;
+        ctl.pass().await;
         tokio::select! {
             () = shutdown.cancelled() => break,
             () = notify.notified() => tokio::time::sleep(Duration::from_millis(200)).await,

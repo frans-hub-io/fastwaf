@@ -1,7 +1,5 @@
 //! Reconciles against a fake API server that answers from a map of objects.
 
-use std::sync::Mutex;
-
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -30,6 +28,39 @@ struct Objects {
 }
 
 type Shared = Arc<Mutex<Objects>>;
+
+/// Ends of the collection paths the controller lists.
+const COLLECTIONS: [&str; 17] = [
+    "/gatewayclasses",
+    "/gateways",
+    "/tlsroutes",
+    "/tcproutes",
+    "/udproutes",
+    "/referencegrants",
+    "/fastwafbrokerpolicies",
+    "/fastwaflistenerpolicies",
+    "/fastwaflisteneroverrides",
+    "/services",
+    "/v1/namespaces",
+    "/endpointslices",
+    "/pods",
+    "/deployments",
+    "/networkpolicies",
+    "/poddisruptionbudgets",
+    "/events",
+];
+
+const FASTWAF_API: &str = "/apis/fastwaf.franshub.io/v1alpha1";
+
+/// What the API server says it serves under `path`.
+fn serve(api: &Shared, path: &str, plurals: &[&str]) {
+    let resources: Vec<Value> = plurals
+        .iter()
+        .map(|p| json!({"name": p, "singularName": "", "namespaced": true, "kind": p, "verbs": ["create", "delete", "get", "list", "patch", "update", "watch"]}))
+        .collect();
+    let list = json!({"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": path.trim_start_matches("/apis/"), "resources": resources});
+    api.lock().unwrap().objects.insert(path.to_owned(), list);
+}
 
 fn merge(into: &mut Value, patch: &Value) {
     let Some(p) = patch.as_object() else {
@@ -75,8 +106,23 @@ async fn answer(State(s): State<Shared>, method: Method, uri: Uri, body: Bytes) 
     }
     let mut s = s.lock().unwrap();
     match method {
+        Method::GET if uri.query().is_some_and(|q| q.contains("watch=")) => {
+            drop(s);
+            std::future::pending().await
+        }
         Method::GET => match s.objects.get(&path) {
             Some(o) => o.to_string().into_response(),
+            None if COLLECTIONS.iter().any(|c| path.ends_with(c)) => {
+                let items: Vec<&Value> = s
+                    .objects
+                    .iter()
+                    .filter(|(p, _)| p.rsplit('/').nth(1) == path.rsplit('/').next())
+                    .map(|(_, o)| o)
+                    .collect();
+                json!({"metadata": {"resourceVersion": "1"}, "items": items})
+                    .to_string()
+                    .into_response()
+            }
             None => failure(404),
         },
         Method::PATCH => {
@@ -156,7 +202,37 @@ impl Harness {
             json!({"metadata": {"name": "app", "labels": {crate::tenancy::CLASS_LABEL: "fastwaf"}}}),
         );
         h.certificate("cert");
+        serve(
+            &h.api,
+            "/apis/gateway.networking.k8s.io/v1",
+            &[
+                "gatewayclasses",
+                "gateways",
+                "tlsroutes",
+                "tcproutes",
+                "udproutes",
+            ],
+        );
+        serve(
+            &h.api,
+            "/apis/gateway.networking.k8s.io/v1beta1",
+            &["referencegrants"],
+        );
+        serve(&h.api, FASTWAF_API, &ALL_POLICIES);
         h
+    }
+
+    /// Runs the whole controller against the fake API server.
+    fn run(&self) -> Running {
+        let admin = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut cfg = self.ctl.cfg.clone();
+        cfg.admin = admin;
+        let stop = CancellationToken::new();
+        tokio::spawn(run(cfg, self.client.clone(), stop.clone()));
+        Running { admin, stop }
     }
 
     fn put(&self, path: &str, object: Value) {
@@ -240,12 +316,20 @@ impl Harness {
     /// Two passes with fresh caches, as after watch events.
     async fn settle(&mut self) {
         for _ in 0..2 {
-            self.ctl.watches = watches(&self.api);
+            self.ctl.watches = watches(&self.client, &self.api);
             tokio::time::timeout(Duration::from_secs(25), self.ctl.reconcile())
                 .await
                 .expect("the reconcile loop is held up");
         }
-        self.ctl.watches = watches(&self.api);
+        self.ctl.watches = watches(&self.client, &self.api);
+    }
+
+    /// Fresh caches; what is known about the served kinds stays.
+    fn relist(&mut self) {
+        let mut fresh = watches(&self.client, &self.api);
+        std::mem::swap(&mut fresh.kinds, &mut self.ctl.watches.kinds);
+        fresh.kinds.preload(stores(&self.api));
+        self.ctl.watches = fresh;
     }
 
     fn condition(&self, gateway: &str, type_: &str) -> (String, String, String) {
@@ -267,6 +351,63 @@ impl Harness {
             .as_ref()
             .and_then(|l| l.pushers.get(gateway))
             .map_or(0, |p| p.sequence)
+    }
+}
+
+const ALL_POLICIES: [&str; 3] = [
+    "fastwafbrokerpolicies",
+    "fastwaflistenerpolicies",
+    "fastwaflisteneroverrides",
+];
+
+struct Running {
+    admin: SocketAddr,
+    stop: CancellationToken,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl Running {
+    /// Status code and body of `/readyz`; `(0, "")` before the server listens.
+    async fn readyz(&self) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Ok(mut c) = tokio::net::TcpStream::connect(self.admin).await else {
+            return (0, String::new());
+        };
+        let request = "GET /readyz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        c.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        c.read_to_string(&mut answer).await.unwrap();
+        let code = answer.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = answer.split("\r\n\r\n").nth(1).unwrap_or_default();
+        (code, body.to_owned())
+    }
+
+    /// Waits until `/readyz` answers `code` with `text` in the body.
+    async fn until(&self, code: u16, text: &str) {
+        let mut last = (0, String::new());
+        for _ in 0..200 {
+            last = self.readyz().await;
+            if last.0 == code && last.1.contains(text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("/readyz never answered {code} with {text:?}, last {last:?}");
+    }
+
+    /// Fails when `/readyz` answers 200 within `time`.
+    async fn stays_not_ready(&self, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            let (code, body) = self.readyz().await;
+            assert_ne!(code, 200, "Ready although the kinds are not known: {body}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -298,6 +439,13 @@ fn listed<T: DeserializeOwned>(api: &Shared, plural: &str) -> Vec<T> {
         .collect()
 }
 
+fn stores(api: &Shared) -> BTreeMap<Kind, Store<DynamicObject>> {
+    Kind::ALL
+        .into_iter()
+        .map(|k| (k, dynamic(api, &k.resource())))
+        .collect()
+}
+
 fn typed<K>(api: &Shared, plural: &str) -> Store<K>
 where
     K: Resource<DynamicType = ()> + Clone + DeserializeOwned + 'static,
@@ -313,21 +461,11 @@ fn dynamic(api: &Shared, ar: &ApiResource) -> Store<DynamicObject> {
     writer.as_reader()
 }
 
-fn watches(api: &Shared) -> Watches {
+fn watches(client: &Client, api: &Shared) -> Watches {
+    let mut kinds = Kinds::new(client.clone(), Arc::default(), CancellationToken::new());
+    kinds.preload(stores(api));
     Watches {
-        classes: dynamic(
-            api,
-            &resource(GATEWAY_GROUP, "v1", "GatewayClass", "gatewayclasses"),
-        ),
-        gateways: dynamic(api, &resource(GATEWAY_GROUP, "v1", "Gateway", "gateways")),
-        routes: [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp]
-            .into_iter()
-            .map(|k| (k, dynamic(api, &route_resource(k))))
-            .collect(),
-        grants: None,
-        policies: None,
-        listener_policies: None,
-        overrides: None,
+        kinds,
         services: typed(api, "services"),
         namespaces: typed(api, "namespaces"),
         endpoint_slices: typed(api, "endpointslices"),
@@ -359,7 +497,7 @@ fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyCo
     Ctl {
         client: client.clone(),
         cfg,
-        watches: watches(api),
+        watches: watches(client, api),
         identity: "test".into(),
         issuer: (Some(Ok(Arc::new(ca))), Some(Instant::now())),
         secrets: RefCache::new(1, b"salt".to_vec()),
@@ -375,6 +513,7 @@ fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyCo
             },
         ),
         metrics: Arc::new(ControllerMetrics::default()),
+        readiness: Arc::new(Readiness::new()),
     }
 }
 
@@ -540,4 +679,124 @@ async fn a_recreated_gateway_does_not_inherit_the_data_plane_while_reads_fail() 
     h.settle().await;
     assert!(data_plane(&a).iter().all(|p| h.get(p).is_none()));
     assert!(h.ctl.leading.as_ref().unwrap().pushers.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_controller_is_not_ready_before_it_knows_which_kinds_are_served() {
+    for path in [FASTWAF_API, "/apis/gateway.networking.k8s.io/v1beta1"] {
+        let h = Harness::new().await;
+        h.fault(Method::GET, path, Fault::Status(500));
+        let c = h.run();
+        c.stays_not_ready(Duration::from_secs(2)).await;
+        c.until(503, "500").await;
+        assert_eq!(h.calls(&Method::GET, "/apis/coordination.k8s.io"), 0);
+        h.heal();
+        c.until(200, "ok").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_kind_that_is_not_served_is_waited_for() {
+    let h = Harness::new().await;
+    serve(&h.api, FASTWAF_API, &ALL_POLICIES[1..]);
+    let c = h.run();
+    c.stays_not_ready(Duration::from_secs(2)).await;
+    c.until(503, "FastWafBrokerPolicy").await;
+    assert_eq!(h.calls(&Method::GET, "/apis/coordination.k8s.io"), 0);
+    serve(&h.api, FASTWAF_API, &ALL_POLICIES);
+    c.until(200, "ok").await;
+}
+
+fn policy_path(name: &str) -> String {
+    format!("/apis/fastwaf.franshub.io/v1alpha1/namespaces/app/fastwafbrokerpolicies/{name}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn policies_that_disappear_with_their_kind_stay_in_force() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.put(
+        "/api/v1/namespaces/app/services/broker",
+        json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"namespace": "app", "name": "broker", "uid": "uid-broker"},
+            "spec": {"clusterIP": "198.51.100.10", "selector": {"app": "broker"}, "ports": [{"name": "p", "port": 1883}]}
+        }),
+    );
+    h.put(
+        "/apis/gateway.networking.k8s.io/v1/namespaces/app/tlsroutes/r",
+        json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "TLSRoute",
+            "metadata": {"namespace": "app", "name": "r", "uid": "uid-r", "generation": 1, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"parentRefs": [{"name": "a"}], "hostnames": ["h0.example.com"], "rules": [{"backendRefs": [{"name": "broker", "port": 1883}]}]}
+        }),
+    );
+    let policy = json!({
+        "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafBrokerPolicy",
+        "metadata": {"namespace": "app", "name": "p", "uid": "uid-p", "generation": 1},
+        "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "TLSRoute", "name": "r"}], "mqtt": {"default": "DENY"}}
+    });
+    let has_policy = |h: &Harness| {
+        let gp = &h.ctl.leading.as_ref().unwrap().pushers[&a];
+        let m = gp.pusher.published().unwrap();
+        m.objects
+            .iter()
+            .any(|o| o.kind == fastwaf_snapshot::ObjectKind::GwPolicy)
+    };
+    h.put(&policy_path("p"), policy.clone());
+    h.relist();
+    h.ctl.pass().await;
+    assert!(h.ctl.readiness.problem().is_none());
+    assert!(has_policy(&h));
+
+    h.api.lock().unwrap().objects.remove(&policy_path("p"));
+    h.fault(Method::GET, FASTWAF_API, Fault::Status(500));
+    h.relist();
+    h.ctl.pass().await;
+    assert!(has_policy(&h), "why the policy is gone is not known");
+    assert!(h.ctl.readiness.problem().unwrap().contains("500"));
+
+    h.heal();
+    serve(&h.api, FASTWAF_API, &ALL_POLICIES[1..]);
+    h.ctl.pass().await;
+    assert!(has_policy(&h), "its kind is gone");
+    let why = h.ctl.readiness.problem().unwrap();
+    assert!(why.contains("FastWafBrokerPolicy"), "{why}");
+
+    h.put(&policy_path("p"), policy);
+    serve(&h.api, FASTWAF_API, &ALL_POLICIES);
+    for _ in 0..100 {
+        h.ctl.watches.kinds.expire();
+        h.ctl.pass().await;
+        if h.ctl.readiness.problem().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(h.ctl.readiness.problem().is_none());
+    assert!(has_policy(&h));
+
+    h.api.lock().unwrap().objects.remove(&policy_path("p"));
+    h.relist();
+    h.ctl.pass().await;
+    assert!(
+        !has_policy(&h),
+        "a policy that is deleted no longer applies"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_discovery_error_does_not_stop_the_controller() {
+    let mut h = Harness::new().await;
+    let a = h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    h.relist();
+    h.fault(
+        Method::GET,
+        "/apis/gateway.networking.k8s.io/v1beta1",
+        Fault::Status(500),
+    );
+    h.ctl.watches.kinds.expire();
+    h.ctl.pass().await;
+    assert!(h.ctl.readiness.problem().is_none());
+    assert_eq!(h.published(&a), 1);
 }

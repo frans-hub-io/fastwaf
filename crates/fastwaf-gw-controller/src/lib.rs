@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 pub mod certs;
 pub mod identity;
+mod kinds;
 pub mod metrics;
 pub mod model;
 pub mod plan;
