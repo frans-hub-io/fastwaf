@@ -183,6 +183,7 @@ impl Metrics {
             "budget",
             "drain",
             "evicted",
+            "evicted_idle",
             "error",
             "no_route",
             "no_backend",

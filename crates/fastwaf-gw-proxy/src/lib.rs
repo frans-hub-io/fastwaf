@@ -11,7 +11,8 @@
 //! - [`listeners`]: the listener manager (rebinding by diff), admission and the connection
 //!   handlers; [`tls`]: handshakes and the ClientHello peek; [`udp`]: UDP sessions;
 //! - [`forward`]: raw forwarding with backpressure; [`budget`]: the pod memory budget;
-//! - [`conn`]: open connections and per-listener limits; [`drain`]: the staged drain;
+//! - [`conn`]: open connections and per-listener limits; [`evict`]: which connection or UDP
+//!   session makes room on a full listener; [`drain`]: the staged drain;
 //! - [`mqtt`]: the MQTT host on `fastwaf_mqtt::Session`; [`certid`]: the names of a verified
 //!   client certificate for the MQTT identity binding;
 //! - [`metrics`], [`audit`], and the admin server ([`admin_router`]).
@@ -24,6 +25,7 @@ pub mod budget;
 pub mod certid;
 pub mod conn;
 pub mod drain;
+pub mod evict;
 pub mod forward;
 pub mod hello;
 pub mod keystore;

@@ -68,14 +68,14 @@ allow more.
 
 | Field | Type | Chart default | Constraints | Description |
 |---|---|---|---|---|
-| `maxConnections` | integer | `10000` | 1 to 1 000 000 | Open connections per listener. When the listener is full, the oldest connection that has not sent a byte is evicted; otherwise the new one is refused (`listener_full`). |
+| `maxConnections` | integer | `10000` | 1 to 1 000 000 | Open connections per listener. When the listener is full, a silent or long idle connection of the source that holds the most is closed for the new one; without one, the new connection is refused (`listener_full`). See [Full listeners](../operations/limits.md#full-listeners). |
 | `maxConnectionsPerSource` | integer | `256` | 1 to 1 000 000, at most `maxConnections` | Open connections per source address, IPv6 per /64 (`source_full`). |
 | `connectionRatePerSource.requests` | integer | none | required in the object; at least 1 | New connections (UDP: new sessions) per period and source address (`limited`). |
 | `connectionRatePerSource.periodMs` | integer | | required; 1 to 86 400 000 | |
 | `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
 | `allowCidrs` | []string | `[]` | maxItems 64; CIDRs | When not empty, only these sources are accepted. Checked right after accept, before the TLS handshake. |
 | `denyCidrs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCidrs`. |
-| `idleTimeoutMs` | integer | `600000` (10 min) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. |
+| `idleTimeoutMs` | integer | `600000` (10 min) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a full listener, a connection may make room for a new one after half of this time, at most 90 seconds. |
 | `writeStallTimeoutMs` | integer | `30000` | 1000 to 600 000 | A connection whose queued bytes make no write progress for this long is closed (`stalled`). |
 | `maxSilentConnectionsPerSource` | integer | `16` | 1 to 1 000 000 | A source (IPv4 address or IPv6 /64) keeps at most this many silent connections (no byte in either direction yet) per listener and proxy pod. A new connection beyond it closes the source's oldest silent connection once that one has been silent for 2 seconds (`evicted`). Raise it when many clients reach the Gateway from one address, for example behind a NAT or a load balancer that does not keep the client address. |
 | `socketBufferBytes` | integer | `32768` | 4096 to 4 194 304 | `SO_SNDBUF` and `SO_RCVBUF` the proxy asks for on the listener's accepted client sockets and its upstream TCP sockets, and `SO_RCVBUF` on the upstream sockets of UDP sessions. The kernel doubles the value (the default gives 64 KiB per buffer). Kernel buffers are bounded, not reserved from the pod memory budget. |

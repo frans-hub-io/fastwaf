@@ -1,8 +1,9 @@
 //! Audit events: one JSON line per event on stdout (or a test sink).
 //!
 //! Events: connections accepted under an override (GW-15), an override that ended on the
-//! proxy's clock, connections and UDP sessions refused by an L4 rule (`l4_refused`), sessions
-//! closed by a staged drain (timestamped, for the rolling-restart gate) and MQTT policy
+//! proxy's clock, connections and UDP sessions refused by an L4 rule (`l4_refused`) or closed
+//! while idle to make room on a full listener (`l4_evicted`), client certificates that expired
+//! or no longer verify (`client_cert_expired`, `client_cert_recheck`), sessions closed by a staged drain (timestamped, for the rolling-restart gate) and MQTT policy
 //! decisions the policy marks for audit. Events never carry key material, payloads or
 //! certificate bytes.
 //!
@@ -15,8 +16,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fastwaf_gw_model::RouteId;
 use serde::Serialize;
 
+use crate::conn::EVICTED_IDLE;
 use crate::metrics::{Metrics, l1};
 
 /// One audit event.
@@ -26,7 +29,7 @@ pub struct AuditEvent {
     /// Unix time in milliseconds.
     pub ts_ms: u64,
     /// Event kind: `override_connection`, `override_expired`, `l4_refused`, `drain_close`,
-    /// `mqtt_decision`, `client_cert_recheck`.
+    /// `mqtt_decision`, `client_cert_recheck`, `client_cert_expired`, `l4_evicted`.
     pub kind: &'static str,
     /// Listener name.
     pub listener: String,
@@ -145,6 +148,20 @@ impl Audit {
             listener: listener.to_owned(),
             source: Some(source),
             reason: Some(result.to_owned()),
+            ..AuditEvent::default()
+        });
+    }
+
+    /// `l4_evicted`: an idle connection or confirmed UDP session closed to make room on a full
+    /// listener.
+    pub fn evicted(&self, listener: &str, route: Option<RouteId>, source: IpAddr) {
+        self.emit(AuditEvent {
+            kind: "l4_evicted",
+            listener: listener.to_owned(),
+            route: route.map(|r| r.0),
+            source: Some(source),
+            mode: Some("close"),
+            reason: Some(EVICTED_IDLE.to_owned()),
             ..AuditEvent::default()
         });
     }

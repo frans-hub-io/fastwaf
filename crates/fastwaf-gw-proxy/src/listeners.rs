@@ -33,9 +33,10 @@
 //!   connections.
 //!
 //! Admission happens on the accept loop, before any read: CIDR deny/allow, the per-source
-//! connection rate, `maxConnectionsPerSource`, `maxConnections` (evicting the oldest silent
-//! connection when full), then the pod budget (`connReserveBytes`). A refusal writes an
-//! `l4_refused` audit event. An admitted connection counts as silent until its first byte in
+//! connection rate, `maxConnectionsPerSource`, the pod budget (`connReserveBytes`), then
+//! `maxConnections`: a full listener closes a silent or long idle connection of the source that
+//! holds the most ([`crate::conn::ListenerState::make_room`]), or refuses the new one. A refusal
+//! writes an `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`. An admitted connection counts as silent until its first byte in
 //! either direction, and a source keeps at most `limits.maxSilentPerSource` (default
 //! [`crate::conn::MAX_SILENT_PER_SOURCE`]) silent connections. Its socket buffers are capped at
 //! the listener's `limits.socketBufferBytes`, else `budget.socketBufferBytes`. A Terminate
@@ -66,8 +67,8 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, CLIENT_CERT_EXPIRED, ConnGuard, ConnInfo, HandshakeFull, ListenerState, Refusal,
-    SlotGuard, cidr_allowed, source_key,
+    BindKey, CLIENT_CERT_EXPIRED, ConnGuard, ConnInfo, EVICTED_IDLE, HandshakeFull, ListenerState,
+    Refusal, SlotGuard, cidr_allowed, evict_after_ms, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
@@ -747,7 +748,7 @@ fn admit(
     if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
         return refuse(Refusal::Limited);
     }
-    let slot = match state.take_slot(&l.ir.limits, sk) {
+    let (slot, full) = match state.take_slot(&l.ir.limits, sk) {
         Ok(s) => s,
         Err(r) => return refuse(r),
     };
@@ -757,8 +758,18 @@ fn admit(
     else {
         return refuse(Refusal::Admission);
     };
+    if full {
+        let min_idle = evict_after_ms(&l.ir.limits);
+        let Some(closed) = state.make_room(sk, ctx.conns.now_ms(), min_idle) else {
+            return refuse(Refusal::ListenerFull);
+        };
+        if closed.close_reason() == Some(EVICTED_IDLE) {
+            ctx.audit
+                .evicted(&closed.listener_name(), closed.route(), closed.source);
+        }
+    }
     let guard = ctx.conns.register(key, (lid, &name), ip, &ctx.metrics);
-    if state.register_silent(&guard.conn, l.ir.limits.silent_per_source()) {
+    if state.register(&guard.conn, l.ir.limits.silent_per_source()) {
         tracing::debug!(listener = %name, "a source over its silent-connection cap: its oldest silent connection was closed");
     }
     let mode = l.ir.current_mode();

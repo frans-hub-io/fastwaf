@@ -35,6 +35,7 @@ use tokio::sync::mpsc;
 
 const DISCONNECT_NOT_AUTHORIZED: u8 = 0x87;
 const DISCONNECT_SHUTTING_DOWN: u8 = 0x8B;
+const DISCONNECT_SERVER_BUSY: u8 = 0x89;
 const QUIET: Duration = Duration::from_millis(300);
 
 fn s(v: &str) -> MqttStr {
@@ -1470,4 +1471,42 @@ async fn a_session_ends_when_its_client_certificate_expires() {
         || b.state.disconnects.load(Ordering::SeqCst) == 2,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_session_closed_for_a_new_one_gets_a_disconnect() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.listener_mut(1).limits.max_connections = 2;
+    w.listener_mut(1).limits.max_connections_per_source = 2;
+    w.listener_mut(1).limits.idle_timeout_ms = 2_000;
+    w.apply(&proxy).await;
+    let mut v5 = Client::tcp(port, Version::V5, "v5").await;
+    let mut v311 = Client::tcp(port, Version::V311, "v311").await;
+    assert!(v5.ping().await);
+    assert!(v311.ping().await);
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let mut first = Client::raw(Box::new(connect_from(2, port).await), Version::V5);
+    first.connect("new-1").await;
+    assert_eq!(
+        v5.closed_with(Duration::from_secs(2)).await,
+        Some(Some(DISCONNECT_SERVER_BUSY))
+    );
+    let mut second = Client::raw(Box::new(connect_from(3, port).await), Version::V5);
+    second.connect("new-2").await;
+    assert_eq!(v311.closed_with(Duration::from_secs(2)).await, Some(None));
+    assert!(first.ping().await);
+    assert!(second.ping().await);
+    let m = &proxy.ctx.metrics;
+    eventually("closes counted", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "evicted_idle") == 2
+    })
+    .await;
+    assert_eq!(
+        b.state.disconnects.load(Ordering::SeqCst),
+        0,
+        "the broker sees a network loss, so it applies the Will"
+    );
 }

@@ -36,8 +36,8 @@ routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Securit
 A connection is silent until the first byte has passed in either direction. A connection whose backend speaks first, or
 whose client only receives, is not silent after that byte.
 
-- When a listener is full (`maxConnections`), the oldest silent connection is closed to make room (reason `evicted`);
-  without one, the new connection is refused (`listener_full`).
+- A silent connection may be closed to make room on a full listener (reason `evicted`), see
+  [Full listeners](#full-listeners).
 - A source (an IPv4 address, or an IPv6 /64) keeps at most `maxSilentConnectionsPerSource` silent connections per
   listener and proxy pod (default 16). A new connection beyond that closes the source's oldest silent connection, once
   that one has been silent for 2 seconds. The grace keeps a burst of new connections that are about to speak (a
@@ -47,6 +47,29 @@ whose client only receives, is not silent after that byte.
   slots of the listener are taken is the listener's oldest silent connection closed, whichever source it belongs to.
 - Raise the cap when many clients reach the Gateway from one address, for example behind a NAT, or a load balancer that
   does not keep the client address (see [Client addresses](#client-addresses)).
+
+## Full listeners
+
+A TCP or TLS listener that holds `maxConnections` closes one connection for a new one, if it finds one that may go:
+
+- **Candidates.** Silent connections, and connections that carried no byte in either direction for 90 seconds, or for
+  half of `idleTimeoutMs` when that is shorter. Bytes the backend sends count like bytes of the client. A connection
+  that carried traffic more recently is never closed for a new one.
+- **Who goes first.** The source (an IPv4 address, or an IPv6 /64) that holds the most connections on the listener and
+  has a candidate; its silent connections go before its idle ones, the oldest first. Between sources that hold equally
+  many, a silent connection goes before an idle one, then the longest idle one.
+- **Who may displace whom.** A new connection never closes one of a source that holds fewer connections than its own
+  source would then hold; it can always replace a candidate of its own source. A source that opens many connections
+  therefore pays with its own.
+- Without a candidate, the new connection is refused (`listener_full`).
+
+An idle connection closed this way counts as `evicted_idle` and writes an `l4_evicted` audit event. An MQTT 5 client gets
+DISCONNECT 0x89 (Server busy), and the broker handles its Will as for a lost connection.
+
+Clients that send or receive something at least every 90 seconds, such as MQTT clients with a Keep Alive of 60 seconds,
+are not affected. On a listener that runs full, set shorter keep-alives, or raise `maxConnections` together with
+memory. Clients behind a NAT count as one source and are asked first. When the memory budget runs out before
+`maxConnections` is reached, new connections are refused with `admission` and no connection is closed for them.
 
 ## Socket buffers
 
