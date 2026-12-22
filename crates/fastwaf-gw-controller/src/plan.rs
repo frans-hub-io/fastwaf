@@ -129,6 +129,8 @@ pub struct DataPlaneObservation {
     /// Listeners a data-plane pod could not bind (`Applied.errors` with code `bind`, object
     /// `listener/<id>`), with the pod's message.
     pub bind_failures: BTreeMap<ListenerId, String>,
+    /// The Gateway has no Deployment, so no proxy serves any of its listeners.
+    pub absent: bool,
     /// A data-plane object with this Gateway's name belongs to another Gateway; it is never
     /// adopted (contract amendment A23-C).
     pub name_conflict: Option<String>,
@@ -183,6 +185,9 @@ pub struct GwWorld {
     /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
     /// (contract amendments A26-C and A42-C).
     pub refused_backends: BTreeMap<NsName, String>,
+    /// What the snapshot this leader published last serves the TLS listeners of a Gateway with.
+    /// A Gateway without an entry has had none from this leader yet.
+    pub served: BTreeMap<NsName, Served>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -223,8 +228,21 @@ pub struct GatewaySnapshotInput {
     pub settings_digest: Digest,
     /// Digest of `topology`.
     pub topology_digest: Digest,
+    /// The references behind the TLS listeners of `topology`.
+    pub served: Served,
     builder: SnapshotBuilder,
     digests: BTreeSet<Digest>,
+}
+
+/// What the listeners that end TLS are served with, by port and hostname: a listener renamed in
+/// the spec is still the same listener for clients.
+pub type Served = BTreeMap<(i64, Option<String>), ServedRefs>;
+
+/// What a listener that ends TLS is served with.
+#[derive(Clone, Debug)]
+pub struct ServedRefs {
+    certs: Vec<Arc<ListenerCert>>,
+    client_ca: Option<Arc<ClientCaIr>>,
 }
 
 impl std::fmt::Debug for GatewaySnapshotInput {
@@ -382,8 +400,9 @@ pub struct GatewayPlan {
     /// be programmed, so the proxies unbind what is no longer allowed.
     pub snapshot: Option<GatewaySnapshotInput>,
     /// Why nothing about the data plane may change now: a referenced object was never read
-    /// successfully. `provision` and `snapshot` are then `None` and the data plane stays as it
-    /// is.
+    /// successfully, and this leader has published nothing for the Gateway yet, so it does not
+    /// know what the running proxies serve, or there are no proxies and no other listener to
+    /// serve. `provision` and `snapshot` are then `None` and the data plane stays as it is.
     pub hold: Option<String>,
     /// Events to emit.
     pub events: Vec<EventSpec>,
@@ -557,6 +576,9 @@ struct ListenerEval<'a> {
     servable: bool,
     /// References that were never read, and why.
     unread: Vec<String>,
+    /// The listener has unread references and nothing published before to serve it with, while
+    /// the rest of the Gateway is served.
+    left_out: bool,
     in_topology: bool,
     shadowed_by: Option<String>,
 }
@@ -564,7 +586,9 @@ struct ListenerEval<'a> {
 impl ListenerEval<'_> {
     /// Nothing is known to be wrong with the listener.
     fn programmable(&self) -> bool {
-        self.accepted.status && self.conflict.is_none() && (self.resolved.status || self.waiting())
+        self.accepted.status
+            && self.conflict.is_none()
+            && (self.resolved.status || (self.waiting() && !self.left_out))
     }
 
     /// Only references that were never read keep the listener from resolving.
@@ -846,6 +870,7 @@ fn eval_listeners<'a>(
         let mut certs = Vec::new();
         let mut client_ca = None;
         let mut unread = Vec::new();
+        let mut left_out = false;
         let mut outdated = Vec::new();
         if terminates && refused {
             if resolved.status {
@@ -954,6 +979,8 @@ fn eval_listeners<'a>(
                 });
                 certs.clear();
             }
+            let certs_unread = !unread.is_empty();
+            let mut ca_unread = false;
             if let Some(v) = gw.frontend.for_port(l.port) {
                 let known = validations
                     .iter()
@@ -964,6 +991,7 @@ fn eval_listeners<'a>(
                     });
                 let eval = &validations[known].1;
                 client_ca = eval.ca.clone();
+                ca_unread = !eval.unread.is_empty();
                 unread.extend(eval.unread.iter().cloned());
                 outdated.extend(eval.outdated.iter().cloned());
                 if let Some(e) = &eval.problem {
@@ -1004,6 +1032,24 @@ fn eval_listeners<'a>(
                     unread.join("; "),
                     g,
                 );
+                let nothing = Served::new();
+                let absent = world.dataplanes.get(&gw.meta.key).is_some_and(|o| o.absent);
+                let published = world.served.get(&gw.meta.key);
+                if let Some(published) = published.or(absent.then_some(&nothing)) {
+                    let known = published.get(&(l.port, l.hostname.clone()));
+                    if certs_unread {
+                        certs = known.map(|s| s.certs.clone()).unwrap_or_default();
+                    }
+                    if ca_unread {
+                        client_ca = known.and_then(|s| s.client_ca.clone());
+                    }
+                    left_out = certs.is_empty() || (ca_unread && client_ca.is_none());
+                    resolved.message.push_str(if left_out {
+                        "; the listener is not served until it can be read"
+                    } else {
+                        "; the listener is served with what was published before"
+                    });
+                }
             }
             if !outdated.is_empty() {
                 let message = outdated.join("; ");
@@ -1032,6 +1078,7 @@ fn eval_listeners<'a>(
             client_ca,
             servable,
             unread,
+            left_out,
             in_topology: false,
             shadowed_by: None,
         });
@@ -1974,6 +2021,7 @@ impl Objects {
                 topology,
                 settings_digest,
                 topology_digest,
+                served: BTreeMap::new(),
                 builder: self.builder,
                 digests: self.digests,
             }),
@@ -2049,13 +2097,18 @@ pub fn plan_gateway(
     let mut listeners = eval_listeners(world, gw, refused.is_some(), &mut events);
     let any_listener = listeners.iter().any(|l| l.accepted.status);
     let all_listeners = listeners.iter().all(|l| l.accepted.status);
-    let hold = {
-        let unread: BTreeSet<&str> = listeners
-            .iter()
-            .flat_map(|l| l.unread.iter().map(String::as_str))
-            .collect();
-        (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "))
-    };
+    let unread: BTreeSet<&str> = listeners
+        .iter()
+        .flat_map(|l| l.unread.iter().map(String::as_str))
+        .collect();
+    let unread = (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "));
+    let hold = unread
+        .clone()
+        .filter(|_| !world.served.contains_key(gateway))
+        .filter(|_| {
+            let absent = world.dataplanes.get(gateway).is_some_and(|o| o.absent);
+            !(absent && listeners.iter().any(|l| l.in_topology))
+        });
     let accepted = if let Some((reason, message)) = &refused {
         Condition::new(types::ACCEPTED, false, reason, message.clone(), g)
     } else if !any_listener {
@@ -2264,6 +2317,7 @@ pub fn plan_gateway(
         let mut shared = SharedDigests::default();
         let mut problems = Vec::new();
         let mut listener_irs = Vec::new();
+        let mut served = BTreeMap::new();
         for (i, l) in listeners.iter().enumerate().filter(|(_, l)| l.in_topology) {
             let tls = match l.tls_mode {
                 Some(mode) => {
@@ -2286,6 +2340,13 @@ pub fn plan_gateway(
                         }
                         None => None,
                     };
+                    if mode == TlsMode::Terminate {
+                        let refs = ServedRefs {
+                            certs: l.certs.clone(),
+                            client_ca: l.client_ca.clone(),
+                        };
+                        served.insert((l.spec.port, l.spec.hostname.clone()), refs);
+                    }
                     Some(ListenerTlsIr {
                         mode,
                         certificates: digests,
@@ -2570,7 +2631,10 @@ pub fn plan_gateway(
             built = Err(problems);
         }
         snapshot = match built {
-            Ok(s) => Some(s),
+            Ok(mut s) => {
+                s.served = served;
+                Some(s)
+            }
             Err(problems) => {
                 events.push(EventSpec {
                     warning: true,
@@ -2663,6 +2727,18 @@ pub fn plan_gateway(
     } else if snapshot
         .as_ref()
         .is_none_or(|s| s.topology.listeners.is_empty())
+        && let Some(why) = &unread
+    {
+        Condition::new(
+            types::PROGRAMMED,
+            false,
+            reasons::PENDING,
+            format!("no listener can be programmed yet: {why}"),
+            g,
+        )
+    } else if snapshot
+        .as_ref()
+        .is_none_or(|s| s.topology.listeners.is_empty())
     {
         Condition::new(
             types::PROGRAMMED,
@@ -2719,20 +2795,20 @@ pub fn plan_gateway(
                 ),
                 None => Condition::new(types::CONFLICTED, false, reasons::NO_CONFLICTS, "", g),
             };
-            let lp = if !l.programmable() {
-                Condition::new(
-                    types::PROGRAMMED,
-                    false,
-                    reasons::INVALID,
-                    "the listener is not valid",
-                    g,
-                )
-            } else if l.waiting() {
+            let lp = if l.waiting() && l.accepted.status && l.conflict.is_none() {
                 Condition::new(
                     types::PROGRAMMED,
                     false,
                     reasons::PENDING,
                     l.resolved.message.clone(),
+                    g,
+                )
+            } else if !l.programmable() {
+                Condition::new(
+                    types::PROGRAMMED,
+                    false,
+                    reasons::INVALID,
+                    "the listener is not valid",
                     g,
                 )
             } else if let Some(e) = l.in_topology.then(|| obs.bind_failures.get(&l.id)).flatten() {

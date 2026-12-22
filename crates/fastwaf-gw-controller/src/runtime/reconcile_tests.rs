@@ -1007,3 +1007,107 @@ fn a_cached_slice_does_not_grow_with_its_endpoints_and_ports() {
     assert_eq!(size(slice(1000, 100, 20_000)), small);
     assert!(small < 500, "{small}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_reference_does_not_hold_up_other_listeners_and_policies() {
+    let kinds = |h: &Harness, a: &NsName| -> Vec<fastwaf_snapshot::ObjectKind> {
+        let gp = &h.ctl.leading.as_ref().unwrap().pushers[a];
+        let m = gp.pusher.published().unwrap();
+        m.objects.iter().map(|o| o.kind).collect()
+    };
+    let mut h = Harness::new().await;
+    shared_gateway(&h);
+    let a = NsName::new("app", "a");
+    backend(&h, "app", "good", "203.0.113.1");
+    h.relist();
+    h.ctl.pass().await;
+    assert_eq!(h.published(&a), 1);
+    assert!(!kinds(&h, &a).contains(&fastwaf_snapshot::ObjectKind::GwPolicy));
+
+    h.fault(
+        Method::GET,
+        &secret_path("app", "secret"),
+        Fault::Status(403),
+    );
+    {
+        let mut s = h.api.lock().unwrap();
+        let g = s.objects.get_mut(&gateway_path("a")).unwrap();
+        let mut l = g["spec"]["listeners"][0].clone();
+        l["name"] = json!("extra");
+        l["hostname"] = json!("extra.example.net");
+        l["tls"]["certificateRefs"][0]["name"] = json!("secret");
+        g["spec"]["listeners"].as_array_mut().unwrap().push(l);
+    }
+    h.put(
+        &policy_path("p"),
+        json!({
+            "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafBrokerPolicy",
+            "metadata": {"namespace": "app", "name": "p", "uid": "uid-p", "generation": 1},
+            "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "TLSRoute", "name": "good"}], "mqtt": {"default": "DENY"}}
+        }),
+    );
+    h.relist();
+    h.ctl.pass().await;
+    assert_eq!(h.published(&a), 2, "the new policy is published");
+    assert!(kinds(&h, &a).contains(&fastwaf_snapshot::ObjectKind::GwPolicy));
+    let programmed = |h: &Harness, listener: &str| {
+        let g = h.get(&gateway_path("a")).unwrap();
+        let ls = g["status"]["listeners"].as_array().unwrap().clone();
+        let l = ls.iter().find(|l| l["name"] == listener).unwrap();
+        let cs = l["conditions"].as_array().unwrap();
+        let c = cs.iter().find(|c| c["type"] == "ResolvedRefs").unwrap();
+        (c["status"].clone(), c["reason"].clone())
+    };
+    assert_eq!(programmed(&h, "extra"), (json!("False"), json!("Pending")));
+    assert_eq!(programmed(&h, "l0").0, "True");
+
+    h.api
+        .lock()
+        .unwrap()
+        .objects
+        .get_mut(&gateway_path("a"))
+        .unwrap()["spec"]["listeners"][0]["tls"]["certificateRefs"][0]["name"] = json!("secret");
+    h.api.lock().unwrap().objects.remove(&policy_path("p"));
+    h.relist();
+    h.ctl.pass().await;
+    let now = kinds(&h, &a);
+    assert!(!now.contains(&fastwaf_snapshot::ObjectKind::GwPolicy));
+    assert!(
+        now.contains(&fastwaf_snapshot::ObjectKind::GwTlsCert),
+        "the served listener keeps the certificate published before"
+    );
+    assert_eq!(programmed(&h, "l0"), (json!("False"), json!("Pending")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_gateway_serves_the_listeners_whose_references_are_read() {
+    let mut h = Harness::new().await;
+    shared_gateway(&h);
+    let a = NsName::new("app", "a");
+    h.fault(
+        Method::GET,
+        &secret_path("app", "secret"),
+        Fault::Status(403),
+    );
+    {
+        let mut s = h.api.lock().unwrap();
+        let g = s.objects.get_mut(&gateway_path("a")).unwrap();
+        let mut l = g["spec"]["listeners"][0].clone();
+        l["name"] = json!("extra");
+        l["hostname"] = json!("extra.example.net");
+        l["tls"]["certificateRefs"][0]["name"] = json!("secret");
+        g["spec"]["listeners"].as_array_mut().unwrap().push(l);
+    }
+    h.relist();
+    h.ctl.pass().await;
+    assert_eq!(h.published(&a), 1);
+
+    h.restart();
+    h.relist();
+    h.ctl.pass().await;
+    assert_eq!(
+        h.published(&a),
+        0,
+        "a new leader does not know what the running proxies serve"
+    );
+}
