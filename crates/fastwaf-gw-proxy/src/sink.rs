@@ -4,7 +4,8 @@
 //! `fastwaf_snapshot::serve_peer` as a `PeerExtra` with `SYNC_PATH` allowed for the
 //! controller identity, so the wire protocol, mTLS and the controller-SAN check are the
 //! existing ones. The stream rules follow the WAF sink (`fastwaf_snapshot::sink`): `Hello`
-//! first, epoch floor and step, one stream per controller identity, `Offer` with admission by
+//! first, epoch floor and step, one stream per controller identity, which ends when the
+//! controller's certificate expires, `Offer` with admission by
 //! `(epoch, sequence)` and the digest no-op, `Need`, chunks, `Applied`, `Fetch`, `Ping`.
 //!
 //! Differences:
@@ -59,6 +60,7 @@ use tonic::{Request, Response, Status, Streaming};
 use crate::audit::now_ms;
 use crate::conn::lock;
 use crate::keystore::KeyStore;
+use crate::listeners::clock_reaches;
 use crate::metrics::{Metrics, l1};
 
 /// How long a new stream may take to send `Hello`.
@@ -330,7 +332,8 @@ impl GatewaySink {
     }
 }
 
-fn authorize<T>(request: &Request<T>, expected: &str) -> Result<String, Status> {
+/// The controller's identity and the end of its certificate, in unix seconds.
+fn authorize<T>(request: &Request<T>, expected: &str) -> Result<(String, Option<i64>), Status> {
     let certs = request
         .peer_certs()
         .ok_or_else(|| Status::unauthenticated("a client certificate is required"))?;
@@ -338,7 +341,10 @@ fn authorize<T>(request: &Request<T>, expected: &str) -> Result<String, Status> 
         .first()
         .ok_or_else(|| Status::unauthenticated("a client certificate is required"))?;
     if fastwaf_snapshot::tls::san_matches(leaf.as_ref(), expected) {
-        Ok(expected.to_ascii_lowercase())
+        Ok((
+            expected.to_ascii_lowercase(),
+            fastwaf_snapshot::tls::not_after(leaf.as_ref()),
+        ))
     } else {
         Err(Status::permission_denied(
             "client certificate does not carry the controller SAN",
@@ -381,7 +387,8 @@ impl SnapshotSink for GatewaySink {
             if shared.root.is_cancelled() {
                 return Err(refused(Status::unavailable("proxy shutting down")));
             }
-            let identity = authorize(&request, &shared.config.controller_san).map_err(refused)?;
+            let (identity, expires) =
+                authorize(&request, &shared.config.controller_san).map_err(refused)?;
             let generation = shared.stream_generation.load(Ordering::SeqCst);
             let mut inbound = request.into_inner();
             let hello = match tokio::time::timeout(HELLO_TIMEOUT, inbound.message()).await {
@@ -443,7 +450,7 @@ impl SnapshotSink for GatewaySink {
                 in_sync: false,
                 reassembler: Reassembler::new(),
             };
-            tokio::spawn(stream.run(inbound, token, identity, id));
+            tokio::spawn(stream.run(inbound, token, identity, id, expires));
             Ok(Response::new(
                 Box::pin(ReceiverStream::new(rx)) as SyncStream
             ))
@@ -507,7 +514,15 @@ impl Stream {
         token: CancellationToken,
         identity: String,
         id: u64,
+        expires: Option<i64>,
     ) {
+        let expiry = async {
+            match expires {
+                Some(t) => clock_reaches(t.max(0).unsigned_abs().saturating_mul(1000)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expiry);
         let end = loop {
             let event = tokio::select! {
                 () = token.cancelled() => {
@@ -516,6 +531,9 @@ impl Stream {
                     } else {
                         Status::aborted("replaced by a newer stream, or the client CA changed")
                     });
+                }
+                () = &mut expiry => {
+                    break Some(Status::unauthenticated("the controller's certificate expired"));
                 }
                 m = inbound.message() => Event::Message(m),
                 () = warnings_changed(&mut self.warnings) => Event::Warnings,
