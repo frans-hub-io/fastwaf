@@ -17,7 +17,11 @@
 //!   which the proxy uses to break ties between equal TLS routes. A route's id is the seconds
 //!   from 2020-01-01 to its creation, raised to one above the previous (older) route's id when
 //!   that is taken, so an id changes only when routes created within the same few seconds
-//!   appear or go.
+//!   appear or go;
+//! - a TLSRoute has one topology entry per TLS mode of its listeners: the route's id for the
+//!   Terminate listeners, where its traffic can be inspected, and the next id for the
+//!   Passthrough listeners. A TLSRoute reserves both ids, so neither changes when a listener of
+//!   the other mode comes or goes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -1819,9 +1823,13 @@ impl Objects {
     }
 }
 
+/// Where one route attaches: listener indices, the route hostnames each of them serves
+/// (TLSRoute) and the listeners behind each of the route's parentRefs, in status order.
+#[derive(Default)]
 struct Attachment {
     listeners: Vec<usize>,
-    hostnames: BTreeSet<String>,
+    hostnames: BTreeMap<usize, BTreeSet<String>>,
+    by_parent: Vec<Vec<usize>>,
 }
 
 fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
@@ -1938,11 +1946,9 @@ pub fn plan_gateway(
         let rg = route.meta.generation;
         let (resolved, backends) = resolve_backends(world, route);
         let mut parents = Vec::new();
-        let mut attachment = Attachment {
-            listeners: Vec::new(),
-            hostnames: BTreeSet::new(),
-        };
+        let mut attachment = Attachment::default();
         for p in refs {
+            let mut through = Vec::new();
             let candidates: Vec<usize> = listeners
                 .iter()
                 .enumerate()
@@ -2004,7 +2010,7 @@ pub fn plan_gateway(
                             if hosts.is_empty() {
                                 continue;
                             }
-                            attachment.hostnames.extend(hosts);
+                            attachment.hostnames.entry(i).or_default().extend(hosts);
                         }
                         matched.push(i);
                     }
@@ -2017,11 +2023,12 @@ pub fn plan_gateway(
                             rg,
                         )
                     } else {
-                        for i in matched {
-                            if !attachment.listeners.contains(&i) {
-                                attachment.listeners.push(i);
+                        for i in &matched {
+                            if !attachment.listeners.contains(i) {
+                                attachment.listeners.push(*i);
                             }
                         }
+                        through = matched;
                         Condition::new(
                             types::ACCEPTED,
                             true,
@@ -2032,6 +2039,7 @@ pub fn plan_gateway(
                     }
                 }
             };
+            attachment.by_parent.push(through);
             parents.push(RouteParentStatusPatch {
                 parent_ref: p.raw.clone(),
                 conditions: vec![cond, resolved.clone()],
@@ -2132,9 +2140,10 @@ pub fn plan_gateway(
         let mut previous_route: Option<u32> = None;
         let mut route_irs = Vec::new();
         let mut egress = Vec::new();
-        let mut attached: Vec<(RouteKey, Condition)> = Vec::new();
+        let mut attached: Vec<(RouteKey, Condition, BTreeSet<usize>)> = Vec::new();
         for (route, att, backends) in &attachments {
-            let mut ids = Vec::new();
+            let mut inspected: BTreeSet<usize> = BTreeSet::new();
+            let mut sealed: BTreeSet<usize> = BTreeSet::new();
             for i in &att.listeners {
                 let l = &listeners[*i];
                 if !l.in_topology {
@@ -2143,15 +2152,22 @@ pub fn plan_gateway(
                 if route.kind != RouteKindIr::Tls && !taken.insert(*i) {
                     continue;
                 }
-                ids.push(l.id);
+                if l.tls_mode == Some(TlsMode::Passthrough) {
+                    sealed.insert(*i);
+                } else {
+                    inspected.insert(*i);
+                }
             }
-            if ids.is_empty() {
+            if inspected.is_empty() && sealed.is_empty() {
                 continue;
             }
-            ids.sort();
             let raw = route_id(route.meta.created, previous_route);
-            previous_route = Some(raw);
-            let id = RouteId(raw);
+            let sealed_id = raw.saturating_add(1);
+            previous_route = Some(if route.kind == RouteKindIr::Tls {
+                sealed_id
+            } else {
+                raw
+            });
             let mut backend_irs = Vec::new();
             for b in backends {
                 let addresses: Vec<SocketAddr> = b
@@ -2185,11 +2201,6 @@ pub fn plan_gateway(
                     Err(e) => problems.push(e.to_string()),
                 }
             }
-            let passthrough = ids.iter().any(|lid| {
-                listeners.iter().any(|l| {
-                    l.in_topology && l.id == *lid && l.tls_mode == Some(TlsMode::Passthrough)
-                })
-            });
             let mut protocol = None;
             let route_shown = format!("{} {}", route_kind_name(route.kind), route.meta.key);
             let mut candidates: Vec<&BrokerPolicyView> = world
@@ -2205,7 +2216,7 @@ pub fn plan_gateway(
                 })
                 .collect();
             candidates.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
-            if passthrough {
+            if !sealed.is_empty() {
                 for p in &candidates {
                     policy_notes.push(note(
                         PolicyKind::Broker,
@@ -2216,7 +2227,7 @@ pub fn plan_gateway(
                     ));
                 }
             }
-            if route.kind != RouteKindIr::Udp && !passthrough {
+            if route.kind != RouteKindIr::Udp && !inspected.is_empty() {
                 if let Some(winner) = candidates.first() {
                     for p in &candidates[1..] {
                         policy_notes.push(note(
@@ -2251,6 +2262,7 @@ pub fn plan_gateway(
                                     format!("FastWafBrokerPolicy {} applies", p.meta.key),
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             Some(ir)
                         }
@@ -2278,6 +2290,7 @@ pub fn plan_gateway(
                                     format!("FastWafBrokerPolicy {} is not valid; every MQTT operation is denied until it is fixed", p.meta.key),
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             Some(deny_all_policy())
                         }
@@ -2301,6 +2314,7 @@ pub fn plan_gateway(
                                     "MQTT is parsed because a backend port has appProtocol mqtt; no FastWafBrokerPolicy targets this route, so every operation is allowed",
                                     rg,
                                 ),
+                                inspected.clone(),
                             ));
                             default_mqtt_policy()
                         })
@@ -2318,28 +2332,41 @@ pub fn plan_gateway(
                     }
                 }
             }
-            route_irs.push(RouteIr {
-                id,
-                kind: route.kind,
-                namespace: route.meta.key.namespace.clone(),
-                name: route.meta.key.name.clone(),
-                listeners: ids,
-                hostnames: if route.kind == RouteKindIr::Tls {
-                    att.hostnames.iter().cloned().collect()
-                } else {
-                    Vec::new()
-                },
-                backends: backend_irs,
-                protocol,
-            });
+            for (id, on, protocol) in [(raw, &inspected, protocol), (sealed_id, &sealed, None)] {
+                if on.is_empty() {
+                    continue;
+                }
+                let mut ids: Vec<ListenerId> = on.iter().map(|i| listeners[*i].id).collect();
+                ids.sort();
+                let hostnames: BTreeSet<&String> = on
+                    .iter()
+                    .filter_map(|i| att.hostnames.get(i))
+                    .flatten()
+                    .collect();
+                route_irs.push(RouteIr {
+                    id: RouteId(id),
+                    kind: route.kind,
+                    namespace: route.meta.key.namespace.clone(),
+                    name: route.meta.key.name.clone(),
+                    listeners: ids,
+                    hostnames: hostnames.into_iter().cloned().collect(),
+                    backends: backend_irs.clone(),
+                    protocol,
+                });
+            }
         }
         route_irs.sort_by_key(|r| r.id);
-        for (rk, c) in attached {
+        for (rk, c, on) in attached {
+            let through = attachments
+                .iter()
+                .find(|(r, _, _)| route_key(r) == rk)
+                .map(|(_, a, _)| a.by_parent.as_slice())
+                .unwrap_or_default();
             if let Some((_, parents)) = route_status.iter_mut().find(|(k, _)| *k == rk) {
-                for p in parents
-                    .iter_mut()
-                    .filter(|p| find(&p.conditions, types::ACCEPTED).is_some_and(|a| a.status))
-                {
+                for (p, _) in parents.iter_mut().zip(through).filter(|(p, t)| {
+                    find(&p.conditions, types::ACCEPTED).is_some_and(|a| a.status)
+                        && t.iter().any(|i| on.contains(i))
+                }) {
                     p.conditions.push(c.clone());
                 }
             }

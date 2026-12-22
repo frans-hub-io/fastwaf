@@ -1346,18 +1346,24 @@ fn tls_listeners_share_a_port_by_hostname() {
     assert_ne!(ids["a"], ids["b"]);
     assert!(ids.values().all(|id| id.0 & 0xffff != 0));
     sealed_valid(&p);
-    let on_port = s
+    let on_port: Vec<&RouteIr> = s
         .topology
         .routes
         .iter()
-        .find(|r| r.name == "on-port")
-        .unwrap();
+        .filter(|r| r.name == "on-port")
+        .collect();
+    assert_eq!(on_port.len(), 2, "one entry per TLS mode");
+    let listeners_of = |r: &RouteIr| r.listeners.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(
-        on_port.listeners.len(),
-        3,
-        "a, b and any (a listener without a hostname takes every route hostname)"
+        listeners_of(on_port[0]),
+        BTreeSet::from([ids["a"], ids["any"]]),
+        "a listener without a hostname takes every route hostname"
     );
-    assert!(on_port.protocol.is_none(), "b is Passthrough");
+    assert_eq!(listeners_of(on_port[1]), BTreeSet::from([ids["b"]]));
+    assert!(
+        on_port.iter().all(|r| r.protocol.is_none()),
+        "no policy and no appProtocol"
+    );
     applied(&mut w, &k, &p);
     let p = plan_gateway(&w, &k, now());
     for name in ["a", "b", "any"] {
@@ -2344,4 +2350,149 @@ fn broker_policy_identity_maps_to_the_policy_ir() {
     )
     .unwrap_err();
     assert!(err.contains("spec.mqtt/identity/deny/0"), "{err}");
+}
+
+fn mixed_listeners(terminate: bool, passthrough: bool) -> Value {
+    let mut v = vec![json!({"name": "tcp", "port": 1883, "protocol": "TCP"})];
+    if terminate {
+        v.push(json!({"name": "tls", "port": 8883, "protocol": "TLS", "hostname": "*.example.com", "tls": {"certificateRefs": [{"name": "cert"}]}}));
+    }
+    if passthrough {
+        v.push(json!({"name": "pass", "port": 9443, "protocol": "TLS", "hostname": "pass.example.com", "tls": {"mode": "Passthrough"}}));
+    }
+    Value::Array(v)
+}
+
+fn route_on<'a>(p: &'a GatewayPlan, listener: &str, route: &str) -> &'a RouteIr {
+    let id = topo_listener(p, listener).id;
+    p.snapshot
+        .as_ref()
+        .unwrap()
+        .topology
+        .routes
+        .iter()
+        .find(|r| r.name == route && r.listeners.contains(&id))
+        .unwrap_or_else(|| panic!("{route} is not on {listener}"))
+}
+
+#[test]
+fn a_route_on_terminate_and_passthrough_listeners_is_inspected_where_tls_ends() {
+    let mut w = world();
+    let k = add_gateway(&mut w, gateway("gw", 1, mixed_listeners(true, true)));
+    w.routes = vec![route(
+        RouteKindIr::Tls,
+        NS,
+        "mixed",
+        "2026-01-01T00:00:00Z",
+        json!({
+            "parentRefs": [{"name": "gw", "sectionName": "tls"}, {"name": "gw", "sectionName": "pass"}],
+            "hostnames": ["pass.example.com", "other.example.com"],
+            "rules": backends("broker", 1883)
+        }),
+    )];
+    w.policies = vec![
+        BrokerPolicyView::from_value(&json!({
+            "metadata": {"namespace": NS, "name": "p", "generation": 2, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"targetRefs": [{"kind": "TLSRoute", "name": "mixed"}], "mqtt": {"clients": {"denyIds": ["lost"]}}}
+        }))
+        .unwrap(),
+    ];
+    let p = plan_gateway(&w, &k, now());
+    sealed_valid(&p);
+    let on_tls = route_on(&p, "tls", "mixed");
+    let Some(ProtocolIr::Mqtt { policy, .. }) = &on_tls.protocol else {
+        panic!("the Terminate listener lost its policy");
+    };
+    let (_, bytes) = p.snapshot.as_ref().unwrap().object(policy).unwrap();
+    let GwPolicyIr::Mqtt(ir) = serde_json::from_slice::<GwPolicyIr>(bytes).unwrap();
+    assert_eq!(ir.clients.deny_ids, ["lost"]);
+    assert_eq!(on_tls.hostnames, ["other.example.com", "pass.example.com"]);
+    let on_pass = route_on(&p, "pass", "mixed");
+    assert!(on_pass.protocol.is_none(), "raw where TLS is not ended");
+    assert_eq!(on_pass.hostnames, ["pass.example.com"]);
+    assert_eq!(on_pass.backends, on_tls.backends);
+
+    let c = policy_condition(&w, &[&p], now(), PolicyKind::Broker, "p");
+    assert!(c.status, "{c:?}");
+    assert!(
+        c.message.contains("inspects TLSRoute app/mixed")
+            && c.message.contains("not applied:")
+            && c.message.contains("Passthrough"),
+        "{}",
+        c.message
+    );
+    let ps = parents(&p, "mixed");
+    assert!(cond(&ps[0].conditions, types::POLICY_ATTACHED).status);
+    assert!(
+        find(&ps[1].conditions, types::POLICY_ATTACHED).is_none(),
+        "no inspection through the Passthrough listener's parentRef"
+    );
+    assert_eq!(listener(&p, "tls").attached_routes, 1);
+    assert_eq!(listener(&p, "pass").attached_routes, 1);
+
+    w.policies.clear();
+    let p = plan_gateway(&w, &k, now());
+    assert!(
+        route_on(&p, "tls", "mixed").protocol.is_some(),
+        "appProtocol mqtt is parsed on the Terminate listener too"
+    );
+    assert!(route_on(&p, "pass", "mixed").protocol.is_none());
+}
+
+#[test]
+fn route_ids_do_not_change_when_a_listener_of_the_other_tls_mode_comes_or_goes() {
+    let mut w = world();
+    let tls_route = |name: &str, created: &str, host: &str| {
+        route(
+            RouteKindIr::Tls,
+            NS,
+            name,
+            created,
+            json!({"parentRefs": [{"name": "gw"}], "hostnames": [host], "rules": backends("broker", 1883)}),
+        )
+    };
+    w.routes = vec![
+        tls_route("first", "2026-01-01T00:00:00Z", "pass.example.com"),
+        tls_route("next", "2026-01-01T00:00:01Z", "*.example.com"),
+        route(
+            RouteKindIr::Tcp,
+            NS,
+            "tcp",
+            "2026-01-01T00:00:02Z",
+            json!({"parentRefs": [{"name": "gw", "sectionName": "tcp"}], "rules": backends("echo", 8080)}),
+        ),
+    ];
+    let mut plan = |terminate, passthrough| {
+        let k = add_gateway(
+            &mut w,
+            gateway("gw", 1, mixed_listeners(terminate, passthrough)),
+        );
+        let p = plan_gateway(&w, &k, now());
+        sealed_valid(&p);
+        p
+    };
+    let both = plan(true, true);
+    let tls_only = plan(true, false);
+    let pass_only = plan(false, true);
+    for r in ["first", "next"] {
+        assert_eq!(
+            route_on(&both, "tls", r).id,
+            route_on(&tls_only, "tls", r).id,
+            "{r} on tls"
+        );
+        assert_eq!(
+            route_on(&both, "pass", r).id,
+            route_on(&pass_only, "pass", r).id,
+            "{r} on pass"
+        );
+        assert_ne!(route_on(&both, "tls", r).id, route_on(&both, "pass", r).id);
+    }
+    assert!(route_on(&both, "tls", "first").id < route_on(&both, "tls", "next").id);
+    assert!(route_on(&both, "pass", "first").id < route_on(&both, "pass", "next").id);
+    for p in [&tls_only, &pass_only] {
+        assert_eq!(
+            route_on(p, "tcp", "tcp").id,
+            route_on(&both, "tcp", "tcp").id
+        );
+    }
 }

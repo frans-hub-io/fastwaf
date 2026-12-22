@@ -11,7 +11,9 @@
 
 `FastWafBrokerPolicy` is a direct policy: it applies to the routes it names, in its own namespace. It sets the MQTT
 rules the gateway enforces on those routes. Routes behind a TLS `Passthrough` listener and `UDPRoute`s cannot be
-inspected.
+inspected. A `TLSRoute` attached to listeners of both TLS modes is inspected on its `Terminate` listeners and forwarded
+encrypted, without inspection, on its `Passthrough` listeners; the policy then stays `Accepted=True` and its message names
+the part that is not inspected. To allow only inspected traffic, set `sectionName` in the route's `parentRefs`.
 
 Supported brokers are Eclipse Mosquitto and EMQX. Brokers that give other `$` topic prefixes a meaning are not
 supported.

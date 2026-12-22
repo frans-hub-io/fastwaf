@@ -46,7 +46,8 @@ controllers are kept.
 | `fastwaf.franshub.io/PolicyAttached` | True | `Attached`: a [`FastWafBrokerPolicy`](brokerpolicy.md) inspects the route's MQTT traffic |
 | `fastwaf.franshub.io/PolicyAttached` | False | `AppProtocol`: parsed only because a backend port has `appProtocol: mqtt`, every operation allowed. `Invalid`: the policy does not compile, every topic operation is denied |
 
-`PolicyAttached` is absent on routes without MQTT inspection.
+`PolicyAttached` is absent on routes without MQTT inspection, and on a `parentRef` that reaches only TLS `Passthrough`
+listeners.
 
 ## FastWAF gateway policies and overrides
 

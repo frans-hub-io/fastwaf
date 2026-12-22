@@ -65,4 +65,5 @@ current snapshot.
 
 Listener ids follow `(port, protocol)` and, for TLS listeners with a hostname, the hostname, so renaming a listener
 does not rebind its port. Route ids follow the route's age: when two TLS routes match a client hello equally, the
-older route wins, as Gateway API requires.
+older route wins, as Gateway API requires. A `TLSRoute` has one entry for its `Terminate` listeners and one for its
+`Passthrough` listeners, each with its own id, so adding a listener of one mode does not touch connections on the other.

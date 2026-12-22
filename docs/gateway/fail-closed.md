@@ -67,5 +67,7 @@ revoked identity, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, a protocol error), it
 that the broker discards the Will; see
 [Closes the proxy decides and the Will](policy-freshness.md#closes-the-proxy-decides-and-the-will).
 
-The proxy never falls back to forwarding without inspection. The only way to forward a listener's traffic without
-parsing is an explicit, expiring [`Passthrough` override](reference/listeneroverride.md).
+The proxy never falls back to forwarding without inspection. On a listener that can be inspected, the only way to
+forward the traffic of an MQTT route without parsing is an explicit, expiring
+[`Passthrough` override](reference/listeneroverride.md). A TLS `Passthrough` listener carries encrypted traffic that no
+policy can inspect; a route attached to both TLS modes keeps its policy on the `Terminate` listeners.
