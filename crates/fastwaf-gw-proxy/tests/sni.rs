@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
@@ -198,4 +199,94 @@ async fn removing_one_listener_of_a_shared_port_drains_only_its_connections() {
     assert_eq!(m.closed_total("a"), 0);
     let mut again = tls_connect(port, "a.example.com", cfg).await.unwrap();
     assert_eq!(read_tag(&mut again, 4).await.unwrap(), b"AAAA");
+}
+
+/// `app` for app.example.com (listener 1) beside `wide` for *.example.com (listener 2), both
+/// Terminate with a route.
+fn app_and_wide(app: &Backend, wide: &Backend, port: u16) -> World {
+    let mut w = World::new();
+    let (ea, ew) = (w.endpoints("app", app.addr), w.endpoints("wide", wide.addr));
+    let cert = w.cert("wild");
+    w.listener(1, "app", port, L4Protocol::Tls).hostname = Some("app.example.com".into());
+    w.terminate(1, vec![cert]);
+    w.listener(2, "wide", port, L4Protocol::Tls).hostname = Some("*.example.com".into());
+    w.terminate(2, vec![cert]);
+    w.route(1, RouteKindIr::Tls, &[1], &[(ea, 1)], &[]);
+    w.route(2, RouteKindIr::Tls, &[2], &[(ew, 1)], &[]);
+    w
+}
+
+/// Listener 1 keeps only its name on the port: Passthrough, no certificate, no route.
+fn unserved(w: &mut World) {
+    w.passthrough(1);
+    w.remove_route(1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_without_a_route_keeps_its_name_from_a_wider_one() {
+    let (proxy, _) = start_proxy();
+    let app = backend(Some(b"APPP")).await;
+    let wide = backend(Some(b"WIDE")).await;
+    let port = free_port();
+    let mut w = app_and_wide(&app, &wide, port);
+    unserved(&mut w);
+    assert!(w.apply(&proxy).await.is_empty());
+    let cfg = client_config(None);
+    for _ in 0..3 {
+        assert!(
+            tls_connect(port, "app.example.com", Arc::clone(&cfg))
+                .await
+                .is_err()
+        );
+    }
+    let m = &proxy.ctx.metrics;
+    eventually("closed for the name", Duration::from_secs(2), || {
+        m.closed_value("app", "sni") == 3
+    })
+    .await;
+    assert_eq!(app.accepted.load(Ordering::SeqCst), 0);
+    assert_eq!(wide.accepted.load(Ordering::SeqCst), 0);
+    let mut other = tls_connect(port, "other.example.com", cfg).await.unwrap();
+    assert_eq!(read_tag(&mut other, 4).await.unwrap(), b"WIDE");
+    assert!(echo_roundtrip(&mut other, b"served").await);
+    assert_eq!(wide.accepted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_that_is_no_longer_served_drains_its_connections() {
+    let (proxy, log) = start_proxy();
+    let app = backend(Some(b"APPP")).await;
+    let wide = backend(Some(b"WIDE")).await;
+    let port = free_port();
+    let mut w = app_and_wide(&app, &wide, port);
+    assert!(w.apply(&proxy).await.is_empty());
+    let cfg = client_config(None);
+    let mut open = tls_connect(port, "app.example.com", Arc::clone(&cfg))
+        .await
+        .unwrap();
+    assert_eq!(read_tag(&mut open, 4).await.unwrap(), b"APPP");
+    let mut other = tls_connect(port, "other.example.com", Arc::clone(&cfg))
+        .await
+        .unwrap();
+    assert_eq!(read_tag(&mut other, 4).await.unwrap(), b"WIDE");
+    unserved(&mut w);
+    assert!(w.apply(&proxy).await.is_empty());
+    assert!(
+        closed_within(&mut open, Duration::from_secs(4))
+            .await
+            .is_some()
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("drain label", Duration::from_secs(2), || {
+        m.closed_value("app", "drain") == 1
+    })
+    .await;
+    assert_eq!(audit_count(&log, "drain_close"), 1);
+    assert!(
+        tls_connect(port, "app.example.com", cfg).await.is_err(),
+        "a new connection"
+    );
+    assert!(echo_roundtrip(&mut other, b"still served").await);
+    assert_eq!(app.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(wide.accepted.load(Ordering::SeqCst), 1);
 }
