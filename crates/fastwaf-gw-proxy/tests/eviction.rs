@@ -816,3 +816,45 @@ async fn a_udp_listener_kept_full_by_many_sources_still_admits_a_new_client() {
     keeps_talking.await.unwrap();
     newcomers.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unconfirmed_sessions_at_their_cap_replace_only_each_other_on_a_full_listener() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut w = World::new();
+    w.settings.udp.max_sessions = 10;
+    w.settings.udp.max_sessions_per_source = 10;
+    w.settings.udp.max_unconfirmed_sessions = Some(3);
+    w.settings.udp.idle_ms = 20_000;
+    let e = w.endpoints("echo", port_backend().await);
+    w.listener(1, "udp", port, L4Protocol::Udp);
+    w.route(1, RouteKindIr::Udp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut idle = Vec::new();
+    for last in 2..10 {
+        let s = udp_from(last, port).await;
+        let own = session_port(&s).await;
+        assert!(own.is_some());
+        assert_eq!(session_port(&s).await, own);
+        idle.push((s, own));
+    }
+    let m = &proxy.ctx.metrics;
+    let mut sources = 20..=250_u8;
+    let start = tokio::time::Instant::now();
+    while m.closed_value("udp", "evicted_idle") == 0 {
+        assert!(start.elapsed() < Duration::from_secs(12), "below the cap");
+        let last = sources.next().unwrap();
+        udp_from(last, port).await.send(b"x").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(90)).await;
+    }
+    for last in sources.take(20) {
+        udp_from(last, port).await.send(b"x").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 1);
+    let mut kept = 0;
+    for (s, own) in &idle {
+        kept += usize::from(session_port(s).await == *own);
+    }
+    assert_eq!(kept, 7, "confirmed sessions stay at the cap");
+}

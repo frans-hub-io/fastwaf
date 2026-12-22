@@ -91,9 +91,11 @@ A UDP listener that holds `maxSessions`, or finds the memory budget spent, follo
 
 - An unconfirmed session (no two-way exchange yet) takes the place of a silent connection, a confirmed one that of an
   idle connection.
+- While the listener holds `maxUnconfirmedSessions` unconfirmed sessions, only an unconfirmed one is closed for a new
+  one, also when the listener is full or memory is short.
 - The minimum idle time is 30 seconds, or half of `udp.idleTimeoutMs` when that is shorter (15 seconds by default), and
-  goes down to 2 seconds. While it is lowered, an unconfirmed session younger than 2 seconds goes after the idle
-  confirmed ones, so that its first answer can arrive.
+  goes down to 2 seconds. While it is lowered and there are fewer unconfirmed sessions than `maxUnconfirmedSessions`,
+  an unconfirmed session younger than 2 seconds goes after the idle confirmed ones, so that its first answer can arrive.
 - Displaced sessions are not counted against a source, because the source address of a datagram is not verified. For the
   same reason a datagram never closes a TCP connection.
 - The client's next datagram opens a new session, with a new source port towards the backend.
