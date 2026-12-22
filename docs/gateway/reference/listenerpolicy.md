@@ -88,11 +88,11 @@ allow more.
 
 | Field | Type | Chart default | Constraints | Description |
 |---|---|---|---|---|
-| `maxSessions` | integer | `10000` | 1 to 1 000 000 | Sessions per listener. |
+| `maxSessions` | integer | `10000` | 1 to 1 000 000 | Sessions per listener. When the listener is full, an unconfirmed session, else a confirmed one that has been idle for a while, is closed for a new one; without one, the new session is refused (`listener_full`). See [Full listeners](../operations/limits.md#full-listeners). |
 | `maxSessionsPerSource` | integer | `64` | 1 to 1 000 000, at most `maxSessions` | Sessions per source address. |
-| `idleTimeoutMs` | integer | `30000` | 1000 to 3 600 000 | A session without a datagram for this long ends. |
+| `idleTimeoutMs` | integer | `30000` | 1000 to 3 600 000 | A session without a datagram for this long ends. On a full listener, a confirmed session may make room for a new one after half of this time, at most 30 seconds. |
 | `maxDatagramBytes` | integer | `8192` | 1 to 65 507 | Larger datagrams are dropped. |
-| `maxUnconfirmedSessions` | integer | `0` in the chart: a quarter of `maxSessions`, at least 1 | 1 to 1 000 000, at most `maxSessions` | Unconfirmed sessions per listener and proxy pod. A session is confirmed once the client sends a datagram after the backend's first reply. When the cap is full, a new session closes the oldest unconfirmed one (`evicted`); confirmed sessions are never closed to make room. |
+| `maxUnconfirmedSessions` | integer | `0` in the chart: a quarter of `maxSessions`, at least 1 | 1 to 1 000 000, at most `maxSessions` | Unconfirmed sessions per listener and proxy pod. A session is confirmed once the client sends a datagram after the backend's first reply. When the cap is full, a new session closes the oldest unconfirmed one of the source that holds the most of them (`evicted`); a confirmed session is not closed for this cap. |
 | `replyRatio` | integer | `3` | 1 to 100 | Bytes sent to a client are at most `replyRatio` times the bytes received from it, plus `replyAllowanceBytes`. Before the session is confirmed, the cap is the smaller of 3 and `replyRatio` times the bytes received, with no allowance. |
 | `replyAllowanceBytes` | integer | `4096` | 0 to 1 048 576 | Extra bytes a confirmed session may receive beyond `replyRatio`. |
 

@@ -8,9 +8,16 @@
 //!
 //! A session is confirmed after a two-way exchange: a client datagram that arrives after the
 //! backend's first reply. Until then it is unconfirmed: at most `maxUnconfirmedSessions` of
-//! those exist per listener, and when that cap or `maxSessions` is reached the oldest
-//! unconfirmed session makes room (closed with `evicted`); confirmed sessions are never evicted
-//! for new ones. Anti-amplification: an unconfirmed session sends its client at most
+//! those exist per listener.
+//!
+//! When `maxUnconfirmedSessions` is reached, an unconfirmed session makes room for a new one
+//! (closed with `evicted`). When `maxSessions` is reached, an unconfirmed session does, and when
+//! there is none, a confirmed one without a datagram in either direction for [`evict_after_ms`]
+//! (`evicted_idle`). The source that holds the most pays first, and a new session never closes
+//! one of a source that holds fewer ([`crate::evict`]). Without such a session the new one is
+//! refused (`listener_full`).
+//!
+//! Anti-amplification: an unconfirmed session sends its client at most
 //! 3 × the bytes received from it (`replyRatio` when lower); a confirmed one at most
 //! `replyRatio × bytes received + replyAllowance`.
 //!
@@ -33,7 +40,7 @@
 //! pod restart.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -48,7 +55,10 @@ use tokio_util::sync::CancellationToken;
 use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
-use crate::conn::{BindKey, ListenerState, cidr_allowed, listener_for_key, source_key};
+use crate::conn::{
+    BindKey, EVICTED_IDLE, ListenerState, cidr_allowed, listener_for_key, source_key,
+};
+use crate::evict::{EvictIndex, Now, Order};
 use crate::metrics::{Metrics, l1, l2, l3};
 
 /// Heap held per session: the session record, its reply task, the upstream socket's
@@ -58,6 +68,9 @@ pub const UDP_SESSION_HEAP: u64 = 4 * 1024;
 /// Budget reserved per UDP session: [`UDP_SESSION_HEAP`] plus 4 KiB for the kernel's socket
 /// record.
 pub const UDP_SESSION_RESERVE: u64 = UDP_SESSION_HEAP + 4 * 1024;
+/// Longest time without a datagram that keeps a confirmed session from being closed for a new
+/// one.
+pub const EVICT_IDLE_MS: u64 = 30_000;
 /// Reply bytes per received byte before a session is confirmed.
 pub const UNCONFIRMED_REPLY_RATIO: u64 = 3;
 /// Upstream errors without a reply in between that a session survives.
@@ -136,39 +149,67 @@ pub fn reply_allowed(confirmed: bool, rx: u64, ratio: u64, allowance: u64) -> u6
     }
 }
 
+/// How long a confirmed session must have been without a datagram before a full listener may
+/// close it for a new one: [`EVICT_IDLE_MS`], or half of `idleMs` when that is shorter.
+pub fn evict_after_ms(udp: &UdpDefaultsIr) -> u64 {
+    (u64::from(udp.idle_ms) / 2).clamp(1, EVICT_IDLE_MS)
+}
+
 /// The sessions of one listener.
-#[derive(Default)]
 struct Table {
     sessions: HashMap<SocketAddr, Arc<Session>>,
-    unconfirmed: BTreeMap<u64, SocketAddr>,
-    per_source: HashMap<IpAddr, u32>,
+    index: EvictIndex<SocketAddr>,
     next: u64,
 }
 
 impl Table {
+    fn new() -> Self {
+        Table {
+            sessions: HashMap::new(),
+            index: EvictIndex::new(Order::FreshFirst),
+            next: 0,
+        }
+    }
+
     fn remove(&mut self, addr: &SocketAddr) -> Option<Arc<Session>> {
         let s = self.sessions.remove(addr)?;
-        self.unconfirmed.remove(&s.seq);
-        let sk = source_key(s.source);
-        if let Some(n) = self.per_source.get_mut(&sk) {
-            *n -= 1;
-            if *n == 0 {
-                self.per_source.remove(&sk);
-            }
-        }
+        self.index.remove(s.seq);
         Some(s)
     }
 
     fn confirm(&mut self, s: &Session) {
         if !s.confirmed.swap(true, Ordering::AcqRel) {
-            self.unconfirmed.remove(&s.seq);
+            self.index.settle(s.seq, s.last.load(Ordering::Relaxed));
         }
     }
 
     fn insert(&mut self, from: SocketAddr, s: Arc<Session>) {
-        *self.per_source.entry(source_key(s.source)).or_insert(0) += 1;
-        self.unconfirmed.insert(s.seq, from);
+        self.index.insert(s.seq, source_key(s.source), from);
         self.sessions.insert(from, s);
+    }
+
+    /// Closes one session so that a new one of `source` fits, and returns it with whether it
+    /// was unconfirmed. Without `any`, only an unconfirmed session may go.
+    fn make_room(
+        &mut self,
+        source: IpAddr,
+        any: bool,
+        now: u64,
+        min_idle: u64,
+    ) -> Option<(Arc<Session>, bool)> {
+        let sessions = &self.sessions;
+        let state = |addr: &SocketAddr| match sessions.get(addr) {
+            None => Now::Gone,
+            Some(s) if !s.confirmed.load(Ordering::Acquire) => Now::Fresh,
+            Some(s) => Now::LastTraffic(s.last.load(Ordering::Relaxed)),
+        };
+        let victim = if any {
+            self.index.pick(source, now, min_idle, state)
+        } else {
+            self.index.pick_fresh(source, state)
+        }?;
+        let session = self.sessions.remove(&victim.value)?;
+        Some((session, victim.fresh))
     }
 
     fn sweep(
@@ -194,7 +235,7 @@ impl Table {
         ctx.metrics
             .udp_unconfirmed
             .get_or_create(&l1("listener", name))
-            .set(self.unconfirmed.len() as i64);
+            .set(self.index.fresh_len() as i64);
     }
 }
 
@@ -345,7 +386,7 @@ pub async fn serve(
     stop: CancellationToken,
 ) {
     let epoch = Instant::now();
-    let mut table = Table::default();
+    let mut table = Table::new();
     let mut buf = vec![0_u8; RECV_BUF];
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -409,42 +450,26 @@ pub async fn serve(
             let sk = source_key(ip);
             let limits = &listener.ir.limits;
             let max = usize::try_from(udp.max_sessions).unwrap_or(usize::MAX);
+            let source_cap = usize::try_from(udp.max_sessions_per_source).unwrap_or(usize::MAX);
             let unconfirmed_cap = usize::try_from(udp.unconfirmed_cap()).unwrap_or(usize::MAX);
             let refused = if !cidr_allowed(limits, ip) {
                 Some("denied")
             } else if !state.rate_allows(limits.conn_rate_per_source.as_ref(), sk) {
                 Some("limited")
-            } else if table.per_source.get(&sk).copied().unwrap_or(0) >= udp.max_sessions_per_source
-            {
+            } else if table.index.held_by(sk) >= source_cap {
                 Some("source_full")
-            } else if table.unconfirmed.len() >= unconfirmed_cap || table.sessions.len() >= max {
-                match table.unconfirmed.first_key_value().map(|(_, a)| *a) {
-                    Some(oldest) => {
-                        table.remove(&oldest);
-                        ctx.metrics.close(name, "evicted");
-                        (table.sessions.len() >= max).then_some("listener_full")
-                    }
-                    None => Some("listener_full"),
-                }
             } else {
                 None
             };
-            if let Some(r) = refused {
+            let refuse = |r: &str| {
                 ctx.metrics.connection(name, r);
                 count(r);
                 ctx.audit.refused(name, ip, r);
+            };
+            if let Some(r) = refused {
+                refuse(r);
                 continue;
             }
-            let Some(reservation) = ctx.budget.try_reserve(UDP_SESSION_RESERVE) else {
-                ctx.metrics
-                    .admission_refused
-                    .get_or_create(&l1("listener", name))
-                    .inc();
-                ctx.metrics.connection(name, "admission");
-                count("admission");
-                ctx.audit.refused(name, ip, "admission");
-                continue;
-            };
             let Some(route) = snap.route_for(lid, None) else {
                 ctx.metrics.connection(name, "no_route");
                 count("no_route");
@@ -463,6 +488,31 @@ pub async fn serve(
                     count("no_backend");
                     continue;
                 }
+            };
+            let full = table.sessions.len() >= max;
+            if full || table.index.fresh_len() >= unconfirmed_cap {
+                let min_idle = evict_after_ms(udp);
+                let closed = table.make_room(sk, full, ms_since(epoch), min_idle);
+                if let Some((session, unconfirmed)) = &closed {
+                    if *unconfirmed {
+                        ctx.metrics.close(name, "evicted");
+                    } else {
+                        ctx.metrics.close(name, EVICTED_IDLE);
+                        ctx.audit.evicted(name, Some(session.route), session.source);
+                    }
+                }
+                if closed.is_none() || table.sessions.len() >= max {
+                    refuse("listener_full");
+                    continue;
+                }
+            }
+            let Some(reservation) = ctx.budget.try_reserve(UDP_SESSION_RESERVE) else {
+                ctx.metrics
+                    .admission_refused
+                    .get_or_create(&l1("listener", name))
+                    .inc();
+                refuse("admission");
+                continue;
             };
             let rcvbuf = listener.ir.limits.socket_buffer(&snap.settings.budget);
             let Ok(upstream) = upstream_socket(addr, rcvbuf).map(Arc::new) else {

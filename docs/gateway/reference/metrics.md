@@ -66,8 +66,8 @@ that need an explanation:
 
 | Reason | Meaning |
 |---|---|
-| `evicted` | TCP or TLS: the listener or its TLS handshake slots were full and a connection that had not carried a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)). UDP: a new session closed the oldest unconfirmed session to make room ([`udp.maxUnconfirmedSessions`](listenerpolicy.md#specudp)). Confirmed UDP sessions are never evicted |
-| `evicted_idle` | TCP or TLS: the listener was full and a connection without traffic for a while was closed for a new one (see [Limits](../operations/limits.md#full-listeners)) |
+| `evicted` | TCP or TLS: the listener or its TLS handshake slots were full and a connection that had not carried a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)). UDP: a new session closed an unconfirmed session to make room ([`udp.maxUnconfirmedSessions` or `udp.maxSessions`](listenerpolicy.md#specudp)) |
+| `evicted_idle` | TCP or TLS: the listener was full and a connection without traffic for a while was closed for a new one (see [Limits](../operations/limits.md#full-listeners)). UDP: the same for a confirmed session, when there was no unconfirmed one |
 | `denied` | an open connection was closed because a changed `allowCidrs` or `denyCidrs` now refuses its source; UDP sessions of such a source are removed at the next datagram or within 250 ms. Connections refused at accept count in `fastwaf_gw_connections_total{result="denied"}` instead |
 | `client_cert` | the client certificate no longer verifies after a change of the client CA, or the chain of a resumed TLS session no longer does |
 | `client_cert_expired` | the client certificate expired while the connection was open, or the client resumed a TLS session with a certificate that has expired since |
@@ -104,7 +104,7 @@ Each proxy writes audit events as JSON lines to its standard output, next to its
 |---|---|
 | `mqtt_decision` | an MQTT operation was denied, rate limited or closed, or allowed with `audit.allows`; with `op`, `topic`, `clientId`, `reason` and `enforced` (`false` under an `Observe` override) |
 | `l4_refused` | a connection or UDP session was refused at admission: TCP, TLS (after the SNI selected a listener) and UDP. `reason` is the `fastwaf_gw_connections_total` result (`denied`, `limited`, `source_full`, `listener_full`, `admission`). With `mode: close`, an open connection was closed because a changed CIDR list refuses its source (`reason: denied`) |
-| `l4_evicted` | an idle connection was closed to make room on a full listener (`reason: evicted_idle`); `source` is the client that was closed |
+| `l4_evicted` | an idle connection or confirmed UDP session was closed to make room on a full listener (`reason: evicted_idle`); `source` is the client that was closed |
 | `override_connection` | a connection was accepted on a listener under an override |
 | `override_expired` | an override reached its `expiresAt` on the proxy's clock; the listener enforces again; with `mode` and `reason` (`overrideUntil <unix seconds>`) |
 | `drain_close` | a session was closed by a staged drain; `reason` is the cause, for example `override_end` when a `Passthrough` override ended and the raw connections of MQTT routes are drained so that clients reconnect and are parsed |

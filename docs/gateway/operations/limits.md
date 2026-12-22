@@ -71,6 +71,14 @@ are not affected. On a listener that runs full, set shorter keep-alives, or rais
 memory. Clients behind a NAT count as one source and are asked first. When the memory budget runs out before
 `maxConnections` is reached, new connections are refused with `admission` and no connection is closed for them.
 
+A UDP listener that holds `maxSessions` works the same way, with these differences:
+
+- An unconfirmed session (no two-way exchange yet) of any source goes first (`evicted`). For these, sources are compared
+  by the unconfirmed sessions they hold.
+- Without one, a confirmed session goes that had no datagram in either direction for 30 seconds, or for half of
+  `udp.idleTimeoutMs` when that is shorter (15 seconds by default). It counts as `evicted_idle` with an `l4_evicted`
+  audit event. The client's next datagram opens a new session, with a new source port towards the backend.
+
 ## Socket buffers
 
 The proxy sets the kernel send and receive buffers (`SO_SNDBUF`, `SO_RCVBUF`) of the client sockets it accepts and of

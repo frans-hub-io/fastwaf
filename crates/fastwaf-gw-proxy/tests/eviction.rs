@@ -12,7 +12,7 @@ use fastwaf_gw_model::ir::{L4Protocol, RouteKindIr};
 use fastwaf_gw_proxy::metrics::l2;
 use rustls::pki_types::ServerName;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 
 const SETTLE: Duration = Duration::from_millis(50);
 
@@ -283,4 +283,169 @@ async fn a_source_replaces_its_own_idle_connection() {
     assert!(is_open(&mut other).await);
     assert!(is_open(&mut more).await);
     assert_eq!(proxy.ctx.metrics.closed_value("full", "evicted_idle"), 1);
+}
+
+/// A UDP listener with `max` sessions, `unconfirmed` of them unconfirmed, whose confirmed
+/// sessions may be closed after [`IDLE`].
+async fn udp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, unconfirmed: u32) {
+    let echo = udp_backend(1).await;
+    let mut w = World::new();
+    w.settings.udp.max_sessions = max;
+    w.settings.udp.max_sessions_per_source = max;
+    w.settings.udp.max_unconfirmed_sessions = Some(unconfirmed);
+    w.settings.udp.idle_ms = 2 * u32::try_from(IDLE.as_millis()).unwrap();
+    let e = w.endpoints("echo", echo);
+    w.listener(1, "udp", port, L4Protocol::Udp);
+    w.route(1, RouteKindIr::Udp, &[1], &[(e, 1)], &[]);
+    w.apply(proxy).await;
+}
+
+async fn udp_echo(s: &UdpSocket) -> bool {
+    s.send(b"hello").await.unwrap();
+    let mut buf = [0_u8; 64];
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), s.recv(&mut buf)).await,
+        Ok(Ok(5))
+    )
+}
+
+async fn udp_from(last: u8, port: u16) -> UdpSocket {
+    let s = UdpSocket::bind((std::net::Ipv4Addr::new(127, 0, 0, last), 0))
+        .await
+        .unwrap();
+    s.connect((LOCAL, port)).await.unwrap();
+    s
+}
+
+async fn unconfirmed(last: u8, port: u16) -> UdpSocket {
+    let s = udp_from(last, port).await;
+    assert!(udp_echo(&s).await);
+    s
+}
+
+async fn confirmed(last: u8, port: u16) -> UdpSocket {
+    let s = unconfirmed(last, port).await;
+    assert!(udp_echo(&s).await);
+    s
+}
+
+fn accepted(proxy: &fastwaf_gw_proxy::Proxy) -> u64 {
+    proxy.ctx.metrics.connections_value("udp", "accepted")
+}
+
+/// Whether the client still has its session: a datagram opens no new one.
+async fn has_session(proxy: &fastwaf_gw_proxy::Proxy, s: &UdpSocket) -> bool {
+    let before = accepted(proxy);
+    udp_echo(s).await && accepted(proxy) == before
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_udp_listener_closes_the_longest_idle_session_of_the_largest_source() {
+    let (proxy, log) = start_proxy();
+    let port = free_port();
+    udp_world(&proxy, port, 4, 4).await;
+    let single = confirmed(2, port).await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(confirmed(3, port).await);
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(udp_echo(&held[0]).await);
+    tokio::time::sleep(IDLE - Duration::from_millis(500)).await;
+    let newcomer = unconfirmed(4, port).await;
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 1);
+    assert_eq!(m.closed_value("udp", "evicted"), 0);
+    for (what, s) in [
+        ("a source with one session", &single),
+        ("recent traffic", &held[0]),
+        ("idle for less time", &held[2]),
+        ("the new session", &newcomer),
+    ] {
+        assert!(has_session(&proxy, s).await, "{what}");
+    }
+    let events = log.lock().unwrap().clone();
+    assert!(events.iter().any(|e| e.kind == "l4_evicted"
+        && e.listener == "udp"
+        && e.source == Some("127.0.0.3".parse().unwrap())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unconfirmed_udp_session_goes_before_an_idle_confirmed_one() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    udp_world(&proxy, port, 3, 3).await;
+    let idle = [confirmed(2, port).await, confirmed(2, port).await];
+    tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
+    let _fresh = unconfirmed(3, port).await;
+    let newcomer = confirmed(4, port).await;
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("udp", "evicted"), 1);
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 0);
+    let _next = unconfirmed(5, port).await;
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 1);
+    assert!(has_session(&proxy, &newcomer).await);
+    assert!(has_session(&proxy, &idle[1]).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn active_udp_sessions_are_not_closed_for_a_new_one() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    udp_world(&proxy, port, 3, 3).await;
+    let active = [
+        confirmed(2, port).await,
+        confirmed(2, port).await,
+        confirmed(3, port).await,
+    ];
+    let until = tokio::time::Instant::now() + IDLE + Duration::from_millis(500);
+    while tokio::time::Instant::now() < until {
+        for s in &active {
+            assert!(udp_echo(s).await);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let newcomer = udp_from(4, port).await;
+    assert!(!udp_echo(&newcomer).await);
+    for s in &active {
+        assert!(has_session(&proxy, s).await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.connections_value("udp", "listener_full"), 1);
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_does_not_displace_udp_sources_that_hold_fewer_sessions() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    udp_world(&proxy, port, 4, 2).await;
+    let first = unconfirmed(2, port).await;
+    let mut many = Vec::new();
+    for _ in 0..6 {
+        many.push(unconfirmed(3, port).await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.closed_value("udp", "evicted"), 5);
+    assert!(
+        has_session(&proxy, &first).await,
+        "the source with more unconfirmed sessions replaced its own"
+    );
+    assert!(udp_echo(&many[5]).await);
+    let own = [confirmed(3, port).await, confirmed(3, port).await];
+    tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
+    assert!(udp_echo(&many[5]).await);
+    for s in &own {
+        assert!(udp_echo(s).await);
+    }
+    let more = udp_from(3, port).await;
+    assert!(
+        !udp_echo(&more).await,
+        "its own sessions are active, and the idle one is another source's only one"
+    );
+    assert_eq!(m.connections_value("udp", "listener_full"), 1);
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 0);
+    let other = unconfirmed(4, port).await;
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 1);
+    assert!(has_session(&proxy, &other).await);
 }
