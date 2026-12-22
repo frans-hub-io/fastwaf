@@ -51,15 +51,21 @@ pub const TLS_CONN_RESERVE: u64 = 40 * 1024;
 /// verifier sees it.
 pub const CLIENT_AUTH_HANDSHAKE_RESERVE: u64 = 64 * 1024;
 
-/// Bytes reserved for a verified client chain until the connection closes: rustls keeps one
-/// copy, and the proxy keeps one to verify it again when the listener's client authentication
-/// changes.
+/// Part of a client chain's two copies that [`TLS_CONN_RESERVE`] already has room for, so a
+/// connection with a short chain (an ECDSA certificate and one intermediate) reserves no more
+/// than one without.
+pub const CLIENT_CHAIN_INCLUDED: u64 = 3 * 1024;
+
+/// Bytes reserved on top of [`TLS_CONN_RESERVE`] for a verified client chain until the
+/// connection closes: rustls keeps one copy, and the proxy keeps one to verify it again when
+/// the listener's client authentication changes. The first [`CLIENT_CHAIN_INCLUDED`] bytes are
+/// not counted.
 pub fn client_chain_reserve(chain: &[CertificateDer<'_>]) -> u64 {
     let one: usize = chain
         .iter()
         .map(|c| c.len() + std::mem::size_of::<CertificateDer<'_>>())
         .sum();
-    2 * one as u64
+    (2 * one as u64).saturating_sub(CLIENT_CHAIN_INCLUDED)
 }
 
 /// Outcome of a TLS accept (`fastwaf_gw_tls_handshakes_total{result}`).

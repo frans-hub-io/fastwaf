@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::*;
 use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, RouteKindIr};
 use fastwaf_gw_proxy::metrics::l2;
-use fastwaf_gw_proxy::tls::TLS_CONN_RESERVE;
+use fastwaf_gw_proxy::tls::{CLIENT_CHAIN_INCLUDED, TLS_CONN_RESERVE};
 use pki::*;
 use rcgen::{KeyPair, PKCS_RSA_SHA256, RsaKeySize};
 use rustls::version::{TLS12, TLS13};
@@ -101,26 +101,31 @@ async fn the_presented_chain_is_reserved_for_the_life_of_the_connection() {
     let ca = ClientPki::new();
     let w = mtls_world(&proxy, port, &ca).await;
     let fixed = u64::from(w.settings.budget.conn_reserve_bytes) + TLS_CONN_RESERVE;
-    let client = ca.issue("device", NEVER).padded(3, 4096);
-    let config = client.config(&[&TLS13]);
-    for attempt in ["full", "resumed"] {
-        let mut s = tls_connect(port, SNI, config.clone()).await.unwrap();
-        assert!(echo_roundtrip(&mut s, b"hello").await);
-        let used = proxy.ctx.budget.used();
-        assert!(
-            used >= fixed + 2 * client.chain_bytes() as u64,
-            "{attempt}: {used} B reserved for a chain of {} B",
-            client.chain_bytes()
-        );
-        assert!(
-            used <= fixed + 2 * client.chain_bytes() as u64 + 4096,
-            "{attempt}: {used}"
-        );
-        drop(s);
-        eventually("released", Duration::from_secs(2), || {
-            proxy.ctx.budget.used() == 0
-        })
-        .await;
+    let small = ca.issue("device", NEVER);
+    let large = small.padded(3, 4096);
+    for (client, extra) in [
+        (&small, 0),
+        (
+            &large,
+            2 * large.chain_bytes() as u64 - CLIENT_CHAIN_INCLUDED,
+        ),
+    ] {
+        let config = client.config(&[&TLS13]);
+        for attempt in ["full", "resumed"] {
+            let mut s = tls_connect(port, SNI, config.clone()).await.unwrap();
+            assert!(echo_roundtrip(&mut s, b"hello").await);
+            let used = proxy.ctx.budget.used();
+            assert!(
+                (fixed + extra..=fixed + extra + 256).contains(&used),
+                "{attempt}: {used} B reserved for a chain of {} B",
+                client.chain_bytes()
+            );
+            drop(s);
+            eventually("released", Duration::from_secs(2), || {
+                proxy.ctx.budget.used() == 0
+            })
+            .await;
+        }
     }
 }
 

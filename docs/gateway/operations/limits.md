@@ -76,9 +76,9 @@ large packet; MQTT sessions also reserve their topic alias tables and pending su
 on a listener that terminates TLS reserves 40 KiB more for its TLS state when its handshake starts, so its fixed part
 is 72 KiB.
 
-With client certificates, a connection also reserves twice the size of the certificate chain the client presents
-(about 1 KiB for a single ECDSA certificate, 13 KiB for five RSA-4096 certificates), because the chain is kept to
-verify it again after a CA change. While the handshake runs, it reserves 64 KiB more. A chain over the limit in the
+With client certificates, a connection also reserves twice the size of the certificate chain the client presents, less
+3 KiB: nothing for an ECDSA certificate with one intermediate, about 10 KiB for five RSA-4096 certificates. The chain is
+kept to verify it again after a CA change. While the handshake runs, it reserves 64 KiB more. A chain over the limit in the
 table fails the handshake (`fastwaf_gw_tls_handshakes_total{result="cert_chain_too_large"}`). Clients should send only
 their certificate and the intermediates, not the root.
 
