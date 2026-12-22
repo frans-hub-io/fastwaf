@@ -6,8 +6,13 @@
 //!   [`MAX_GATEWAY_REFS`] distinct objects ([`gateway_refs`]).
 //! - Each namespace has its own data budget ([`RefCache`]), which does not
 //!   depend on what other namespaces use.
-//! - A pass reads at most [`READS_PER_PASS`] objects of a kind, taken in turn from every
-//!   namespace that has reads due, and ends after [`PASS_DEADLINE`].
+//! - A pass reads at most [`READS_PER_PASS`] objects of a kind and ends after
+//!   [`PASS_DEADLINE`]. Reads start in a fixed order: the namespace that has waited longest
+//!   first, one object of each in turn, and objects never tried before those tried. A read that
+//!   hangs gives its place back after [`READ_TIMEOUT`], and one that did not start keeps its
+//!   place for the next pass, so every object is read however many others hang.
+//! - An object is checked and stored, or dropped, before another read takes its place, so at
+//!   most [`PARALLEL_READS`] unchecked objects of a kind are in memory.
 //! - An object is parsed once per version; every listener shares the result.
 //! - "Not read yet" and "the read failed" are states of their own ([`RefCache::unread`]), apart
 //!   from "does not exist".
@@ -23,7 +28,6 @@ use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use kube::{Client, Resource, ResourceExt};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::certs::{self, ListenerCert};
@@ -38,10 +42,12 @@ const REFRESH: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(5);
 /// Objects of one kind read per pass at most; the rest wait for the next pass.
 const READS_PER_PASS: usize = 128;
-/// Reads in flight at once.
-const PARALLEL_READS: usize = 16;
-/// The reads of one pass end after this long; unfinished ones count as failed.
+/// Objects of one kind being read, or read and not checked yet, at once.
+const PARALLEL_READS: usize = 8;
+/// The reads of one pass end after this long. No read starts that could take longer.
 const PASS_DEADLINE: Duration = Duration::from_secs(3);
+/// A read without an answer after this long has failed.
+const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// Failed reads in a row after which an object read before is reported as outdated.
 const OUTDATED_AFTER: u32 = 3;
 
@@ -375,7 +381,9 @@ pub(crate) struct RefCache<R: Referenced> {
     /// settings, so one namespace never takes room from another.
     namespace_bytes: usize,
     salt_key: Vec<u8>,
-    turn: usize,
+    /// The read that was last started for each namespace, counted from 1.
+    last_read: BTreeMap<String, u64>,
+    reads: u64,
     #[cfg(test)]
     parsed: u64,
 }
@@ -389,7 +397,8 @@ impl<R: Referenced> RefCache<R> {
             namespace_bytes: (R::TOTAL_BYTES / namespaces.max(1))
                 .clamp(R::NAMESPACE_MIN_BYTES, R::NAMESPACE_BYTES),
             salt_key,
-            turn: 0,
+            last_read: BTreeMap::new(),
+            reads: 0,
             #[cfg(test)]
             parsed: 0,
         }
@@ -478,10 +487,11 @@ impl<R: Referenced> RefCache<R> {
         entry.error = error;
     }
 
-    /// The keys of `wanted` to read now, at most [`READS_PER_PASS`]: one from every namespace
-    /// in turn, and within a namespace first those never read, in the given order, then the
-    /// longest waiting. Also whether keys that were never tried are left out.
-    fn due(&mut self, wanted: &[NsName], now: Instant) -> (Vec<NsName>, bool) {
+    /// The keys of `wanted` to read now, in order, at most [`READS_PER_PASS`]: one from every
+    /// namespace in turn, starting with the namespace whose last read is longest ago, and within
+    /// a namespace first those never tried, in the given order, then the longest waiting. Also
+    /// whether keys that were never tried are left out.
+    fn due(&self, wanted: &[NsName], now: Instant) -> (Vec<NsName>, bool) {
         /// When the object was last read, its place in `wanted`, and its key.
         type Waiting<'k> = (Option<Instant>, usize, &'k NsName);
         let mut queues: BTreeMap<&str, Vec<Waiting<'_>>> = BTreeMap::new();
@@ -496,19 +506,15 @@ impl<R: Referenced> RefCache<R> {
                 .or_default()
                 .push((fetched, i, k));
         }
+        let mut queues: Vec<_> = queues.into_iter().collect();
+        queues.sort_by_key(|(ns, _)| self.last_read.get(*ns).copied().unwrap_or(0));
         let mut queues: Vec<_> = queues
-            .into_values()
-            .map(|mut q| {
+            .into_iter()
+            .map(|(_, mut q)| {
                 q.sort();
                 q.into_iter()
             })
             .collect();
-        if queues.is_empty() {
-            return (Vec::new(), false);
-        }
-        let start = self.turn % queues.len();
-        queues.rotate_left(start);
-        self.turn = start + READS_PER_PASS.min(queues.len());
         let mut out = Vec::new();
         while out.len() < READS_PER_PASS {
             let before = out.len();
@@ -530,7 +536,7 @@ impl<R: Referenced> RefCache<R> {
     }
 
     /// Reads the objects of `wanted` that are due with `read` and forgets the others. Returns
-    /// whether some were never tried yet, so the next pass should not wait.
+    /// whether some were not tried, so the next pass should not wait.
     pub(crate) async fn refresh<F, Fut>(&mut self, wanted: &[NsName], read: F) -> bool
     where
         F: Fn(NsName) -> Fut,
@@ -538,39 +544,36 @@ impl<R: Referenced> RefCache<R> {
     {
         let keep: BTreeSet<&NsName> = wanted.iter().collect();
         self.entries.retain(|k, _| keep.contains(k));
+        let namespaces: BTreeSet<&str> = wanted.iter().map(|k| k.namespace.as_str()).collect();
+        self.last_read
+            .retain(|n, _| namespaces.contains(n.as_str()));
         let (due, left) = self.due(wanted, Instant::now());
-        if due.is_empty() {
-            return false;
-        }
-        let slots = Arc::new(Semaphore::new(PARALLEL_READS));
+        let last_start = tokio::time::Instant::now() + (PASS_DEADLINE - READ_TIMEOUT);
+        let mut waiting = due.into_iter().peekable();
         let mut reads = JoinSet::new();
-        for (i, key) in due.iter().enumerate() {
-            let slots = Arc::clone(&slots);
-            let job = read(key.clone());
-            reads.spawn(async move {
-                let _slot = slots.acquire_owned().await;
-                (i, job.await)
-            });
-        }
-        let mut results: HashMap<usize, Result<Option<R::Object>, String>> = HashMap::new();
-        let _ = tokio::time::timeout(PASS_DEADLINE, async {
-            while let Some(done) = reads.join_next().await {
-                if let Ok((i, r)) = done {
-                    results.insert(i, r);
-                }
+        loop {
+            while reads.len() < PARALLEL_READS
+                && tokio::time::Instant::now() <= last_start
+                && let Some(key) = waiting.next()
+            {
+                self.reads += 1;
+                self.last_read.insert(key.namespace.clone(), self.reads);
+                let job = read(key.clone());
+                reads.spawn(async move {
+                    let answer = tokio::time::timeout(READ_TIMEOUT, job).await;
+                    let answer = answer
+                        .unwrap_or_else(|_| Err("the API server did not answer in time".into()));
+                    (key, answer)
+                });
             }
-        })
-        .await;
-        reads.abort_all();
-        let at = Instant::now();
-        for (i, key) in due.iter().enumerate() {
-            match results.remove(&i) {
-                Some(Ok(object)) => self.store(key, object, at),
-                Some(Err(e)) => self.failed(key, e, at),
-                None => self.failed(key, "the API server did not answer in time".into(), at),
+            match reads.join_next().await {
+                Some(Ok((key, Ok(object)))) => self.store(&key, object, Instant::now()),
+                Some(Ok((key, Err(e)))) => self.failed(&key, e, Instant::now()),
+                Some(Err(e)) => tracing::error!(error = %e, "a read ended without a result"),
+                None => break,
             }
         }
-        left
+        left || waiting.peek().is_some()
     }
 
     /// [`RefCache::refresh`] from the API server.
@@ -645,6 +648,8 @@ impl SharedDigests {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::certs::tests::test_ca;
 
@@ -849,9 +854,9 @@ mod tests {
         assert_eq!(cache.parsed, 2);
     }
 
-    #[test]
-    fn reads_are_shared_out_between_namespaces() {
-        let mut cache = Certs::new(1, Vec::new());
+    #[tokio::test]
+    async fn reads_are_shared_out_between_namespaces() {
+        let cache = Certs::new(1, Vec::new());
         let at = Instant::now();
         let mut wanted = keys("busy", "s", 1000);
         let quiet = NsName::new("quiet", "cert");
@@ -860,13 +865,23 @@ mod tests {
         assert!(due.len() == READS_PER_PASS && due.contains(&quiet));
 
         let mut cache = Certs::new(1, Vec::new());
+        cache.store(&wanted[1], None, at);
+        cache.store(&wanted[2], None, at);
+        cache.failed(&wanted[0], "x".into(), at + REFRESH);
+        let (due, _) = cache.due(&wanted[..4], at + REFRESH + RETRY);
+        let order: Vec<&NsName> = [3, 1, 2, 0].into_iter().map(|i| &wanted[i]).collect();
+        assert_eq!(
+            due.iter().collect::<Vec<_>>(),
+            order,
+            "never tried first, then the longest waiting"
+        );
+
+        let mut cache = Certs::new(1, Vec::new());
         let one_each: Vec<NsName> = (0..200)
             .map(|i| NsName::new(format!("ns-{i}"), "cert"))
             .collect();
         for _ in 0..2 {
-            for k in cache.due(&one_each, at).0 {
-                cache.store(&k, None, at);
-            }
+            cache.refresh(&one_each, |_| async { Ok(None) }).await;
         }
         assert!(cache.unread(&one_each).is_empty(), "all read in two passes");
     }
@@ -906,5 +921,91 @@ mod tests {
             assert!(!is_object_name(bad), "{bad}");
         }
         assert!(!is_object_name(&"a".repeat(254)));
+    }
+
+    /// Counts the objects that were read and are not parsed yet.
+    struct Counted;
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+
+    impl Referenced for Counted {
+        type Object = ConfigMap;
+        type Data = ();
+        const TOTAL_BYTES: usize = 1024;
+        const NAMESPACE_BYTES: usize = 1024;
+        const NAMESPACE_MIN_BYTES: usize = 1024;
+        const MAX_OBJECT_BYTES: usize = 1024;
+        const WHAT: &'static str = "test";
+
+        fn size(_: &ConfigMap) -> usize {
+            0
+        }
+
+        fn parse(_: &NsName, _: ConfigMap, _: &[u8]) -> Result<(), String> {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn few_objects_wait_to_be_checked_at_a_time() {
+        let mut cache: RefCache<Counted> = RefCache::new(1, Vec::new());
+        let wanted = keys("app", "k", READS_PER_PASS);
+        cache
+            .refresh(&wanted, |k| async move {
+                tokio::task::yield_now().await;
+                MOST.fetch_max(WAITING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                Ok(Some(ca_config_map("app", &k.name, 0)))
+            })
+            .await;
+        assert_eq!(cache.loaded().len(), READS_PER_PASS);
+        let most = MOST.load(Ordering::SeqCst);
+        assert!(most <= PARALLEL_READS, "{most} objects at once");
+    }
+
+    /// Passes until `healthy`, the only key that is ever answered, is read.
+    async fn passes_until_read(wanted: &[NsName], healthy: &NsName) -> usize {
+        let mut cache = Cas::new(1, Vec::new());
+        for pass in 1..=wanted.len() {
+            let start = tokio::time::Instant::now();
+            let left = cache
+                .refresh(wanted, |k| {
+                    let answer = (k == *healthy).then(|| ca_config_map("app", &k.name, 0));
+                    async move {
+                        match answer {
+                            Some(o) => Ok(Some(o)),
+                            None => std::future::pending().await,
+                        }
+                    }
+                })
+                .await;
+            assert!(start.elapsed() <= PASS_DEADLINE, "{:?}", start.elapsed());
+            if cache.loaded().contains_key(healthy) {
+                return pass;
+            }
+            assert!(left, "the next pass must not wait");
+            assert_eq!(
+                cache.unread(wanted)[healthy],
+                "not read yet",
+                "a read that never started has not failed"
+            );
+        }
+        panic!("never read");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_that_hang_do_not_keep_later_ones_from_starting() {
+        let healthy = NsName::new("app", "healthy");
+        let mut wanted = keys("app", "hangs", 60);
+        wanted.push(healthy.clone());
+        let same = passes_until_read(&wanted, &healthy).await;
+
+        let healthy = NsName::new("z", "healthy");
+        let mut wanted: Vec<NsName> = (0..60)
+            .flat_map(|i| keys(&format!("ns-{i:02}"), "hangs", 3))
+            .collect();
+        wanted.push(healthy.clone());
+        let across = passes_until_read(&wanted, &healthy).await;
+        assert!(same <= 4 && across <= 4, "{same} and {across} passes");
     }
 }
