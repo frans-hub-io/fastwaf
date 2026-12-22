@@ -2,8 +2,9 @@
 //! RBAC of `rbac::rbac_objects`. Covers the CRD validation of the FastWAF gateway kinds, listener
 //! overrides (GW-15), listener policies and broker policy status, and the tenancy rules of
 //! amendments A23-C to A28-C: per-Gateway proxy certificates, data-plane names held by another
-//! Gateway, namespace admission, backends from managed EndpointSlices, platform maxima, and
-//! listener certificates read by name without list or watch.
+//! Gateway, namespace admission, backends from managed EndpointSlices, platform maxima, missing
+//! kinds, references that are missing or cannot be read, and listener certificates read by name
+//! without list or watch.
 //!
 //! Gated: runs only when `FASTWAF_ENVTEST_DIR` (etcd, kube-apiserver) and
 //! `FASTWAF_GATEWAY_API_CRDS` (the Gateway API standard-install YAML) are set. The PIDs of etcd
@@ -369,10 +370,14 @@ async fn listener_condition(client: &Client, listener: &str, type_: &str) -> Opt
 }
 
 async fn metrics(addr: SocketAddr) -> String {
+    admin_page(addr, "/metrics").await
+}
+
+async fn admin_page(addr: SocketAddr, path: &str) -> String {
     let Ok(mut s) = tokio::net::TcpStream::connect(addr).await else {
         return String::new();
     };
-    let req = format!("GET /metrics HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     if s.write_all(req.as_bytes()).await.is_err() {
         return String::new();
     }
@@ -798,6 +803,108 @@ async fn tenancy_checks(admin: &Client, controller: &Client, certs: &Path) {
     .await;
     assert_eq!(with_ca.1, "ResolvedRefs");
     delete(admin, &tls_gw).await;
+    delete(
+        admin,
+        &json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"namespace": APP, "name": "devices"}}),
+    )
+    .await;
+}
+
+/// The Gateway's Deployment and Service.
+async fn data_plane(client: &Client, gw: &Value) -> [Option<Value>; 2] {
+    let key = NsName::new(APP, gw["metadata"]["name"].as_str().unwrap());
+    let name = provision::object_name(&key);
+    let object = |api_version: &str, kind: &str| json!({"apiVersion": api_version, "kind": kind, "metadata": {"namespace": CONTROLLER_NS, "name": name}});
+    [
+        get(client, &object("apps/v1", "Deployment")).await,
+        get(client, &object("v1", "Service")).await,
+    ]
+}
+
+/// A Gateway keeps its Deployment and Service while its certificate is missing or cannot be
+/// read, and a new one gets none before its references are read.
+async fn reference_checks(admin: &Client) {
+    let cert = json!({"apiVersion": "v1", "kind": "Secret", "metadata": {"namespace": APP, "name": "cert"}});
+    let mut saved = get(admin, &cert).await.unwrap();
+    saved["apiVersion"] = json!("v1");
+    saved["kind"] = json!("Secret");
+    saved["metadata"] = cert["metadata"].clone();
+    let tls = |name: &str, secret: &str| {
+        gateway_named(
+            APP,
+            name,
+            json!([{"name": "tls", "port": 8883, "protocol": "TLS", "tls": {"certificateRefs": [{"name": secret}]}}]),
+        )
+    };
+    let gw = tls("stays", "cert");
+    apply(admin, gw.clone()).await;
+    let uids = |objects: [Option<Value>; 2]| {
+        let [d, s] = objects;
+        Some((
+            d?["metadata"]["uid"].clone(),
+            s.as_ref()?["metadata"]["uid"].clone(),
+            s?["spec"]["clusterIP"].clone(),
+        ))
+    };
+    let before = eventually("data plane of a TLS Gateway", || async {
+        uids(data_plane(admin, &gw).await)
+    })
+    .await;
+    eventually("waiting for proxies", || async {
+        gateway_condition(admin, &gw, "Programmed")
+            .await
+            .filter(|c| c.2.contains("Ready data-plane pod"))
+    })
+    .await;
+    delete(admin, &cert).await;
+    eventually("missing certificate reported", || async {
+        gateway_condition(admin, &gw, "Programmed")
+            .await
+            .filter(|c| c.0 == "False" && c.2.contains("no listener can be programmed"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(uids(data_plane(admin, &gw).await), Some(before.clone()));
+
+    let binding = rbac::rbac_objects(CONTROLLER_NS, &[APP.to_owned()])
+        .into_iter()
+        .find(|o| o["kind"] == "RoleBinding" && o["metadata"]["namespace"] == APP)
+        .unwrap();
+    let mut second = saved.clone();
+    second["metadata"]["name"] = json!("second");
+    apply(admin, saved).await;
+    apply(admin, second).await;
+    eventually("certificate used again", || async {
+        gateway_condition(admin, &gw, "Programmed")
+            .await
+            .filter(|c| c.2.contains("Ready data-plane pod"))
+    })
+    .await;
+    delete(admin, &binding).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let new = tls("waits", "second");
+    apply(admin, new.clone()).await;
+    let (status, reason, message) = eventually("failed read reported", || async {
+        gateway_condition(admin, &new, "Programmed")
+            .await
+            .filter(|c| c.2.contains("403"))
+    })
+    .await;
+    assert_eq!((status.as_str(), reason.as_str()), ("False", "Pending"));
+    assert!(message.contains("app/second"), "{message}");
+    assert_eq!(data_plane(admin, &new).await, [None, None]);
+    assert_eq!(uids(data_plane(admin, &gw).await), Some(before));
+    apply(admin, binding).await;
+    eventually("data plane once the read works", || async {
+        uids(data_plane(admin, &new).await)
+    })
+    .await;
+    delete(admin, &gw).await;
+    delete(admin, &new).await;
+    eventually("data plane of a deleted Gateway removed", || async {
+        (data_plane(admin, &gw).await == [None, None]).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -821,11 +928,11 @@ async fn envtest_suite() {
     let cluster = Cluster::start(Path::new(&bin)).await;
     let admin = cluster.admin.clone();
     let crds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/crds");
+    let broker_policies = [crds.join("fastwaf-gateway-brokerpolicies.yaml")];
     install_crds(
         &admin,
         &[
             PathBuf::from(gateway_api),
-            crds.join("fastwaf-gateway-brokerpolicies.yaml"),
             crds.join("fastwaf-gateway-listenerpolicies.yaml"),
             crds.join("fastwaf-gateway-listeneroverrides.yaml"),
         ],
@@ -940,6 +1047,30 @@ async fn envtest_suite() {
         stop.clone(),
     ));
 
+    let not_ready = |what: &'static str| async move {
+        eventually(what, || async {
+            let page = admin_page(admin_addr, "/readyz").await;
+            (page.starts_with("HTTP/1.1 503") && page.contains("FastWafBrokerPolicy")).then_some(())
+        })
+        .await;
+    };
+    not_ready("not Ready without a policy kind").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        gateway_condition(&admin, &gateway(), "Accepted")
+            .await
+            .is_none_or(|c| c.0 != "True"),
+        "nothing is planned while a kind is missing"
+    );
+    install_crds(&admin, &broker_policies).await;
+    eventually("Ready once the kind is installed", || async {
+        admin_page(admin_addr, "/readyz")
+            .await
+            .starts_with("HTTP/1.1 200")
+            .then_some(())
+    })
+    .await;
+
     eventually("Gateway accepted by the controller", || async {
         let gw = get(&admin, &gateway()).await?;
         (condition(&gw["status"]["conditions"], "Accepted")?["status"] == "True").then_some(())
@@ -947,6 +1078,7 @@ async fn envtest_suite() {
     .await;
 
     tenancy_checks(&admin, &cluster.controller, &certs).await;
+    reference_checks(&admin).await;
 
     let soon = at(chrono::Duration::hours(1));
     rejected(
@@ -1309,6 +1441,25 @@ async fn envtest_suite() {
     let lost = broker_policy("lost", "nothing", json!({}));
     create(&admin, &lost).await.unwrap();
     wait_accepted(&admin, &lost, "False", "TargetNotFound").await;
+
+    let status = get(&admin, &route).await.unwrap()["status"].clone();
+    let crd = json!({"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": {"name": "fastwafbrokerpolicies.fastwaf.franshub.io"}});
+    delete(&admin, &crd).await;
+    not_ready("not Ready after a policy kind is removed").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        get(&admin, &route).await.unwrap()["status"],
+        status,
+        "the policy is not taken for deleted"
+    );
+    install_crds(&admin, &broker_policies).await;
+    eventually("Ready again", || async {
+        admin_page(admin_addr, "/readyz")
+            .await
+            .starts_with("HTTP/1.1 200")
+            .then_some(())
+    })
+    .await;
 
     stop.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(20), ctl).await;
