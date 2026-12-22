@@ -38,7 +38,7 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 | `fastwaf_gw_connections_open` | gauge | listener |
 | `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
 | `fastwaf_gw_admission_refused_total` | counter | listener; connections refused because the pod memory budget was spent |
-| `fastwaf_gw_tls_handshakes_total` | counter | listener, result |
+| `fastwaf_gw_tls_handshakes_total` | counter | listener, result (`ok`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `cert_chain_too_large`, `san_mismatch`, `peer_alert`, `timeout`, `limited`, `bad_hello`, `protocol`, `io`) |
 | `fastwaf_gw_bytes_total` | counter | listener, direction |
 | `fastwaf_gw_udp_sessions` | gauge | listener |
 | `fastwaf_gw_udp_datagrams_total` | counter | listener, direction, result (`ok`, `oversize`, `amplification`, `dropped`, `error`, and the refusal results above) |

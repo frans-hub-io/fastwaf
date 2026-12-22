@@ -37,7 +37,8 @@
 //! [`crate::conn::MAX_SILENT_PER_SOURCE`]) silent connections. Its socket buffers are capped at
 //! the listener's `limits.socketBufferBytes`, else `budget.socketBufferBytes`. A Terminate
 //! connection reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its
-//! handshake starts; when that fails it closes with `admission`.
+//! handshake starts, and the client chain when it presents one; when that fails it closes with
+//! `admission`.
 //!
 //! One socket serves each `(port, protocol)`. Several TLS listeners with distinct hostnames
 //! may share it (contract amendment A2): the ClientHello is peeked, its SNI selects the
@@ -49,7 +50,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use fastwaf_gw_model::ir::{L4Protocol, ListenerMode, TlsMode};
+use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, ListenerMode, TlsMode};
 use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId};
 use fastwaf_snapshot::proto::ApplyError;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
@@ -67,8 +68,8 @@ use crate::conn::{
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
 use crate::tls::{
-    HandshakeResult, Prefixed, client_san_allowed, first_byte, peer_sans, read_client_hello,
-    terminate,
+    CLIENT_AUTH_HANDSHAKE_RESERVE, HandshakeResult, Prefixed, TLS_CONN_RESERVE,
+    client_chain_reserve, client_san_allowed, first_byte, peer_sans, read_client_hello, terminate,
 };
 
 /// Listen backlog.
@@ -859,8 +860,8 @@ struct Accepted {
     sans: Vec<String>,
     peer: Option<crate::mqtt::PeerTls>,
     peer_cert: Option<fastwaf_gw_model::policy::PeerCert>,
-    /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]), held
-    /// until the connection closes.
+    /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]) and its
+    /// client chain, held until the connection closes.
     _tls_budget: Option<Reservation>,
 }
 
@@ -1003,7 +1004,16 @@ async fn accept_tls(
     let Some(config) = listener.config.clone() else {
         return Err("tls");
     };
-    let Some(tls_budget) = ctx.budget.try_reserve(crate::tls::TLS_CONN_RESERVE) else {
+    let asks_client = listener
+        .client_auth
+        .as_ref()
+        .is_some_and(|c| c.client_auth != ClientAuth::None);
+    let handshake_reserve = if asks_client {
+        TLS_CONN_RESERVE + CLIENT_AUTH_HANDSHAKE_RESERVE
+    } else {
+        TLS_CONN_RESERVE
+    };
+    let Some(mut tls_budget) = ctx.budget.try_reserve(handshake_reserve) else {
         ctx.metrics
             .admission_refused
             .get_or_create(&l1("listener", conn.listener_name()))
@@ -1025,22 +1035,14 @@ async fn accept_tls(
     handshake(HandshakeResult::Ok);
     let sni = tls.get_ref().1.server_name().map(str::to_owned);
     let sans = peer_sans(&tls);
-    let peer_cert = tls
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(<[_]>::first)
-        .map(|leaf| crate::certid::peer_cert(leaf));
+    let chain = tls.get_ref().1.peer_certificates().unwrap_or_default();
+    tls_budget.shrink_to(TLS_CONN_RESERVE + client_chain_reserve(chain));
+    let peer_cert = chain.first().map(|leaf| crate::certid::peer_cert(leaf));
     let peer = listener
         .client_auth
         .clone()
         .map(|verified| crate::mqtt::PeerTls {
-            chain: tls
-                .get_ref()
-                .1
-                .peer_certificates()
-                .map(<[_]>::to_vec)
-                .unwrap_or_default(),
+            chain: chain.to_vec(),
             verified,
         });
     Ok(accepted(

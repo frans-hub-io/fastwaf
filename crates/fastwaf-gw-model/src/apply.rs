@@ -12,7 +12,12 @@
 //! client auth are unchanged keeps the ticketer and the session cache of its previous
 //! configuration, so a certificate-only change keeps resumption working. Any change of those
 //! three gets a fresh `Ticketer` and a fresh `ServerSessionMemoryCache`, so a ticket or
-//! session id from before the change leads to a full handshake against the new verifier.
+//! session id from before the change leads to a full handshake against the new verifier. A
+//! listener with client authentication resumes from tickets only: the session cache would keep
+//! the client chain of every cached session in memory.
+//!
+//! The client verifier refuses a chain over [`crate::client_chain::MAX_CLIENT_CHAIN_BYTES`] or
+//! [`crate::client_chain::MAX_CLIENT_CHAIN_CERTS`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -25,11 +30,13 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{
-    ClientHello, ResolvesServerCert, ServerConfig, ServerSessionMemoryCache, WebPkiClientVerifier,
+    ClientHello, NoServerSessionStorage, ResolvesServerCert, ServerConfig,
+    ServerSessionMemoryCache, WebPkiClientVerifier,
 };
 use rustls::sign::CertifiedKey;
 use serde::de::DeserializeOwned;
 
+use crate::client_chain::BoundedClientVerifier;
 use crate::ir::{
     ClientAuth, ClientCaIr, EndpointsIr, GwPolicyIr, GwSettingsIr, GwTopologyIr, ListenerIr,
     ProtocolIr, TlsCertIr, TlsMode,
@@ -43,7 +50,7 @@ pub type ObjectBytes = HashMap<Digest, Arc<[u8]>>;
 /// Parsed listener certificates by object digest.
 pub type CertMap = HashMap<Digest, Arc<ListenerCert>>;
 
-/// Server-side TLS session cache size per Terminate listener.
+/// Server-side TLS session cache size per Terminate listener without client authentication.
 pub const SESSION_CACHE_ENTRIES: usize = 1024;
 
 /// A parsed `GW_TLS_CERT`: the signing key and chain, the names it serves and its expiry.
@@ -287,6 +294,7 @@ fn compile_listener_tls(
             let verifier = v.build().map_err(|e| SnapshotError::Format {
                 message: format!("{what}: client verifier: {e}"),
             })?;
+            let verifier: Arc<dyn ClientCertVerifier> = Arc::new(BoundedClientVerifier(verifier));
             client_verifier = Some(Arc::clone(&verifier));
             builder.with_client_cert_verifier(verifier)
         }
@@ -306,7 +314,11 @@ fn compile_listener_tls(
                 rustls::crypto::aws_lc_rs::Ticketer::new().map_err(|e| SnapshotError::Format {
                     message: format!("{what}: ticketer: {e}"),
                 })?;
-            config.session_storage = ServerSessionMemoryCache::new(SESSION_CACHE_ENTRIES);
+            config.session_storage = if client_verifier.is_some() {
+                Arc::new(NoServerSessionStorage {})
+            } else {
+                ServerSessionMemoryCache::new(SESSION_CACHE_ENTRIES)
+            };
         }
     }
     Ok((Some(Arc::new(config)), client_verifier))

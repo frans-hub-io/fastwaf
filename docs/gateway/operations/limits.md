@@ -16,6 +16,7 @@
 | UDP datagram size, reply ratio | 8 KiB; before the client sends again after a reply, at most the smaller of 3 and `replyRatio` × received; then `replyRatio` × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
 | TLS first record, handshake | 1 s, 5 s | fixed |
 | Concurrent TLS handshakes per listener, per source | 1024, 8 | fixed |
+| Client certificate chain | 8 certificates (the client's own included) and 16 KiB in DER | fixed |
 | Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
 | Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
@@ -74,6 +75,12 @@ Each proxy pod has a memory budget of 70 % of its container memory limit (`gatew
 large packet; MQTT sessions also reserve their topic alias tables and pending subscriptions as they grow. A connection
 on a listener that terminates TLS reserves 40 KiB more for its TLS state when its handshake starts, so its fixed part
 is 72 KiB.
+
+With client certificates, a connection also reserves twice the size of the certificate chain the client presents
+(about 1 KiB for a single ECDSA certificate, 13 KiB for five RSA-4096 certificates), because the chain is kept to
+verify it again after a CA change. While the handshake runs, it reserves 64 KiB more. A chain over the limit in the
+table fails the handshake (`fastwaf_gw_tls_handshakes_total{result="cert_chain_too_large"}`). Clients should send only
+their certificate and the intermediates, not the root.
 
 - When the budget is spent, a new connection is closed right after accept: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it.

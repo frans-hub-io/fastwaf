@@ -7,7 +7,9 @@
 //! source; when the listener's cap is reached, the listener's oldest such connection is closed.
 //!
 //! Terminate: rustls (aws-lc-rs) with the listener's compiled `ServerConfig`, bounded by
-//! `handshakeMs`; then `clientSans` is checked on the verified leaf.
+//! `handshakeMs`; then `clientSans` is checked on the verified leaf. A client certificate chain
+//! over 16 KiB or 8 certificates fails the handshake; the size of an accepted one is reserved
+//! from the pod budget ([`client_chain_reserve`]).
 //!
 //! Passthrough: the first record is read (at most 16 KiB of payload, within `firstByteMs`),
 //! the ClientHello must be complete inside it, and its SNI selects the route. The bytes read
@@ -23,7 +25,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use fastwaf_gw_model::client_chain::is_chain_too_large;
 use rustls::ServerConfig;
+use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
@@ -42,6 +46,21 @@ pub const MAX_RECORD: usize = 16 * 1024;
 /// and 34.8 KiB once a full-size record has been received, because rustls keeps its receive
 /// buffer; 40 KiB covers that and the aws-lc key state outside the Rust heap.
 pub const TLS_CONN_RESERVE: u64 = 40 * 1024;
+/// Bytes reserved on top of [`TLS_CONN_RESERVE`] while the handshake of a listener with client
+/// authentication runs: rustls buffers a certificate message of up to 64 KiB before the
+/// verifier sees it.
+pub const CLIENT_AUTH_HANDSHAKE_RESERVE: u64 = 64 * 1024;
+
+/// Bytes reserved for a verified client chain until the connection closes: rustls keeps one
+/// copy, and the proxy keeps one to verify it again when the listener's client authentication
+/// changes.
+pub fn client_chain_reserve(chain: &[CertificateDer<'_>]) -> u64 {
+    let one: usize = chain
+        .iter()
+        .map(|c| c.len() + std::mem::size_of::<CertificateDer<'_>>())
+        .sum();
+    2 * one as u64
+}
 
 /// Outcome of a TLS accept (`fastwaf_gw_tls_handshakes_total{result}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +77,8 @@ pub enum HandshakeResult {
     Expired,
     /// Another client certificate error.
     BadClientCert,
+    /// The client certificate chain is over the size or count limit.
+    CertChainTooLarge,
     /// The client certificate carries none of `clientSans`.
     SanMismatch,
     /// The client sent an alert.
@@ -86,6 +107,7 @@ impl HandshakeResult {
             HandshakeResult::UnknownCa => "unknown_ca",
             HandshakeResult::Expired => "expired",
             HandshakeResult::BadClientCert => "bad_client_cert",
+            HandshakeResult::CertChainTooLarge => "cert_chain_too_large",
             HandshakeResult::SanMismatch => "san_mismatch",
             HandshakeResult::PeerAlert => "peer_alert",
             HandshakeResult::Timeout => "timeout",
@@ -113,6 +135,7 @@ impl HandshakeResult {
                 | C::ExpiredContext { .. }
                 | C::NotValidYet
                 | C::NotValidYetContext { .. } => HandshakeResult::Expired,
+                c if is_chain_too_large(c) => HandshakeResult::CertChainTooLarge,
                 _ => HandshakeResult::BadClientCert,
             },
             rustls::Error::AlertReceived(_) => HandshakeResult::PeerAlert,
