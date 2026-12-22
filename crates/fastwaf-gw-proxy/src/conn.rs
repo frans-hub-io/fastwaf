@@ -37,6 +37,7 @@ use tokio_util::sync::CancellationToken;
 use crate::evict::{
     Candidate, Displaced, EvictIndex, MAX_STEPS, MinIdle, Now, Pressure, Room, Search, Victim,
 };
+use crate::memguard::Closes;
 use crate::metrics::{Metrics, l1};
 use crate::mqtt::PeerTls;
 
@@ -142,6 +143,9 @@ pub struct ConnInfo {
     state_bytes: AtomicU64,
     opened: u64,
     last_activity: AtomicU64,
+    /// Since when the write of each direction makes no progress; 0 without one.
+    blocked: [AtomicU64; 2],
+    reset: AtomicBool,
     epoch: Instant,
     peer_tls: Mutex<Option<PeerTls>>,
     close_reason: Mutex<Option<&'static str>>,
@@ -151,6 +155,10 @@ pub struct ConnInfo {
     pub kill: CancellationToken,
 }
 
+/// Close reason of a connection the memory guard closed ([`crate::memguard`]).
+pub const MEMORY: &str = "memory";
+/// A write without progress for this long is blocked ([`ConnTable::shed`]).
+pub const BLOCKED_MS: u64 = 1_000;
 /// Close reason of a connection whose client certificate expired.
 pub const CLIENT_CERT_EXPIRED: &str = "client_cert_expired";
 /// Close reason of an idle connection or confirmed UDP session closed to make room on a full
@@ -257,6 +265,40 @@ impl ConnInfo {
     /// [`ConnTable::now_ms`].
     pub fn last_traffic_ms(&self) -> u64 {
         self.last_activity.load(Ordering::Relaxed)
+    }
+
+    /// The connection's sockets are to be reset, not closed in order: after an orderly close the
+    /// kernel keeps unsent data, and the memory it takes, for minutes when the peer does not
+    /// read it.
+    pub fn reset_on_close(&self) {
+        self.reset.store(true, Ordering::Release);
+    }
+
+    /// See [`ConnInfo::reset_on_close`].
+    pub fn is_reset(&self) -> bool {
+        self.reset.load(Ordering::Acquire)
+    }
+
+    /// A write in one direction begins; it lasts until the value is dropped.
+    pub fn writing(&self) -> Writing<'_> {
+        let since = self.blocked.iter().find(|b| {
+            b.compare_exchange(0, self.clock(), Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        });
+        Writing { conn: self, since }
+    }
+
+    fn clock(&self) -> u64 {
+        ms_since(self.epoch).max(1)
+    }
+
+    /// Since when a write has made no progress, when that is at least [`BLOCKED_MS`] at `at`.
+    fn blocked_since(&self, at: u64) -> Option<u64> {
+        self.blocked
+            .iter()
+            .map(|b| b.load(Ordering::Relaxed))
+            .filter(|since| *since > 0 && at.saturating_sub(*since) >= BLOCKED_MS)
+            .min()
     }
 
     /// Milliseconds since the last traffic.
@@ -391,6 +433,38 @@ impl Drop for CapacityShare<'_> {
         self.conn
             .buf_capacity
             .fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// A write in progress ([`ConnInfo::writing`]).
+#[derive(Debug)]
+pub struct Writing<'a> {
+    conn: &'a ConnInfo,
+    since: Option<&'a AtomicU64>,
+}
+
+impl Writing<'_> {
+    /// The peer took some of the data.
+    pub fn progress(&self) {
+        if let Some(s) = self.since {
+            s.store(self.conn.clock(), Ordering::Relaxed);
+        }
+    }
+
+    /// The write failed because the peer took nothing. After [`BLOCKED_MS`] it is not going to
+    /// read the rest either.
+    pub fn stalled(&self) {
+        if self.conn.blocked_since(self.conn.clock()).is_some() {
+            self.conn.reset_on_close();
+        }
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.since {
+            s.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -773,6 +847,8 @@ pub struct ConnTable {
     listeners: Mutex<Vec<Weak<ListenerState>>>,
     pressure: Mutex<Pressure>,
     displaced: Mutex<Displaced>,
+    /// The memory guard holds: connections closed to make room are reset.
+    pub(crate) tight: AtomicBool,
 }
 
 impl Default for ConnTable {
@@ -785,6 +861,7 @@ impl Default for ConnTable {
             listeners: Mutex::new(Vec::new()),
             pressure: Mutex::new(Pressure::default()),
             displaced: Mutex::new(Displaced::default()),
+            tight: AtomicBool::new(false),
         }
     }
 }
@@ -837,6 +914,9 @@ impl ConnTable {
         victim: &Victim<Weak<ConnInfo>>,
     ) -> Option<Arc<ConnInfo>> {
         let conn = close_victim(victim)?;
+        if self.tight.load(Ordering::Acquire) {
+            conn.reset_on_close();
+        }
         if !victim.fresh && source_key(conn.source) != claim.source {
             lock(&self.displaced).add(claim.source, at);
             claim.closed += usize::from(victim.held > 1);
@@ -938,6 +1018,54 @@ impl ConnTable {
         }
     }
 
+    /// Closes connections for the memory guard and returns them. First those with a blocked
+    /// write ([`BLOCKED_MS`]), then silent ones, then those without traffic for the lowest
+    /// minimum idle time; up to `closes.active` in all, also those that move data. Within each
+    /// group the source with the most connections pays first, counted anew after every close,
+    /// with the connection that has been in that state for longest at `at` ([`ConnTable::now_ms`]).
+    pub fn shed(&self, closes: Closes, at: u64) -> Vec<Arc<ConnInfo>> {
+        if closes.any == 0 {
+            return Vec::new();
+        }
+        const ACTIVE: u8 = 3;
+        let mut held: HashMap<IpAddr, usize> = HashMap::new();
+        let mut order: Vec<_> = self
+            .all()
+            .into_iter()
+            .filter(|c| !c.kill.is_cancelled() && !c.drain.is_cancelled())
+            .map(|c| {
+                let last = c.last_traffic_ms();
+                let (class, since) = match c.blocked_since(at) {
+                    Some(since) => (0, since),
+                    None if c.is_silent() => (1, c.opened),
+                    None if at.saturating_sub(last) >= EVICT_IDLE_FLOOR_MS => (2, last),
+                    None => (ACTIVE, last),
+                };
+                let source = source_key(c.source);
+                *held.entry(source).or_default() += 1;
+                (class, 0, since, source, c)
+            })
+            .collect();
+        order.sort_unstable_by_key(|(class, _, since, _, c)| (*class, *since, c.id));
+        for (_, rank, _, source, _) in &mut order {
+            let n = held.entry(*source).or_default();
+            *rank = usize::MAX - *n;
+            *n -= 1;
+        }
+        order.sort_unstable_by_key(|(class, rank, since, _, c)| (*class, *rank, *since, c.id));
+        order
+            .into_iter()
+            .take(closes.any)
+            .enumerate()
+            .take_while(|(i, (class, ..))| *class < ACTIVE || *i < closes.active)
+            .map(|(_, (.., c))| {
+                c.reset_on_close();
+                c.close_now(MEMORY);
+                c
+            })
+            .collect()
+    }
+
     /// Registers a new connection.
     pub fn register(
         self: &Arc<Self>,
@@ -966,6 +1094,8 @@ impl ConnTable {
             state_bytes: AtomicU64::new(0),
             opened: now,
             last_activity: AtomicU64::new(now),
+            blocked: Default::default(),
+            reset: AtomicBool::new(false),
             epoch: self.epoch,
             peer_tls: Mutex::new(None),
             close_reason: Mutex::new(None),
@@ -1159,6 +1289,54 @@ mod tests {
             assert_eq!(made, open.len());
             assert!(open.iter().all(|g| g.conn.kill.is_cancelled()));
         }
+    }
+
+    #[test]
+    fn the_memory_guard_closes_blocked_silent_idle_and_then_active_connections() {
+        let (table, metrics, state) = table_and_state();
+        let at = 100_000;
+        let conn = |source: u8, last: u64| {
+            let source = IpAddr::from([198, 51, 100, source]);
+            let g = table.register(state.key, (ListenerId(1), "l"), source, &metrics);
+            g.conn.silent.store(last == 0, Ordering::Release);
+            g.conn.last_activity.store(last, Ordering::Release);
+            g
+        };
+        let blocked = |source: u8, since: u64| {
+            let g = conn(source, at);
+            g.conn.blocked[1].store(since, Ordering::Release);
+            g
+        };
+        let active = [
+            conn(1, at),
+            conn(1, at - 1),
+            blocked(2, at - BLOCKED_MS + 1),
+        ];
+        let idle = conn(1, at - EVICT_IDLE_FLOOR_MS);
+        let silent = conn(2, 0);
+        let slow = [
+            blocked(3, 50_000),
+            blocked(3, 40_000),
+            blocked(3, 60_000),
+            blocked(4, 10_000),
+            blocked(5, 20_000),
+        ];
+        let closes = |any, active| Closes { any, active };
+        let ids = |any, active| -> Vec<u64> {
+            let closed = table.shed(closes(any, active), at);
+            assert!(closed.iter().all(|c| c.close_reason() == Some(MEMORY)));
+            closed.iter().map(|c| c.id).collect()
+        };
+        let id = |g: &ConnGuard| g.conn.id;
+        assert!(ids(0, 0).is_empty());
+        assert_eq!(ids(2, 0), [id(&slow[1]), id(&slow[0])], "largest first");
+        assert_eq!(
+            ids(9, 0),
+            [&slow[3], &slow[4], &slow[2], &silent, &idle].map(id),
+            "one each: by age; the active ones stay"
+        );
+        assert_eq!(ids(9, 1), [id(&active[1])]);
+        assert!(!active[0].conn.kill.is_cancelled());
     }
 
     #[test]

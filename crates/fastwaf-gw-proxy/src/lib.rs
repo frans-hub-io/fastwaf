@@ -11,6 +11,7 @@
 //! - [`listeners`]: the listener manager (rebinding by diff), admission and the connection
 //!   handlers; [`tls`]: handshakes and the ClientHello peek; [`udp`]: UDP sessions;
 //! - [`forward`]: raw forwarding with backpressure; [`budget`]: the pod memory budget;
+//!   [`memguard`]: the guard on the container's real memory use;
 //! - [`conn`]: open connections and per-listener limits; [`evict`]: which connection or UDP
 //!   session makes room on a full listener; [`drain`]: the staged drain;
 //! - [`mqtt`]: the MQTT host on `fastwaf_mqtt::Session`; [`certid`]: the names of a verified
@@ -30,6 +31,7 @@ pub mod forward;
 pub mod hello;
 pub mod keystore;
 pub mod listeners;
+pub mod memguard;
 pub mod metrics;
 pub mod mqtt;
 pub mod sink;
@@ -560,6 +562,10 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
         memory_limit,
         ..ProxyOptions::default()
     });
+    let guard = tokio::spawn(memguard::run(
+        Arc::clone(&proxy.ctx),
+        memguard::CGROUP.into(),
+    ));
     let listener = tokio::net::TcpListener::bind(cfg.snapshot_listen)
         .await
         .with_context(|| format!("snapshot listen {}", cfg.snapshot_listen))?;
@@ -589,6 +595,7 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
     tracing::info!(snapshot = %server.local_addr(), admin = %cfg.admin_listen, "gateway proxy started; no listener is bound before the first snapshot");
     shutdown.cancelled().await;
     proxy.shutdown().await;
+    guard.abort();
     sink.close_all();
     server.shutdown().await;
     admin_stop.cancel();

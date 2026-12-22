@@ -73,6 +73,10 @@ pub struct Budget {
     used: AtomicU64,
     freed: Notify,
     waiting: AtomicUsize,
+    /// What may be reserved while the memory guard holds; else `u64::MAX`.
+    ceiling: AtomicU64,
+    /// `used` at the last [`Budget::hold`].
+    held_at: AtomicU64,
 }
 
 /// Counts one reservation that waits, until dropped.
@@ -92,6 +96,8 @@ impl Budget {
             used: AtomicU64::new(0),
             freed: Notify::new(),
             waiting: AtomicUsize::new(0),
+            ceiling: AtomicU64::new(u64::MAX),
+            held_at: AtomicU64::new(0),
         })
     }
 
@@ -99,6 +105,41 @@ impl Budget {
     pub fn set_limit(&self, limit: u64) {
         self.limit.store(limit, Ordering::Release);
         self.freed.notify_waiters();
+    }
+
+    /// The budget counts as spent, although less than the limit is reserved: only what is
+    /// released can be reserved again, for one call to the next, so that a connection that
+    /// closed another one gets its memory. `heap` is memory the heap has already; reservations
+    /// up to that do not make it grow. Called again as long as the memory guard holds.
+    pub fn hold(&self, heap: u64) {
+        let used = self.used();
+        let before = self.held_at.swap(used, Ordering::AcqRel);
+        self.set_ceiling(used.max(before).max(heap));
+    }
+
+    /// Nothing can be reserved, whatever is released.
+    pub fn refuse(&self) {
+        self.held_at.store(0, Ordering::Release);
+        self.set_ceiling(0);
+    }
+
+    /// Ends [`Budget::hold`] and [`Budget::refuse`].
+    pub fn release_hold(&self) {
+        self.held_at.store(0, Ordering::Release);
+        self.set_ceiling(u64::MAX);
+    }
+
+    fn set_ceiling(&self, bytes: u64) {
+        if self.ceiling.swap(bytes, Ordering::AcqRel) < bytes {
+            self.freed.notify_waiters();
+        }
+    }
+
+    /// Whether `bytes` can be had by closing connections: not when a lowered limit, or the
+    /// memory guard, leaves no room for what is reserved already.
+    pub fn can_make_room(&self, bytes: u64) -> bool {
+        let limit = self.limit().min(self.ceiling.load(Ordering::Acquire));
+        bytes <= limit && self.used() <= limit
     }
 
     /// The limit.
@@ -113,7 +154,7 @@ impl Budget {
 
     /// Reserves `bytes` now, or `None` when that would pass the limit.
     pub fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<Reservation> {
-        let limit = self.limit();
+        let limit = self.limit().min(self.ceiling.load(Ordering::Acquire));
         let mut used = self.used.load(Ordering::Acquire);
         loop {
             let next = used.checked_add(bytes)?;
@@ -279,6 +320,30 @@ mod tests {
         waiter.abort();
         assert!(waiter.await.is_err());
         assert!(b.try_reserve_spare(10).is_some());
+    }
+
+    #[test]
+    fn a_held_budget_gives_out_only_what_is_released_or_in_the_heap() {
+        let b = Budget::new(100);
+        let mut held = b.try_reserve(60).unwrap();
+        b.hold(0);
+        assert!(b.try_reserve(1).is_none());
+        assert!(b.can_make_room(1));
+        held.shrink_to(50);
+        assert_eq!(b.try_reserve(10).map(|r| r.bytes()), Some(10));
+        b.hold(0);
+        assert!(b.try_reserve(10).is_some(), "released since the last call");
+        b.hold(0);
+        assert!(b.try_reserve(1).is_none());
+        b.hold(55);
+        assert!(b.try_reserve(6).is_none());
+        assert!(b.try_reserve(5).is_some(), "the heap has it already");
+        b.refuse();
+        held.shrink_to(10);
+        assert!(b.try_reserve(1).is_none());
+        assert!(!b.can_make_room(1));
+        b.release_hold();
+        assert!(b.try_reserve(90).is_some());
     }
 
     #[test]

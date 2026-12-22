@@ -19,7 +19,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fastwaf_gw_model::RouteId;
 use serde::Serialize;
 
-use crate::conn::EVICTED_IDLE;
 use crate::metrics::{Metrics, l1};
 
 /// One audit event.
@@ -154,14 +153,14 @@ impl Audit {
 
     /// `l4_evicted`: an idle connection or confirmed UDP session closed to make room on a full
     /// listener.
-    pub fn evicted(&self, listener: &str, route: Option<RouteId>, source: IpAddr) {
+    pub fn evicted(&self, listener: &str, route: Option<RouteId>, source: IpAddr, reason: &str) {
         self.emit(AuditEvent {
             kind: "l4_evicted",
             listener: listener.to_owned(),
             route: route.map(|r| r.0),
             source: Some(source),
             mode: Some("close"),
-            reason: Some(EVICTED_IDLE.to_owned()),
+            reason: Some(reason.to_owned()),
             ..AuditEvent::default()
         });
     }

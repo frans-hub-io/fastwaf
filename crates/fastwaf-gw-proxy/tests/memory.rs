@@ -200,7 +200,10 @@ async fn slow_readers_are_bounded_and_closed_as_stalled() {
     assert!(peak <= 2 * LARGE_BUF as u64);
     assert!(max_reserved <= n as u64 * per_conn_bound);
     assert!(took < Duration::from_secs(10));
-    drop(stalled);
+    for s in &stalled {
+        let e = s.take_error().unwrap().expect("reset, not closed in order");
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

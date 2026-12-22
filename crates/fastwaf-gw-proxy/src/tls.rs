@@ -272,8 +272,8 @@ pub fn peer_sans<S>(stream: &TlsStream<S>) -> Vec<String> {
 
 /// Reads the first TLS record within `timeout` and returns the bytes read with the SNI of
 /// the ClientHello it holds.
-pub async fn read_client_hello(
-    stream: &mut TcpStream,
+pub async fn read_client_hello<S: AsyncRead + Unpin>(
+    stream: &mut S,
     timeout: Duration,
 ) -> Result<(Vec<u8>, Option<String>), HandshakeResult> {
     let read = async {
