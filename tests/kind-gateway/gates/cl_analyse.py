@@ -15,8 +15,8 @@ survivor = [p for p in before if p != victim][0]
 samples = [json.loads(l) for l in open(os.path.join(out, "samples.jsonl")) if l.strip()]
 probe = [json.loads(l) for l in open(os.path.join(out, "probe.jsonl")) if l.startswith("{")]
 pub = [json.loads(l) for l in open(os.path.join(out, "publisher.jsonl")) if l.startswith("{")]
-down, back = tl["controller_down"], tl["controller_ready"]
-leader = tl.get("controller_leader", back)
+down, back, ready = tl["controller_down"], tl["controller_up_start"], tl["controller_ready"]
+leader = tl.get("controller_leader", ready)
 rows = []
 
 
@@ -30,12 +30,12 @@ def metric(p, prefix):
 
 outage = [s for s in samples if down <= s["ts"] <= back]
 sv = [s["pods"][survivor] for s in outage if survivor in s["pods"]]
-row("controller down (scale 0 to the first Ready controller pod)", f"{(back - down) / 1000:.0f} s", ">= 600 s", back - down >= 600_000)
+row("controller down (scale 0 to the scale-up command)", f"{(back - down) / 1000:.0f} s", ">= 600 s", back - down >= 600_000)
 row("surviving proxy pod: samples not Ready during the outage", f"{sum(1 for p in sv if not p['ready'])} of {len(sv)}", "0", len(sv) > 0 and all(p["ready"] for p in sv))
 row("surviving proxy pod: samples with fewer than 2 bound listeners during the outage", sum(1 for p in sv if metric(p, "fastwaf_gw_listener_bound") < 2), "0", all(metric(p, "fastwaf_gw_listener_bound") >= 2 for p in sv))
 
 bd, pd = tl["broker_delete"], tl["proxy_delete"]
-downs = [e for e in probe if e["ev"] == "down" and down <= e["ts"] <= back]
+downs = [e for e in probe if e["ev"] == "down" and down <= e["ts"] <= ready]
 broker_downs = [e for e in downs if bd <= e["ts"] <= bd + 20_000]
 drain_downs = [e for e in downs if pd <= e["ts"] <= pd + 60_000 and e.get("disconnect") == 0x8B]
 other = [e for e in downs if e not in broker_downs and e not in drain_downs]
@@ -61,13 +61,13 @@ sent = {e["mid"]: e["sent"] for e in pub if e["ev"] == "pub"}
 acks = [(sent.get(e["mid"]), e["rc"]) for e in pub if e["ev"] == "puback" and e["mid"] in sent]
 pp = tl["policy_patch"]
 during = [rc for t, rc in acks if pp <= t < back]
-row("PUBACKs for cl/x after the policy patch while the controller was down: denied (0x87)", f"{sum(1 for rc in during if rc == 0x87)} of {len(during)}", "0 (no effect until the controller is back)", len(during) > 0 and all(rc != 0x87 for rc in during))
+row("PUBACKs for cl/x after the policy patch while the controller was down: denied (0x87)", f"{sum(1 for rc in during if rc == 0x87)} of {len(during)}", "0 (no effect before the scale-up command)", len(during) > 0 and all(rc != 0x87 for rc in during))
 first87 = min((t for t, rc in acks if rc == 0x87 and t >= back), default=None)
 if first87 is None:
-    row("policy patch applied after the controller is back", "never", "<= 10 s", False)
+    row("policy patch applied after the scale-up command", "never", "<= 10 s", False)
 else:
-    row("first denied PUBLISH after the controller pods were Ready", f"{(first87 - back) / 1000:.1f} s", "<= 10 s", first87 - back <= 10_000)
-    row("first denied PUBLISH after the scale-up command", f"{(first87 - tl['controller_up_start']) / 1000:.1f} s", "recorded", True)
+    row("first denied PUBLISH after the scale-up command", f"{(first87 - back) / 1000:.1f} s", "<= 10 s", first87 - back <= 10_000)
+    row("first denied PUBLISH relative to the controller pods being Ready", f"{(first87 - ready) / 1000:+.1f} s", "recorded", True)
 
 new = sorted({n for s in samples for n in s["pods"] if n not in before})
 if not new:
@@ -76,11 +76,11 @@ else:
     n = new[0]
     nsamp = [s for s in samples if n in s["pods"] and s["ts"] <= back]
     nr = [s["pods"][n] for s in nsamp]
-    row("restarted pod: samples Ready before the controller returned", f"{sum(1 for p in nr if p['ready'])} of {len(nr)}", "0", len(nr) > 0 and not any(p["ready"] for p in nr))
-    row("restarted pod: samples with a bound listener before the controller returned", sum(1 for p in nr if metric(p, "fastwaf_gw_listener_bound") > 0), "0", all(metric(p, "fastwaf_gw_listener_bound") == 0 for p in nr))
+    row("restarted pod: samples Ready before the scale-up command", f"{sum(1 for p in nr if p['ready'])} of {len(nr)}", "0", len(nr) > 0 and not any(p["ready"] for p in nr))
+    row("restarted pod: samples with a bound listener before the scale-up command", sum(1 for p in nr if metric(p, "fastwaf_gw_listener_bound") > 0), "0", all(metric(p, "fastwaf_gw_listener_bound") == 0 for p in nr))
     row("restarted pod: metrics scraped while not Ready (readiness gauge 0)", sum(1 for p in nr if "fastwaf_gw_ready" in p["metrics"] and p["metrics"]["fastwaf_gw_ready"] == 0), f"{len(nr)}", True)
     ready_at = min((s["ts"] for s in samples if s["ts"] > back and s["pods"].get(n, {}).get("ready")), default=None)
-    row("restarted pod Ready after the controller pods were Ready", f"{(ready_at - back) / 1000:.0f} s" if ready_at else "never", "recorded (10 s sampling)", ready_at is not None)
+    row("restarted pod Ready after the scale-up command", f"{(ready_at - back) / 1000:.0f} s" if ready_at else "never", "recorded (10 s sampling)", ready_at is not None)
 
 ages = [(s["ts"], s["pods"][survivor]["metrics"].get("fastwaf_gw_snapshot_age_seconds")) for s in samples if survivor in s["pods"]]
 oa = [a for t, a in ages if down <= t <= back and a is not None]
