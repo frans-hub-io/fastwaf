@@ -61,7 +61,8 @@ A TCP or TLS listener that holds `maxConnections` closes one connection for a ne
 - **Who may displace whom.** A new connection never closes one of a source that holds fewer connections than its own
   source would then hold; it can always replace a candidate of its own source. A source that opens many connections
   therefore pays with its own.
-- Without a candidate, the new connection is refused (`listener_full`).
+- Without a candidate, the new connection is refused (`listener_full`). While a listener holds more connections than a
+  lowered `maxConnections`, idle connections are not candidates either, and the number falls as connections end.
 
 An idle connection closed this way counts as `evicted_idle` and writes an `l4_evicted` audit event. An MQTT 5 client gets
 DISCONNECT 0x89 (Server busy), and the broker handles its Will as for a lost connection.

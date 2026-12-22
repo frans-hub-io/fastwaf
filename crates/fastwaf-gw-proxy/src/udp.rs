@@ -15,7 +15,8 @@
 //! there is none, a confirmed one without a datagram in either direction for [`evict_after_ms`]
 //! (`evicted_idle`). The source that holds the most pays first, and a new session never closes
 //! one of a source that holds fewer ([`crate::evict`]). Without such a session the new one is
-//! refused (`listener_full`).
+//! refused (`listener_full`). While there are more sessions than a lowered `maxSessions`, no
+//! confirmed one is closed.
 //!
 //! Anti-amplification: an unconfirmed session sends its client at most
 //! 3 × the bytes received from it (`replyRatio` when lower); a confirmed one at most
@@ -492,7 +493,8 @@ pub async fn serve(
             let full = table.sessions.len() >= max;
             if full || table.index.fresh_len() >= unconfirmed_cap {
                 let min_idle = evict_after_ms(udp);
-                let closed = table.make_room(sk, full, ms_since(epoch), min_idle);
+                let any = table.sessions.len() == max;
+                let closed = table.make_room(sk, any, ms_since(epoch), min_idle);
                 if let Some((session, unconfirmed)) = &closed {
                     if *unconfirmed {
                         ctx.metrics.close(name, "evicted");

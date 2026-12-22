@@ -118,7 +118,7 @@ async fn a_listener_out_of_handshake_slots_closes_the_oldest_silent_connection()
 const IDLE: Duration = Duration::from_millis(2_000);
 
 /// A TCP listener with `max` connections whose idle connections may be closed after [`IDLE`].
-async fn tcp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, banner: bool) {
+async fn tcp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, banner: bool) -> World {
     let be = backend(banner.then_some(&b"220 ready"[..])).await;
     let mut w = World::new();
     let e = w.endpoints("echo", be.addr);
@@ -128,6 +128,7 @@ async fn tcp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, banner:
     l.limits.idle_timeout_ms = 2 * u32::try_from(IDLE.as_millis()).unwrap();
     w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
     w.apply(proxy).await;
+    w
 }
 
 async fn talking(last: u8, port: u16) -> TcpStream {
@@ -287,7 +288,12 @@ async fn a_source_replaces_its_own_idle_connection() {
 
 /// A UDP listener with `max` sessions, `unconfirmed` of them unconfirmed, whose confirmed
 /// sessions may be closed after [`IDLE`].
-async fn udp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, unconfirmed: u32) {
+async fn udp_world(
+    proxy: &fastwaf_gw_proxy::Proxy,
+    port: u16,
+    max: u32,
+    unconfirmed: u32,
+) -> World {
     let echo = udp_backend(1).await;
     let mut w = World::new();
     w.settings.udp.max_sessions = max;
@@ -298,6 +304,7 @@ async fn udp_world(proxy: &fastwaf_gw_proxy::Proxy, port: u16, max: u32, unconfi
     w.listener(1, "udp", port, L4Protocol::Udp);
     w.route(1, RouteKindIr::Udp, &[1], &[(e, 1)], &[]);
     w.apply(proxy).await;
+    w
 }
 
 async fn udp_echo(s: &UdpSocket) -> bool {
@@ -448,4 +455,47 @@ async fn a_source_does_not_displace_udp_sources_that_hold_fewer_sessions() {
     let other = unconfirmed(4, port).await;
     assert_eq!(m.closed_value("udp", "evicted_idle"), 1);
     assert!(has_session(&proxy, &other).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lowered_limit_closes_no_idle_connection_or_session() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut w = tcp_world(&proxy, port, 3, false).await;
+    let mut held = Vec::new();
+    for last in 2..5 {
+        held.push(talking(last, port).await);
+    }
+    tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
+    w.listener_mut(1).limits.max_connections = 2;
+    w.listener_mut(1).limits.max_connections_per_source = 2;
+    w.apply(&proxy).await;
+    let mut refused = connect_from(5, port).await;
+    assert!(is_closed(&mut refused).await);
+    for s in &mut held {
+        assert!(is_open(s).await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.connections_value("full", "listener_full"), 1);
+    assert_eq!(m.closed_value("full", "evicted_idle"), 0);
+
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut w = udp_world(&proxy, port, 3, 3).await;
+    let mut held = Vec::new();
+    for last in 2..5 {
+        held.push(confirmed(last, port).await);
+    }
+    tokio::time::sleep(IDLE + Duration::from_millis(100)).await;
+    w.settings.udp.max_sessions = 2;
+    w.settings.udp.max_sessions_per_source = 2;
+    w.settings.udp.max_unconfirmed_sessions = Some(2);
+    w.apply(&proxy).await;
+    assert!(!udp_echo(&udp_from(5, port).await).await);
+    for s in &held {
+        assert!(has_session(&proxy, s).await);
+    }
+    let m = &proxy.ctx.metrics;
+    assert_eq!(m.connections_value("udp", "listener_full"), 1);
+    assert_eq!(m.closed_value("udp", "evicted_idle"), 0);
 }

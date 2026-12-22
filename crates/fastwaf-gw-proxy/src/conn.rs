@@ -556,11 +556,24 @@ impl ListenerState {
     /// Closes one connection so that a new one of `source` fits at time `at`
     /// ([`ConnTable::now_ms`]) and returns it: a silent one is cut (`evicted`), one idle for at
     /// least `min_idle` milliseconds is asked to close ([`EVICTED_IDLE`]). `None` when no
-    /// connection may be closed for this source.
-    pub fn make_room(&self, source: IpAddr, at: u64, min_idle: u64) -> Option<Arc<ConnInfo>> {
-        let victim = lock(&self.conns).pick(source, at, min_idle, |w| {
-            w.upgrade().map_or(Now::Gone, |c| c.state_now())
-        })?;
+    /// connection may be closed for this source. While the listener holds more than `max`
+    /// connections (the limit was lowered), only a silent one goes, so the number falls to the
+    /// limit as connections end.
+    pub fn make_room(
+        &self,
+        source: IpAddr,
+        max: u32,
+        at: u64,
+        min_idle: u64,
+    ) -> Option<Arc<ConnInfo>> {
+        let state = |w: &Weak<ConnInfo>| w.upgrade().map_or(Now::Gone, |c| c.state_now());
+        let mut idx = lock(&self.conns);
+        let victim = if idx.len() > usize::try_from(max).unwrap_or(usize::MAX) {
+            idx.pick_fresh(source, state)
+        } else {
+            idx.pick(source, at, min_idle, state)
+        }?;
+        drop(idx);
         let conn = victim.value.upgrade()?;
         if victim.fresh {
             conn.kill.cancel();
@@ -855,7 +868,11 @@ mod tests {
         source: IpAddr,
     ) -> Result<SlotGuard, Refusal> {
         let (slot, full) = state.take_slot(limits, source)?;
-        if full && state.make_room(source, 0, u64::MAX).is_none() {
+        if full
+            && state
+                .make_room(source, limits.max_connections, 0, u64::MAX)
+                .is_none()
+        {
             return Err(Refusal::ListenerFull);
         }
         Ok(slot)

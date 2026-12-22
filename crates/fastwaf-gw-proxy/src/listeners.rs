@@ -36,8 +36,9 @@
 //! connection rate, `maxConnectionsPerSource`, the pod budget (`connReserveBytes`), then
 //! `maxConnections`: a full listener closes a silent or long idle connection of the source that
 //! holds the most ([`crate::conn::ListenerState::make_room`]), or refuses the new one. A refusal
-//! writes an `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`. An admitted connection counts as silent until its first byte in
-//! either direction, and a source keeps at most `limits.maxSilentPerSource` (default
+//! writes an `l4_refused` audit event, an idle connection closed for a new one `l4_evicted`.
+//! An admitted connection counts as silent until its first byte in either direction, and a
+//! source keeps at most `limits.maxSilentPerSource` (default
 //! [`crate::conn::MAX_SILENT_PER_SOURCE`]) silent connections. Its socket buffers are capped at
 //! the listener's `limits.socketBufferBytes`, else `budget.socketBufferBytes`. A Terminate
 //! connection reserves the rustls share ([`crate::tls::TLS_CONN_RESERVE`]) on top when its
@@ -760,7 +761,12 @@ fn admit(
     };
     if full {
         let min_idle = evict_after_ms(&l.ir.limits);
-        let Some(closed) = state.make_room(sk, ctx.conns.now_ms(), min_idle) else {
+        let Some(closed) = state.make_room(
+            sk,
+            l.ir.limits.max_connections,
+            ctx.conns.now_ms(),
+            min_idle,
+        ) else {
             return refuse(Refusal::ListenerFull);
         };
         if closed.close_reason() == Some(EVICTED_IDLE) {
