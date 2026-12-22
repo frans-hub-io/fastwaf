@@ -129,6 +129,8 @@ With `metrics.prometheusRule.enabled`, the chart installs a `PrometheusRule` nam
 | `FastWafGatewaySnapshotStale` | warning | a proxy has had no controller confirmation of its snapshot for longer than the threshold. Open sessions are not affected; changes wait for a controller | `gateway.alerts.snapshotStaleSeconds` (600) |
 | `FastWafGatewayCertificateExpiring` | warning | a listener certificate expires within the threshold, for 10 minutes. Expired certificates keep being served | `gateway.alerts.certExpiringDays` (14) |
 | `FastWafGatewayListenerOverride` | info | a listener has been under a `FastWafListenerOverride` for the duration | `gateway.alerts.overrideActiveFor` (1h) |
+| `FastWafGatewayMemoryPressure` | warning | the [memory guard](../operations/limits.md#memory-guard) has been holding new connections or closing open ones for 5 minutes | fixed |
+| `FastWafGatewayMemoryGuardOff` | info | a proxy has run without its memory guard for 15 minutes: no cgroup v2 or no memory limit | fixed |
 
 Useful queries:
 

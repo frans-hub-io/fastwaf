@@ -38,4 +38,20 @@ spec:
           annotations:
             summary: A FastWAF gateway listener runs under an override
             description: Listener {{ "{{ $labels.listener }}" }} of Gateway {{ "{{ $labels.gateway }}" }} has been in {{ "{{ $labels.mode }}" }} mode for at least {{ $a.overrideActiveFor }}. List the overrides with kubectl get fastwaflisteneroverrides -A and delete the one that is no longer needed.
+        - alert: FastWafGatewayMemoryPressure
+          expr: max by (namespace, pod) (fastwaf_gw_memory_guard_state{namespace="{{ $ns }}"}) >= 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway proxy is close to its memory limit
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} has used at least 75 % of its memory limit for 5 minutes. New connections take the place of idle ones or are refused, and from 87 % the proxy closes connections. Look for clients or backends that do not read, or raise gateway.proxy.resources.limits.memory.
+        - alert: FastWafGatewayMemoryGuardOff
+          expr: min by (namespace, pod) (fastwaf_gw_memory_guard_state{namespace="{{ $ns }}"}) == -1
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: FastWAF gateway proxy runs without its memory guard
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} cannot read its cgroup v2 memory use, or has no memory limit, so it does not act before the limit is reached. Set gateway.proxy.resources.limits.memory and run the pods on nodes with cgroup v2.
 {{- end }}

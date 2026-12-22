@@ -58,7 +58,7 @@ echo "min: $(grep -c '^kind:' "$work/min.yaml") objects"
 
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' --set metrics.prometheusRule.enabled=true \
   --set gateway.alerts.snapshotStaleSeconds=900 --set gateway.alerts.overrideActiveFor=2h --show-only templates/gateway-monitoring.yaml > "$work/alerts.yaml"
-for alert in FastWafGatewaySnapshotStale FastWafGatewayCertificateExpiring FastWafGatewayListenerOverride; do
+for alert in FastWafGatewaySnapshotStale FastWafGatewayCertificateExpiring FastWafGatewayListenerOverride FastWafGatewayMemoryPressure FastWafGatewayMemoryGuardOff; do
   grep -q "alert: $alert\$" "$work/alerts.yaml" || fail "no $alert alert rendered"
 done
 grep -q 'fastwaf_gw_snapshot_age_seconds{namespace="'"$ns"'"}) > 900$' "$work/alerts.yaml" || fail "gateway.alerts.snapshotStaleSeconds is not used"
