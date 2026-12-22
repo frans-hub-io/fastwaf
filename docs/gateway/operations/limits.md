@@ -112,7 +112,8 @@ per buffer.
 
 Kernel buffers are bounded but not reserved from the pod memory budget. A raw TCP connection can hold up to four
 kernel buffers beside its proxy buffers, so a larger `socketBufferBytes` raises the memory a pod uses at its peak
-without changing what the budget counts. Only the platform can allow more than 32 KiB
+without changing what the budget counts. The [memory guard](#memory-guard) sees them: it acts on the memory the
+container really uses. Only the platform can allow more than 32 KiB
 (`gateway.proxy.limitMaxima.socketBufferBytes`). On a TLS port shared by several listeners, an accepted socket gets the value of the port's first listener, as for the
 other [admission caps](../reference/listenerpolicy.md#several-tls-listeners-on-one-port).
 
@@ -150,11 +151,45 @@ reserved as well; a certificate with more names than the limit in the table is r
   room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).
 - A direction whose destination does not read stops reading (backpressure); without write progress for
-  `writeStallTimeoutMs` the connection closes (`stalled`).
+  `writeStallTimeoutMs` the connection closes (`stalled`), with a TCP reset, so that the kernel does not keep the unsent
+  data.
 
 Watch the budget with `fastwaf_gw_budget_bytes{kind="reserved"}` against `{kind="limit"}`, and size the memory limit
 for your peak connections plus headroom. Raise `maxConnections` only together with memory: the connection cap and the
 budget both protect the pod, and whichever is reached first decides.
+
+### Memory guard
+
+The budget counts reservations. The guard looks at the memory the container really uses, kernel socket buffers
+included: `memory.current` of its cgroup, without the page cache, against `memory.max`, four times a second.
+
+| Use of the container's memory limit | What the proxy does |
+|---|---|
+| from 80 %, until it is below 75 % | The budget counts as spent: no larger buffers, and a new connection or UDP session [takes the place of another one](#full-listeners) or is refused (`admission`). Only heap memory that the process already holds from earlier connections can still be reserved |
+| from 87 %, until it is below 80 % | Nothing new is accepted, and the proxy closes connections (`memory`), at most 512 every 250 ms. It closes no more than it needs, and counts what it has just closed |
+
+The order of closing is:
+
+1. Connections with a write that has made no progress for 1 second or longer, because the client or the backend does not
+   read.
+2. Silent connections.
+3. Connections without traffic for 10 seconds.
+4. Any other connection, only while the use is above 87 % and none of the first three kinds is left.
+
+In each step the source with the most connections pays first, with the connection that has been in that state for longest.
+The guard does not close UDP sessions. Every close writes an `l4_evicted` audit event with the reason `memory`.
+
+Connections that the guard closes end with a TCP reset. So do idle connections that make room for a new one from the
+first mark on. After an orderly close the kernel would keep the unsent data of a client that does not read.
+
+With the default budget, normal operation stays below the first mark. 10,000 idle MQTT sessions over TLS reserve at
+most 703 MiB, and their sockets take about 80 MiB of kernel memory: 76 % of a limit of 1 GiB, even if every session used
+its full reservation. Reaching a mark means that many peers read slowly, or that the pod is too small for its
+connections. The process keeps the heap memory of closed connections for new ones, so its use falls less than the
+number of connections.
+
+The guard needs cgroup v2 and a memory limit. Otherwise it is off: the proxy logs `memory guard off` once, and
+`fastwaf_gw_memory_guard_state` is -1.
 
 ## Replicas
 

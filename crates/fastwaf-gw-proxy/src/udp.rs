@@ -225,7 +225,8 @@ impl Table {
             ctx.metrics.close(name, "evicted");
         } else {
             ctx.metrics.close(name, EVICTED_IDLE);
-            ctx.audit.evicted(name, Some(session.route), session.source);
+            ctx.audit
+                .evicted(name, Some(session.route), session.source, EVICTED_IDLE);
         }
         true
     }
@@ -521,7 +522,7 @@ pub async fn serve(
             let mut reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);
             let below_cap = table.room.index.fresh_len() < unconfirmed_cap;
             if reservation.is_none()
-                && ctx.budget.used() <= ctx.budget.limit()
+                && ctx.budget.can_make_room(UDP_SESSION_RESERVE)
                 && table.make_room(sk, now, below_cap.then(|| min_idle(udp)), &ctx, name)
             {
                 reservation = ctx.budget.try_reserve(UDP_SESSION_RESERVE);

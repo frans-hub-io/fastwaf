@@ -71,6 +71,11 @@ pub struct Metrics {
     /// `fastwaf_gw_process_anon_rss_bytes`: resident minus shared pages from
     /// `/proc/self/statm`, so file-backed pages the kernel may reclaim are left out.
     pub rss_anon: Gauge,
+    /// `fastwaf_gw_memory_guard_bytes{kind}`: `usage` and `limit` as the memory guard reads
+    /// them.
+    pub memory_guard_bytes: Family<L1, Gauge>,
+    /// `fastwaf_gw_memory_guard_state`: -1 off, 0 normal, 1 hold, 2 closing connections.
+    pub memory_guard_state: Gauge,
     /// `fastwaf_gw_audit_events_total{kind}`.
     pub audit: Family<L1, Counter>,
     /// `fastwaf_gw_audit_dropped_total`: audit events dropped because the writer fell behind.
@@ -184,6 +189,7 @@ impl Metrics {
             "drain",
             "evicted",
             "evicted_idle",
+            "memory",
             "error",
             "no_route",
             "no_backend",
@@ -257,6 +263,16 @@ impl Metrics {
             self.udp_reply_errors
         );
         reg!("fastwaf_gw_budget_bytes", "Pod memory budget", self.budget);
+        reg!(
+            "fastwaf_gw_memory_guard_bytes",
+            "Container memory without page cache, and its limit",
+            self.memory_guard_bytes
+        );
+        reg!(
+            "fastwaf_gw_memory_guard_state",
+            "Memory guard: -1 off, 0 normal, 1 budget counts as spent, 2 closing connections",
+            self.memory_guard_state
+        );
         reg!(
             "fastwaf_gw_conn_buffered_bytes_max",
             "Largest live buffer accounting of an open connection",

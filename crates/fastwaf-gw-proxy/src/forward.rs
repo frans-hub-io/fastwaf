@@ -105,16 +105,19 @@ pub async fn write_all_stall<W: AsyncWrite + Unpin>(
     stall: Duration,
     conn: &ConnInfo,
 ) -> Result<(), End> {
+    let writing = conn.writing();
     while !data.is_empty() {
         match tokio::time::timeout(stall, w.write(data)).await {
             Ok(Ok(n)) if n > 0 => {
                 conn.touch();
+                writing.progress();
                 conn.sub_buffered(n as u64);
                 data = &data[n..];
             }
             outcome => {
                 conn.sub_buffered(data.len() as u64);
                 return Err(if outcome.is_err() {
+                    writing.stalled();
                     End::Stalled
                 } else {
                     End::Error
@@ -125,7 +128,10 @@ pub async fn write_all_stall<W: AsyncWrite + Unpin>(
     match tokio::time::timeout(stall, w.flush()).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => Err(End::Error),
-        Err(_) => Err(End::Stalled),
+        Err(_) => {
+            writing.stalled();
+            Err(End::Stalled)
+        }
     }
 }
 

@@ -77,6 +77,7 @@ use crate::conn::{
     SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
+use crate::memguard::Socket;
 use crate::metrics::{l1, l2};
 use crate::tls::{
     CLIENT_AUTH_HANDSHAKE_RESERVE, HandshakeResult, Prefixed, TLS_CONN_RESERVE,
@@ -737,7 +738,7 @@ fn wait_turn(ctx: &Ctx, source: IpAddr) -> Option<SourceSlot> {
 
 /// Reserves `bytes` for the connection of `claim` on `key`. When the budget is spent, closes
 /// connections to make room and waits for their memory. A budget that was lowered below what is
-/// reserved closes nothing.
+/// reserved closes nothing, nor does one the memory guard has closed.
 async fn reserve_making_room(
     ctx: &Ctx,
     key: BindKey,
@@ -750,8 +751,7 @@ async fn reserve_making_room(
     let _turn = wait_turn(ctx, claim.source())?;
     let step = ROOM_WAIT / u32::try_from(ROOM_CLOSES).unwrap_or(1);
     for _ in 0..ROOM_CLOSES {
-        let limit = ctx.budget.limit();
-        if bytes > limit || ctx.budget.used() > limit {
+        if !ctx.budget.can_make_room(bytes) {
             return None;
         }
         let closed = {
@@ -771,8 +771,12 @@ async fn reserve_making_room(
 
 fn audit_evicted(ctx: &Ctx, closed: &ConnInfo) {
     if closed.close_reason() == Some(EVICTED_IDLE) {
-        ctx.audit
-            .evicted(&closed.listener_name(), closed.route(), closed.source);
+        ctx.audit.evicted(
+            &closed.listener_name(),
+            closed.route(),
+            closed.source,
+            EVICTED_IDLE,
+        );
     }
 }
 
@@ -955,6 +959,7 @@ async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, strea
     let _ = stream.set_nodelay(true);
     crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
     let conn = Arc::clone(&adm.guard.conn);
+    let stream = Socket::new(stream, &conn);
     let grace = || {
         let flush = ctx.store.load().map_or(0, |s| s.settings.drain.flush_ms);
         Duration::from_millis(u64::from(flush)) + CLOSE_GRACE
@@ -1010,8 +1015,8 @@ impl TlsListener {
 }
 
 enum Client {
-    Plain(TcpStream, Vec<u8>),
-    Tls(Box<tokio_rustls::server::TlsStream<Prefixed<TcpStream>>>),
+    Plain(Socket, Vec<u8>),
+    Tls(Box<tokio_rustls::server::TlsStream<Prefixed<Socket>>>),
 }
 
 /// The client side of an accepted connection, after TLS when there is TLS.
@@ -1035,7 +1040,7 @@ async fn serve_conn(
     ctx: &Arc<Ctx>,
     state: &Arc<ListenerState>,
     adm: &Admitted,
-    stream: TcpStream,
+    stream: Socket,
 ) -> &'static str {
     let accepted = if adm.guard.conn.key.protocol == L4Protocol::Tls {
         match accept_tls(ctx, state, adm, stream).await {
@@ -1113,7 +1118,7 @@ async fn accept_tls(
     ctx: &Arc<Ctx>,
     state: &Arc<ListenerState>,
     adm: &Admitted,
-    mut stream: TcpStream,
+    mut stream: Socket,
 ) -> Result<Accepted, &'static str> {
     let conn = &adm.guard.conn;
     let (tls_settings, first_listener) = {
@@ -1153,7 +1158,7 @@ async fn accept_tls(
         return Err("tls");
     };
     let first = Duration::from_millis(u64::from(tls_settings.first_byte_ms));
-    if let Err(r) = first_byte(&stream, first).await {
+    if let Err(r) = first_byte(stream.get_ref(), first).await {
         handshake(r);
         return Err("tls");
     }
@@ -1388,7 +1393,7 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
                 .await
                 .map_err(|e| e.label())?;
             conn.set_route(route_id, Some(service));
-            Ok::<_, &'static str>(stream)
+            Ok::<_, &'static str>(Socket::new(stream, conn))
         };
         return match a.client {
             Client::Plain(s, _) => {
@@ -1425,7 +1430,7 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     };
     drop(snap);
     let (mut upstream, service) = match dialed {
-        Ok(d) => d,
+        Ok((s, service)) => (Socket::new(s, conn), service),
         Err(e) => return e.label(),
     };
     conn.set_route(route_id, Some(service));
