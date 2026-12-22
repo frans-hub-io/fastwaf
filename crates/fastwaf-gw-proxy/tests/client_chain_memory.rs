@@ -121,7 +121,8 @@ async fn a_client_chain_fits_what_is_reserved_for_it() {
     drop(snap);
     let leaf = pki.issue("device", pki::NEVER);
     let largest = leaf.padded(3, (MAX_CLIENT_CHAIN_BYTES - leaf.chain_bytes()) / 3);
-    let reserved = (TLS_CONN_RESERVE + client_chain_reserve(&largest.chain)) as i64;
+    let names = fastwaf_gw_proxy::certid::names_kept(&largest.chain[0]).unwrap();
+    let reserved = (TLS_CONN_RESERVE + client_chain_reserve(&largest.chain, names)) as i64;
     let handshake = (TLS_CONN_RESERVE + CLIENT_AUTH_HANDSHAKE_RESERVE) as i64;
     for v in [&rustls::version::TLS12, &rustls::version::TLS13] {
         let client = largest.config(&[v]);

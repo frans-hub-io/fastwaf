@@ -1126,6 +1126,13 @@ async fn accept_tls(
             return Err(CLIENT_CERT_EXPIRED);
         }
     };
+    let Some(names) = chain
+        .first()
+        .map_or(Some(0), |leaf| crate::certid::names_kept(leaf))
+    else {
+        handshake(HandshakeResult::CertNamesTooMany);
+        return Err("client_cert");
+    };
     if session.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
         && let Some(snap) = ctx.store.load()
         && let Some(l) = snap.listener(listener.id)
@@ -1141,7 +1148,7 @@ async fn accept_tls(
     handshake(HandshakeResult::Ok);
     let sni = session.server_name().map(str::to_owned);
     let sans = peer_sans(&tls);
-    tls_budget.shrink_to(TLS_CONN_RESERVE + client_chain_reserve(chain));
+    tls_budget.shrink_to(TLS_CONN_RESERVE + client_chain_reserve(chain, names));
     let peer_cert = chain.first().map(|leaf| crate::certid::peer_cert(leaf));
     let peer = listener
         .client_auth
