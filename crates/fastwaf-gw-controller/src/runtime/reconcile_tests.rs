@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use super::*;
 use crate::certs::tests::test_ca;
 use crate::provision::object_name;
+use crate::tenancy::{ENDPOINTSLICE_CONTROLLER, MANAGED_BY_LABEL};
 
 const SYSTEM: &str = "fastwaf-system";
 
@@ -502,6 +503,7 @@ fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyCo
         issuer: (Some(Ok(Arc::new(ca))), Some(Instant::now())),
         secrets: RefCache::new(1, b"salt".to_vec()),
         client_cas: RefCache::new(1, Vec::new()),
+        endpoints: EndpointGuard::default(),
         notify: Arc::default(),
         bundle: (Some("v1.7.1".into()), Some(Instant::now())),
         leading: Some(Leading::new(1)),
@@ -799,4 +801,140 @@ async fn a_later_discovery_error_does_not_stop_the_controller() {
     h.ctl.pass().await;
     assert!(h.ctl.readiness.problem().is_none());
     assert_eq!(h.published(&a), 1);
+}
+
+/// A Service with a selector, one ready pod at `address` in its EndpointSlice, and a TLSRoute
+/// to it on the Gateway app/a.
+fn backend(h: &Harness, ns: &str, name: &str, address: &str) {
+    h.put(
+        &format!("/api/v1/namespaces/{ns}"),
+        json!({"metadata": {"name": ns, "labels": {crate::tenancy::CLASS_LABEL: "fastwaf"}}}),
+    );
+    h.put(
+        &format!("/api/v1/namespaces/{ns}/services/{name}"),
+        json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"namespace": ns, "name": name, "uid": format!("uid-{name}")},
+            "spec": {"clusterIP": "198.51.100.10", "selector": {"app": name}, "ports": [{"name": "p", "port": 1883}]}
+        }),
+    );
+    h.put(
+        &format!("/apis/gateway.networking.k8s.io/v1/namespaces/{ns}/tlsroutes/{name}"),
+        json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "TLSRoute",
+            "metadata": {"namespace": ns, "name": name, "uid": format!("uid-route-{name}"), "generation": 1, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"parentRefs": [{"name": "a", "namespace": "app"}], "hostnames": [format!("{name}.example.com")], "rules": [{"backendRefs": [{"name": name, "port": 1883}]}]}
+        }),
+    );
+    slice(
+        h,
+        ns,
+        name,
+        "1",
+        address,
+        json!({"kind": "Pod", "namespace": ns, "name": format!("{name}-0"), "uid": format!("pod-{name}")}),
+    );
+}
+
+fn slice(h: &Harness, ns: &str, service: &str, n: &str, address: &str, target: Value) {
+    h.put(
+        &slice_path(ns, service, n),
+        json!({
+            "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice", "addressType": "IPv4",
+            "metadata": {
+                "namespace": ns, "name": format!("{service}-{n}"), "uid": format!("uid-slice-{service}-{n}"),
+                "creationTimestamp": "2026-01-01T00:00:00Z",
+                "labels": {SERVICE_NAME_LABEL: service, MANAGED_BY_LABEL: ENDPOINTSLICE_CONTROLLER}
+            },
+            "endpoints": [{"addresses": [address], "conditions": {"ready": true}, "targetRef": target}],
+            "ports": [{"name": "p", "port": 1883, "protocol": "TCP"}]
+        }),
+    );
+}
+
+fn slice_path(ns: &str, service: &str, n: &str) -> String {
+    format!("/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices/{service}-{n}")
+}
+
+/// Status and message of `ResolvedRefs` of a route.
+fn resolved(h: &Harness, ns: &str, route: &str) -> (bool, String) {
+    let r = h
+        .get(&format!(
+            "/apis/gateway.networking.k8s.io/v1/namespaces/{ns}/tlsroutes/{route}"
+        ))
+        .unwrap();
+    let c = r["status"]["parents"][0]["conditions"]
+        .as_array()
+        .and_then(|cs| cs.iter().find(|c| c["type"] == "ResolvedRefs"))
+        .unwrap_or_else(|| panic!("{r}"));
+    (
+        c["status"] == "True",
+        c["message"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// app/a with one listener open to routes of every namespace.
+fn shared_gateway(h: &Harness) {
+    h.gateway("a", "2026-01-01T00:00:00Z", &["cert".into()]);
+    let mut s = h.api.lock().unwrap();
+    let l = &mut s.objects.get_mut(&gateway_path("a")).unwrap()["spec"]["listeners"][0];
+    l["hostname"] = json!("*.example.com");
+    l["allowedRoutes"] = json!({"namespaces": {"from": "All"}});
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endpoints_must_be_pods_of_the_services_namespace() {
+    let mut h = Harness::new().await;
+    shared_gateway(&h);
+    for (i, name) in ["good", "bare", "far"].iter().enumerate() {
+        backend(&h, "app", name, &format!("203.0.113.{}", i + 1));
+    }
+    h.relist();
+    h.ctl.pass().await;
+    for name in ["good", "bare", "far"] {
+        assert!(
+            resolved(&h, "app", name).0,
+            "{:?}",
+            resolved(&h, "app", name)
+        );
+    }
+    let far = json!({"kind": "Pod", "namespace": "team", "name": "x", "uid": "x"});
+    slice(&h, "app", "bare", "2", "203.0.113.50", Value::Null);
+    slice(&h, "app", "far", "2", "203.0.113.51", far);
+    h.relist();
+    h.ctl.pass().await;
+    for name in ["bare", "far"] {
+        let (ok, message) = resolved(&h, "app", name);
+        assert!(!ok && message.contains("not a pod"), "{message}");
+    }
+    assert!(resolved(&h, "app", "good").0);
+    for name in ["bare", "far"] {
+        let path = slice_path("app", name, "2");
+        h.api.lock().unwrap().objects.remove(&path);
+    }
+    h.relist();
+    h.ctl.pass().await;
+    assert!(
+        !resolved(&h, "app", "far").0,
+        "the Service is not used again at once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_namespaces_cannot_have_the_same_endpoint() {
+    let mut h = Harness::new().await;
+    shared_gateway(&h);
+    backend(&h, "team", "first", "203.0.113.1");
+    backend(&h, "app", "second", "203.0.113.2");
+    h.relist();
+    h.ctl.pass().await;
+    assert!(resolved(&h, "team", "first").0 && resolved(&h, "app", "second").0);
+    let pod = json!({"kind": "Pod", "namespace": "app", "name": "second-1", "uid": "pod-second-1"});
+    slice(&h, "app", "second", "2", "203.0.113.1", pod);
+    h.relist();
+    h.ctl.pass().await;
+    let (ok, message) = resolved(&h, "app", "second");
+    assert!(!ok && message.contains("203.0.113.1"), "{message}");
+    assert!(!message.contains("team"), "{message}");
+    assert!(resolved(&h, "team", "first").0);
 }

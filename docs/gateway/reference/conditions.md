@@ -42,7 +42,7 @@ controllers are kept.
 | Type | Status | Reasons |
 |---|---|---|
 | `Accepted` | False | `NoMatchingParent` (no listener matches `sectionName` and `port`, or the Gateway is not accepted), `NotAllowedByListeners` (kind or namespace), `NoMatchingListenerHostname` (TLSRoute), `LimitExceeded` (over a per-Gateway budget: routes per namespace, backendRefs per route or snapshot objects; older routes keep their place) |
-| `ResolvedRefs` | False | `BackendNotFound`, `RefNotPermitted` (cross-namespace backend without a `ReferenceGrant`), `InvalidKind`, `UnsupportedValue` (headless Service, a Service without a selector, or a Service with EndpointSlices that the EndpointSlice controller does not manage) |
+| `ResolvedRefs` | False | `BackendNotFound`, `RefNotPermitted` (cross-namespace backend without a `ReferenceGrant`), `InvalidKind`, `UnsupportedValue` (headless Service, a Service without a selector, or a Service whose endpoints are [not the pods it selects](../security-model.md#backends-are-the-pods-a-service-selects)) |
 | `fastwaf.franshub.io/PolicyAttached` | True | `Attached`: a [`FastWafBrokerPolicy`](brokerpolicy.md) inspects the route's MQTT traffic |
 | `fastwaf.franshub.io/PolicyAttached` | False | `AppProtocol`: parsed only because a backend port has `appProtocol: mqtt`, every operation allowed. `Invalid`: the policy does not compile, every topic operation is denied |
 

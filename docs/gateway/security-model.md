@@ -64,9 +64,19 @@ snapshot is built and pushed as usual.
 
 ## Backends are the pods a Service selects
 
-A backend Service must have a selector, and every EndpointSlice of it must be managed by the Kubernetes EndpointSlice
-controller (label `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`). Otherwise the route
-gets `ResolvedRefs=False` with reason `UnsupportedValue`, and its share of connections is refused. Set
+The controller uses a backend Service only when:
+
+- it has a selector;
+- every EndpointSlice of it is managed by the Kubernetes EndpointSlice controller (label
+  `endpointslice.kubernetes.io/managed-by: endpointslice-controller.k8s.io`);
+- every endpoint is a pod of the Service's own namespace;
+- no endpoint is already in use, with the same port, by a backend Service in another namespace. The Service that had
+  the endpoint first keeps it.
+
+Otherwise the route gets `ResolvedRefs=False` with reason `UnsupportedValue`, its connections are drained, and its
+share of new connections is refused. A Service refused for its own EndpointSlices is accepted again five minutes after
+the last such slice is gone. The controller decides this from the EndpointSlices and does not read tenants' pods.
+Kubernetes writes EndpointSlices itself; tenants need no write access to them. Set
 `gateway.tenancy.allowUnmanagedEndpoints: true` only when every route owner on the platform may choose the addresses
 behind their Services, for example to reach a broker outside the cluster.
 

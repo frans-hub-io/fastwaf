@@ -54,8 +54,8 @@ plane refuses.
 - Certificate keys stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
   read-only root file system and no writable volume.
 - Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot. A backend
-  Service must select its pods: Services without a selector, or with EndpointSlices that the EndpointSlice controller
-  does not manage, are refused unless `gateway.tenancy.allowUnmanagedEndpoints` is set.
+  Service must select its pods: Services without a selector, or with
+  [endpoints that are not pods they select](security-model.md#backends-are-the-pods-a-service-selects), are refused unless `gateway.tenancy.allowUnmanagedEndpoints` is set.
 - Each snapshot names its Gateway (namespace, name, uid and generation). A proxy applies only snapshots of the
   Gateway it was started for, and never an older generation of it than the one in force.
 - The controller verifies each proxy's server certificate against the name `<gateway uid>.gateway.<proxy SAN>`, so a

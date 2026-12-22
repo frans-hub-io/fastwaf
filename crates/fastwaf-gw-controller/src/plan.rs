@@ -180,9 +180,9 @@ pub struct GwWorld {
     pub listener_policies: Vec<ListenerPolicyView>,
     /// `FastWafListenerOverride` objects.
     pub overrides: Vec<ListenerOverrideView>,
-    /// Services with at least one EndpointSlice that the EndpointSlice controller does not
-    /// manage (contract amendment A26-C).
-    pub unmanaged_endpoints: BTreeSet<NsName>,
+    /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
+    /// (contract amendments A26-C and A42-C).
+    pub refused_backends: BTreeMap<NsName, String>,
     /// Data-plane observations by Gateway.
     pub dataplanes: BTreeMap<NsName, DataPlaneObservation>,
 }
@@ -1218,12 +1218,8 @@ fn resolve_backends<'a>(
         if !world.dataplane.tenancy.allow_unmanaged_endpoints {
             let why = if svc.selector.is_empty() {
                 Some("the Service has no selector")
-            } else if world.unmanaged_endpoints.contains(&svc.key) {
-                Some(
-                    "the Service has EndpointSlices that the EndpointSlice controller does not manage",
-                )
             } else {
-                None
+                world.refused_backends.get(&svc.key).map(String::as_str)
             };
             if let Some(why) = why {
                 problems.push((

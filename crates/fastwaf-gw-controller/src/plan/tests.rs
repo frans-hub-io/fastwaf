@@ -2127,7 +2127,10 @@ fn backends_must_be_pods_the_service_selects() {
     let mut bare = service(NS, "bare", "198.51.100.20", 1883, None);
     bare.selector.clear();
     w.services.insert(NsName::new(NS, "bare"), bare);
-    w.unmanaged_endpoints.insert(NsName::new(NS, "echo"));
+    w.refused_backends.insert(
+        NsName::new(NS, "echo"),
+        "the Service has EndpointSlices that the EndpointSlice controller does not manage".into(),
+    );
     for (name, port) in [("bare", 1883), ("echo", 8080), ("broker", 1883)] {
         w.routes.push(route(
             RouteKindIr::Tcp,

@@ -38,6 +38,7 @@ use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use crate::endpoints::{self, EndpointGuard};
 use crate::identity::{self, IssuingCa};
 use crate::kinds::{Kind, Kinds, NOT_SYNCED};
 use crate::metrics::{ControllerMetrics, override_series};
@@ -53,7 +54,7 @@ use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, 
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
 use crate::refs::{self, Certificates, ClientCas, RefCache, read_error};
 use crate::status::{RouteParentStatusPatch, render_route_status};
-use crate::tenancy::{ENDPOINTSLICE_CONTROLLER, MANAGED_BY_LABEL, SERVICE_NAME_LABEL};
+use crate::tenancy::SERVICE_NAME_LABEL;
 use crate::{GatewayControllerConfig, rbac};
 
 /// Field manager of every write.
@@ -178,6 +179,7 @@ pub(crate) fn with_env_defaults(
 fn spawn_watch<K>(
     api: Api<K>,
     cfg: watcher::Config,
+    trim: fn(&mut K),
     notify: Arc<Notify>,
     shutdown: CancellationToken,
     what: &'static str,
@@ -187,7 +189,7 @@ where
 {
     let (store, writer) = reflector::store();
     tokio::spawn(async move {
-        let stream = reflector::reflector(writer, watcher(api, cfg)).default_backoff();
+        let stream = reflector::reflector(writer, watcher(api, cfg).modify(trim)).default_backoff();
         let mut stream = std::pin::pin!(stream);
         loop {
             tokio::select! {
@@ -215,7 +217,7 @@ struct Watches {
     kinds: Kinds,
     services: Store<Service>,
     namespaces: Store<PartialObjectMeta<Namespace>>,
-    endpoint_slices: Store<PartialObjectMeta<EndpointSlice>>,
+    endpoint_slices: Store<EndpointSlice>,
     pods: Store<Pod>,
     deployments: Store<Deployment>,
     network_policies: Store<NetworkPolicy>,
@@ -305,6 +307,7 @@ struct Ctl {
     issuer: (Option<Result<Arc<IssuingCa>, String>>, Option<Instant>),
     secrets: RefCache<Certificates>,
     client_cas: RefCache<ClientCas>,
+    endpoints: EndpointGuard,
     notify: Arc<Notify>,
     bundle: (Option<String>, Option<Instant>),
     leading: Option<Leading>,
@@ -457,17 +460,6 @@ impl Ctl {
                 .namespaces
                 .insert(n.name_any(), n.labels().clone().into_iter().collect());
         }
-        for e in w.endpoint_slices.state() {
-            let labels = e.labels();
-            if let (Some(ns), Some(svc)) = (e.namespace(), labels.get(SERVICE_NAME_LABEL))
-                && labels.get(MANAGED_BY_LABEL).map(String::as_str)
-                    != Some(ENDPOINTSLICE_CONTROLLER)
-            {
-                world
-                    .unmanaged_endpoints
-                    .insert(NsName::new(ns, svc.clone()));
-            }
-        }
         let pods = w.pods.state();
         let ns = &self.cfg.namespace;
         let deployments = w.deployments.state();
@@ -586,6 +578,14 @@ impl Ctl {
         };
         let bundle = self.bundle_version().await;
         let mut world = self.world(&leading, bundle);
+        if !world.dataplane.tenancy.allow_unmanaged_endpoints {
+            let slices = self.watches.endpoint_slices.state();
+            world.refused_backends = self.endpoints.check(
+                slices.iter().map(Arc::as_ref),
+                &endpoints::backend_services(&world),
+                Instant::now(),
+            );
+        }
         let (certificates, cas) = refs::wanted(&world);
         let left = tokio::join!(
             self.secrets.refresh_from(&self.client, &certificates),
@@ -1397,6 +1397,7 @@ pub(crate) async fn run(
         services: spawn_watch(
             Api::<Service>::all(client.clone()),
             watcher::Config::default(),
+            |_| {},
             n(),
             s(),
             "services",
@@ -1404,13 +1405,15 @@ pub(crate) async fn run(
         namespaces: spawn_watch(
             Api::<PartialObjectMeta<Namespace>>::all(client.clone()),
             watcher::Config::default(),
+            |_| {},
             n(),
             s(),
             "namespaces",
         ),
         endpoint_slices: spawn_watch(
-            Api::<PartialObjectMeta<EndpointSlice>>::all(client.clone()),
+            Api::<EndpointSlice>::all(client.clone()),
             watcher::Config::default().labels(SERVICE_NAME_LABEL),
+            endpoints::trim,
             n(),
             s(),
             "endpointslices",
@@ -1418,6 +1421,7 @@ pub(crate) async fn run(
         pods: spawn_watch(
             Api::<Pod>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&format!("app.kubernetes.io/name={PROXY_NAME}")),
+            |_| {},
             n(),
             s(),
             "pods",
@@ -1425,6 +1429,7 @@ pub(crate) async fn run(
         deployments: spawn_watch(
             Api::<Deployment>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "deployments",
@@ -1432,6 +1437,7 @@ pub(crate) async fn run(
         network_policies: spawn_watch(
             Api::<NetworkPolicy>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "networkpolicies",
@@ -1439,6 +1445,7 @@ pub(crate) async fn run(
         pdbs: spawn_watch(
             Api::<PodDisruptionBudget>::namespaced(client.clone(), &ns),
             watcher::Config::default().labels(&managed),
+            |_| {},
             n(),
             s(),
             "pdbs",
@@ -1505,6 +1512,7 @@ pub(crate) async fn run(
         issuer: (None, None),
         secrets: RefCache::new(1, Vec::new()),
         client_cas: RefCache::new(1, Vec::new()),
+        endpoints: EndpointGuard::default(),
         notify: Arc::clone(&notify),
         bundle: (None, None),
         leading: None,
