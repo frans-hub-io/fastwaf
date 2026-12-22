@@ -93,7 +93,8 @@ enum PumpEnd {
     Stopped,
 }
 
-/// Writes `data` completely; each write must progress within `stall`. The live accounting
+/// Writes `data` completely; each write must progress within `stall`, and progress is traffic
+/// ([`ConnInfo::touch`]), so a slow reader is not idle. The live accounting
 /// is reduced by what was written, and by the rest on failure.
 pub async fn write_all_stall<W: AsyncWrite + Unpin>(
     w: &mut W,
@@ -104,6 +105,7 @@ pub async fn write_all_stall<W: AsyncWrite + Unpin>(
     while !data.is_empty() {
         match tokio::time::timeout(stall, w.write(data)).await {
             Ok(Ok(n)) if n > 0 => {
+                conn.touch();
                 conn.sub_buffered(n as u64);
                 data = &data[n..];
             }

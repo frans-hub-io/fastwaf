@@ -9,6 +9,8 @@
 //! matching subscriptions at QoS 0.
 
 mod common;
+#[path = "common/pki.rs"]
+mod pki;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -33,6 +35,7 @@ use tokio::sync::mpsc;
 
 const DISCONNECT_NOT_AUTHORIZED: u8 = 0x87;
 const DISCONNECT_SHUTTING_DOWN: u8 = 0x8B;
+const DISCONNECT_SERVER_BUSY: u8 = 0x89;
 const QUIET: Duration = Duration::from_millis(300);
 
 fn s(v: &str) -> MqttStr {
@@ -1423,4 +1426,87 @@ async fn identity_binding_ties_the_client_id_to_the_client_certificate() {
         "a URI identity with '/' is never a %cn level"
     );
     assert!(audit_count(&log, "mqtt_decision") >= 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_ends_when_its_client_certificate_expires() {
+    let (proxy, log) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let ca = pki::ClientPki::new();
+    let mut w = mtls_world(b.addr, port, allow_all());
+    let digest = ca.add_to(&mut w);
+    w.listener_mut(1).tls.as_mut().unwrap().client_ca = Some(digest);
+    w.apply(&proxy).await;
+    let until = pki::now_s() + 3;
+    let config = ca.issue("device", until).config(&[&rustls::version::TLS13]);
+    let mut open = Vec::new();
+    for (id, v) in [("dev-5", Version::V5), ("dev-311", Version::V311)] {
+        let tls = tls_connect(port, "a.example.com", Arc::clone(&config))
+            .await
+            .unwrap();
+        let mut c = Client::raw(Box::new(tls), v);
+        c.connect(id).await;
+        open.push(c);
+    }
+    assert_eq!(open[0].publish_acked("t/a", 1).await, 0);
+    assert_eq!(
+        open[0].closed_with(Duration::from_secs(5)).await,
+        Some(Some(DISCONNECT_NOT_AUTHORIZED))
+    );
+    assert!(pki::now_s() > until);
+    assert_eq!(
+        open[1].closed_with(Duration::from_secs(2)).await,
+        Some(None)
+    );
+    let m = &proxy.ctx.metrics;
+    eventually("closes counted", Duration::from_secs(2), || {
+        m.closed_value("mqtts", "client_cert_expired") == 2
+    })
+    .await;
+    assert_eq!(audit_count(&log, "client_cert_expired"), 2);
+    eventually(
+        "the broker discards the Will",
+        Duration::from_secs(2),
+        || b.state.disconnects.load(Ordering::SeqCst) == 2,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_session_closed_for_a_new_one_gets_a_disconnect() {
+    let (proxy, _) = start_proxy();
+    let b = broker().await;
+    let port = free_port();
+    let mut w = mqtt_world(b.addr, port, allow_all());
+    w.listener_mut(1).limits.max_connections = 2;
+    w.listener_mut(1).limits.max_connections_per_source = 2;
+    w.listener_mut(1).limits.idle_timeout_ms = 2_000;
+    w.apply(&proxy).await;
+    let mut v5 = Client::tcp(port, Version::V5, "v5").await;
+    let mut v311 = Client::tcp(port, Version::V311, "v311").await;
+    assert!(v5.ping().await);
+    assert!(v311.ping().await);
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let mut first = Client::raw(Box::new(connect_from(2, port).await), Version::V5);
+    first.connect("new-1").await;
+    assert_eq!(
+        v5.closed_with(Duration::from_secs(2)).await,
+        Some(Some(DISCONNECT_SERVER_BUSY))
+    );
+    let mut second = Client::raw(Box::new(connect_from(3, port).await), Version::V5);
+    second.connect("new-2").await;
+    assert_eq!(v311.closed_with(Duration::from_secs(2)).await, Some(None));
+    assert!(first.ping().await);
+    assert!(second.ping().await);
+    let m = &proxy.ctx.metrics;
+    eventually("closes counted", Duration::from_secs(2), || {
+        m.closed_value("mqtt", "evicted_idle") == 2
+    })
+    .await;
+    assert_eq!(
+        b.state.disconnects.load(Ordering::SeqCst),
+        0,
+        "the broker sees a network loss, so it applies the Will"
+    );
 }

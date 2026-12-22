@@ -72,6 +72,10 @@ spec:
   certificate next to the old one, reissue the client certificates, then remove the old one. After a change, TLS
   session tickets stop working, and an open connection whose client certificate no longer verifies is closed: parsed
   MQTT connections at their next message, others when the change is applied.
+- **Expiry.** Access ends when the client certificate expires. An expired certificate is refused, also when the client
+  resumes an earlier TLS session. An open connection closes within a few seconds of the expiry (within about a minute
+  if the clock of the node was changed) with the reason `client_cert_expired`; an MQTT 5 client gets DISCONNECT 0x87.
+  Clients should renew the certificate and reconnect before it expires.
 
 To tie MQTT client ids or usernames to the certificate, see
 [spec.mqtt.identity](../reference/brokerpolicy.md#specmqttidentity).

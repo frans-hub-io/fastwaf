@@ -25,10 +25,12 @@
 //! gets CONNACK Server unavailable (amendment A14).
 //!
 //! When the proxy itself ends a session after its CONNECT reached the broker (a revoked
-//! identity, a client certificate that no longer verifies, a refused MQTT 3.1.1 QoS 1 or 2
-//! PUBLISH, a protocol error), it writes `Session::server_goodbye` (DISCONNECT 0x00) to the
-//! broker before closing, so the broker discards the client's Will. A staged drain, a timeout
-//! and a lost connection close the broker side without it.
+//! identity, a client certificate that expired or no longer verifies, a refused MQTT 3.1.1
+//! QoS 1 or 2 PUBLISH, a protocol error), it writes `Session::server_goodbye` (DISCONNECT 0x00)
+//! to the broker before closing, so the broker discards the client's Will. A staged drain, a
+//! timeout and a lost connection close the broker side without it. When the client certificate
+//! expired, the goodbye of the drain carries reason 0x87 instead of 0x8B; when an idle session
+//! makes room on a full listener, 0x89.
 //!
 //! The idle timeout of the listener counts bytes in either direction; once the client has a
 //! Keep Alive, the timeout is at least one and a half Keep Alive periods.
@@ -75,7 +77,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::audit::{Audit, AuditEvent};
 use crate::budget::{Budget, Reservation};
-use crate::conn::{CapacityShare, ConnInfo};
+use crate::conn::{CLIENT_CERT_EXPIRED, CapacityShare, ConnInfo, EVICTED_IDLE};
 use crate::forward::{FwdSettings, SMALL_BUF, forward, write_all_stall};
 use fastwaf_gw_model::policy::PeerCert;
 use fastwaf_mqtt::CloseReason;
@@ -401,6 +403,11 @@ impl Judge for SnapshotJudge {
 /// Close-reason label of an MQTT connection.
 pub type CloseLabel = &'static str;
 
+/// MQTT 5 DISCONNECT reason Not authorized.
+const NOT_AUTHORIZED: u8 = 0x87;
+/// MQTT 5 DISCONNECT reason Server busy.
+const SERVER_BUSY: u8 = 0x89;
+
 /// Granularity of the session-state reservation.
 const STATE_STEP: u64 = 4 * 1024;
 
@@ -661,6 +668,49 @@ async fn goodbye<C: AsyncWrite + Unpin, U: AsyncWrite + Unpin>(
     if timeout { "timeout" } else { "protocol" }
 }
 
+/// The goodbye of a drain: DISCONNECT 0x8B to an MQTT 5 client, or 0x89 when the session was
+/// idle and makes room on a full listener. When its client certificate expired it gets 0x87, and
+/// the broker gets `Session::server_goodbye`, as when a certificate no longer verifies.
+async fn drain_goodbye<C, U>(
+    session: &mut Session,
+    client: &mut C,
+    upstream: &mut U,
+    conn: &ConnInfo,
+    s: FwdSettings,
+) where
+    C: AsyncWrite + Unpin,
+    U: AsyncWrite + Unpin,
+{
+    let server_bye = session.server_goodbye();
+    let actions = session.goodbye();
+    let actions = match conn.close_reason() {
+        Some(CLIENT_CERT_EXPIRED) => {
+            bye_upstream(upstream, server_bye, conn, s).await;
+            with_reason(actions, NOT_AUTHORIZED)
+        }
+        Some(EVICTED_IDLE) => with_reason(actions, SERVER_BUSY),
+        _ => actions,
+    };
+    let _ = run_actions(actions, client, upstream, None, conn, s).await;
+}
+
+/// `actions` with the reason code of every DISCONNECT for the client replaced by `code`.
+fn with_reason(actions: Vec<Action>, code: u8) -> Vec<Action> {
+    actions
+        .into_iter()
+        .map(|a| match a {
+            Action::Close {
+                to_client: Some(_),
+                reason,
+            } => Action::Close {
+                to_client: Some(bytes::Bytes::copy_from_slice(&[0xE0, 0x01, code])),
+                reason,
+            },
+            a => a,
+        })
+        .collect()
+}
+
 /// Answers a client whose broker could not be dialled, or closed or failed before its CONNACK
 /// (amendment A14): the session's CONNACK with Server unavailable (MQTT 5 0x88, MQTT 3.1.1
 /// return code 3) is written and the write side is shut down. Nothing is written when the
@@ -906,9 +956,11 @@ where
                     let res = tokio::select! {
                         () = conn.kill.cancelled() => return "evicted",
                         () = conn.drain.cancelled() => {
-                            let actions = session.goodbye();
-                            let flush = s.flush;
-                            let _ = tokio::time::timeout(flush, run_actions(actions, &mut cw, &mut uw, None, conn, s)).await;
+                            let _ = tokio::time::timeout(
+                                s.flush,
+                                drain_goodbye(&mut session, &mut cw, &mut uw, conn, s),
+                            )
+                            .await;
                             return "drain";
                         }
                         () = sleep => {

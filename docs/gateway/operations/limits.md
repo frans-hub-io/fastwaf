@@ -16,6 +16,7 @@
 | UDP datagram size, reply ratio | 8 KiB; before the client sends again after a reply, at most the smaller of 3 and `replyRatio` × received; then `replyRatio` × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
 | TLS first record, handshake | 1 s, 5 s | fixed |
 | Concurrent TLS handshakes per listener, per source | 1024, 8 | fixed |
+| Client certificate chain | 8 certificates (the client's own included) and 16 KiB in DER | fixed |
 | Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
 | Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
@@ -35,14 +36,49 @@ routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Securit
 A connection is silent until the first byte has passed in either direction. A connection whose backend speaks first, or
 whose client only receives, is not silent after that byte.
 
-- When a listener is full (`maxConnections`), the oldest silent connection is closed to make room (reason `evicted`);
-  without one, the new connection is refused (`listener_full`).
+- A silent connection may be closed to make room on a full listener (reason `evicted`), see
+  [Full listeners](#full-listeners).
 - A source (an IPv4 address, or an IPv6 /64) keeps at most `maxSilentConnectionsPerSource` silent connections per
   listener and proxy pod (default 16). A new connection beyond that closes the source's oldest silent connection, once
   that one has been silent for 2 seconds. The grace keeps a burst of new connections that are about to speak (a
   connection pool starting, backends that send a banner) from being cut.
+- On a TLS listener, a silent connection also waits in a handshake slot. A source that already uses its 8 slots makes
+  room only by closing its own oldest silent connection; without one, its new connection is refused. Only when all 1024
+  slots of the listener are taken is the listener's oldest silent connection closed, whichever source it belongs to.
 - Raise the cap when many clients reach the Gateway from one address, for example behind a NAT, or a load balancer that
   does not keep the client address (see [Client addresses](#client-addresses)).
+
+## Full listeners
+
+A TCP or TLS listener that holds `maxConnections` closes one connection for a new one, if it finds one that may go:
+
+- **Candidates.** Silent connections, and connections that carried no byte in either direction for 90 seconds, or for
+  half of `idleTimeoutMs` when that is shorter. Bytes the backend sends count like bytes of the client. A connection
+  that carried traffic more recently is never closed for a new one.
+- **Who goes first.** The source (an IPv4 address, or an IPv6 /64) that holds the most connections on the listener and
+  has a candidate; its silent connections go before its idle ones, the oldest first. Between sources that hold equally
+  many, a silent connection goes before an idle one, then the longest idle one.
+- **Who may displace whom.** A new connection never closes one of a source that holds fewer connections than its own
+  source would then hold; it can always replace a candidate of its own source. A source that opens many connections
+  therefore pays with its own.
+- Without a candidate, the new connection is refused (`listener_full`). While a listener holds more connections than a
+  lowered `maxConnections`, idle connections are not candidates either, and the number falls as connections end.
+
+An idle connection closed this way counts as `evicted_idle` and writes an `l4_evicted` audit event. An MQTT 5 client gets
+DISCONNECT 0x89 (Server busy), and the broker handles its Will as for a lost connection.
+
+Clients that send or receive something at least every 90 seconds, such as MQTT clients with a Keep Alive of 60 seconds,
+are not affected. On a listener that runs full, set shorter keep-alives, or raise `maxConnections` together with
+memory. Clients behind a NAT count as one source and are asked first. When the memory budget runs out before
+`maxConnections` is reached, new connections are refused with `admission` and no connection is closed for them.
+
+A UDP listener that holds `maxSessions` works the same way, with these differences:
+
+- An unconfirmed session (no two-way exchange yet) of any source goes first (`evicted`). For these, sources are compared
+  by the unconfirmed sessions they hold.
+- Without one, a confirmed session goes that had no datagram in either direction for 30 seconds, or for half of
+  `udp.idleTimeoutMs` when that is shorter (15 seconds by default). It counts as `evicted_idle` with an `l4_evicted`
+  audit event. The client's next datagram opens a new session, with a new source port towards the backend.
 
 ## Socket buffers
 
@@ -71,6 +107,12 @@ Each proxy pod has a memory budget of 70 % of its container memory limit (`gatew
 large packet; MQTT sessions also reserve their topic alias tables and pending subscriptions as they grow. A connection
 on a listener that terminates TLS reserves 40 KiB more for its TLS state when its handshake starts, so its fixed part
 is 72 KiB.
+
+With client certificates, a connection also reserves twice the size of the certificate chain the client presents, less
+3 KiB: nothing for an ECDSA certificate with one intermediate, about 10 KiB for five RSA-4096 certificates. The chain is
+kept to verify it again after a CA change. While the handshake runs, it reserves 64 KiB more. A chain over the limit in the
+table fails the handshake (`fastwaf_gw_tls_handshakes_total{result="cert_chain_too_large"}`). Clients should send only
+their certificate and the intermediates, not the root.
 
 - When the budget is spent, a new connection is closed right after accept: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it.

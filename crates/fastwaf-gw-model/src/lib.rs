@@ -4,6 +4,7 @@
 //! - [`ir`]: the snapshot IR of the six gateway object kinds and [`ir::validate`].
 //! - [`builder`]: [`SnapshotBuilder`], gateway objects in, a sealed format-2 manifest out.
 //! - [`store`]: the compiled [`GatewaySnapshot`] and the lock-free [`GatewayStore`] (track B).
+//! - [`client_chain`]: the size limit of a presented client certificate chain.
 //! - [`apply`]: building a snapshot from a manifest (track B).
 //! - [`policy`]: the per-message policy interface and the compiled MQTT policy (track A).
 //!
@@ -11,6 +12,7 @@
 
 pub mod apply;
 pub mod builder;
+pub mod client_chain;
 pub mod ids;
 pub mod ir;
 pub mod policy;

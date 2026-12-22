@@ -37,6 +37,7 @@ rustix = { workspace = true, features = ["param", "thread"] }
 [dev-dependencies]
 chrono.workspace = true
 fastwaf-heapstats.workspace = true
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }
 
 [lints]
