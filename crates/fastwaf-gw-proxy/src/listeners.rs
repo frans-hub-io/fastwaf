@@ -61,7 +61,8 @@ use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
-    BindKey, ConnGuard, ConnInfo, ListenerState, Refusal, SlotGuard, cidr_allowed, source_key,
+    BindKey, ConnGuard, ConnInfo, HandshakeFull, ListenerState, Refusal, SlotGuard, cidr_allowed,
+    source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::metrics::{l1, l2};
@@ -912,23 +913,27 @@ async fn accept_tls(
             .inc();
     };
     let sk = source_key(conn.source);
-    let mut hs = state.take_handshake(
-        tls_settings.max_handshakes,
-        tls_settings.max_handshakes_per_source,
-        sk,
-    );
-    if hs.is_none() && state.evict_oldest_silent_except(conn.id) {
+    let take = || {
+        state.take_handshake(
+            tls_settings.max_handshakes,
+            tls_settings.max_handshakes_per_source,
+            sk,
+        )
+    };
+    let mut hs = take();
+    let made_room = match &hs {
+        Ok(_) => false,
+        Err(HandshakeFull::Source) => state.evict_oldest_silent_of(sk, conn.id),
+        Err(HandshakeFull::Listener) => state.evict_oldest_silent_except(conn.id),
+    };
+    if made_room {
         let until = tokio::time::Instant::now() + Duration::from_millis(100);
-        while hs.is_none() && tokio::time::Instant::now() < until {
+        while hs.is_err() && tokio::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(5)).await;
-            hs = state.take_handshake(
-                tls_settings.max_handshakes,
-                tls_settings.max_handshakes_per_source,
-                sk,
-            );
+            hs = take();
         }
     }
-    let Some(_hs) = hs else {
+    let Ok(_hs) = hs else {
         handshake(HandshakeResult::Limited);
         return Err("tls");
     };

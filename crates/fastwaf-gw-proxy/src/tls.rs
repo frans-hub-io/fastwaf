@@ -2,8 +2,9 @@
 //!
 //! Every TLS listener: the first byte must be a TLS handshake record (`0x16`) and arrive
 //! within `firstByteMs`; the handshake slots of the listener (`maxHandshakes`,
-//! `maxHandshakesPerSource`, IPv6 per /64) bound concurrent handshakes, and a full listener
-//! evicts its oldest connection that has sent no byte.
+//! `maxHandshakesPerSource`, IPv6 per /64) bound concurrent handshakes. A source at its own cap
+//! makes room by closing its own oldest connection that has sent no byte, never one of another
+//! source; when the listener's cap is reached, the listener's oldest such connection is closed.
 //!
 //! Terminate: rustls (aws-lc-rs) with the listener's compiled `ServerConfig`, bounded by
 //! `handshakeMs`; then `clientSans` is checked on the verified leaf.

@@ -41,6 +41,9 @@ whose client only receives, is not silent after that byte.
   listener and proxy pod (default 16). A new connection beyond that closes the source's oldest silent connection, once
   that one has been silent for 2 seconds. The grace keeps a burst of new connections that are about to speak (a
   connection pool starting, backends that send a banner) from being cut.
+- On a TLS listener, a silent connection also waits in a handshake slot. A source that already uses its 8 slots makes
+  room only by closing its own oldest silent connection; without one, its new connection is refused. Only when all 1024
+  slots of the listener are taken is the listener's oldest silent connection closed, whichever source it belongs to.
 - Raise the cap when many clients reach the Gateway from one address, for example behind a NAT, or a load balancer that
   does not keep the client address (see [Client addresses](#client-addresses)).
 

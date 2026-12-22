@@ -388,6 +388,15 @@ impl Refusal {
     }
 }
 
+/// Which cap left no handshake slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakeFull {
+    /// `maxHandshakesPerSource`: only the source's own connections may make room.
+    Source,
+    /// `maxHandshakes` of the listener.
+    Listener,
+}
+
 /// Holds one connection slot of a listener (and its source) until dropped.
 #[derive(Debug)]
 pub struct SlotGuard {
@@ -580,22 +589,44 @@ impl ListenerState {
         }
     }
 
+    /// Closes the oldest connection of `source` that has sent no byte, never connection
+    /// `keep`; `true` when one was found.
+    pub fn evict_oldest_silent_of(&self, source: IpAddr, keep: u64) -> bool {
+        let mut idx = lock(&self.silent);
+        loop {
+            let oldest = idx
+                .by_source
+                .get(&source)
+                .and_then(|set| set.iter().find(|id| **id != keep).copied());
+            let Some(id) = oldest else { return false };
+            if let Some(w) = idx.remove(id)
+                && evict(&w)
+            {
+                return true;
+            }
+        }
+    }
+
     /// A handshake slot (`maxHandshakes` per listener, `maxHandshakesPerSource` per source).
+    /// When both caps are reached, the source's own is reported.
     pub fn take_handshake(
         self: &Arc<Self>,
         max: u32,
         per_source: u32,
         source: IpAddr,
-    ) -> Option<HandshakeGuard> {
+    ) -> Result<HandshakeGuard, HandshakeFull> {
         let mut h = lock(&self.handshakes);
         let max = usize::try_from(max).unwrap_or(usize::MAX);
         let per_source = usize::try_from(per_source).unwrap_or(usize::MAX);
-        if h.0 >= max || h.1.get(&source).copied().unwrap_or(0) >= per_source {
-            return None;
+        if h.1.get(&source).copied().unwrap_or(0) >= per_source {
+            return Err(HandshakeFull::Source);
+        }
+        if h.0 >= max {
+            return Err(HandshakeFull::Listener);
         }
         h.0 += 1;
         *h.1.entry(source).or_insert(0) += 1;
-        Some(HandshakeGuard {
+        Ok(HandshakeGuard {
             state: Arc::clone(self),
             source,
         })
@@ -967,11 +998,21 @@ mod tests {
         let a: IpAddr = "198.51.100.1".parse().unwrap();
         let b: IpAddr = "198.51.100.2".parse().unwrap();
         let h1 = state.take_handshake(2, 1, a).unwrap();
-        assert!(state.take_handshake(2, 1, a).is_none());
+        assert_eq!(
+            state.take_handshake(2, 1, a).unwrap_err(),
+            HandshakeFull::Source
+        );
         let _h2 = state.take_handshake(2, 1, b).unwrap();
-        assert!(state.take_handshake(2, 2, a).is_none());
+        assert_eq!(
+            state.take_handshake(2, 2, a).unwrap_err(),
+            HandshakeFull::Listener
+        );
+        assert_eq!(
+            state.take_handshake(2, 1, a).unwrap_err(),
+            HandshakeFull::Source
+        );
         drop(h1);
-        assert!(state.take_handshake(2, 1, a).is_some());
+        assert!(state.take_handshake(2, 1, a).is_ok());
     }
 
     #[test]
