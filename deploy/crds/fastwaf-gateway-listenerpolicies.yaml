@@ -220,7 +220,7 @@ spec:
                     type: integer
                     minimum: 1
                     maximum: 1000000
-                    description: Sessions per listener and proxy pod that are not confirmed yet (no client datagram after the backend's first reply). When full, a new session closes the oldest unconfirmed one; confirmed sessions are never closed to make room (default a quarter of maxSessions).
+                    description: Sessions per listener and proxy pod that are not confirmed yet (no client datagram after the backend's first reply). When full, a new session closes an unconfirmed one of the source that holds the most of them (default a quarter of maxSessions).
                 x-kubernetes-validations:
                 - rule: '!has(self.maxSessions) || !has(self.maxSessionsPerSource) || self.maxSessionsPerSource <= self.maxSessions'
                   message: maxSessionsPerSource must not exceed maxSessions

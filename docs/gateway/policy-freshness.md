@@ -45,8 +45,8 @@ Will depends on why it closes:
 
 | Close | Broker sees | Will |
 |---|---|---|
-| A revoked client identity, a client certificate that no longer verifies, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, or a protocol error | a DISCONNECT with reason 0x00 (normal disconnection), written before the connection is closed | discarded |
-| A [staged drain](operations/rollout.md#staged-drain), a timeout, an idle or write-stall close, or a spent memory budget | the connection closes without a DISCONNECT | published, as for any network loss |
+| A revoked client identity, a client certificate that expired or no longer verifies, a refused MQTT 3.1.1 QoS 1 or 2 PUBLISH, or a protocol error | a DISCONNECT with reason 0x00 (normal disconnection), written before the connection is closed | discarded |
+| A [staged drain](operations/rollout.md#staged-drain), a timeout, an idle or write-stall close, an idle session closed to make room on a [full listener](operations/limits.md#full-listeners), or a spent memory budget | the connection closes without a DISCONNECT | published, as for any network loss |
 
 The same holds for connections that are lost without the proxy deciding anything.
 
