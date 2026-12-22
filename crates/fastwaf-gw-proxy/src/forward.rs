@@ -6,8 +6,9 @@
 //! [`LARGE_BUF`] when a read fills it, if the growth can be reserved from the pod budget;
 //! otherwise the direction keeps forwarding with the small buffer (a raw stream needs no
 //! large buffer to make progress; the pause-until-free rule of GW-10 applies to frames that
-//! must be buffered whole, in the MQTT host). A direction that goes quiet shrinks back and
-//! releases the growth.
+//! must be buffered whole, in the MQTT host). A direction that reads little at once, or nothing
+//! for [`GROWN_IDLE`], shrinks back and releases the growth, so an idle connection costs only
+//! its base.
 //! A write that makes no progress for `writeStallMs` closes the connection with `stalled`.
 //!
 //! Per-connection bound for raw TCP: `connReserveBytes + 2 × LARGE_BUF` (GW-9); the live
@@ -37,6 +38,8 @@ use crate::drain::SplitMix;
 pub const SMALL_BUF: usize = 4 * 1024;
 /// Largest buffer per direction.
 pub const LARGE_BUF: usize = 64 * 1024;
+/// How long a grown buffer is kept without a read.
+pub const GROWN_IDLE: Duration = Duration::from_secs(5);
 
 /// Timeouts of one forwarded connection.
 #[derive(Clone, Copy, Debug)]
@@ -126,6 +129,12 @@ pub async fn write_all_stall<W: AsyncWrite + Unpin>(
     }
 }
 
+fn shrink(buf: &mut Vec<u8>, share: &mut CapacityShare<'_>) {
+    buf.truncate(SMALL_BUF);
+    buf.shrink_to_fit();
+    share.set(buf.capacity() as u64);
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn pump<R, W>(
     mut r: R,
@@ -148,6 +157,11 @@ where
             biased;
             () = stop.cancelled() => return Ok(PumpEnd::Stopped),
             r = r.read(&mut buf) => r.map_err(|_| End::Error)?,
+            () = tokio::time::sleep(GROWN_IDLE), if grown.is_some() => {
+                shrink(&mut buf, &mut share);
+                grown = None;
+                continue;
+            }
         };
         if n == 0 {
             let _ = tokio::time::timeout(s.write_stall, w.shutdown()).await;
@@ -166,10 +180,8 @@ where
                 share.set(buf.capacity() as u64);
             }
         } else if grown.is_some() && n <= SMALL_BUF / 2 {
+            shrink(&mut buf, &mut share);
             grown = None;
-            buf.truncate(SMALL_BUF);
-            buf.shrink_to_fit();
-            share.set(buf.capacity() as u64);
         }
     }
 }

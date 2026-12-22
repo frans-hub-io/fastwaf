@@ -243,3 +243,24 @@ async fn terminate_connections_reserve_the_rustls_share() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quiet_connection_returns_its_grown_buffers() {
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "l", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut s = connect(port).await;
+    assert!(echo_roundtrip(&mut s, &[7; SMALL_BUF]).await);
+    assert!(proxy.ctx.budget.used() > RESERVE, "a full read grows");
+    eventually("the growth is returned", Duration::from_secs(8), || {
+        proxy.ctx.budget.used() == RESERVE
+    })
+    .await;
+    assert_eq!(proxy.ctx.conns.capacity_totals().0, 2 * SMALL_BUF as u64);
+    assert!(echo_roundtrip(&mut s, &[7; 3 * SMALL_BUF]).await);
+}
