@@ -7,6 +7,6 @@ if [ -n "${KIND_LOCK:-}" ]; then
 fi
 trap '"$G/down.sh"' EXIT
 "$G/up.sh"
-for gate in ${GATES:-conformance freshness client-certs slow-consumer socket-memory rolling-restart controller-loss soak}; do
+for gate in ${GATES:-conformance freshness client-certs slow-consumer socket-memory unread-close rolling-restart controller-loss soak}; do
   "$G/$gate.sh" || true
 done
