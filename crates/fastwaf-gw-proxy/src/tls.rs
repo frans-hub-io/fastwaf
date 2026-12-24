@@ -29,7 +29,6 @@ use fastwaf_gw_model::client_chain::is_chain_too_large;
 use rustls::ServerConfig;
 use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
@@ -154,7 +153,10 @@ impl HandshakeResult {
 }
 
 /// Waits for the first byte and checks that it opens a TLS handshake record.
-pub async fn first_byte(stream: &TcpStream, timeout: Duration) -> Result<(), HandshakeResult> {
+pub async fn first_byte(
+    stream: &crate::memguard::Socket,
+    timeout: Duration,
+) -> Result<(), HandshakeResult> {
     let mut first = [0_u8; 1];
     match tokio::time::timeout(timeout, stream.peek(&mut first)).await {
         Err(_) => Err(HandshakeResult::Timeout),

@@ -472,7 +472,10 @@ async fn full_listener_evicts_the_oldest_silent_connection() {
     );
     assert!(echo_roundtrip(&mut talker, b"still here").await);
     assert!(echo_roundtrip(&mut silent2, b"and me").await);
-    assert_eq!(proxy.ctx.metrics.closed_value("full", "evicted"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("full", "evicted") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -746,7 +749,10 @@ async fn a_listener_silent_cap_from_its_limits_evicts_the_sources_oldest_silent(
     assert!(echo_roundtrip(&mut second, b"second").await);
     assert!(echo_roundtrip(&mut third, b"third").await);
     assert!(echo_roundtrip(&mut talker, b"still talking").await);
-    assert_eq!(proxy.ctx.metrics.closed_value("quiet", "evicted"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("quiet", "evicted") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -74,6 +74,10 @@ async fn world(proxy: &Proxy, be: std::net::SocketAddr, idle_ms: u32) -> u16 {
     l.limits.max_connections_per_source = 1_000;
     l.limits.idle_timeout_ms = idle_ms;
     w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    // The injected use is far more than the buffers of a few connections. A listener with large
+    // ones makes the guard accept it as theirs.
+    let large = w.listener(2, "large", free_port(), L4Protocol::Tcp);
+    large.limits.socket_buffer_bytes = Some(fastwaf_gw_model::ir::MAX_SOCKET_BUFFER_BYTES);
     w.apply(proxy).await;
     port
 }
@@ -382,4 +386,30 @@ async fn a_failed_reading_does_not_end_the_hold() {
         }
         tokio::time::sleep(2 * TICK).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn memory_that_a_few_connections_cannot_hold_does_not_close_them() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut w = World::new();
+    let e = w.endpoints("be", backend(None).await.addr);
+    w.listener(1, "tcp", port, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    w.apply(&proxy).await;
+    let mut open = Vec::new();
+    for _ in 0..30 {
+        let mut s = connect_from(2, port).await;
+        assert!(echo_roundtrip(&mut s, b"hello").await);
+        open.push(s);
+    }
+    let cgroup = Cgroup::new();
+    guard(&proxy, &cgroup);
+    cgroup.usage(95);
+    state(&proxy, 1).await;
+    tokio::time::sleep(6 * TICK).await;
+    for s in &mut open {
+        assert!(echo_roundtrip(s, b"still here").await);
+    }
+    assert_eq!(proxy.ctx.metrics.closed_total("tcp"), 0);
 }

@@ -54,7 +54,9 @@ whose client only receives, is not silent after that byte.
 When a TCP or TLS listener holds `maxConnections`, the proxy closes one connection for each new one, if one may go. When
 the [memory budget](#memory) is spent, it does the same with the connections of the new connection's listener, and
 under a condition with those of [other listeners](#memory).
-The connection that goes is, in this order:
+A connection that has been [finished](#finished-connections) for 1 second and still has unsent data goes first, the oldest
+one of the listener. When memory is short, it may belong to any TCP or TLS listener. It gets a TCP reset and counts as
+`evicted`. Without one, the connection that goes is, in this order:
 
 1. The oldest silent connection of a source that holds more than 16 silent ones (the source with the most first). A
    source is an IPv4 address or an IPv6 /64.
@@ -124,6 +126,27 @@ A TCP or TLS connection with no byte in either direction for `idleTimeoutMs` (10
 balancers, so clients that keep their connections alive stay connected. A parsed MQTT session gets at least 1.5 × its
 Keep Alive (the client's, or the Server Keep Alive of an MQTT 5 CONNACK), so a client with a long Keep Alive is not cut.
 
+## Finished connections
+
+When a connection ends, the kernel can still hold data that the peer has not taken. The proxy sends the end of the stream at
+once and closes the socket when the peer has acknowledged everything. For a client that reads, that takes about one round
+trip more, which the client does not notice. This holds for every way a connection ends, for the client's side and
+the backend's.
+
+- Until then the connection keeps its slot, its place in `maxConnectionsPerSource` and its fixed memory reservation, and
+  `fastwaf_gw_connections_open` counts it.
+- A peer that takes no data for `writeStallTimeoutMs` (30 seconds by default) gets a TCP reset. So does one that takes less
+  than 1 KiB per second on average over the time after that. At the default buffer size a finished connection is therefore
+  kept for at most 94 seconds, with larger buffers for at most 5 minutes.
+- A connection that the proxy decided to close, to make room or because the client's certificate expired, is kept for at most
+  1 second after its flush time.
+- When a source or a certificate is no longer accepted (`denied`, `client_cert`), unsent data is dropped at once.
+- A connection that ends with a reset this way counts as `stalled`, unless the proxy had decided to close it.
+
+The proxy reads the length of the send queue over a `sock_diag` netlink socket, which needs no privileges. Where the
+kernel or a sandbox does not offer it, the proxy logs `no sock_diag` once and closes such sockets at once. The kernel then
+drops them after 5 seconds without progress, and they are not counted.
+
 ## Memory
 
 Each proxy pod has a memory budget of 70 % of its container memory limit (`gateway.proxy.resources.limits.memory`,
@@ -173,8 +196,9 @@ The marks hold for the whole pod: one busy listener can bring them about for all
 
 Connections are closed in this order:
 
-1. Those with a write that has made no progress for 1 second or longer, because the client or the backend does not read.
-   The source with the most connections pays first.
+1. Those that have been [finished](#finished-connections) for 1 second or longer and still have unsent data, then those with a
+   write that has made no progress for 1 second or longer, because the client or the backend does not read. The source with
+   the most connections pays first.
 2. Those of sources with more than 16 open connections. The source with the most pays first: its silent connections, then
    those without traffic for 10 seconds, then the others. The number is counted anew after every close.
 3. Those of all other sources: silent ones, then those without traffic for 10 seconds, then the others.
@@ -188,8 +212,13 @@ Closing also stops when it cannot help: when no connection is open, or when all 
 limit outside the heap. The heap of the process then takes most of the memory. New connections are still accepted there, as
 long as everything reserved is at most 5 % of the limit.
 
-The guard does not close UDP sessions. It counts them when it estimates how much memory a close frees. Every close writes an
-`l4_evicted` audit event with the reason `memory`.
+The guard estimates what a close frees: the memory outside the heap, less 4 KiB for each UDP session, divided by the number
+of open connections. The buffers of one connection can hold at most eight times `socketBufferBytes`, and 16 KiB are added
+for its sockets: 272 KiB by default. When the estimate is higher than that, the open connections are not the cause. The guard
+then closes only connections of the first kind, and otherwise only counts the budget as spent.
+
+The guard does not close UDP sessions. Every close writes an `l4_evicted` audit event with the reason `memory`. An MQTT broker
+sees such a close as a lost connection and publishes the client's Will.
 
 Connections that the guard closes end with a TCP reset on both sides. So do idle connections that make room for a new one
 from the first mark on. After an orderly close the kernel would keep the unsent data of a client that does not read.

@@ -17,8 +17,10 @@
 //!
 //! The allocator keeps freed heap memory for new connections and does not return it, so a close
 //! frees only kernel memory at once. The guard therefore estimates a connection by the memory
-//! outside the heap, of which UDP sessions, which it does not close, have an equal part. It does
-//! not try to get below the memory that no close can free plus the distance between the two
+//! outside the heap, less [`UDP_SESSION_KERNEL`] for each UDP session, which it does not close,
+//! and by no more than the buffers of its sockets can hold. When there is more memory than the
+//! open connections can hold, they are not the cause: only those that hold unsent data go then
+//! ([`Closes::quiet`] is 0), and without any the guard only holds. It does not try to get below the memory that no close can free plus the distance between the two
 //! marks, and there is no Shed while closes could free less than [`WORTH_PERCENT`] of the limit.
 //!
 //! [`ConnTable::shed`]: crate::conn::ConnTable::shed
@@ -32,6 +34,8 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+
+use fastwaf_gw_model::CompiledListener;
 
 use crate::Ctx;
 use crate::conn::{BLOCKED_MS, ConnInfo, MEMORY};
@@ -53,6 +57,10 @@ pub const WORTH_PERCENT: u64 = 3;
 pub const REUSE_PERCENT: u64 = 5;
 /// Failed readings in a row until the guard is off.
 pub const MISSES: u32 = 5;
+/// Kernel memory of a UDP session.
+pub const UDP_SESSION_KERNEL: u64 = 4 * 1024;
+/// Kernel memory of a connection beside its buffers.
+pub const SOCKETS_KERNEL: u64 = 16 * 1024;
 /// Most connections closed per tick.
 pub const MAX_CLOSES: usize = 512;
 
@@ -105,15 +113,45 @@ pub struct Guard {
     closed: [u64; 2],
     /// What closing one connection frees, by the last reading.
     each: u64,
-    /// Below the second mark, and there is something to close.
+    /// Shed goes on only while there is something to close.
     optional: bool,
+}
+
+/// What is open at a reading.
+#[derive(Clone, Copy, Debug)]
+pub struct Open {
+    /// TCP and TLS connections.
+    pub conns: usize,
+    /// UDP sessions.
+    pub udp: usize,
+    /// Most kernel memory of one connection.
+    pub most: u64,
+}
+
+impl Open {
+    /// `conns` connections with buffers of any size.
+    pub fn of(conns: usize) -> Self {
+        Open {
+            conns,
+            udp: 0,
+            most: u64::MAX,
+        }
+    }
+
+    /// The most kernel memory of a connection whose two sockets have buffers of
+    /// `socket_buffer` bytes; the kernel uses twice that per buffer.
+    pub fn most(socket_buffer: u32) -> u64 {
+        4 * 2 * u64::from(socket_buffer) + SOCKETS_KERNEL
+    }
 }
 
 /// How many connections to close.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Closes {
-    /// To get below the first mark: connections that hold memory without moving data.
+    /// To get below the first mark: connections that hold unsent data.
     pub any: usize,
+    /// Of these: also silent and idle ones.
+    pub quiet: usize,
     /// Of these, to get below the second mark: any connection.
     pub active: usize,
 }
@@ -124,12 +162,15 @@ impl Guard {
         self.state
     }
 
-    /// Takes a reading with `open` connections and `udp` UDP sessions; [`Guard::closed`]
-    /// follows.
-    pub fn step(&mut self, m: Sample, open: usize, udp: usize) -> Closes {
+    /// Takes a reading; [`Guard::closed`] follows.
+    pub fn step(&mut self, m: Sample, open: Open) -> Closes {
         let mark = |percent| m.limit / 100 * percent;
-        let each = m.used.saturating_sub(m.anon) / (open + udp).max(1) as u64;
-        let fixed = m.used - each * open as u64;
+        let kernel = m.used.saturating_sub(m.anon);
+        let conns = kernel.saturating_sub(open.udp as u64 * UDP_SESSION_KERNEL);
+        let share = conns.checked_div(open.conns as u64).unwrap_or(0);
+        let each = share.min(open.most);
+        let explained = share == each;
+        let fixed = m.used - each * open.conns as u64;
         let hold = mark(HOLD_PERCENT);
         let shed = mark(SHED_PERCENT).max(fixed + mark(WORTH_PERCENT));
         let target = (fixed + mark(SHED_PERCENT - HOLD_PERCENT)).clamp(hold, shed);
@@ -153,9 +194,10 @@ impl Guard {
         };
         let closes = Closes {
             any: above(target),
-            active: above(shed),
+            quiet: if explained { above(target) } else { 0 },
+            active: if explained { above(shed) } else { 0 },
         };
-        self.optional = m.used <= shed && closes.any > 0;
+        self.optional = (m.used <= shed || !explained) && closes.any > 0;
         closes
     }
 
@@ -215,9 +257,17 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
         }
         gauge("usage", m.used);
         gauge("limit", m.limit);
-        let open = ctx.conns.len();
+        let open = Open {
+            conns: ctx.conns.len(),
+            udp: ctx.conns.udp.load(Ordering::Acquire),
+            most: ctx.store.load().map_or(u64::MAX, |s| {
+                let default = s.settings.budget.socket_buffer();
+                let of = |l: &CompiledListener| l.ir.limits.socket_buffer(&s.settings.budget);
+                Open::most(s.listeners.iter().map(of).fold(default, u32::max))
+            }),
+        };
         let before = guard.state();
-        let closes = guard.step(m, open, ctx.conns.udp.load(Ordering::Acquire));
+        let closes = guard.step(m, open);
         if guard.state() == State::Shed {
             ctx.budget.refuse();
         }
@@ -228,7 +278,7 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
             tracing::info!(
                 usage = m.used,
                 limit = m.limit,
-                open,
+                open = open.conns,
                 ?state,
                 "memory guard"
             );
@@ -253,10 +303,12 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
 /// A TCP socket of a connection. It is reset when it is dropped if the connection asks for it
 /// ([`ConnInfo::reset_on_close`]), or when the connection ended with a stalled write
 /// ([`ConnInfo::is_stalled`]) and this is the socket whose peer does not read. The other one is
-/// closed in order, so its peer gets what was written.
+/// closed in order, so its peer gets what was written: the FIN is sent, and the connection keeps
+/// the stream until the peer has taken the data ([`crate::linger`]).
 #[derive(Debug)]
 pub struct Socket {
-    stream: TcpStream,
+    /// `None` only while it is dropped.
+    stream: Option<TcpStream>,
     conn: Arc<ConnInfo>,
     /// Since when a write waits for the peer.
     waiting: Option<Instant>,
@@ -266,24 +318,41 @@ impl Socket {
     /// `stream` as a socket of `conn`.
     pub fn new(stream: TcpStream, conn: &Arc<ConnInfo>) -> Self {
         Socket {
-            stream,
+            stream: Some(stream),
             conn: Arc::clone(conn),
             waiting: None,
         }
     }
 
-    /// The stream.
-    pub fn get_ref(&self) -> &TcpStream {
-        &self.stream
+    /// Reads without taking the data out ([`TcpStream::peek`]).
+    pub async fn peek(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match &self.stream {
+            Some(s) => s.peek(buf).await,
+            None => Err(gone()),
+        }
     }
+
+    fn stream(&mut self) -> std::io::Result<Pin<&mut TcpStream>> {
+        self.stream.as_mut().map(Pin::new).ok_or_else(gone)
+    }
+}
+
+fn gone() -> std::io::Error {
+    std::io::ErrorKind::NotConnected.into()
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
+        let Some(stream) = self.stream.take() else {
+            return;
+        };
         let half = Duration::from_millis(BLOCKED_MS / 2);
         let unread = self.waiting.is_some_and(|since| since.elapsed() >= half);
         if self.conn.is_reset() || (self.conn.is_stalled() && unread) {
-            let _ = socket2::SockRef::from(&self.stream).set_linger(Some(Duration::ZERO));
+            crate::linger::reset(stream);
+        } else {
+            let _ = socket2::SockRef::from(&stream).shutdown(std::net::Shutdown::Write);
+            self.conn.keep_socket(stream);
         }
     }
 }
@@ -294,7 +363,7 @@ impl AsyncRead for Socket {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_read(cx, buf)
+        self.get_mut().stream()?.poll_read(cx, buf)
     }
 }
 
@@ -305,7 +374,7 @@ impl AsyncWrite for Socket {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
-        let r = Pin::new(&mut this.stream).poll_write(cx, buf);
+        let r = this.stream()?.poll_write(cx, buf);
         if r.is_pending() {
             this.waiting.get_or_insert_with(Instant::now);
         } else {
@@ -315,11 +384,11 @@ impl AsyncWrite for Socket {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_flush(cx)
+        self.get_mut().stream()?.poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
+        self.get_mut().stream()?.poll_shutdown(cx)
     }
 }
 
@@ -354,7 +423,7 @@ mod tests {
             (869, State::Hold),
             (749, State::Normal),
         ] {
-            g.step(at(used, 500), 100, 0);
+            g.step(at(used, 500), Open::of(100));
             assert_eq!(g.state(), state, "at {used}");
         }
     }
@@ -366,7 +435,7 @@ mod tests {
         let m = at(900, 500);
         let mut total = 0;
         for _ in 0..3 {
-            let n = g.step(m, open, 0).any;
+            let n = g.step(m, Open::of(open)).any;
             assert!(n <= MAX_CLOSES);
             total += n;
             g.closed(n);
@@ -374,55 +443,83 @@ mod tests {
         assert_eq!(total, 3 * MAX_CLOSES, "100 MiB at 50 KiB each: 2000");
         let mut g = Guard::default();
         let m = at(880, 368);
-        let first = g.step(m, 1_024, 0).any;
+        let first = g.step(m, Open::of(1_024)).any;
         assert_eq!(first, 160, "80 MiB at 0.5 MiB each");
         g.closed(first);
         for _ in 0..2 {
-            assert_eq!(g.step(m, 860, 0).any, 0, "nothing freed yet");
+            assert_eq!(g.step(m, Open::of(860)).any, 0, "nothing freed yet");
             g.closed(0);
         }
-        assert!(g.step(m, 860, 0).any > 0, "it was not freed");
+        assert!(g.step(m, Open::of(860)).any > 0, "it was not freed");
     }
 
     #[test]
     fn active_connections_are_for_the_second_mark_only() {
         let mut g = Guard::default();
-        let c = g.step(at(880, 368), 1_024, 0);
+        let c = g.step(at(880, 368), Open::of(1_024));
         assert_eq!((c.any, c.active), (160, 20));
         g.closed(0);
-        let c = g.step(at(860, 348), 1_024, 0);
+        let c = g.step(at(860, 348), Open::of(1_024));
         assert_eq!((c.any, c.active), (120, 0));
         g.closed(1);
         assert_eq!(g.state(), State::Shed);
         g.closed(0);
         assert_eq!(g.state(), State::Hold, "nothing else is left to close");
-        assert_eq!(g.step(at(860, 348), 1_024, 0), Closes::default());
+        assert_eq!(g.step(at(860, 348), Open::of(1_024)), Closes::default());
     }
 
     #[test]
     fn a_heap_near_the_marks_does_not_close_every_connection() {
         let mut g = Guard::default();
-        g.step(at(880, 810), 1_000, 0);
+        g.step(at(880, 810), Open::of(1_000));
         assert_eq!(g.state(), State::Shed);
-        g.step(at(860, 810), 1_000, 0);
+        g.step(at(860, 810), Open::of(1_000));
         assert_eq!(g.state(), State::Hold);
     }
 
     #[test]
     fn no_shed_when_closing_cannot_help() {
-        let shed = |m, open, udp| {
+        let most = Open::most(32 * 1024);
+        let shed = |m, conns, udp| {
             let mut g = Guard::default();
-            g.step(m, open, udp);
+            g.step(m, Open { conns, udp, most });
             g.state() == State::Shed
         };
         assert!(!shed(at(880, 880), 0, 0), "no connection");
         assert!(!shed(at(990, 300), 0, 500), "UDP sessions only");
         assert!(!shed(at(909, 880), 1_000, 0), "29 MiB could be freed");
         assert!(shed(at(911, 880), 1_000, 0));
-        assert!(!shed(at(880, 600), 50, 950), "nearly all of it is UDP");
-        assert!(shed(at(880, 600), 500, 500));
+        assert!(
+            !shed(at(880, 600), 100, 0),
+            "100 connections cannot hold it"
+        );
+        assert!(shed(at(880, 600), 500, 0));
+        assert!(!shed(at(880, 800), 500, 14_000), "most of it is UDP");
         let mut g = Guard::default();
-        assert_eq!(g.step(at(880, 380), 500, 500).any, 160, "0.5 MiB each");
+        let open = Open {
+            conns: 1_024,
+            udp: 256,
+            most: u64::MAX,
+        };
+        assert_eq!(g.step(at(881, 368), open).any, 162, "0.5 MiB each");
+    }
+
+    #[test]
+    fn memory_the_connections_cannot_hold_closes_only_those_with_unsent_data() {
+        let mut g = Guard::default();
+        let open = |conns| Open {
+            conns,
+            udp: 0,
+            most: Open::most(32 * 1024),
+        };
+        let c = g.step(at(890, 400), open(1_000));
+        assert_eq!(g.state(), State::Shed);
+        assert!(c.any > 0);
+        assert_eq!((c.quiet, c.active), (0, 0));
+        g.closed(0);
+        assert_eq!(g.state(), State::Hold, "nothing to gain");
+        let c = g.step(at(890, 400), open(2_000));
+        assert!(c.quiet == c.any && c.active > 0, "they can hold it");
     }
 
     #[test]

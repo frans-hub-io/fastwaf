@@ -510,7 +510,10 @@ async fn revoked_client_id_is_closed_at_its_next_message() {
         m.closed_value("mqtt", "revoked") == 2
     })
     .await;
-    assert_eq!(m.closed_total("mqtt"), 2);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_total("mqtt") == 2
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -583,7 +586,10 @@ async fn passthrough_override_switches_to_raw_at_the_next_frame_and_is_drained_w
         m.closed_value("mqtt", "drain") == 1
     })
     .await;
-    assert_eq!(m.closed_total("mqtt"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_total("mqtt") == 1
+    })
+    .await;
     let drained: Vec<_> = log
         .lock()
         .unwrap()
@@ -727,8 +733,14 @@ async fn a_passthrough_override_expires_on_the_proxy_clock_and_timers_follow_sna
         1,
         "an override cleared by the controller before its end is not reported as expired"
     );
-    assert_eq!(proxy.ctx.metrics.closed_value("mqtt", "drain"), 1);
-    assert_eq!(proxy.ctx.metrics.closed_total("mqtt"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("mqtt", "drain") == 1
+    })
+    .await;
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_total("mqtt") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1197,7 +1209,10 @@ async fn a14_failed_dial_answers_connack_server_unavailable() {
             && m.closed_value("mqtt", "timeout") == 1
     })
     .await;
-    assert_eq!(m.closed_total("mqtt"), 3);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_total("mqtt") == 3
+    })
+    .await;
     eventually("buffers released", Duration::from_secs(2), || {
         proxy.ctx.conns.is_empty() && proxy.ctx.conns.capacity_totals() == (0, 0)
     })
@@ -1224,7 +1239,10 @@ async fn a14_upstream_closing_before_its_connack_answers_connack_server_unavaila
         m.closed_value("mqtt", "upstream") == 2
     })
     .await;
-    assert_eq!(m.closed_total("mqtt"), 2);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_total("mqtt") == 2
+    })
+    .await;
 
     let (proxy, _) = start_proxy();
     let at_once = dead_broker(false).await;
@@ -1316,9 +1334,18 @@ async fn closes_the_proxy_decides_send_disconnect_to_the_broker() {
     })
     .await;
     let m = &proxy.ctx.metrics;
-    assert_eq!(m.closed_value("mqtt", "revoked"), 1);
-    assert_eq!(m.closed_value("mqtt", "denied_no_nack"), 1);
-    assert_eq!(m.closed_value("mqtt", "protocol"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("mqtt", "revoked") == 1
+    })
+    .await;
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("mqtt", "denied_no_nack") == 1
+    })
+    .await;
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("mqtt", "protocol") == 1
+    })
+    .await;
 }
 
 fn mtls_world(broker: SocketAddr, port: u16, policy: MqttPolicyIr) -> World {

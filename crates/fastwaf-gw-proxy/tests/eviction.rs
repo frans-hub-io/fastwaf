@@ -94,7 +94,10 @@ async fn a_source_over_its_handshake_cap_replaces_its_own_silent_connection() {
             .is_some(),
         "the source's own silent connection made room"
     );
-    assert_eq!(proxy.ctx.metrics.closed_value("hs", "evicted"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("hs", "evicted") == 1
+    })
+    .await;
     assert!(tls_echo(other).await);
 }
 
@@ -114,7 +117,10 @@ async fn a_listener_out_of_handshake_slots_closes_the_oldest_silent_connection()
             .is_some()
     );
     assert!(tls_echo(second).await);
-    assert_eq!(proxy.ctx.metrics.closed_value("hs", "evicted"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("hs", "evicted") == 1
+    })
+    .await;
 }
 
 /// Idle for this long makes a connection a candidate: half of `idleTimeoutMs` below.
@@ -551,7 +557,10 @@ async fn a_source_keeps_its_silent_connections_beside_many_single_ones() {
     assert!(is_closed(&mut singles[0]).await);
     assert!(is_closed(&mut singles[1]).await);
     assert!(is_open(&mut singles[2]).await);
-    assert_eq!(proxy.ctx.metrics.closed_value("full", "evicted"), 2);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        proxy.ctx.metrics.closed_value("full", "evicted") == 2
+    })
+    .await;
 }
 
 const RESERVE: u64 = 32 * 1024;
@@ -608,7 +617,10 @@ async fn a_spent_memory_budget_makes_room_on_every_listener() {
     assert!(is_open(&mut held[4]).await);
     let m = &proxy.ctx.metrics;
     assert_eq!(m.connections_value("other", "admission"), 1);
-    assert_eq!(m.closed_value("full", "evicted_idle"), 4);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("full", "evicted_idle") == 4
+    })
+    .await;
     assert!(proxy.ctx.budget.used() <= 6 * RESERVE);
     assert!(proxy.ctx.budget.used() >= RESERVE + TLS_CONN_RESERVE);
     assert!(audit_count(&log, "l4_evicted") >= 2);
@@ -671,7 +683,10 @@ async fn a_smaller_listener_keeps_its_idle_connections_while_another_spends_the_
     assert_eq!(m.closed_value("other", "evicted_idle"), 0);
     let mut newcomer = talking(5, ports[1]).await;
     assert!(is_open(&mut newcomer).await, "its own listener makes room");
-    assert_eq!(m.closed_value("other", "evicted_idle"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("other", "evicted_idle") == 1
+    })
+    .await;
     assert_eq!(m.closed_value("full", "evicted_idle"), 0);
     stop.store(true, Ordering::Release);
     active.await.unwrap();
@@ -700,7 +715,10 @@ async fn a_spent_budget_makes_room_on_the_newcomers_own_listener_first() {
         idle.push(talking(last, ports[0]).await);
     }
     let m = &proxy.ctx.metrics;
-    assert_eq!(m.closed_value("full", "evicted_idle"), 4);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("full", "evicted_idle") == 4
+    })
+    .await;
     assert_eq!(m.closed_value("other", "evicted_idle"), 0);
     let stop = Arc::new(AtomicBool::new(false));
     let active = keep_active(quiet, Arc::clone(&stop));
@@ -713,7 +731,10 @@ async fn a_spent_budget_makes_room_on_the_newcomers_own_listener_first() {
         is_open(&mut newcomer).await,
         "the larger listener makes room"
     );
-    assert_eq!(m.closed_value("full", "evicted_idle"), 5);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("full", "evicted_idle") == 5
+    })
+    .await;
     stop.store(true, Ordering::Release);
     active.await.unwrap();
 }
@@ -734,7 +755,10 @@ async fn one_connection_closes_at_most_one_that_is_its_sources_only_one() {
         "it needs the memory of three"
     );
     let m = &proxy.ctx.metrics;
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("full", "evicted_idle") == 1
+    })
+    .await;
     assert!(is_closed(&mut idle[0]).await);
     for s in &mut idle[1..] {
         assert!(is_open(s).await);
@@ -784,7 +808,10 @@ async fn a_source_that_connects_and_leaves_closes_one_idle_connection_of_others(
         let mut again = connect_from(9, port).await;
         assert!(is_closed(&mut again).await);
     }
-    assert_eq!(m.closed_value("full", "evicted_idle"), 1);
+    eventually("the close is counted", Duration::from_secs(1), || {
+        m.closed_value("full", "evicted_idle") == 1
+    })
+    .await;
     for s in &mut quiet[1..] {
         assert!(is_open(s).await);
     }
