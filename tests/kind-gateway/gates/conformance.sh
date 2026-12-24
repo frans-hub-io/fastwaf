@@ -16,6 +16,7 @@ udp_poll() {
 }
 udp_poll > "$WORK/conformance-udp-metrics.txt" 2>&1 &
 upoll=$!
+trap 'kill "$upoll" 2> /dev/null || true' EXIT
 if [ "${SKIP_RUNS:-0}" != 1 ]; then
   "$G/conformance-run.sh" a sigs.k8s.io/gateway-api/conformance TestConformance || true
   "$G/conformance-run.sh" b . TestRunB || true
