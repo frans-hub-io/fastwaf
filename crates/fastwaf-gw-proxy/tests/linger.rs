@@ -134,6 +134,50 @@ async fn finished_connections_with_unread_data_count_for_their_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_probe_the_connection_stays_counted_until_the_peer_closes_or_is_reset() {
+    let (proxy, _) = start_proxy();
+    proxy.ctx.conns.probe.turn_off();
+    let port = world(&proxy, pages(PAGE).await, |_| {}).await;
+    let m = &proxy.ctx.metrics;
+    for _ in 0..5 {
+        let mut s = connect(port).await;
+        s.write_all(b"GET").await.unwrap();
+        let mut page = Vec::new();
+        s.read_to_end(&mut page).await.unwrap();
+        assert_eq!(page.len(), PAGE);
+        drop(s);
+        eventually("the end", Duration::from_secs(1), || {
+            proxy.ctx.conns.is_empty()
+        })
+        .await;
+    }
+    assert_eq!(m.closed_value("tcp", "stalled"), 0);
+    let mut s = ask(port, true).await;
+    let start = Instant::now();
+    let mut byte = [0_u8; 1];
+    while !was_reset(&s) && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if start.elapsed() < Duration::from_millis(1_000) {
+            assert_eq!(proxy.ctx.conns.len(), 1, "it holds its slot");
+            assert_eq!(proxy.ctx.budget.used(), RESERVE);
+        }
+        if s.read(&mut byte).await.is_err() {
+            break;
+        }
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "reading a little does not keep it"
+    );
+    eventually("the end", Duration::from_secs(1), || {
+        proxy.ctx.conns.is_empty() && proxy.ctx.budget.used() == 0
+    })
+    .await;
+    assert_eq!(m.closed_value("tcp", "stalled"), 1);
+    assert_eq!(leftovers(port), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_reads_gets_all_and_an_orderly_close_at_once() {
     let (proxy, _) = start_proxy();
     let port = world(&proxy, pages(PAGE).await, |_| {}).await;

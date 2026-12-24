@@ -563,6 +563,9 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
         memory_limit,
         ..ProxyOptions::default()
     });
+    if proxy.ctx.conns.probe.works().await == Some(false) {
+        linger::warn_blind();
+    }
     let guard = tokio::spawn(memguard::run(
         Arc::clone(&proxy.ctx),
         memguard::CGROUP.into(),

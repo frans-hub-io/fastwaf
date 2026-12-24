@@ -9,11 +9,12 @@
 //! that time, is reset. When everything has arrived already, the connection ends at once.
 //!
 //! The kernel tells the length of a send queue over a `sock_diag` netlink socket ([`Probe`]).
-//! Where it does not, the socket is closed in order with a `TCP_USER_TIMEOUT` of
-//! [`BLIND_TIMEOUT`].
+//! Where it does not, the connection is kept in the same way until the peer has closed its side
+//! too, for `writeStallMs` at most.
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,9 +34,10 @@ pub const MAX_DECIDED: Duration = Duration::from_secs(1);
 /// After this time the connection is the first to make room, and the first the memory guard
 /// closes. The last data of most connections has arrived by then.
 pub const GRACE: Duration = Duration::from_secs(1);
-/// `TCP_USER_TIMEOUT` of a socket whose send queue cannot be read.
-pub const BLIND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_millis(250);
+/// The pause between two looks at peers that have taken nothing for [`QUIET`].
+const QUIET_PAUSE: Duration = Duration::from_secs(1);
+const QUIET: Duration = Duration::from_secs(2);
 
 /// How the wait for the peer ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +59,10 @@ const HEADER: usize = 16;
 
 /// Reads the length of send queues.
 #[derive(Debug, Default)]
-pub struct Probe(Mutex<(Option<Socket>, u32)>);
+pub struct Probe {
+    netlink: Mutex<(Option<Socket>, u32)>,
+    off: AtomicBool,
+}
 
 /// `inet_diag_req_v2` for one TCP socket, with its netlink header.
 fn request(local: SocketAddr, peer: SocketAddr, seq: u32) -> Vec<u8> {
@@ -88,14 +93,17 @@ fn request(local: SocketAddr, peer: SocketAddr, seq: u32) -> Vec<u8> {
     m
 }
 
-/// The queue in an answer: `None` when it has none.
-fn queued(answer: &[u8]) -> Option<u32> {
+/// The queue in an answer: `None` when it has none. The kernel answers `ENOENT` for a socket it
+/// does not know, and also when it cannot look up TCP sockets at all. `connected` tells the two
+/// apart: a socket that still has a peer is one it should know.
+fn queued(answer: &[u8], connected: impl FnOnce() -> bool) -> Option<u32> {
     let word = |at: usize| {
         let b = answer.get(at..at + 4)?;
         Some(u32::from_ne_bytes(b.try_into().ok()?))
     };
     match u16::from_ne_bytes(answer.get(4..6)?.try_into().ok()?) {
-        NLMSG_ERROR => (word(HEADER)? == (-ENOENT).cast_unsigned()).then_some(0),
+        NLMSG_ERROR if word(HEADER)? == (-ENOENT).cast_unsigned() => (!connected()).then_some(0),
+        NLMSG_ERROR => None,
         SOCK_DIAG_BY_FAMILY => match answer.get(HEADER + 1)? {
             // FIN_WAIT2, TIME_WAIT, CLOSE; LISTEN: the socket itself is gone.
             5 | 6 | 7 | 10 => Some(0),
@@ -112,17 +120,42 @@ impl Probe {
         let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
             return Some(0);
         };
-        let mut slot = lock(&self.0);
+        if self.off.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut slot = lock(&self.netlink);
         let (sock, seq) = &mut *slot;
         *seq = seq.wrapping_add(1);
-        let answer = Self::ask(sock, &request(local, peer, *seq), *seq);
+        let connected = || stream.peer_addr().is_ok();
+        let answer = Self::ask(sock, &request(local, peer, *seq), *seq, connected);
         if answer.is_none() {
             *sock = None;
         }
         answer
     }
 
-    fn ask(sock: &mut Option<Socket>, request: &[u8], seq: u32) -> Option<u32> {
+    /// Whether the kernel tells the length of send queues, tried on a connection to itself;
+    /// `None` when there is no such connection to try it on.
+    pub async fn works(&self) -> Option<bool> {
+        let l = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .ok()?;
+        let stream = TcpStream::connect(l.local_addr().ok()?).await.ok()?;
+        Some(self.unsent(&stream).is_some())
+    }
+
+    /// Makes the probe fail from now on, as on a kernel without `sock_diag`; for tests.
+    #[doc(hidden)]
+    pub fn turn_off(&self) {
+        self.off.store(true, Ordering::Relaxed);
+    }
+
+    fn ask(
+        sock: &mut Option<Socket>,
+        request: &[u8],
+        seq: u32,
+        connected: impl FnOnce() -> bool,
+    ) -> Option<u32> {
         if sock.is_none() {
             let kind = Type::DGRAM.nonblocking().cloexec();
             let protocol = Protocol::from(NETLINK_SOCK_DIAG);
@@ -135,7 +168,7 @@ impl Probe {
             let n = sock.read(&mut answer).ok()?;
             let answer = answer.get(..n)?;
             if answer.get(8..12)? == seq.to_ne_bytes() {
-                return queued(answer);
+                return queued(answer, connected);
             }
         }
     }
@@ -153,6 +186,16 @@ struct Left {
     until: Instant,
 }
 
+/// Logs once per process that finished connections are kept without knowing their send queue.
+pub fn warn_blind() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "no sock_diag for TCP: a finished connection is kept until its peer closes, for the write stall timeout at most"
+        );
+    });
+}
+
 /// Waits until the peers of `conn`'s closed sockets have taken their data; each has at most
 /// `stall` without taking any.
 pub async fn finish(probe: &Probe, conn: &Arc<ConnInfo>, stall: Duration) -> Ended {
@@ -161,20 +204,21 @@ pub async fn finish(probe: &Probe, conn: &Arc<ConnInfo>, stall: Duration) -> End
     let mut ended = Ended::Sent;
     let mut left = Vec::new();
     for stream in conn.take_sockets() {
-        match probe.unsent(&stream) {
-            Some(0 | 1) => {}
-            Some(queued) => {
-                let slow = Duration::from_secs(u64::from(queued / MIN_RATE));
-                let most = if decided { MAX_DECIDED } else { MAX };
-                left.push(Left {
-                    stream,
-                    queued,
-                    moved: start,
-                    until: start + (stall + slow).min(most),
-                });
+        let most = if decided { MAX_DECIDED } else { MAX };
+        let (queued, slow) = match probe.unsent(&stream) {
+            Some(0 | 1) => continue,
+            Some(n) => (n, Duration::from_secs(u64::from(n / MIN_RATE))),
+            None => {
+                warn_blind();
+                (u32::MAX, Duration::ZERO)
             }
-            None => close_blind(&stream),
-        }
+        };
+        left.push(Left {
+            stream,
+            queued,
+            moved: start,
+            until: start + (stall + slow).min(most),
+        });
     }
     if left.is_empty() {
         return ended;
@@ -191,8 +235,9 @@ pub async fn finish(probe: &Probe, conn: &Arc<ConnInfo>, stall: Duration) -> End
             }
             () = tokio::time::sleep(pause) => {}
         }
-        pause = (pause * 2).min(MAX_PAUSE);
         let now = Instant::now();
+        let quiet = left.iter().all(|l| now - l.moved >= QUIET);
+        pause = (pause * 2).min(if quiet { QUIET_PAUSE } else { MAX_PAUSE });
         if !offered && now - start >= GRACE {
             conn.offer();
             offered = true;
@@ -203,10 +248,7 @@ pub async fn finish(probe: &Probe, conn: &Arc<ConnInfo>, stall: Duration) -> End
                 Some(0 | 1) => continue,
                 Some(n) if n < l.queued => (l.queued, l.moved) = (n, now),
                 Some(_) => {}
-                None => {
-                    close_blind(&l.stream);
-                    continue;
-                }
+                None => warn_blind(),
             }
             if now >= l.until || now - l.moved >= stall {
                 reset(l.stream);
@@ -218,17 +260,6 @@ pub async fn finish(probe: &Probe, conn: &Arc<ConnInfo>, stall: Duration) -> End
         left = waiting;
     }
     ended
-}
-
-fn close_blind(stream: &TcpStream) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!("no sock_diag: closed connections with unsent data are not counted");
-    });
-    #[cfg(target_os = "linux")]
-    let _ = SockRef::from(stream).set_tcp_user_timeout(Some(BLIND_TIMEOUT));
-    #[cfg(not(target_os = "linux"))]
-    let _ = stream;
 }
 
 #[cfg(test)]
@@ -272,15 +303,24 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_check_at_the_start_sees_a_probe_that_fails() {
+        let probe = Probe::default();
+        assert_eq!(probe.works().await, Some(true));
+        probe.turn_off();
+        assert_eq!(probe.works().await, Some(false));
+    }
+
     #[test]
     fn an_answer_without_a_queue_is_unknown() {
         let mut error = vec![0; 20];
         error[4..6].copy_from_slice(&NLMSG_ERROR.to_ne_bytes());
         error[16..20].copy_from_slice(&(-ENOENT).to_ne_bytes());
-        assert_eq!(queued(&error), Some(0), "no such socket");
+        assert_eq!(queued(&error, || false), Some(0), "no such socket");
+        assert_eq!(queued(&error, || true), None, "no lookup of TCP sockets");
         error[16..20].copy_from_slice(&(-1_i32).to_ne_bytes());
-        assert_eq!(queued(&error), None);
-        assert_eq!(queued(&[]), None);
-        assert_eq!(queued(&[0; 200]), None);
+        assert_eq!(queued(&error, || false), None);
+        assert_eq!(queued(&[], || false), None);
+        assert_eq!(queued(&[0; 200], || false), None);
     }
 }

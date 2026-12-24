@@ -144,8 +144,9 @@ the backend's.
 - A connection that ends with a reset this way counts as `stalled`, unless the proxy had decided to close it.
 
 The proxy reads the length of the send queue over a `sock_diag` netlink socket, which needs no privileges. Where the
-kernel or a sandbox does not offer it, the proxy logs `no sock_diag` once and closes such sockets at once. The kernel then
-drops them after 5 seconds without progress, and they are not counted.
+kernel or a sandbox does not offer it, the proxy logs `no sock_diag for TCP` once at the start. It then cannot see whether the
+data has arrived. A finished connection ends when the peer has closed its side too. Otherwise it is kept, and counted, for
+`writeStallTimeoutMs` at most, and then reset. On such a node a client that needs longer than that for the last data loses the rest.
 
 ## Memory
 
@@ -213,8 +214,8 @@ limit outside the heap. The heap of the process then takes most of the memory. N
 long as everything reserved is at most 5 % of the limit.
 
 The guard estimates what a close frees: the memory outside the heap, less 4 KiB for each UDP session, divided by the number
-of open connections. The buffers of one connection can hold at most eight times `socketBufferBytes`, and 16 KiB are added
-for its sockets: 272 KiB by default. When the estimate is higher than that, the open connections are not the cause. The guard
+of open connections. One connection is taken to hold at most twelve times `socketBufferBytes` plus 16 KiB
+for its sockets: 400 KiB by default. The largest buffer size since the start of the pod counts. When the estimate is higher than that, the open connections are not the cause. The guard
 then closes only connections of the first kind, and otherwise only counts the budget as spent.
 
 The guard does not close UDP sessions. Every close writes an `l4_evicted` audit event with the reason `memory`. An MQTT broker

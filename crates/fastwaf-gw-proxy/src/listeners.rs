@@ -960,6 +960,8 @@ async fn accept_loop(
 async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     crate::forward::cap_socket_buffers(&stream, adm.socket_buffer);
+    let largest = &ctx.conns.largest_buffer;
+    largest.fetch_max(adm.socket_buffer, std::sync::atomic::Ordering::Relaxed);
     let conn = Arc::clone(&adm.guard.conn);
     let stream = Socket::new(stream, &conn);
     let grace = || {

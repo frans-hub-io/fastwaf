@@ -915,8 +915,10 @@ pub struct ConnTable {
     pub(crate) tight: AtomicBool,
     /// Open UDP sessions.
     pub(crate) udp: Arc<AtomicUsize>,
+    /// Largest `socketBufferBytes` a connection has had since the start.
+    pub(crate) largest_buffer: AtomicU32,
     /// Reads send queues.
-    pub(crate) probe: crate::linger::Probe,
+    pub probe: crate::linger::Probe,
 }
 
 impl Default for ConnTable {
@@ -931,6 +933,7 @@ impl Default for ConnTable {
             displaced: Mutex::new(Displaced::default()),
             tight: AtomicBool::new(false),
             udp: Arc::default(),
+            largest_buffer: AtomicU32::new(0),
             probe: Default::default(),
         }
     }

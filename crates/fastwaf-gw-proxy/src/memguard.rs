@@ -139,9 +139,10 @@ impl Open {
     }
 
     /// The most kernel memory of a connection whose two sockets have buffers of
-    /// `socket_buffer` bytes; the kernel uses twice that per buffer.
+    /// `socket_buffer` bytes; the kernel uses twice that per buffer, and at times some more, so
+    /// this is half as much again.
     pub fn most(socket_buffer: u32) -> u64 {
-        4 * 2 * u64::from(socket_buffer) + SOCKETS_KERNEL
+        4 * 3 * u64::from(socket_buffer) + SOCKETS_KERNEL
     }
 }
 
@@ -263,7 +264,9 @@ pub async fn run(ctx: Arc<Ctx>, dir: PathBuf) {
             most: ctx.store.load().map_or(u64::MAX, |s| {
                 let default = s.settings.budget.socket_buffer();
                 let of = |l: &CompiledListener| l.ir.limits.socket_buffer(&s.settings.budget);
-                Open::most(s.listeners.iter().map(of).fold(default, u32::max))
+                // Open connections keep the buffers of the snapshot they started with.
+                let had = ctx.conns.largest_buffer.load(Ordering::Relaxed);
+                Open::most(s.listeners.iter().map(of).fold(default.max(had), u32::max))
             }),
         };
         let before = guard.state();
@@ -489,10 +492,7 @@ mod tests {
         assert!(!shed(at(990, 300), 0, 500), "UDP sessions only");
         assert!(!shed(at(909, 880), 1_000, 0), "29 MiB could be freed");
         assert!(shed(at(911, 880), 1_000, 0));
-        assert!(
-            !shed(at(880, 600), 100, 0),
-            "100 connections cannot hold it"
-        );
+        assert!(!shed(at(880, 600), 50, 0), "50 connections cannot hold it");
         assert!(shed(at(880, 600), 500, 0));
         assert!(!shed(at(880, 800), 500, 14_000), "most of it is UDP");
         let mut g = Guard::default();
