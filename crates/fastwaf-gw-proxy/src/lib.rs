@@ -16,6 +16,7 @@
 //!   session makes room on a full listener; [`drain`]: the staged drain;
 //! - [`mqtt`]: the MQTT host on `fastwaf_mqtt::Session`; [`certid`]: the names of a verified
 //!   client certificate for the MQTT identity binding;
+//! - [`waf`]: the WAF engine behind the HTTP core's inspection hook;
 //! - [`metrics`], [`audit`], and the admin server ([`admin_router`]).
 //!
 //! [`Proxy`] is the in-process runtime: tests build it with [`ProxyOptions`], apply snapshots
@@ -38,6 +39,7 @@ pub mod mqtt;
 pub mod sink;
 pub mod tls;
 pub mod udp;
+pub mod waf;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

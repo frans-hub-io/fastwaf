@@ -10,14 +10,17 @@ publish.workspace = true
 
 [dependencies]
 fastwaf-core.workspace = true
+fastwaf-dataplane.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-gw-model.workspace = true
+fastwaf-http-core.workspace = true
 fastwaf-mqtt.workspace = true
 fastwaf-snapshot.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 axum = { workspace = true, features = ["http1", "tokio"] }
 bytes.workspace = true
+http.workspace = true
 ipnet.workspace = true
 prometheus-client.workspace = true
 rustls.workspace = true
@@ -35,6 +38,8 @@ tracing.workspace = true
 rustix = { workspace = true, features = ["param", "thread"] }
 
 [dev-dependencies]
+fastwaf-ir.workspace = true
+fastwaf-rules.workspace = true
 chrono.workspace = true
 fastwaf-heapstats.workspace = true
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

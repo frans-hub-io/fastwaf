@@ -37,6 +37,9 @@ use crate::state::{Readiness, Shared};
 /// Worker threads beyond the evaluation slots, for the bookkeeping between evaluations.
 const EXTRA_WORKERS: usize = 1;
 
+/// Queued commands of one request: a call the proxy gave up on, and the end of the request.
+const COMMANDS: usize = 2;
+
 /// Why an inspection gave no decision. The request must be refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EmbeddedError {
@@ -120,7 +123,7 @@ pub enum BodyDecision {
 
 enum Command {
     Body {
-        data: Vec<u8>,
+        data: Bytes,
         end_of_stream: bool,
         at: Instant,
         reply: oneshot::Sender<BodyDecision>,
@@ -148,7 +151,7 @@ impl Inspection {
     /// Passes a body part ([`BodyDelivery`]).
     pub async fn body(
         &self,
-        data: Vec<u8>,
+        data: Bytes,
         end_of_stream: bool,
     ) -> Result<BodyDecision, EmbeddedError> {
         let (reply, answer) = oneshot::channel();
@@ -190,9 +193,9 @@ impl Inspection {
         answer.await.map_err(|_| EmbeddedError::Lost)
     }
 
-    /// Ends the request: metrics and the audit event follow.
-    pub async fn finish(self, end: StreamEnd) {
-        let _ = self.commands.send(Command::Finish(end)).await;
+    /// Ends the request: metrics and the audit event follow. Never blocks.
+    pub fn finish(self, end: StreamEnd) {
+        let _ = self.commands.try_send(Command::Finish(end));
     }
 }
 
@@ -298,7 +301,7 @@ impl EmbeddedWaf {
                 EmbeddedError::Overloaded
             })?;
         let request_id = RequestId::generate();
-        let (commands, inbox) = mpsc::channel(1);
+        let (commands, inbox) = mpsc::channel(COMMANDS);
         let (reply, answer) = oneshot::channel();
         runtime.spawn(run(
             Arc::clone(&self.shared),

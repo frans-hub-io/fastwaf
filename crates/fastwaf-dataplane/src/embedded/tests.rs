@@ -61,7 +61,7 @@ async fn clean_request_is_allowed_and_an_attack_in_the_query_is_denied() {
         .await
         .expect("decision");
     assert!(matches!(d, HeadDecision::Allow(_)), "{d:?}");
-    tx.finish(StreamEnd::Completed).await;
+    tx.finish(StreamEnd::Completed);
     let (_tx, d) = waf
         .inspect(
             route("orders"),
@@ -95,7 +95,7 @@ async fn buffered_body_decides() {
             ),
             "{d:?}"
         );
-        let d = tx.body(body.to_vec(), true).await.expect("body");
+        let d = tx.body(Bytes::from_static(body), true).await.expect("body");
         assert_eq!(matches!(d, BodyDecision::Deny(_)), blocked, "{d:?}");
         assert_eq!(matches!(d, BodyDecision::Allow(_)), !blocked, "{d:?}");
     }
@@ -113,7 +113,7 @@ async fn body_over_the_limit_is_denied() {
         .inspect(route("orders"), head("POST", "/orders", JSON, false))
         .await
         .expect("decision");
-    let d = tx.body(vec![b' '; 1025], false).await.expect("body");
+    let d = tx.body(vec![b' '; 1025].into(), false).await.expect("body");
     let BodyDecision::Deny(r) = d else {
         panic!("{d:?}")
     };
@@ -132,9 +132,9 @@ async fn streamed_body_continues_until_the_attack_is_seen() {
         "{d:?}"
     );
     let (a, b) = ATTACK.split_at(8);
-    let d = tx.body(a.to_vec(), false).await.expect("first");
+    let d = tx.body(Bytes::from_static(a), false).await.expect("first");
     assert!(matches!(d, BodyDecision::Continue), "{d:?}");
-    let d = tx.body(b.to_vec(), true).await.expect("last");
+    let d = tx.body(Bytes::from_static(b), true).await.expect("last");
     assert!(matches!(d, BodyDecision::Deny(_)), "{d:?}");
 }
 

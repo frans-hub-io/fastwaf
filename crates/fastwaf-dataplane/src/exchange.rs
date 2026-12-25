@@ -748,17 +748,18 @@ impl Exchange {
     /// its slot.
     pub async fn body(
         &mut self,
-        data: Vec<u8>,
+        data: impl AsRef<[u8]> + Send + 'static,
         end_of_stream: bool,
         last_delivery: bool,
         deadline: Instant,
     ) -> Step {
-        self.body_bytes = self.body_bytes.saturating_add(data.len() as u64);
-        if data.len() < BLOCKING_THRESHOLD {
+        let len = data.as_ref().len();
+        self.body_bytes = self.body_bytes.saturating_add(len as u64);
+        if len < BLOCKING_THRESHOLD {
             let step = self
                 .run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
                     tx.on_request_body(BodyChunk {
-                        data: &data,
+                        data: data.as_ref(),
                         end_of_stream,
                         last_delivery,
                     })
@@ -786,7 +787,7 @@ impl Exchange {
             let running = Instant::now();
             let r = catch_unwind(AssertUnwindSafe(|| {
                 tx.on_request_body(BodyChunk {
-                    data: &data,
+                    data: data.as_ref(),
                     end_of_stream,
                     last_delivery,
                 })

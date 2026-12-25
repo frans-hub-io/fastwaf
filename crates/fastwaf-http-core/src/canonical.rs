@@ -8,7 +8,7 @@ use http::{Method, Version};
 
 use crate::client_addr::{self, ClientAddrOptions};
 use crate::framing::{Reject, te_trailers};
-use crate::headers::strip_hop_by_hop;
+use crate::headers::{is_reserved, strip_hop_by_hop};
 use crate::path::{PathOptions, clean_query, normalize_path};
 
 /// What the caller knows about an accepted connection.
@@ -182,6 +182,7 @@ pub(crate) fn canonicalize(
     headers.remove(header::HOST);
     headers.remove(header::CONTENT_LENGTH);
     headers.remove(header::EXPECT);
+    drop_lookalikes(&mut headers);
 
     let peer = conn.peer.ip().to_canonical();
     let resolved = client_addr::resolve(addr, peer, &headers);
@@ -232,6 +233,27 @@ pub(crate) fn canonicalize(
         matched: None,
         te_trailers,
     })
+}
+
+/// Removes headers that a backend which reads `_` as `-` (CGI, WSGI) would take for one that
+/// the proxy writes or removes.
+fn drop_lookalikes(headers: &mut HeaderMap) {
+    let lookalikes: Vec<HeaderName> = headers
+        .keys()
+        .filter(|n| {
+            n.as_str().contains('_') && {
+                let name = n.as_str().replace('_', "-");
+                name.starts_with("x-forwarded-")
+                    || name.starts_with("x-fastwaf-")
+                    || matches!(name.as_str(), "x-real-ip" | "x-request-id")
+                    || HeaderName::from_bytes(name.as_bytes()).is_ok_and(|n| is_reserved(&n))
+            }
+        })
+        .cloned()
+        .collect();
+    for name in lookalikes {
+        headers.remove(name);
+    }
 }
 
 /// Host and authority in canonical form: lower case, no trailing dot.
@@ -356,6 +378,10 @@ mod tests {
                 ("x-forwarded-user", "admin"),
                 ("forwarded", "for=203.0.113.50"),
                 ("x-real-ip", "203.0.113.50"),
+                ("x_forwarded_for", "203.0.113.50"),
+                ("x-forwarded_user", "admin"),
+                ("content_length", "9"),
+                ("x_request_id", "forged"),
             ],
         )
         .unwrap();
