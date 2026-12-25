@@ -84,6 +84,15 @@ pub enum Reason {
     SignatureScore,
     /// Rate limit (hard, 429 with `Retry-After`).
     RateLimited,
+    /// The client address is in a refused category of the address reputation set (hard).
+    IpReputation,
+    /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
+    AdaptiveProtection,
+    /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
+    /// MCP method or tool that is not allowed (hard).
+    ContentPolicy,
+    /// The response breaks its contract or would leak data (hard).
+    ResponseViolation,
     /// No binding and the unmapped action is `failClosed`.
     Unmapped,
     /// Request CPU budget exhausted (failure mode).
@@ -101,7 +110,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 18] = [
+    pub const ALL: [Reason; 22] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -114,6 +123,10 @@ impl Reason {
         Reason::OpenapiViolation,
         Reason::SignatureScore,
         Reason::RateLimited,
+        Reason::IpReputation,
+        Reason::AdaptiveProtection,
+        Reason::ContentPolicy,
+        Reason::ResponseViolation,
         Reason::Unmapped,
         Reason::BudgetExceeded,
         Reason::Overloaded,
@@ -137,6 +150,10 @@ impl Reason {
             Reason::OpenapiViolation => "openapi_violation",
             Reason::SignatureScore => "signature_score",
             Reason::RateLimited => "rate_limited",
+            Reason::IpReputation => "ip_reputation",
+            Reason::AdaptiveProtection => "adaptive_protection",
+            Reason::ContentPolicy => "content_policy",
+            Reason::ResponseViolation => "response_violation",
             Reason::Unmapped => "unmapped",
             Reason::BudgetExceeded => "budget_exceeded",
             Reason::Overloaded => "overloaded",
@@ -156,14 +173,17 @@ impl Reason {
             | Reason::VirtualPatch
             | Reason::ContentTypeMismatch
             | Reason::OpenapiViolation
-            | Reason::SignatureScore => 403,
+            | Reason::SignatureScore
+            | Reason::IpReputation
+            | Reason::ContentPolicy
+            | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation
             | Reason::PathNormalization
             | Reason::LimitExceeded
             | Reason::ParseError => 400,
             Reason::HeaderLimit => 431,
             Reason::BodyOversize => 413,
-            Reason::RateLimited => 429,
+            Reason::RateLimited | Reason::AdaptiveProtection => 429,
             Reason::Unmapped
             | Reason::BudgetExceeded
             | Reason::Overloaded

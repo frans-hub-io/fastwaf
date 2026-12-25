@@ -29,6 +29,8 @@ use fastwaf_ir::FailureMode;
 use fastwaf_snapshot::EngineSnapshot;
 use tokio::task::JoinHandle;
 
+mod response;
+
 use crate::config::NoSnapshotAction;
 use crate::limiter::Slot as EvalSlot;
 use crate::mapping::Resolved;
@@ -40,7 +42,7 @@ use crate::metrics::{
 use crate::state::Shared;
 
 /// Body chunks at least this large run on the blocking pool under the message deadline.
-const BLOCKING_THRESHOLD: usize = 64 * 1024;
+pub(crate) const BLOCKING_THRESHOLD: usize = 64 * 1024;
 /// Most `Step::Pending` rounds per phase call.
 const MAX_PENDING_ROUNDS: usize = 16;
 /// Message budget when no policy is selected (ms).
@@ -101,6 +103,20 @@ pub trait Inspect: Phases + Send + 'static {
     }
     /// Keep plaintext snippets of at most `max_bytes` for payload capture.
     fn set_capture(&mut self, _max_bytes: usize) {}
+    /// Whether the policy inspects the response of this request.
+    fn wants_response(&self) -> bool {
+        false
+    }
+    /// Whether it inspects the response body.
+    fn wants_response_body(&self) -> bool {
+        false
+    }
+    /// The response has no body whatever its headers say.
+    fn set_response_bodyless(&mut self) {}
+    /// The verdict, when a response phase changed the request's.
+    fn response_verdict(&self) -> Option<Verdict> {
+        None
+    }
 }
 
 impl Inspect for Transaction {
@@ -165,6 +181,20 @@ impl Inspect for Transaction {
     }
     fn set_capture(&mut self, max_bytes: usize) {
         Transaction::set_capture(self, max_bytes);
+    }
+    fn wants_response(&self) -> bool {
+        Transaction::wants_response(self)
+    }
+    fn wants_response_body(&self) -> bool {
+        Transaction::wants_response_body(self)
+    }
+    fn set_response_bodyless(&mut self) {
+        Transaction::set_response_bodyless(self);
+    }
+    fn response_verdict(&self) -> Option<Verdict> {
+        self.response_decided()
+            .then(|| self.verdict().cloned())
+            .flatten()
     }
 }
 
@@ -289,6 +319,9 @@ pub struct Exchange {
     message_timeout: Duration,
     gateway_decides: bool,
     otel: Option<Box<fastwaf_observe::RequestSpan>>,
+    /// The response body leaves decoded or edited: once a part of it is out, the rest cannot
+    /// follow as the backend sent it.
+    response_rewritten: bool,
 }
 
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
@@ -469,6 +502,7 @@ impl Exchange {
             message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
             gateway_decides: false,
             otel,
+            response_rewritten: false,
         };
         if ex.snapshot.is_none() {
             ex.shared

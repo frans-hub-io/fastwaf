@@ -22,19 +22,21 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use envoy_types::pb::envoy::config::core::v3::header_value_option::HeaderAppendAction;
-use envoy_types::pb::envoy::config::core::v3::{HeaderValue, HeaderValueOption};
+use envoy_types::pb::envoy::config::core::v3::{HeaderMap, HeaderValue, HeaderValueOption};
 use envoy_types::pb::envoy::extensions::filters::http::ext_proc::v3::ProcessingMode;
 use envoy_types::pb::envoy::extensions::filters::http::ext_proc::v3::processing_mode::{
     BodySendMode, HeaderSendMode,
 };
+use envoy_types::pb::envoy::service::ext_proc::v3::body_mutation::Mutation;
 use envoy_types::pb::envoy::service::ext_proc::v3::external_processor_server::{
     ExternalProcessor, ExternalProcessorServer,
 };
 use envoy_types::pb::envoy::service::ext_proc::v3::processing_request::Request as Req;
 use envoy_types::pb::envoy::service::ext_proc::v3::processing_response::Response as Resp;
 use envoy_types::pb::envoy::service::ext_proc::v3::{
-    BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody, HttpHeaders,
-    HttpTrailers, ImmediateResponse, ProcessingRequest, ProcessingResponse, TrailersResponse,
+    BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse, HttpBody,
+    HttpHeaders, HttpTrailers, ImmediateResponse, ProcessingRequest, ProcessingResponse,
+    TrailersResponse,
 };
 use envoy_types::pb::envoy::r#type::v3::HttpStatus;
 use envoy_types::pb::google::protobuf::{Struct, Value, value::Kind};
@@ -44,7 +46,7 @@ use fastwaf_core::names::{
 };
 use fastwaf_core::{
     Action, AdapterKind, BindingResolution, GatewayKind, HeaderList, RequestHead, RequestId,
-    RequestIdSource, Step, StreamEnd, Verdict,
+    RequestIdSource, ResponseChanges, ResponseHead, Step, StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
@@ -292,6 +294,51 @@ fn skip_rest() -> ProcessingMode {
     }
 }
 
+/// The processing mode of a request whose response is inspected: `request_body` for what is
+/// left of the request, then the response head.
+fn with_response(request_body: i32) -> ProcessingMode {
+    ProcessingMode {
+        response_header_mode: HeaderSendMode::Send as i32,
+        request_body_mode: request_body,
+        ..skip_rest()
+    }
+}
+
+/// The processing mode from the response head on.
+fn response_mode(body: BodySendMode) -> ProcessingMode {
+    ProcessingMode {
+        response_header_mode: HeaderSendMode::Default as i32,
+        response_body_mode: body as i32,
+        response_trailer_mode: if body == BodySendMode::None {
+            HeaderSendMode::Skip as i32
+        } else {
+            HeaderSendMode::Send as i32
+        },
+        ..skip_rest()
+    }
+}
+
+fn response_mutation(changes: &ResponseChanges) -> Option<HeaderMutation> {
+    (!changes.set_headers.is_empty() || !changes.remove_headers.is_empty()).then(|| {
+        HeaderMutation {
+            set_headers: changes
+                .set_headers
+                .iter()
+                .map(|h| header_option(&String::from_utf8_lossy(&h.name), &h.value))
+                .collect(),
+            remove_headers: changes.remove_headers.clone(),
+        }
+    })
+}
+
+fn header_list(map: Option<&HeaderMap>) -> HeaderList {
+    let mut list = HeaderList::new();
+    for hv in map.map(|m| m.headers.as_slice()).unwrap_or_default() {
+        list.push(hv.key.clone().into_bytes(), header_bytes(hv).to_vec());
+    }
+    list
+}
+
 fn tags_value(v: &Verdict) -> Option<Vec<u8>> {
     (v.action != Action::Block && !v.tags.is_empty()).then(|| v.tags.join(",").into_bytes())
 }
@@ -312,6 +359,22 @@ struct StreamState {
     streamed: bool,
     /// The gateway's processing mode sends no request body (`request_body_mode: NONE`).
     no_body: bool,
+    /// The gateway's request body mode, kept when the response mode is overridden before the
+    /// body.
+    request_body_mode: Option<i32>,
+    response: ResponseStage,
+    response_streamed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ResponseStage {
+    /// Not inspected (any more).
+    #[default]
+    Off,
+    /// The response head was asked for.
+    Head,
+    /// The body is inspected.
+    Body,
 }
 
 async fn run_stream(
@@ -414,6 +477,7 @@ async fn handle(
             if let Some(p) = &protocol_config {
                 st.streamed = p.request_body_mode == BodySendMode::Streamed as i32;
                 st.no_body = p.request_body_mode == BodySendMode::None as i32;
+                st.request_body_mode = Some(p.request_body_mode);
             }
             on_headers(shared, st, &h, ctx, at, protocol_config.is_some()).await
         }
@@ -422,25 +486,9 @@ async fn handle(
         }
         Req::RequestBody(b) => on_body(st, b, at).await,
         Req::RequestTrailers(t) => on_trailers(st, &t, at).await,
-        Req::ResponseHeaders(_) => reply(
-            Resp::ResponseHeaders(HeadersResponse {
-                response: common(None),
-            }),
-            None,
-            None,
-        ),
-        Req::ResponseBody(_) => reply(
-            Resp::ResponseBody(BodyResponse {
-                response: common(None),
-            }),
-            None,
-            None,
-        ),
-        Req::ResponseTrailers(_) => reply(
-            Resp::ResponseTrailers(TrailersResponse::default()),
-            None,
-            None,
-        ),
+        Req::ResponseHeaders(h) => on_response_headers(st, &h, at).await,
+        Req::ResponseBody(b) => on_response_body(st, b, at).await,
+        Req::ResponseTrailers(t) => on_response_trailers(st, &t, at).await,
     }
 }
 
@@ -541,7 +589,24 @@ async fn on_headers(
     let step = ex.headers(&head, deadline).await;
     let step = ex.settle(step, deadline).await;
 
-    let mut set_headers = Vec::new();
+    let inspect_response = ex.wants_response();
+    let (more, set) = ex.response_request_headers(&parsed.headers);
+    let mut remove_headers = parsed.reserved.clone();
+    remove_headers.extend(more);
+    let mut set_headers: Vec<HeaderValueOption> = set
+        .iter()
+        .map(|h| header_option(&String::from_utf8_lossy(&h.name), &h.value))
+        .collect();
+    if inspect_response {
+        st.response = ResponseStage::Head;
+    }
+    let rest = || {
+        if inspect_response {
+            with_response(BodySendMode::None as i32)
+        } else {
+            skip_rest()
+        }
+    };
     if source == RequestIdSource::Generated {
         set_headers.push(header_option(REQUEST_ID_HEADER, rid.as_str().as_bytes()));
     }
@@ -557,22 +622,32 @@ async fn on_headers(
             }
             let mutation = HeaderMutation {
                 set_headers,
-                remove_headers: parsed.reserved.clone(),
+                remove_headers,
             };
             reply(
                 Resp::RequestHeaders(HeadersResponse {
                     response: common(Some(mutation)),
                 }),
                 Some(dynamic_metadata(&rid, v)),
-                Some(skip_rest()),
+                Some(rest()),
             )
         }
         Step::Continue | Step::NeedBody | Step::Pending(_) => {
             let mutation = HeaderMutation {
                 set_headers,
-                remove_headers: parsed.reserved.clone(),
+                remove_headers,
             };
-            let mode = matches!(step, Step::Continue).then(skip_rest);
+            let mode = if matches!(step, Step::Continue) {
+                Some(rest())
+            } else {
+                inspect_response.then(|| {
+                    with_response(st.request_body_mode.unwrap_or(if st.streamed {
+                        BodySendMode::Streamed as i32
+                    } else {
+                        BodySendMode::BufferedPartial as i32
+                    }))
+                })
+            };
             reply(
                 Resp::RequestHeaders(HeadersResponse {
                     response: common(Some(mutation)),
@@ -638,12 +713,7 @@ async fn on_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instant) -> Out
     if st.decided {
         return done;
     }
-    let mut list = HeaderList::new();
-    if let Some(map) = &t.trailers {
-        for hv in &map.headers {
-            list.push(hv.key.clone().into_bytes(), header_bytes(hv).to_vec());
-        }
-    }
+    let list = header_list(t.trailers.as_ref());
     let deadline = ex.message_deadline(at);
     match ex.trailers(&list, deadline).await {
         Step::Done(v) if v.action == Action::Block => match immediate_response(ex.request_id(), &v)
@@ -663,5 +733,150 @@ async fn on_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instant) -> Out
     }
 }
 
+fn refuse_response(ex: &Exchange, v: &Verdict) -> Outcome {
+    match immediate_response(ex.request_id(), v) {
+        Some(r) => Outcome::ReplyAndClose(Box::new(r)),
+        None => Outcome::Error(Status::internal("block without a response")),
+    }
+}
+
+async fn on_response_headers(st: &mut StreamState, h: &HttpHeaders, at: Instant) -> Outcome {
+    let answer = |changes: &ResponseChanges, mode: Option<ProcessingMode>| {
+        reply(
+            Resp::ResponseHeaders(HeadersResponse {
+                response: common(response_mutation(changes)),
+            }),
+            None,
+            mode,
+        )
+    };
+    let Some(ex) = st
+        .ex
+        .as_mut()
+        .filter(|_| st.response == ResponseStage::Head)
+    else {
+        return answer(&ResponseChanges::default(), None);
+    };
+    let status = h
+        .headers
+        .iter()
+        .flat_map(|m| &m.headers)
+        .find(|hv| hv.key == ":status")
+        .and_then(|hv| std::str::from_utf8(header_bytes(hv)).ok()?.parse().ok())
+        .unwrap_or(0);
+    let mut headers = HeaderList::new();
+    for hv in h.headers.iter().flat_map(|m| &m.headers) {
+        if !hv.key.starts_with(':') {
+            headers.push(
+                hv.key.to_ascii_lowercase().into_bytes(),
+                header_bytes(hv).to_vec(),
+            );
+        }
+    }
+    let head = ResponseHead {
+        status,
+        headers: &headers,
+    };
+    let deadline = ex.message_deadline(at);
+    let (step, changes) = ex.response_headers(&head, h.end_of_stream, deadline).await;
+    match &step {
+        Step::Done(v) if v.action == Action::Block => refuse_response(ex, v),
+        Step::NeedBody => {
+            st.response = ResponseStage::Body;
+            st.response_streamed = changes.streamed;
+            answer(
+                &changes,
+                Some(response_mode(if changes.streamed {
+                    BodySendMode::Streamed
+                } else {
+                    BodySendMode::BufferedPartial
+                })),
+            )
+        }
+        _ => {
+            st.response = ResponseStage::Off;
+            answer(&changes, Some(response_mode(BodySendMode::None)))
+        }
+    }
+}
+
+async fn on_response_body(st: &mut StreamState, b: HttpBody, at: Instant) -> Outcome {
+    let answer = |changes: ResponseChanges| {
+        reply(
+            Resp::ResponseBody(BodyResponse {
+                response: Some(CommonResponse {
+                    header_mutation: response_mutation(&changes),
+                    body_mutation: changes.body.map(|b| BodyMutation {
+                        mutation: Some(Mutation::Body(b.to_vec())),
+                    }),
+                    ..Default::default()
+                }),
+            }),
+            None,
+            None,
+        )
+    };
+    let Some(ex) = st
+        .ex
+        .as_mut()
+        .filter(|_| st.response == ResponseStage::Body)
+    else {
+        return answer(ResponseChanges::default());
+    };
+    let last_delivery = !st.response_streamed || b.end_of_stream;
+    let deadline = ex.message_deadline(at);
+    let (step, changes) = ex
+        .response_body(b.body, b.end_of_stream, last_delivery, deadline)
+        .await;
+    match &step {
+        Step::Done(v) if v.action == Action::Block => refuse_response(ex, v),
+        Step::NeedBody => answer(changes),
+        _ => {
+            st.response = ResponseStage::Off;
+            answer(changes)
+        }
+    }
+}
+
+/// Trailers. Envoy takes no body bytes any more, so when some of the body is still held back
+/// the response is broken off.
+async fn on_response_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instant) -> Outcome {
+    let answer = |changes: &ResponseChanges| {
+        reply(
+            Resp::ResponseTrailers(TrailersResponse {
+                header_mutation: response_mutation(changes),
+            }),
+            None,
+            None,
+        )
+    };
+    let stage = std::mem::take(&mut st.response);
+    let Some(ex) = st.ex.as_mut().filter(|_| stage != ResponseStage::Off) else {
+        return answer(&ResponseChanges::default());
+    };
+    let deadline = ex.message_deadline(at);
+    if stage == ResponseStage::Body {
+        let (step, changes) = ex
+            .response_body(Vec::<u8>::new(), true, true, deadline)
+            .await;
+        match &step {
+            Step::Done(v) if v.action == Action::Block => return refuse_response(ex, v),
+            _ if changes.body.is_some_and(|b| !b.is_empty()) => {
+                let v = ex.response_undeliverable();
+                return refuse_response(ex, &v);
+            }
+            _ => {}
+        }
+    }
+    let list = header_list(t.trailers.as_ref());
+    let (step, changes) = ex.response_trailers(&list, deadline).await;
+    match &step {
+        Step::Done(v) if v.action == Action::Block => refuse_response(ex, v),
+        _ => answer(&changes),
+    }
+}
+
+#[cfg(test)]
+mod response_tests;
 #[cfg(test)]
 mod tests;

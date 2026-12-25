@@ -78,10 +78,20 @@ pub(crate) fn snapshot_tuned(
     failure: FailureMode,
     tune: impl FnOnce(&mut PolicyIr),
 ) -> (EngineSnapshot, TestPolicies) {
+    snapshot_plugins(unmapped, failure, &PluginRegistry::new(), |_, ir| tune(ir))
+}
+
+/// [`snapshot_tuned`] for a registry; `tune` can also add objects.
+pub(crate) fn snapshot_plugins(
+    unmapped: UnmappedAction,
+    failure: FailureMode,
+    registry: &PluginRegistry,
+    tune: impl FnOnce(&mut SnapshotBuilder, &mut PolicyIr),
+) -> (EngineSnapshot, TestPolicies) {
     let mut b = SnapshotBuilder::new();
     let rules = b.add_rule_set(&base_rules()).expect("rules");
     let mut orders = policy_ir(rules, "orders-api", Level::Route, failure);
-    tune(&mut orders);
+    tune(&mut b, &mut orders);
     let policy = b.add_policy(&orders).expect("policy");
     let specific = b
         .add_policy(&policy_ir(rules, "orders-admin", Level::RouteRule, failure))
@@ -171,7 +181,7 @@ pub(crate) fn snapshot_tuned(
         test_mode: TestModeIr::default(),
     })
     .expect("settings");
-    let snap = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");
+    let snap = b.build(1, 1, registry).expect("snapshot");
     (
         snap,
         TestPolicies {
@@ -308,4 +318,92 @@ pub(crate) async fn http(
 
 pub(crate) fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
     h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// A response processor that masks `secret` and refuses `forbidden`.
+pub(crate) struct Words;
+
+impl fastwaf_core::ResponseProcessor for Words {
+    fn id(&self) -> &'static str {
+        "words"
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(
+        &self,
+        _cx: &fastwaf_core::PluginContext<'_>,
+    ) -> Result<Box<dyn fastwaf_core::CompiledResponseProcessor>, fastwaf_core::CompileError> {
+        Ok(Box::new(Words))
+    }
+}
+
+impl fastwaf_core::CompiledResponseProcessor for Words {
+    fn needs(&self) -> fastwaf_core::ResponseNeeds {
+        fastwaf_core::ResponseNeeds {
+            body: true,
+            edits: true,
+        }
+    }
+    fn begin(&self) -> Box<dyn fastwaf_core::ResponseSession> {
+        Box::new(Words)
+    }
+}
+
+impl fastwaf_core::ResponseSession for Words {
+    fn on_headers(
+        &mut self,
+        _head: &fastwaf_core::ResponseHead<'_>,
+        _tx: &fastwaf_core::TxView<'_>,
+        _out: &mut fastwaf_core::ResponseOutput,
+    ) -> Result<bool, fastwaf_core::InspectError> {
+        Ok(true)
+    }
+    fn on_body(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        _tx: &fastwaf_core::TxView<'_>,
+        out: &mut fastwaf_core::ResponseOutput,
+    ) -> Result<(), fastwaf_core::InspectError> {
+        let text = String::from_utf8_lossy(window);
+        if text.contains("forbidden") {
+            out.deny(fastwaf_core::Reason::ResponseViolation, "words.forbidden");
+        }
+        for (i, m) in text.match_indices("secret") {
+            assert!(out.replace(i..i + m.len(), &b"******"[..]));
+        }
+        if !end {
+            out.hold(8);
+        }
+        Ok(())
+    }
+}
+
+/// A registry with [`Words`], and a snapshot whose `orders` policy uses it.
+pub(crate) fn words_snapshot(
+    mode: fastwaf_ir::ResponseBodyMode,
+) -> (PluginRegistry, EngineSnapshot) {
+    let mut registry = PluginRegistry::new();
+    registry.response_processors.push(Arc::new(Words));
+    let (snapshot, _) = snapshot_plugins(
+        UnmappedAction::FailClosed,
+        FailureMode::FailClosed,
+        &registry,
+        |b, ir| {
+            let digest = b
+                .add_extension(&fastwaf_ir::ExtensionIr {
+                    plugin: "words".into(),
+                    version: 1,
+                    config: serde_json::json!({}),
+                })
+                .expect("extension");
+            ir.extensions.push(fastwaf_ir::ExtensionRef {
+                plugin: "words".into(),
+                digest,
+            });
+            ir.response = Some(fastwaf_ir::ResponseIr::new(mode));
+        },
+    );
+    (registry, snapshot)
 }

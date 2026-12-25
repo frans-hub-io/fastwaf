@@ -61,7 +61,8 @@ use fastwaf_core::{
     Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, Enforcement, EngineHandle,
     Finding, FindingKind, Findings, HardContext, HeaderList, LimitCheck, LimitKey, LimitOutcome,
     Location, Mode, PendingOutcome, Phases, RateLimitContext, RateLimitKey, Reason, RequestHead,
-    ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
+    ResponseChanges, ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict,
+    ViolationClass,
 };
 use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
@@ -98,6 +99,7 @@ use crate::vendor_cookies::skips_value;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
 mod detail;
+mod response;
 
 pub use detail::DecisionTrace;
 
@@ -336,12 +338,24 @@ const JSON_CASE_VARIANT: &str = "json.caseVariantKey";
 /// Score of [`CT_INVALID`] outside strict parsing (critical).
 const CT_INVALID_SCORE: u32 = 5;
 
-/// Owned head facts kept for body-level detectors ([`TxView`]).
+/// Owned head facts kept for plugins that run after the request headers ([`TxView`]).
+#[derive(Clone)]
 struct ViewFacts {
     method: Vec<u8>,
     authority: Vec<u8>,
     headers: HeaderList,
     client_ip: Option<IpAddr>,
+}
+
+impl ViewFacts {
+    fn of(head: &RequestHead<'_>) -> Self {
+        ViewFacts {
+            method: head.method.to_vec(),
+            authority: head.authority.to_vec(),
+            headers: head.headers.clone(),
+            client_ip: head.client_ip,
+        }
+    }
 }
 
 /// Borrowed head fields for rule evaluation.
@@ -682,6 +696,14 @@ pub struct Transaction {
     cur_step: detail::TraceStep,
     /// The step the failure mode was set in.
     failure_step: Option<detail::TraceStep>,
+    /// Response phases (policies with a response processor or a guard that learns from
+    /// responses).
+    response: Option<Box<response::ResponseState>>,
+    response_changes: ResponseChanges,
+    response_decided: bool,
+    response_bodyless: bool,
+    /// When the request was decided; set only when the response is wanted.
+    decided_at: Option<Instant>,
 }
 
 impl Transaction {
@@ -742,6 +764,11 @@ impl Transaction {
             body_seen: 0,
             cur_step: detail::TraceStep::Route,
             failure_step: None,
+            response: None,
+            response_changes: ResponseChanges::default(),
+            response_decided: false,
+            response_bodyless: false,
+            decided_at: None,
         }
     }
 
@@ -1215,6 +1242,13 @@ impl Transaction {
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
         self.body = None;
+        if self
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.needs.response_headers)
+        {
+            self.decided_at = Some(Instant::now());
+        }
         Step::Done(v)
     }
 
@@ -1764,6 +1798,9 @@ impl Transaction {
         };
         let ir = &policy.ir;
         self.accept = head.headers.first(b"accept").map(<[u8]>::to_vec);
+        if policy.keep_head {
+            self.view = Some(ViewFacts::of(head));
+        }
 
         let (raw_path, raw_query) = split_path_query(head.path_and_query);
         let np = normalize_path(raw_path);
@@ -2218,13 +2255,8 @@ impl Transaction {
                         .iter()
                         .any(|d| d.media_types().iter().any(|m| m.matches(&r)))
                 });
-        if wants_tee {
-            self.view = Some(ViewFacts {
-                method: head.method.to_vec(),
-                authority: head.authority.to_vec(),
-                headers: head.headers.clone(),
-                client_ip: head.client_ip,
-            });
+        if wants_tee && self.view.is_none() {
+            self.view = Some(ViewFacts::of(head));
         }
         self.body_media = media;
         self.body = Some(BodyState {
@@ -3646,16 +3678,20 @@ impl Phases for Transaction {
         step
     }
 
-    fn on_response_headers(&mut self, _head: &ResponseHead<'_>) -> Step {
-        Step::Continue
+    fn on_response_headers(&mut self, head: &ResponseHead<'_>) -> Step {
+        self.response_call(|tx, state| tx.response_head(state, head))
     }
 
-    fn on_response_body(&mut self, _chunk: BodyChunk<'_>) -> Step {
-        Step::Continue
+    fn on_response_body(&mut self, chunk: BodyChunk<'_>) -> Step {
+        self.response_call(|tx, state| tx.response_part(state, chunk))
     }
 
-    fn on_response_trailers(&mut self, _trailers: &HeaderList) -> Step {
-        Step::Continue
+    fn on_response_trailers(&mut self, trailers: &HeaderList) -> Step {
+        self.response_call(|tx, state| tx.response_end(state, trailers))
+    }
+
+    fn take_response_changes(&mut self) -> ResponseChanges {
+        std::mem::take(&mut self.response_changes)
     }
 
     fn resume(&mut self, _outcome: PendingOutcome) -> Step {
