@@ -64,8 +64,9 @@ peer whatever the headers say.
 The keys live in the data-plane configuration (`dataplane.config.clientIp` in the chart; see
 [CLI](../reference/cli.md#data-plane-configuration) and [Helm values](../reference/helm-values.md)). `spec.clientIp` of the
 [`FastWafInstallation`](../reference/configuration-objects.md#fastwafinstallation) replaces them without a restart:
-`default` replaces the top-level rule, and each `gateways.<kind>` replaces the rule of that kind. The setting is per
-gateway kind, not per Gateway.
+`default` replaces the top-level rule, each `gateways.<kind>` replaces the rule of that kind, and `istioGateways` gives
+single Istio Gateways a rule of their own. The other gateways do not tell FastWAF which Gateway a request came through,
+so their rules are per kind; configure the client IP detection of the Gateway itself when two Gateways of a kind differ.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -111,7 +112,26 @@ spec:
         proxyProtocol: true
 ```
 
-A key set under `gateways.<kind>` replaces the default for that kind completely; it is not merged with the top-level
+Two Istio Gateways, one of them behind a CDN:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafInstallation
+metadata:
+  name: default
+spec:
+  clientIp:
+    istioGateways:
+      - namespace: infra
+        name: public
+        rule:
+          header: custom
+          customHeader: cf-connecting-ip
+          trustedProxies: [203.0.113.0/24]
+```
+
+A rule under `istioGateways` applies to requests whose Gateway has a `FastWafPolicy` at any level, and replaces the rule
+of the kind completely. A key set under `gateways.<kind>` replaces the default for that kind completely; it is not merged with the top-level
 values.
 
 ## Source values

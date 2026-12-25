@@ -160,6 +160,8 @@ pub struct ClientIpResolver {
 struct Rules {
     default: Rule,
     per_kind: Vec<(GatewayKind, Rule)>,
+    /// Istio Gateways by namespace and name.
+    istio: HashMap<(String, String), Rule>,
 }
 
 /// Parses one chain entry: an IPv4 or IPv6 address, optionally with a port (`ip:port`,
@@ -269,10 +271,25 @@ impl Rules {
                 .iter()
                 .map(|(k, r)| (*k, Rule::from_config(r)))
                 .collect(),
+            istio: cfg
+                .istio_gateways
+                .iter()
+                .map(|g| {
+                    (
+                        (g.namespace.clone(), g.name.clone()),
+                        Rule::from_config(&g.rule),
+                    )
+                })
+                .collect(),
         }
     }
 
-    fn rule(&self, kind: GatewayKind) -> &Rule {
+    fn rule(&self, kind: GatewayKind, gateway: Option<&(String, String)>) -> &Rule {
+        if kind == GatewayKind::Istio
+            && let Some(rule) = gateway.and_then(|g| self.istio.get(g))
+        {
+            return rule;
+        }
         self.per_kind
             .iter()
             .find(|(k, _)| *k == kind)
@@ -293,10 +310,23 @@ impl ClientIpResolver {
         self.rules.store(Arc::new(Rules::from_config(cfg)));
     }
 
-    /// Resolves the client address of one request.
+    /// Resolves the client address of one request that came through a Gateway of `kind`.
     pub fn resolve(
         &self,
         kind: GatewayKind,
+        peer_kind: PeerKind,
+        peer: Option<IpAddr>,
+        headers: &dyn HeaderSource,
+    ) -> Resolution {
+        self.resolve_at(kind, None, peer_kind, peer, headers)
+    }
+
+    /// [`Self::resolve`] with the namespace and name of the Gateway, when the gateway's data
+    /// proves them.
+    pub fn resolve_at(
+        &self,
+        kind: GatewayKind,
+        gateway: Option<&(String, String)>,
         peer_kind: PeerKind,
         peer: Option<IpAddr>,
         headers: &dyn HeaderSource,
@@ -309,7 +339,7 @@ impl ClientIpResolver {
             };
         };
         let rules = self.rules.load();
-        let rule = rules.rule(kind);
+        let rule = rules.rule(kind, gateway);
         let mut xff = xff_entries(headers);
         if peer_kind == PeerKind::Envoy && !xff.is_empty() {
             if peer.is_loopback() {

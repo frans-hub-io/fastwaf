@@ -34,6 +34,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - Istio: policies that target an `HTTPRoute`, a `GRPCRoute` or one named rule. Rules on one listener and host that have
   the same name and different policies are refused and reported as `AmbiguousRoute`.
 - Envoy Gateway: `GRPCRoute` targets are documented and tested.
+- `FastWafInstallation.spec.clientIp.istioGateways`: client address rules of single Istio Gateways.
 - Envoy Gateway, Istio and kgateway: the body of a gRPC call to a `GRPCRoute` is not held back. Calls that no extension
   decodes are forwarded after the inspection of their headers, the messages of the others are passed one by one.
 

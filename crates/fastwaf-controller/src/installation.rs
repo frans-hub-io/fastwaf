@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 
 use fastwaf_core::GatewayKind;
-use fastwaf_ir::{ClientIpRuleIr, ForwardHeaderIr, RuntimeSettingsIr, UnmappedAction};
+use fastwaf_ir::{
+    ClientIpGatewayIr, ClientIpRuleIr, ForwardHeaderIr, RuntimeSettingsIr, UnmappedAction,
+};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -214,6 +216,26 @@ pub struct ClientIpSpec {
     /// Rules per gateway kind. One rule applies to every Gateway of the kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateways: Option<ClientIpGatewaysSpec>,
+    /// Rules of single Istio Gateways, before the rule of the kind. Istio is the only gateway
+    /// whose requests name their Gateway to the data plane.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["namespace", "name"]))]
+    pub istio_gateways: Vec<ClientIpIstioGatewaySpec>,
+}
+
+/// The client-address rule of one Istio Gateway.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientIpIstioGatewaySpec {
+    /// Namespace of the Gateway.
+    #[schemars(length(min = 1, max = 63))]
+    pub namespace: String,
+    /// Name of the Gateway.
+    #[schemars(length(min = 1, max = 253))]
+    pub name: String,
+    /// The rule.
+    pub rule: ClientIpRuleSpec,
 }
 
 /// `clientIp.gateways`.
@@ -487,6 +509,22 @@ fn runtime(spec: &FastWafInstallationSpec) -> Result<RuntimeSettingsIr, String> 
                     .insert(kind, r.rule(&format!("spec.clientIp.gateways.{name}"))?);
             }
         }
+        for (i, g) in c.istio_gateways.iter().enumerate() {
+            let path = format!("spec.clientIp.istioGateways[{i}]");
+            let rule = ClientIpGatewayIr {
+                namespace: g.namespace.clone(),
+                name: g.name.clone(),
+                rule: g.rule.rule(&format!("{path}.rule"))?,
+            };
+            if out
+                .client_ip_istio_gateways
+                .iter()
+                .any(|x| x.namespace == rule.namespace && x.name == rule.name)
+            {
+                return Err(format!("{path}: the Gateway is listed twice"));
+            }
+            out.client_ip_istio_gateways.push(rule);
+        }
     }
     if let Some(e) = &spec.engine {
         out.queue_timeout_millis = millis(
@@ -626,6 +664,13 @@ pub fn effective_settings(
             );
         }
     }
+    if !r.client_ip_istio_gateways.is_empty() {
+        add(
+            "clientIp.istioGateways",
+            json_text(&r.client_ip_istio_gateways),
+            true,
+        );
+    }
     out
 }
 
@@ -702,6 +747,38 @@ mod tests {
             r.client_ip_gateways[&GatewayKind::Traefik].header,
             ForwardHeaderIr::XRealIp
         );
+    }
+
+    #[test]
+    fn istio_gateways_have_rules_of_their_own() {
+        let yaml =
+            "clientIp: {istioGateways: [{namespace: infra, name: public, rule: {trustedHops: 1}}]}";
+        let base = ControllerConfig::default();
+        let f = apply(&base, &spec(yaml)).unwrap();
+        let r = f.runtime.clone().unwrap();
+        let g = &r.client_ip_istio_gateways[0];
+        assert_eq!((g.namespace.as_str(), g.name.as_str()), ("infra", "public"));
+        assert_eq!(g.rule.trusted_hops, 1);
+        let s = effective_settings(&base, &f, Some(&spec(yaml)));
+        let shown = s
+            .iter()
+            .find(|x| x.name == "clientIp.istioGateways")
+            .unwrap();
+        assert!(shown.value.contains("\"public\""), "{}", shown.value);
+
+        for (yaml, want) in [
+            (
+                "clientIp: {istioGateways: [{namespace: a, name: b, rule: {trustedHops: 17}}]}",
+                "spec.clientIp.istioGateways[0].rule.trustedHops",
+            ),
+            (
+                "clientIp: {istioGateways: [{namespace: a, name: b, rule: {}}, {namespace: a, name: b, rule: {}}]}",
+                "spec.clientIp.istioGateways[1]",
+            ),
+        ] {
+            let e = apply(&base, &spec(yaml)).unwrap_err();
+            assert!(e.to_string().contains(want), "{e}");
+        }
     }
 
     #[test]

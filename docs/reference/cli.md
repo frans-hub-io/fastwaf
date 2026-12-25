@@ -67,6 +67,7 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `clientIp.customHeader` | empty | with `header: custom`, a lowercase header name such as `cf-connecting-ip` |
 | `clientIp.proxyProtocol` | `false` | the gateway listener receives PROXY protocol (labels the source only) |
 | `clientIp.gateways` | `{}` | per gateway kind (`envoy-gateway`, `kgateway`, `istio`, `traefik`, `external-auth`): the same keys without `gateways`, replacing the defaults for that kind |
+| `clientIp.istioGateways` | `[]` | rules of single Istio Gateways: `namespace`, `name` and `rule`, replacing the rule of the kind |
 | `tls.snapshot.certFile`, `keyFile`, `caFile` | `/etc/fastwaf/tls/tls.crt`, `tls.key`, `ca.crt` | internal mTLS material (reloaded every 60 s) |
 | `tls.snapshot.controllerSan` | `fastwaf-controller.fastwaf-system.svc` | the exact SAN of the controller identity (with the CA in `caFile`) |
 | `tls.snapshot.console.caFile`, `tls.snapshot.console.san` | empty (disabled) | the console identity on the internal listener: the CA that issues the console collector certificate (the previous CA too during rotation, at most two certificates) and the collector certificate's exact SAN; both or neither; see [internal listener identities](../operations/security.md#internal-listener-identities) |

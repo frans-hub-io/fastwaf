@@ -18,7 +18,7 @@ fn headers(pairs: &[(&str, &str)]) -> HeaderList {
 fn resolver(rule: ClientIpRule) -> ClientIpResolver {
     ClientIpResolver::from_config(&ClientIpConfig {
         default: rule,
-        gateways: BTreeMap::new(),
+        ..ClientIpConfig::default()
     })
 }
 
@@ -485,6 +485,7 @@ fn proxy_protocol_label_and_per_gateway_rules() {
     let r = ClientIpResolver::from_config(&ClientIpConfig {
         default: trusted(&["10.0.0.0/8"]),
         gateways,
+        ..ClientIpConfig::default()
     });
     let h = headers(&[("x-forwarded-for", "203.0.113.9, 10.0.0.5")]);
     let traefik = r.resolve(
@@ -578,5 +579,42 @@ fn stats_window_and_overflow() {
     assert_eq!(
         r.iter().find(|o| o.binding.is_empty()).unwrap().requests,
         10
+    );
+}
+
+#[test]
+fn an_istio_gateway_can_have_its_own_rule() {
+    let hops = |n| ClientIpRule {
+        trusted_hops: n,
+        ..ClientIpRule::default()
+    };
+    let r = ClientIpResolver::from_config(&ClientIpConfig {
+        gateways: std::collections::BTreeMap::from([(GatewayKind::Istio, hops(2))]),
+        istio_gateways: vec![fastwaf_ir::ClientIpGatewayIr {
+            namespace: "infra".into(),
+            name: "public".into(),
+            rule: hops(1),
+        }],
+        ..ClientIpConfig::default()
+    });
+    let mut h = HeaderList::new();
+    h.push(
+        &b"x-forwarded-for"[..],
+        &b"203.0.113.250, 203.0.113.7, 198.51.100.10"[..],
+    );
+    let peer = "198.51.100.10".parse().ok();
+    let ip = |kind, ns: &str, name: &str| {
+        let gateway = (ns.to_owned(), name.to_owned());
+        r.resolve_at(kind, Some(&gateway), PeerKind::Envoy, peer, &h)
+            .ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_default()
+    };
+    assert_eq!(ip(GatewayKind::Istio, "infra", "public"), "203.0.113.7");
+    assert_eq!(ip(GatewayKind::Istio, "infra", "other"), "203.0.113.250");
+    assert_eq!(ip(GatewayKind::Istio, "shop", "public"), "203.0.113.250");
+    assert_eq!(
+        ip(GatewayKind::Kgateway, "infra", "public"),
+        "198.51.100.10"
     );
 }

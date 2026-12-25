@@ -149,7 +149,8 @@ With PROXY protocol on the load balancer:
 ```
 
 Changing the annotation restarts the gateway pods. Leave `clientIp` in the FastWAF configuration empty for this
-gateway; do not trust hops by count in both places.
+gateway; do not trust hops by count in both places. When only some Istio Gateways need a rule in FastWAF, use
+`spec.clientIp.istioGateways` of the [`FastWafInstallation`](../concepts/client-ip.md#configuration).
 
 ## TLS to the data plane
 

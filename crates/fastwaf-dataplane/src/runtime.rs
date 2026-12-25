@@ -28,6 +28,9 @@ pub fn overlay(
     for (kind, rule) in &r.client_ip_gateways {
         cfg.client_ip.gateways.insert(*kind, rule.clone());
     }
+    if !r.client_ip_istio_gateways.is_empty() {
+        cfg.client_ip.istio_gateways = r.client_ip_istio_gateways.clone();
+    }
     if let Some(v) = r.queue_timeout_millis {
         cfg.evaluation.queue_timeout_millis = v;
     }

@@ -39,10 +39,10 @@ pub use canonical::{
 };
 pub use fastwaf_core::{BlockContentType, MediaRange, Mode, RateLimitIr, RateLimitKey};
 pub use objects::{
-    BindingTableIr, ClientIpRuleIr, EnvoyRouteIr, ExtensionIr, ForwardHeaderIr, ForwardSource,
-    GlueBindingIr, MAX_TRUSTED_HOPS, MAX_TRUSTED_PROXIES, RouteBindingIr, RoutePolicyIr,
-    RouteRefIr, RuntimeSettingsIr, SettingsIr, TestModeIr, UnmappedAction, UnmappedBindingIr,
-    parse_cidr,
+    BindingTableIr, ClientIpGatewayIr, ClientIpRuleIr, EnvoyRouteIr, ExtensionIr, ForwardHeaderIr,
+    ForwardSource, GlueBindingIr, MAX_TRUSTED_HOPS, MAX_TRUSTED_PROXIES, RouteBindingIr,
+    RoutePolicyIr, RouteRefIr, RuntimeSettingsIr, SettingsIr, TestModeIr, UnmappedAction,
+    UnmappedBindingIr, parse_cidr,
 };
 pub use policy::{
     AuditIr, BlockResponseIr, BodyIr, BodyMode, CaseVariantKeys, DecompressionIr,

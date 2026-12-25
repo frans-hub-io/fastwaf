@@ -557,10 +557,11 @@ async fn on_headers(
         .ok()
         .flatten()
         .and_then(parse_source_address);
-    let client = shared.client_ip.resolve(
+    let client = shared.client_ip.resolve_at(
         resolved
             .as_ref()
             .map_or(GatewayKind::Unknown, |r| r.gateway),
+        resolved.as_ref().and_then(|r| r.gateway_ref.as_ref()),
         PeerKind::Envoy,
         peer,
         &parsed.headers,

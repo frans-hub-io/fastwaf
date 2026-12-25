@@ -51,6 +51,9 @@ pub struct RuntimeSettingsIr {
     /// `clientIp` rules per gateway kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub client_ip_gateways: BTreeMap<GatewayKind, ClientIpRuleIr>,
+    /// `clientIp` rules of single Istio Gateways, before the rule of the kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_ip_istio_gateways: Vec<ClientIpGatewayIr>,
     /// `evaluation.queueTimeoutMillis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_timeout_millis: Option<u64>,
@@ -63,6 +66,18 @@ pub struct RuntimeSettingsIr {
     /// `audit.payloadEnvelopes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_payload_envelopes: Option<bool>,
+}
+
+/// The client-address rule of one Gateway.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientIpGatewayIr {
+    /// Namespace of the Gateway.
+    pub namespace: String,
+    /// Name of the Gateway.
+    pub name: String,
+    /// The rule.
+    pub rule: ClientIpRuleIr,
 }
 
 /// One client-address rule (`clientIp` in the data-plane configuration and in a
