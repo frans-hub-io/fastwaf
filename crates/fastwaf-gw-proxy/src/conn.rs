@@ -31,7 +31,7 @@ use std::time::Instant;
 use fastwaf_core::{LimitKey, LimitOutcome, RateLimitIr};
 use fastwaf_engine::ratelimit::LocalLimiter;
 use fastwaf_gw_model::ir::{L4Protocol, ListenerLimitsIr, NsNameIr};
-use fastwaf_gw_model::{CompiledListener, ListenerId, RouteId};
+use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId, RouteId};
 use ipnet::IpNet;
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -44,8 +44,9 @@ use crate::memguard::Closes;
 use crate::metrics::{Metrics, l1};
 use crate::mqtt::PeerTls;
 
-/// Keys a bound socket: the port and the listener protocol. TCP and TLS share the TCP port
-/// space; the snapshot validation lets only TLS listeners with distinct hostnames share one.
+/// Keys a bound socket: the port and the listener protocol, with `TLS` for `HTTPS` listeners
+/// too ([`BindKey::of`]). TCP and TLS share the TCP port space; the snapshot validation lets
+/// only listeners with distinct hostnames share one: `HTTP` ones, or `TLS` and `HTTPS` ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindKey {
     /// Port.
@@ -55,15 +56,36 @@ pub struct BindKey {
 }
 
 impl BindKey {
+    /// The socket of a listener.
+    pub fn of(l: &fastwaf_gw_model::ir::ListenerIr) -> Self {
+        BindKey {
+            port: l.port,
+            protocol: match l.protocol {
+                L4Protocol::Https => L4Protocol::Tls,
+                p => p,
+            },
+        }
+    }
+
+    /// The listeners of this socket, by id.
+    pub fn listeners(self, snap: &GatewaySnapshot) -> impl Iterator<Item = &CompiledListener> {
+        snap.listeners.iter().filter(move |l| Self::of(&l.ir) == self)
+    }
+
     /// Metric label of the protocol.
     pub fn protocol_label(self) -> &'static str {
-        match self.protocol {
-            L4Protocol::Tcp => "TCP",
-            L4Protocol::Tls => "TLS",
-            L4Protocol::Udp => "UDP",
-            L4Protocol::Http => "HTTP",
-            L4Protocol::Https => "HTTPS",
-        }
+        protocol_label(self.protocol)
+    }
+}
+
+/// Metric label of a listener protocol.
+pub fn protocol_label(protocol: L4Protocol) -> &'static str {
+    match protocol {
+        L4Protocol::Tcp => "TCP",
+        L4Protocol::Tls => "TLS",
+        L4Protocol::Udp => "UDP",
+        L4Protocol::Http => "HTTP",
+        L4Protocol::Https => "HTTPS",
     }
 }
 
@@ -1267,8 +1289,7 @@ pub fn listener_for_key(
     snapshot: &fastwaf_gw_model::GatewaySnapshot,
     key: BindKey,
 ) -> Option<ListenerId> {
-    snapshot
-        .listeners_on(key.port, key.protocol)
+    key.listeners(snapshot)
         .next()
         .map(|l| l.ir.id)
 }

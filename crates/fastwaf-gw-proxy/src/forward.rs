@@ -378,7 +378,8 @@ pub fn cap_socket_buffers(stream: &TcpStream, bytes: u32) {
     let _ = sock.set_recv_buffer_size(bytes);
 }
 
-async fn connect(addr: SocketAddr, socket_buffer: u32) -> std::io::Result<TcpStream> {
+/// Connects to `addr` with kernel buffers of `socket_buffer` bytes.
+pub(crate) async fn connect(addr: SocketAddr, socket_buffer: u32) -> std::io::Result<TcpStream> {
     let sock = if addr.is_ipv4() {
         tokio::net::TcpSocket::new_v4()?
     } else {

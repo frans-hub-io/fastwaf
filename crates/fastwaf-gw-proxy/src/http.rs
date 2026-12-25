@@ -1,0 +1,795 @@
+//! HTTP and HTTPS listeners: the gateway snapshot as routes of the HTTP core
+//! ([`fastwaf_http_core`]), each with the WAF policies of the same snapshot.
+//!
+//! [`HttpRuntime::install`] runs while a snapshot is applied, before it becomes the current one.
+//! It compiles the routes first, then the WAF part, and only then swaps the scopes of each
+//! listener, so a snapshot that cannot be served changes nothing. Every route table carries the
+//! [`RouteContext`] with the policies it was delivered with: a request is inspected by the
+//! policies of the table that routed it, also while the next snapshot arrives.
+//!
+//! The core listener of a connection outlives a change of its connection settings: open
+//! connections keep the settings they started with and get the routes of every later snapshot.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use fastwaf_core::{PluginRegistry, SnapshotError};
+use fastwaf_dataplane::DataPlaneConfig;
+use fastwaf_dataplane::embedded::EmbeddedWaf;
+use fastwaf_gw_model::apply::ObjectBytes;
+use fastwaf_gw_model::http::{
+    AppProtocolIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr, HttpActionIr,
+    HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRouteIr, HttpRuleIr, HttpTargetIr,
+    ParsingRelaxation, PathChangeIr, RedirectIr, SchemeIr, ValueMatchIr,
+};
+use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, RouteKindIr, UpstreamIr};
+use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
+use fastwaf_http_core::{
+    Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
+    ClientAddressSource, ConnectFuture, Connector, Filter, FramingOptions, HeadLimits,
+    HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, MatchSpec, MemoryBudget,
+    PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
+    RuleTimeouts, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
+};
+use fastwaf_snapshot::EngineSnapshot;
+use http::{HeaderName, HeaderValue, Method, StatusCode};
+use prometheus_client::metrics::counter::Counter;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::backend_tls::client_config;
+use crate::budget::Budget;
+use crate::conn::{ConnInfo, lock};
+use crate::waf::{WafInspector, route_id};
+
+/// The most a rule buffers of a request body for the inspection. The policy's own limit, which
+/// decides in practice, cannot be larger.
+const MAX_INSPECTED_BODY: usize = 16 * 1024 * 1024;
+/// Time for a whole connection attempt to a backend, TLS and the HTTP/2 preface included; the
+/// TCP part has the shorter `upstream.connectTimeoutMs`.
+const BACKEND_SETUP: Duration = Duration::from_secs(10);
+
+/// What a route table belongs to, handed to the inspector with each request.
+#[derive(Debug)]
+pub struct RouteContext {
+    /// The policies delivered with the routes.
+    pub policies: Arc<EngineSnapshot>,
+    mode: ListenerMode,
+    override_until: Option<i64>,
+}
+
+impl RouteContext {
+    /// A context for a listener that enforces.
+    pub fn enforcing(policies: Arc<EngineSnapshot>) -> Self {
+        RouteContext {
+            policies,
+            mode: ListenerMode::Enforce,
+            override_until: None,
+        }
+    }
+
+    /// Whether the listener is under an `Observe` override now.
+    pub fn observes(&self) -> bool {
+        self.mode == ListenerMode::Observe
+            && self
+                .override_until
+                .is_some_and(|until| unix_now() < until)
+    }
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(crate::audit::now_ms() / 1000).unwrap_or(i64::MAX)
+}
+
+/// The WAF of a proxy process: which plugins it has and how it is set up.
+#[derive(Clone, Debug, Default)]
+pub struct WafOptions {
+    /// Plugins; policies that need another one are refused with their snapshot.
+    pub plugins: PluginRegistry,
+    /// Settings; the listen addresses and the snapshot source are not used.
+    pub config: DataPlaneConfig,
+}
+
+/// Where a core listener belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Place {
+    /// A port with `HTTP` listeners, told apart by `Host`.
+    Port(u16),
+    /// An `HTTPS` listener, already chosen by SNI.
+    Listener(ListenerId),
+}
+
+struct Served {
+    settings: ConnectionSettings,
+    listener: Arc<Listener>,
+    /// Listeners with earlier connection settings that still have connections.
+    older: Vec<Weak<Listener>>,
+}
+
+/// What a connection keeps from its start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConnectionSettings {
+    http: HttpListenerIr,
+    idle_ms: u32,
+    drain_ms: u32,
+}
+
+struct Core {
+    waf: Arc<EmbeddedWaf>,
+    proxy: Proxy,
+}
+
+/// The HTTP side of a proxy process. Nothing of it runs before the first snapshot with an
+/// `HTTP` or `HTTPS` listener.
+pub struct HttpRuntime {
+    options: WafOptions,
+    budget: Arc<Budget>,
+    dial: Arc<Dial>,
+    core: OnceLock<Core>,
+    served: Mutex<HashMap<Place, Served>>,
+    tls: Mutex<HashMap<String, Arc<rustls::ClientConfig>>>,
+}
+
+impl std::fmt::Debug for HttpRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRuntime")
+            .field("started", &self.core.get().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn format_error(message: impl std::fmt::Display) -> SnapshotError {
+    SnapshotError::Format {
+        message: message.to_string(),
+    }
+}
+
+/// The routes of one listener, before the WAF part is known.
+struct Planned {
+    hostname: Option<String>,
+    options: Arc<ListenerOptions>,
+    routes: Vec<RouteSpec>,
+    mode: ListenerMode,
+    override_until: Option<i64>,
+}
+
+impl HttpRuntime {
+    /// A runtime that has started nothing yet.
+    pub fn new(options: WafOptions, budget: Arc<Budget>) -> Self {
+        HttpRuntime {
+            options,
+            budget,
+            dial: Arc::default(),
+            core: OnceLock::new(),
+            served: Mutex::default(),
+            tls: Mutex::default(),
+        }
+    }
+
+    fn core(&self) -> Result<&Core, SnapshotError> {
+        if let Some(core) = self.core.get() {
+            return Ok(core);
+        }
+        let waf = EmbeddedWaf::new(self.options.plugins.clone(), self.options.config.clone())
+            .map_err(|e| format_error(format!("WAF: {e:#}")))?;
+        let waf = Arc::new(waf);
+        let proxy = Proxy::new(
+            Arc::new(WafInspector::new(Arc::clone(&waf))),
+            Arc::new(PodMemory(Arc::clone(&self.budget))),
+            Arc::clone(&self.dial) as Arc<dyn Connector>,
+            UpstreamOptions {
+                connect_timeout: BACKEND_SETUP,
+                ..UpstreamOptions::default()
+            },
+        );
+        Ok(self.core.get_or_init(|| Core { waf, proxy }))
+    }
+
+    /// The HTTP proxy, once a snapshot needed it.
+    pub fn proxy(&self) -> Option<&Proxy> {
+        self.core.get().map(|c| &c.proxy)
+    }
+
+    /// The core listener for a connection on an `HTTP` port.
+    pub fn on_port(&self, port: u16) -> Option<Arc<Listener>> {
+        self.listener(Place::Port(port))
+    }
+
+    /// The core listener for a connection of an `HTTPS` listener.
+    pub fn on_listener(&self, id: ListenerId) -> Option<Arc<Listener>> {
+        self.listener(Place::Listener(id))
+    }
+
+    fn listener(&self, place: Place) -> Option<Arc<Listener>> {
+        lock(&self.served)
+            .get(&place)
+            .map(|s| Arc::clone(&s.listener))
+    }
+
+    /// The WAF metrics in the text format, without the end marker.
+    pub fn encode_metrics(&self) -> String {
+        let mut text = self
+            .core
+            .get()
+            .map(|c| c.waf.encode_metrics())
+            .unwrap_or_default();
+        if let Some(end) = text.rfind("# EOF") {
+            text.truncate(end);
+        }
+        text
+    }
+
+    /// Flushes the audit exporters of the WAF.
+    pub async fn drain(&self, within: Duration) {
+        if let Some(core) = self.core.get() {
+            core.waf.drain(within).await;
+        }
+    }
+
+    /// Serves the HTTP part of `snapshot` from now on. On an error everything stays as it was.
+    pub fn install(
+        &self,
+        snapshot: &GatewaySnapshot,
+        objects: &ObjectBytes,
+    ) -> Result<(), Vec<SnapshotError>> {
+        let has_http = snapshot.listeners.iter().any(|l| l.ir.protocol.is_http());
+        if !has_http {
+            self.swap(HashMap::new());
+            return Ok(());
+        }
+        let core = self.core().map_err(|e| vec![e])?;
+        let waf = snapshot.waf.as_ref().ok_or_else(|| {
+            vec![format_error("an HTTP listener without a WAF part")]
+        })?;
+        let mut used_tls = HashSet::new();
+        let mut places: HashMap<Place, (ConnectionSettings, Vec<Planned>)> = HashMap::new();
+        let mut errors = Vec::new();
+        for l in snapshot.listeners.iter().filter(|l| l.ir.protocol.is_http()) {
+            match self.plan(snapshot, &l.ir, &mut used_tls) {
+                Ok((settings, planned)) => {
+                    let place = if l.ir.protocol == L4Protocol::Http {
+                        Place::Port(l.ir.port)
+                    } else {
+                        Place::Listener(l.ir.id)
+                    };
+                    // Listeners come by id: the first one of a port gives the settings.
+                    let entry = places
+                        .entry(place)
+                        .or_insert_with(|| (settings, Vec::new()));
+                    entry.1.push(planned);
+                }
+                Err(e) => errors.push(format_error(format!(
+                    "listener {} ({}): {e}",
+                    l.ir.id.0, l.ir.name
+                ))),
+            }
+        }
+        // A route that does not compile must not cost the current policies.
+        for p in places.values().flat_map(|(_, planned)| planned) {
+            if let Err(e) = RouteTable::compile(&p.routes) {
+                errors.push(format_error(e));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let mut all = Vec::new();
+        let policies = core
+            .waf
+            .applier()
+            .apply(|current| {
+                fastwaf_snapshot::apply::build_snapshot(
+                    waf,
+                    objects,
+                    current,
+                    &self.options.plugins,
+                    &fastwaf_engine::CompileLimits::default(),
+                )
+                .map_err(|e| {
+                    all = e;
+                    all.first()
+                        .cloned()
+                        .unwrap_or_else(|| format_error("WAF part"))
+                })
+            })
+            .map_err(|first| if all.is_empty() { vec![first] } else { all })?;
+        self.dial.configure(snapshot);
+        let mut next = HashMap::new();
+        for (place, (settings, planned)) in places {
+            let scopes = planned
+                .into_iter()
+                .map(|p| {
+                    let context = RouteContext {
+                        policies: Arc::clone(&policies),
+                        mode: p.mode,
+                        override_until: p.override_until,
+                    };
+                    let table = RouteTable::compile(&p.routes).map_err(|e| vec![format_error(e)])?;
+                    Ok(HostScope {
+                        hostname: p.hostname,
+                        options: p.options,
+                        routes: Arc::new(table.with_context(Arc::new(context))),
+                    })
+                })
+                .collect::<Result<Vec<_>, Vec<SnapshotError>>>()?;
+            next.insert(place, (settings, scopes));
+        }
+        self.swap(next);
+        lock(&self.tls).retain(|key, _| used_tls.contains(key));
+        Ok(())
+    }
+
+    fn swap(&self, mut next: HashMap<Place, (ConnectionSettings, Vec<HostScope>)>) {
+        let mut served = lock(&self.served);
+        served.retain(|place, s| {
+            let keep = next.contains_key(place);
+            if !keep {
+                // Its connections drain; until then no route answers them.
+                s.listener.set_scopes(Vec::new());
+                for old in s.older.iter().filter_map(Weak::upgrade) {
+                    old.set_scopes(Vec::new());
+                }
+            }
+            keep
+        });
+        for (place, (settings, scopes)) in next.drain() {
+            match served.get_mut(&place) {
+                Some(s) => {
+                    s.older.retain(|old| match old.upgrade() {
+                        Some(old) => {
+                            old.set_scopes(scopes.clone());
+                            true
+                        }
+                        None => false,
+                    });
+                    s.listener.set_scopes(scopes.clone());
+                    if s.settings != settings {
+                        let fresh = core_listener(&settings, scopes);
+                        let old = std::mem::replace(&mut s.listener, fresh);
+                        s.older.push(Arc::downgrade(&old));
+                        s.settings = settings;
+                    }
+                }
+                None => {
+                    let listener = core_listener(&settings, scopes);
+                    served.insert(
+                        place,
+                        Served {
+                            settings,
+                            listener,
+                            older: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn plan(
+        &self,
+        snapshot: &GatewaySnapshot,
+        l: &ListenerIr,
+        used_tls: &mut HashSet<String>,
+    ) -> Result<(ConnectionSettings, Planned), String> {
+        let http = l.http.as_ref().ok_or("no HTTP settings")?;
+        let settings = ConnectionSettings {
+            http: http.clone(),
+            idle_ms: l.limits.idle_timeout_ms,
+            drain_ms: snapshot.settings.drain.flush_ms,
+        };
+        let mut routes = Vec::new();
+        for r in &snapshot.http_routes {
+            let Some(at) = r.attachments.iter().find(|a| a.listener == l.id) else {
+                continue;
+            };
+            let rules = r
+                .rules
+                .iter()
+                .map(|rule| {
+                    self.rule(snapshot, http, r, rule, used_tls)
+                        .map_err(|e| format!("route {}/{} rule {}: {e}", r.namespace, r.name, rule.index))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let kind = r.kind.binding_kind().ok_or("not an HTTP route")?;
+            routes.push(RouteSpec {
+                id: route_id(kind, &r.namespace, &r.name),
+                created: i64::from(r.id.0),
+                hostnames: at.hostnames.clone(),
+                rules,
+            });
+        }
+        let planned = Planned {
+            hostname: l.hostname.clone(),
+            options: Arc::new(listener_options(&settings)),
+            routes,
+            mode: l.mode,
+            override_until: l.override_until,
+        };
+        Ok((settings, planned))
+    }
+
+    fn rule(
+        &self,
+        snapshot: &GatewaySnapshot,
+        listener: &HttpListenerIr,
+        route: &HttpRouteIr,
+        rule: &HttpRuleIr,
+        used_tls: &mut HashSet<String>,
+    ) -> Result<RuleSpec, String> {
+        let mut filters = Vec::new();
+        if let Some(c) = &rule.request_headers {
+            filters.push(Filter::RequestHeaders(header_changes(c)?));
+        }
+        if let Some(c) = &rule.response_headers {
+            filters.push(Filter::ResponseHeaders(header_changes(c)?));
+        }
+        if let Some(r) = &rule.rewrite {
+            filters.push(Filter::Rewrite {
+                hostname: r.hostname.clone(),
+                path: r.path.as_ref().map(path_modifier),
+            });
+        }
+        let mut backends = Vec::new();
+        match &rule.action {
+            HttpActionIr::Forward { backends: refs } => {
+                for b in refs {
+                    backends.push(self.backend(snapshot, b, used_tls)?);
+                }
+            }
+            HttpActionIr::Redirect { redirect } => filters.push(Filter::Redirect(redirect_of(redirect)?)),
+            // Without a backend the core answers 500, or UNAVAILABLE to gRPC.
+            HttpActionIr::Refuse { .. } => {}
+        }
+        let ms = |own: Option<u32>, inherited: u32| match own.unwrap_or(inherited) {
+            0 => None,
+            ms => Some(Duration::from_millis(u64::from(ms))),
+        };
+        Ok(RuleSpec {
+            matches: rule.matches.iter().map(match_spec).collect::<Result<_, _>>()?,
+            filters,
+            backends,
+            timeouts: RuleTimeouts {
+                request: ms(rule.timeouts.request_ms, listener.timeouts.request_ms),
+                backend_request: ms(
+                    rule.timeouts.backend_request_ms,
+                    listener.timeouts.backend_request_ms,
+                ),
+            },
+            body: if route.kind == RouteKindIr::Grpc {
+                BodyMode::Stream
+            } else {
+                BodyMode::Inspect {
+                    max_bytes: MAX_INSPECTED_BODY,
+                }
+            },
+            index: Some(rule.index as usize),
+            connect_attempts: Some(connect_attempts(
+                &snapshot.settings.upstream,
+                rule.connect_retries,
+            )),
+        })
+    }
+
+    fn backend(
+        &self,
+        snapshot: &GatewaySnapshot,
+        b: &HttpBackendIr,
+        used_tls: &mut HashSet<String>,
+    ) -> Result<WeightedBackend, String> {
+        let target = match &b.target {
+            HttpTargetIr::Invalid => BackendTarget::Invalid,
+            HttpTargetIr::Service {
+                endpoints,
+                protocol,
+                tls,
+            } => {
+                let endpoints = snapshot
+                    .http_endpoints
+                    .get(endpoints)
+                    .ok_or("endpoints missing")?;
+                let protocol = match protocol {
+                    AppProtocolIr::Http1 | AppProtocolIr::WebSocket => BackendProtocol::Http1,
+                    AppProtocolIr::H2c => BackendProtocol::Http2,
+                };
+                let tls = tls
+                    .as_ref()
+                    .map(|t| self.backend_tls(snapshot, t, used_tls))
+                    .transpose()?;
+                BackendTarget::Backend(Backend::new(protocol, tls, endpoints.addresses.clone()))
+            }
+        };
+        Ok(WeightedBackend {
+            weight: b.weight,
+            target,
+            request_headers: HeaderChanges::default(),
+            response_headers: HeaderChanges::default(),
+        })
+    }
+
+    /// The same settings give the same configuration in every snapshot: the core keeps
+    /// connections to a backend by it.
+    fn backend_tls(
+        &self,
+        snapshot: &GatewaySnapshot,
+        tls: &BackendTlsIr,
+        used: &mut HashSet<String>,
+    ) -> Result<BackendTls, String> {
+        let key = serde_json::to_string(tls).map_err(|e| e.to_string())?;
+        let server_name = rustls::pki_types::ServerName::try_from(tls.hostname.clone())
+            .map_err(|e| format!("TLS hostname {:?}: {e}", tls.hostname))?;
+        let mut configs = lock(&self.tls);
+        let config = match configs.get(&key) {
+            Some(c) => Arc::clone(c),
+            None => {
+                let roots = snapshot.backend_cas.get(&tls.ca).ok_or("backend CA missing")?;
+                let c = client_config(Arc::clone(roots), &tls.sans)?;
+                configs.insert(key.clone(), Arc::clone(&c));
+                c
+            }
+        };
+        used.insert(key);
+        Ok(BackendTls {
+            config,
+            server_name,
+        })
+    }
+}
+
+fn core_listener(settings: &ConnectionSettings, scopes: Vec<HostScope>) -> Arc<Listener> {
+    let listener = Listener::new(listener_options(settings), RouteTable::default());
+    listener.set_scopes(scopes);
+    listener
+}
+
+/// Attempts to reach a backend: the rule's retries, or the Gateway's, as far as they fit into
+/// `upstream.retryBudgetMs`.
+fn connect_attempts(up: &UpstreamIr, retries: Option<u32>) -> u32 {
+    let fit = up
+        .retry_budget_ms
+        .div_ceil(up.connect_timeout_ms.max(1))
+        .max(1);
+    retries.unwrap_or(up.retries).saturating_add(1).min(fit)
+}
+
+fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
+    let ms = |v: u32| Duration::from_millis(u64::from(v));
+    let size = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
+    let http = &s.http;
+    let relaxed = |r| http.relaxations.contains(&r);
+    let a = &http.client_address;
+    ListenerOptions {
+        framing: FramingOptions {
+            allow_chunk_extensions: relaxed(ParsingRelaxation::ChunkExtensions),
+            allow_obs_fold: relaxed(ParsingRelaxation::FoldedHeaders),
+            allow_repeated_content_length: relaxed(ParsingRelaxation::RepeatedContentLength),
+            ..FramingOptions::default()
+        },
+        limits: HeadLimits {
+            max_bytes: size(http.headers.max_bytes),
+            max_headers: size(http.headers.max_count),
+            max_request_line_bytes: size(http.headers.max_request_line_bytes),
+        },
+        timeouts: Timeouts {
+            head: ms(http.timeouts.request_header_ms),
+            idle: ms(http.timeouts.keep_alive_ms),
+            stream_idle: ms(s.idle_ms.max(1)),
+            body_idle: ms(http.timeouts.body_idle_ms),
+            request: None,
+            drain: ms(s.drain_ms),
+            ..Timeouts::default()
+        },
+        http2: Http2Options {
+            max_concurrent_streams: http.http2.max_concurrent_streams,
+            stream_window: http.http2.stream_window_bytes,
+            connection_window: http.http2.connection_window_bytes,
+            max_frame_size: http.http2.max_frame_bytes,
+            max_pending_resets: size(http.http2.max_pending_resets),
+            ..Http2Options::default()
+        },
+        client_addr: match &a.header {
+            None => ClientAddrOptions::default(),
+            Some(header) => ClientAddrOptions {
+                trusted_peers: a.trusted_proxies.clone(),
+                trusted_hops: u32::from(a.trusted_hops),
+                header: match header {
+                    ClientAddressHeader::XForwardedFor => ClientAddressSource::XForwardedFor,
+                    ClientAddressHeader::Forwarded => ClientAddressSource::Forwarded,
+                    ClientAddressHeader::XRealIp => {
+                        ClientAddressSource::Single(HeaderName::from_static("x-real-ip"))
+                    }
+                    ClientAddressHeader::Custom { name } => {
+                        // The snapshot validation admits lowercase tokens only.
+                        HeaderName::from_bytes(name.as_bytes())
+                            .map_or(ClientAddressSource::XForwardedFor, ClientAddressSource::Single)
+                    }
+                },
+            },
+        },
+        ..ListenerOptions::default()
+    }
+}
+
+fn header_name(name: &str) -> Result<HeaderName, String> {
+    HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("header name {name:?}"))
+}
+
+fn header_changes(c: &HeaderChangesIr) -> Result<HeaderChanges, String> {
+    let values = |list: &[HeaderIr]| {
+        list.iter()
+            .map(|h| {
+                let value = HeaderValue::from_str(&h.value)
+                    .map_err(|_| format!("value of header {:?}", h.name))?;
+                Ok((header_name(&h.name)?, value))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    Ok(HeaderChanges {
+        remove: c.remove.iter().map(|n| header_name(n)).collect::<Result<_, _>>()?,
+        set: values(&c.set)?,
+        add: values(&c.add)?,
+    })
+}
+
+fn value_match(v: &ValueMatchIr) -> StringMatch {
+    match &v.value {
+        Some(value) => StringMatch::Exact(value.clone()),
+        None => StringMatch::Regex("(?s).*".into()),
+    }
+}
+
+fn match_spec(m: &HttpMatchIr) -> Result<MatchSpec, String> {
+    let exact = |s: &Option<String>| s.clone().map(StringMatch::Exact);
+    Ok(MatchSpec {
+        path: Some(match &m.path {
+            HttpPathIr::Exact { value } => PathMatch::Exact(value.clone()),
+            HttpPathIr::Prefix { value } => PathMatch::Prefix(value.clone()),
+            HttpPathIr::Grpc { service, method } => PathMatch::Grpc {
+                service: exact(service),
+                method: exact(method),
+            },
+        }),
+        method: m
+            .method
+            .as_ref()
+            .map(|m| Method::from_bytes(m.as_bytes()).map_err(|_| format!("method {m:?}")))
+            .transpose()?,
+        headers: m
+            .headers
+            .iter()
+            .map(|h| Ok((header_name(&h.name)?, value_match(h))))
+            .collect::<Result<_, String>>()?,
+        query: m
+            .query
+            .iter()
+            .map(|q| (q.name.clone(), value_match(q)))
+            .collect(),
+    })
+}
+
+fn path_modifier(p: &PathChangeIr) -> PathModifier {
+    match p {
+        PathChangeIr::Full { value } => PathModifier::ReplaceFull(value.clone()),
+        PathChangeIr::Prefix { value } => PathModifier::ReplacePrefix(value.clone()),
+    }
+}
+
+fn redirect_of(r: &RedirectIr) -> Result<Redirect, String> {
+    Ok(Redirect {
+        scheme: r.scheme.map(|s| match s {
+            SchemeIr::Http => "http".to_owned(),
+            SchemeIr::Https => "https".to_owned(),
+        }),
+        hostname: r.hostname.clone(),
+        path: r.path.as_ref().map(path_modifier),
+        port: r.port,
+        status: StatusCode::from_u16(r.status).map_err(|e| e.to_string())?,
+    })
+}
+
+/// The pod's memory budget as the core sees it.
+struct PodMemory(Arc<Budget>);
+
+impl MemoryBudget for PodMemory {
+    fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
+        self.0
+            .try_reserve(bytes)
+            .map(|r| Box::new(r) as Reservation)
+    }
+}
+
+/// Connections to backends, with the timeout and the socket buffers of the current snapshot.
+#[derive(Default)]
+struct Dial {
+    timeout_ms: AtomicU32,
+    socket_buffer: AtomicU32,
+}
+
+impl Dial {
+    fn configure(&self, snapshot: &GatewaySnapshot) {
+        let s = &snapshot.settings;
+        self.timeout_ms
+            .store(s.upstream.connect_timeout_ms.max(1), Ordering::Relaxed);
+        self.socket_buffer
+            .store(s.budget.socket_buffer(), Ordering::Relaxed);
+    }
+}
+
+impl Connector for Dial {
+    fn connect(&self, addr: SocketAddr) -> ConnectFuture {
+        let timeout = Duration::from_millis(u64::from(self.timeout_ms.load(Ordering::Relaxed)));
+        let buffer = self.socket_buffer.load(Ordering::Relaxed);
+        Box::pin(async move {
+            let stream = tokio::time::timeout(timeout, crate::forward::connect(addr, buffer))
+                .await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream) as Box<dyn Io>)
+        })
+    }
+}
+
+/// The client side of an HTTP connection: every transferred byte counts as traffic of the
+/// connection, for the eviction of idle ones and the metrics.
+#[derive(Debug)]
+pub(crate) struct Watched<S> {
+    io: S,
+    conn: Arc<ConnInfo>,
+    up: Counter,
+    down: Counter,
+}
+
+impl<S> Watched<S> {
+    pub(crate) fn new(io: S, conn: &Arc<ConnInfo>, up: Counter, down: Counter) -> Self {
+        Watched {
+            io,
+            conn: Arc::clone(conn),
+            up,
+            down,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.io).poll_read(cx, buf);
+        let n = buf.filled().len() - before;
+        if n > 0 {
+            self.conn.mark_spoke();
+            self.conn.touch();
+            self.up.inc_by(n as u64);
+        }
+        r
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let r = Pin::new(&mut self.io).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = r {
+            self.conn.touch();
+            self.down.inc_by(n as u64);
+        }
+        r
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}

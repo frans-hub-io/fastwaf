@@ -766,6 +766,15 @@ impl Transaction {
         tx
     }
 
+    /// Evaluates the policy in monitor mode, whatever its own mode is: the gateway put the
+    /// listener under an `Observe` override.
+    pub fn observe_only(&mut self) {
+        if self.enforcement == Enforcement::Enforced {
+            self.mode = Mode::Monitor;
+            self.enforcement = Enforcement::Monitor;
+        }
+    }
+
     /// Sets the wall-clock ceiling of the request's evaluation: the safety net for an
     /// evaluation that makes no CPU progress, never shorter than the CPU budget (default
     /// [`DEFAULT_WALL_CEILING`]). The CPU budget itself (`timeouts.requestCpuBudget`) counts

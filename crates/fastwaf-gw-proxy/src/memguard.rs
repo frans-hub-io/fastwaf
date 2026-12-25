@@ -335,6 +335,11 @@ impl Socket {
         }
     }
 
+    /// The address of the peer.
+    pub fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.stream.as_ref().ok_or_else(gone)?.peer_addr()
+    }
+
     fn stream(&mut self) -> std::io::Result<Pin<&mut TcpStream>> {
         self.stream.as_mut().map(Pin::new).ok_or_else(gone)
     }

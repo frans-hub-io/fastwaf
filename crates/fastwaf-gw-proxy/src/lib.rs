@@ -1,4 +1,4 @@
-//! FastWAF Gateway proxy: the L4 data plane (L4 gateway contract §3.1, §3.2).
+//! FastWAF Gateway proxy: the data plane (L4 gateway contract §3.1, §3.2).
 //!
 //! Listener set and rebinding, TLS terminate and SNI peek, TCP and UDP forwarding, L4 limits,
 //! memory budget and admission, backpressure, staged drain, the gateway snapshot sink on
@@ -16,13 +16,15 @@
 //!   session makes room on a full listener; [`drain`]: the staged drain;
 //! - [`mqtt`]: the MQTT host on `fastwaf_mqtt::Session`; [`certid`]: the names of a verified
 //!   client certificate for the MQTT identity binding;
-//! - [`waf`]: the WAF engine behind the HTTP core's inspection hook;
+//! - [`http`]: HTTP and HTTPS listeners on the HTTP core; [`waf`]: the WAF engine behind its
+//!   inspection hook;
 //! - [`metrics`], [`audit`], and the admin server ([`admin_router`]).
 //!
 //! [`Proxy`] is the in-process runtime: tests build it with [`ProxyOptions`], apply snapshots
 //! with [`Proxy::apply`] (the same path the sink takes) and drive real sockets.
 
 pub mod audit;
+mod backend_tls;
 pub mod budget;
 pub mod certid;
 pub mod conn;
@@ -30,6 +32,7 @@ pub mod drain;
 pub mod evict;
 pub mod forward;
 pub mod hello;
+pub mod http;
 pub mod keystore;
 pub mod linger;
 pub mod listeners;
@@ -68,6 +71,8 @@ use crate::audit::{Audit, AuditFn};
 use crate::budget::{Budget, cgroup_memory_limit, pod_budget};
 use crate::conn::ConnTable;
 use crate::drain::SplitMix;
+use crate::http::HttpRuntime;
+pub use crate::http::WafOptions;
 use crate::keystore::KeyStore;
 use crate::listeners::{BindFailure, ListenerManager};
 use crate::metrics::{Metrics, l1};
@@ -101,6 +106,8 @@ pub struct GatewayProxyConfig {
     /// The Gateway this proxy serves; required by [`run`], which refuses snapshots of any other
     /// Gateway (contract amendment A23-C).
     pub gateway: Option<GatewayIdentity>,
+    /// The WAF of HTTP and HTTPS listeners.
+    pub waf: WafOptions,
 }
 
 /// Listener mode as a label.
@@ -150,6 +157,8 @@ pub struct Ctx {
     pub budget: Arc<Budget>,
     /// Open connections.
     pub conns: Arc<ConnTable>,
+    /// HTTP and HTTPS listeners.
+    pub http: Arc<HttpRuntime>,
     /// Readiness.
     pub readiness: Readiness,
     /// Address listeners bind to.
@@ -198,6 +207,8 @@ pub struct ProxyOptions {
     pub audit: Option<AuditFn>,
     /// Seed; `None` draws one.
     pub seed: Option<u64>,
+    /// The WAF of HTTP and HTTPS listeners.
+    pub waf: WafOptions,
 }
 
 impl Default for ProxyOptions {
@@ -207,6 +218,7 @@ impl Default for ProxyOptions {
             memory_limit: None,
             audit: None,
             seed: None,
+            waf: WafOptions::default(),
         }
     }
 }
@@ -239,10 +251,12 @@ impl Proxy {
             None => Audit::stdout(Arc::clone(&metrics)),
         };
         let seed = opts.seed.unwrap_or_else(drain::random_seed);
+        let budget = Budget::new(pod_budget(None, opts.memory_limit));
         let ctx = Arc::new(Ctx {
             store: Arc::new(GatewayStore::new()),
             keys: Arc::new(KeyStore::new()),
-            budget: Budget::new(pod_budget(None, opts.memory_limit)),
+            http: Arc::new(HttpRuntime::new(opts.waf, Arc::clone(&budget))),
+            budget,
             metrics,
             audit,
             conns: Arc::new(ConnTable::default()),
@@ -297,10 +311,11 @@ impl Proxy {
         let certs = self.ctx.keys.certs_for(manifest);
         let store = Arc::clone(&self.ctx.store);
         let target = manifest.clone();
+        let http = Arc::clone(&self.ctx.http);
         let built = tokio::task::spawn_blocking(move || {
             let mut all = Vec::new();
             let r = store.apply(|current| {
-                build_gateway_snapshot(&target, &plain, &certs, current).map_err(|errors| {
+                crate::sink::build(&target, &plain, &certs, current, Some(&http)).map_err(|errors| {
                     let first = errors[0].clone();
                     all = errors;
                     first
@@ -351,6 +366,7 @@ impl Proxy {
     ) -> GatewaySink {
         let mut config = GatewaySinkConfig::new(pod.name.clone(), pod.uid.clone(), controller_san);
         config.gateway = gateway;
+        config.http = Some(Arc::clone(&self.ctx.http));
         config.warnings = Some(self.manager.warnings());
         let me = self.clone();
         config.after_apply = Some(Arc::new(move || {
@@ -455,6 +471,7 @@ impl Proxy {
         while !self.ctx.conns.is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        self.ctx.http.drain(ms(d.flush_ms)).await;
         tracing::info!(left = self.ctx.conns.len(), "drain finished");
     }
 }
@@ -478,7 +495,7 @@ pub fn admin_router(proxy: Proxy, sink: Option<GatewaySink>) -> Router {
             m.object_cache_objects
                 .set(i64::try_from(objects).unwrap_or(i64::MAX));
         }
-        s.proxy.ctx.metrics.render()
+        s.proxy.ctx.http.encode_metrics() + &s.proxy.ctx.metrics.render()
     }
     async fn ready(State(s): State<AdminState>) -> StatusCode {
         if s.proxy.ctx.ready() {
@@ -563,6 +580,7 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
     let memory_limit = cfg.memory_limit_bytes.or_else(cgroup_memory_limit);
     let proxy = Proxy::new(ProxyOptions {
         memory_limit,
+        waf: cfg.waf,
         ..ProxyOptions::default()
     });
     if proxy.ctx.conns.probe.works().await == Some(false) {

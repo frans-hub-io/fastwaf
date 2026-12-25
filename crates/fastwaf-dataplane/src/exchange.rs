@@ -198,6 +198,8 @@ pub struct Facts {
     pub head: Option<Box<crate::detail::HeadDetail>>,
     /// The `traceparent` context, parsed only while OTLP export is on.
     pub span_parent: Option<fastwaf_observe::SpanParent>,
+    /// The listener only observes: a policy that enforces is evaluated in monitor mode.
+    pub observe: bool,
 }
 
 fn printable_token(v: &[u8], max: usize) -> Option<String> {
@@ -262,6 +264,7 @@ impl Facts {
             } else {
                 None
             },
+            observe: false,
         }
     }
 }
@@ -375,6 +378,9 @@ impl Exchange {
                 tx.set_wall_ceiling(Duration::from_millis(
                     shared.cfg.evaluation.wall_ceiling_millis,
                 ));
+                if facts.observe {
+                    tx.observe_only();
+                }
                 if policy.as_ref().is_some_and(|p| !p.limiters.is_empty())
                     && let Some(key) = binding_ref(r).reference
                 {
@@ -1081,6 +1087,7 @@ impl Record {
             .unwrap_or_else(|| match &self.policy {
                 Some(p) if p.ir.shadow => Enforcement::Shadow,
                 Some(p) if p.ir.mode == Mode::Monitor => Enforcement::Monitor,
+                Some(_) if self.facts.observe => Enforcement::Monitor,
                 _ => Enforcement::Enforced,
             });
         metrics

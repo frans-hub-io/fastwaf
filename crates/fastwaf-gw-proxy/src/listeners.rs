@@ -53,7 +53,9 @@
 //! One socket serves each `(port, protocol)`. Several TLS listeners with distinct hostnames
 //! may share it (contract amendment A2): the ClientHello is peeked, its SNI selects the
 //! listener ([`fastwaf_gw_model::GatewaySnapshot::listener_for`]), and the connection is
-//! passed through or terminated with that listener's configuration.
+//! passed through or terminated with that listener's configuration. HTTPS listeners belong to
+//! the same socket. HTTP listeners share a port too; the `Host` of each request selects one
+//! ([`crate::http`]).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -63,6 +65,7 @@ use std::time::Duration;
 
 use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, ListenerMode, TlsMode};
 use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId};
+use fastwaf_http_core::{ConnectionInfo, Protocol, is_trusted, read_proxy_header};
 use fastwaf_snapshot::proto::ApplyError;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::watch;
@@ -74,9 +77,10 @@ use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
     BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, ListenerState, Refusal,
-    SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, source_key,
+    SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, protocol_label, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
+use crate::http::Watched;
 use crate::linger::Ended;
 use crate::memguard::Socket;
 use crate::metrics::{l1, l2};
@@ -127,7 +131,8 @@ pub(crate) async fn clock_reaches(until_ms: u64) {
 }
 
 struct Bound {
-    names: Vec<String>,
+    /// Name and protocol label of each listener.
+    names: Vec<(String, &'static str)>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -203,7 +208,7 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
     let lid = conn.listener_id();
     let same_socket = snap
         .listener(lid)
-        .is_some_and(|l| l.ir.port == conn.key.port && l.ir.protocol == conn.key.protocol);
+        .is_some_and(|l| BindKey::of(&l.ir) == conn.key);
     if !same_socket {
         return false;
     }
@@ -235,8 +240,9 @@ fn cidr_still_allowed(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
         return true;
     }
     !conn.is_selected()
-        && snap
-            .listeners_on(conn.key.port, conn.key.protocol)
+        && conn
+            .key
+            .listeners(snap)
             .any(|o| cidr_allowed(&o.ir.limits, conn.source))
 }
 
@@ -364,25 +370,22 @@ impl ListenerManager {
             return Vec::new();
         }
         let mut bound = self.bound.lock().await;
-        let mut wanted: HashMap<BindKey, Vec<(ListenerId, String)>> = HashMap::new();
+        let mut wanted: HashMap<BindKey, Vec<(ListenerId, (String, &'static str))>> = HashMap::new();
         for l in &snap.listeners {
             wanted
-                .entry(BindKey {
-                    port: l.ir.port,
-                    protocol: l.ir.protocol,
-                })
+                .entry(BindKey::of(&l.ir))
                 .or_default()
-                .push((l.ir.id, l.ir.name.clone()));
+                .push((l.ir.id, (l.ir.name.clone(), protocol_label(l.ir.protocol))));
         }
-        let bound_gauge = |name: &str, key: BindKey, v: i64| {
+        let bound_gauge = |(name, protocol): &(String, &'static str), v: i64| {
             self.ctx
                 .metrics
                 .listener_bound
                 .get_or_create(&l2(
                     "listener",
-                    name.to_owned(),
+                    name.clone(),
                     "protocol",
-                    key.protocol_label(),
+                    *protocol,
                 ))
                 .set(v);
         };
@@ -396,7 +399,7 @@ impl ListenerManager {
                 b.stop.cancel();
                 let _ = b.task.await;
                 for name in &b.names {
-                    bound_gauge(name, *key, 0);
+                    bound_gauge(name, 0);
                 }
             }
         }
@@ -405,13 +408,13 @@ impl ListenerManager {
         keys.sort_by_key(|k| (k.port, k.protocol_label()));
         for key in keys {
             let group = &wanted[&key];
-            let names: Vec<String> = group.iter().map(|(_, n)| n.clone()).collect();
+            let names: Vec<(String, &'static str)> = group.iter().map(|(_, n)| n.clone()).collect();
             if let Some(b) = bound.get_mut(&key) {
                 for gone in b.names.iter().filter(|n| !names.contains(n)) {
-                    bound_gauge(gone, key, 0);
+                    bound_gauge(gone, 0);
                 }
                 for name in &names {
-                    bound_gauge(name, key, 1);
+                    bound_gauge(name, 1);
                 }
                 b.names = names;
                 continue;
@@ -419,7 +422,7 @@ impl ListenerManager {
             match self.spawn_listener(key) {
                 Ok(b) => {
                     for name in &names {
-                        bound_gauge(name, key, 1);
+                        bound_gauge(name, 1);
                     }
                     tracing::info!(listeners = ?names, port = key.port, protocol = key.protocol_label(), "listener bound");
                     bound.insert(key, Bound { names, ..b });
@@ -427,10 +430,10 @@ impl ListenerManager {
                 Err(e) => {
                     tracing::warn!(listeners = ?names, port = key.port, error = %e, "listener bind failed");
                     for (id, name) in group {
-                        bound_gauge(name, key, 0);
+                        bound_gauge(name, 0);
                         failures.push(BindFailure {
                             listener: *id,
-                            name: name.clone(),
+                            name: name.0.clone(),
                             message: e.to_string(),
                         });
                     }
@@ -633,13 +636,7 @@ impl ListenerManager {
                 let sock = Arc::new(bind_udp(self.ctx.bind_ip, key.port)?);
                 tokio::spawn(crate::udp::serve(sock, key, state, ctx, stop.clone()))
             }
-            L4Protocol::Http | L4Protocol::Https => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    format!("{} listeners are not served yet", key.protocol_label()),
-                ));
-            }
-            L4Protocol::Tcp | L4Protocol::Tls => {
+            _ => {
                 let listener = bind_tcp(self.ctx.bind_ip, key.port)?;
                 self.ctx.conns.add_listener(&state);
                 tokio::spawn(accept_loop(listener, key, state, ctx, stop.clone()))
@@ -655,14 +652,14 @@ impl ListenerManager {
     /// Stops every accept loop (shutdown, after `acceptGrace`). Open connections stay.
     pub async fn close_all(&self) {
         let mut bound = self.bound.lock().await;
-        for (key, b) in bound.drain() {
+        for (_, b) in bound.drain() {
             b.stop.cancel();
             let _ = b.task.await;
-            for name in b.names {
+            for (name, protocol) in b.names {
                 self.ctx
                     .metrics
                     .listener_bound
-                    .get_or_create(&l2("listener", name, "protocol", key.protocol_label()))
+                    .get_or_create(&l2("listener", name, "protocol", protocol))
                     .set(0);
             }
         }
@@ -764,7 +761,7 @@ async fn reserve_making_room(
         let closed = {
             let snap = ctx.store.load()?;
             ctx.conns.make_room_in_pod(key, claim, |key| {
-                let l = snap.listeners_on(key.port, key.protocol).next()?;
+                let l = key.listeners(&snap).next()?;
                 Some(min_idle(&l.ir.limits))
             })
         }?;
@@ -810,14 +807,14 @@ fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
 
 /// The listener whose caps and rate count on a bound socket, and whether others share it.
 fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&CompiledListener, bool)> {
-    let mut on = snap.listeners_on(key.port, key.protocol);
+    let mut on = key.listeners(snap);
     let first = on.next()?;
     Some((first, on.next().is_some()))
 }
 
 /// Whether the CIDR lists of at least one listener on the socket let `ip` in.
 fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
-    snap.listeners_on(key.port, key.protocol)
+    key.listeners(snap)
         .any(|l| cidr_allowed(&l.ir.limits, ip))
 }
 
@@ -1060,6 +1057,11 @@ async fn serve_conn(
     adm: &Admitted,
     stream: Socket,
 ) -> &'static str {
+    let mut stream = stream;
+    let client = match http_client(ctx, adm, &mut stream).await {
+        Ok(c) => c,
+        Err(label) => return label,
+    };
     let accepted = if adm.guard.conn.key.protocol == L4Protocol::Tls {
         match accept_tls(ctx, state, adm, stream).await {
             Ok(a) => a,
@@ -1080,9 +1082,164 @@ async fn serve_conn(
     };
     let conn = &adm.guard.conn;
     let client_expires = accepted.client_expires;
+    let serve = async {
+        let protocol = ctx
+            .store
+            .load()
+            .and_then(|s| s.listener(accepted.listener).map(|l| l.ir.protocol));
+        match protocol {
+            Some(L4Protocol::Http | L4Protocol::Https) => {
+                serve_http(ctx, accepted, adm, client).await
+            }
+            Some(_) => forward_accepted(ctx, accepted, conn).await,
+            None => "no_route",
+        }
+    };
     tokio::select! {
-        label = forward_accepted(ctx, accepted, conn) => label,
+        label = serve => label,
         never = close_at_expiry(ctx, conn, client_expires) => match never {},
+    }
+}
+
+/// The address of the client of an HTTP connection: the peer, or the one a trusted proxy in
+/// front gives in its PROXY header. The header comes before TLS and before the listener is
+/// known, so the first HTTP or HTTPS listener of the socket decides.
+async fn http_client(
+    ctx: &Ctx,
+    adm: &Admitted,
+    stream: &mut Socket,
+) -> Result<SocketAddr, &'static str> {
+    let conn = &adm.guard.conn;
+    let peer = stream.peer_addr().map_err(|_| "client")?;
+    let proxied = ctx.store.load().and_then(|snap| {
+        let http = conn.key.listeners(&snap).find_map(|l| l.ir.http.clone())?;
+        http.client_address.proxy_protocol.then_some(http)
+    });
+    let Some(http) = proxied else {
+        return Ok(peer);
+    };
+    let trusted = &http.client_address.trusted_proxies;
+    if !is_trusted(trusted, peer.ip()) {
+        refuse(ctx, &adm.name, conn.source, Refusal::Denied);
+        return Err("denied");
+    }
+    let within = Duration::from_millis(u64::from(http.timeouts.request_header_ms));
+    let client = read_proxy_header(stream, peer, trusted, within)
+        .await
+        .map_err(|_| "proxy_header")?;
+    conn.touch();
+    let snap = ctx.store.load().ok_or("no_route")?;
+    if !source_allowed(&snap, conn.key, client.ip().to_canonical()) {
+        refuse(ctx, &adm.name, client.ip().to_canonical(), Refusal::Denied);
+        return Err("denied");
+    }
+    Ok(client)
+}
+
+/// Whether a cleartext connection starts with the HTTP/2 preface; no HTTP/1.1 method starts
+/// with `PRI`. `None` when the client sends nothing usable in time.
+async fn starts_http2(stream: &Socket, within: Duration) -> Option<bool> {
+    let mut start = [0_u8; 3];
+    let read = async {
+        loop {
+            let n = stream.peek(&mut start).await.ok().filter(|n| *n > 0)?;
+            if start[..n] != b"PRI"[..n] {
+                return Some(false);
+            }
+            if n == start.len() {
+                return Some(true);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(within, read).await.ok().flatten()
+}
+
+/// Serves an accepted HTTP or HTTPS connection with the HTTP core until it closes.
+async fn serve_http(
+    ctx: &Arc<Ctx>,
+    a: Accepted,
+    adm: &Admitted,
+    client: SocketAddr,
+) -> &'static str {
+    let conn = &adm.guard.conn;
+    let _tls_budget = a._tls_budget;
+    let Some(proxy) = ctx.http.proxy() else {
+        return "no_route";
+    };
+    let (listener, protocol) = match &a.client {
+        Client::Plain(stream, _) => {
+            let head = ctx
+                .store
+                .load()
+                .and_then(|s| {
+                    let http = s.listener(a.listener)?.ir.http.as_ref()?;
+                    Some(http.timeouts.request_header_ms)
+                })
+                .unwrap_or(1);
+            let within = Duration::from_millis(u64::from(head));
+            let protocol = tokio::select! {
+                http2 = starts_http2(stream, within) => match http2 {
+                    Some(true) => Protocol::Http2,
+                    Some(false) => Protocol::Http1,
+                    None => return "idle",
+                },
+                () = conn.drain.cancelled() => return "drain",
+            };
+            (ctx.http.on_port(conn.key.port), protocol)
+        }
+        Client::Tls(tls) => {
+            let protocol = if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
+                Protocol::Http2
+            } else {
+                Protocol::Http1
+            };
+            (ctx.http.on_listener(a.listener), protocol)
+        }
+    };
+    let Some(listener) = listener else {
+        return "no_route";
+    };
+    let needed = listener.connection_reserve(protocol == Protocol::Http2);
+    let extra = needed.saturating_sub(adm._reservation.bytes());
+    let Some(_reservation) =
+        reserve_making_room(ctx, conn.key, &mut adm.claim.clone(), extra).await
+    else {
+        refuse(ctx, &conn.listener_name(), conn.source, Refusal::Admission);
+        return "admission";
+    };
+    if !hold_peer_for_recheck(&ctx.store, &ctx.audit, conn, a.peer) {
+        return "client_cert";
+    }
+    let name = conn.listener_name();
+    let bytes = |direction| {
+        ctx.metrics
+            .bytes
+            .get_or_create(&l2("listener", name.clone(), "direction", direction))
+            .clone()
+    };
+    let (up, down) = (bytes("up"), bytes("down"));
+    let info = ConnectionInfo {
+        peer: client,
+        local_port: conn.key.port,
+        tls: matches!(a.client, Client::Tls(_)),
+        tls_scope: None,
+    };
+    let drain = conn.drain.clone();
+    let summary = match a.client {
+        Client::Plain(s, _) => {
+            let io = Watched::new(s, conn, up, down);
+            proxy.serve(io, info, protocol, listener, drain).await
+        }
+        Client::Tls(t) => {
+            let io = Watched::new(*t, conn, up, down);
+            proxy.serve(io, info, protocol, listener, drain).await
+        }
+    };
+    match summary.reject {
+        Some(_) => "http_rejected",
+        None if conn.drain.is_cancelled() => "drain",
+        None => "closed",
     }
 }
 
@@ -1193,8 +1350,7 @@ async fn accept_tls(
             };
             let listener = if adm.shared {
                 let snap = ctx.store.load().ok_or("no_route")?;
-                let Some(l) = snap.listener_for(conn.key.port, conn.key.protocol, sni.as_deref())
-                else {
+                let Some(l) = snap.tls_listener_for(conn.key.port, sni.as_deref()) else {
                     handshake(HandshakeResult::Ok);
                     return Err("sni");
                 };
@@ -1336,7 +1492,7 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     };
     let still_here = snap
         .listener(a.listener)
-        .is_some_and(|l| l.ir.port == conn.key.port && l.ir.protocol == conn.key.protocol);
+        .is_some_and(|l| BindKey::of(&l.ir) == conn.key);
     if !still_here {
         return "no_route";
     }

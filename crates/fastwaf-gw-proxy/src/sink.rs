@@ -33,9 +33,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fastwaf_core::Digest;
-use fastwaf_gw_model::GatewayStore;
-use fastwaf_gw_model::apply::{ObjectBytes, build_gateway_snapshot};
+use fastwaf_core::{Digest, SnapshotError};
+use fastwaf_gw_model::apply::{CertMap, ObjectBytes, build_gateway_snapshot};
+use fastwaf_gw_model::{GatewaySnapshot, GatewayStore};
 use fastwaf_gw_model::ir::GwSettingsIr;
 use fastwaf_snapshot::apply::{MAX_APPLY_ERRORS, apply_error, apply_error_code};
 use fastwaf_snapshot::cache::ObjectCache;
@@ -59,6 +59,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::audit::now_ms;
 use crate::conn::lock;
+use crate::http::HttpRuntime;
 use crate::keystore::KeyStore;
 use crate::listeners::clock_reaches;
 use crate::metrics::{Metrics, l1};
@@ -137,6 +138,9 @@ pub struct GatewaySinkConfig {
     /// The Gateway this proxy serves; snapshots of any other Gateway are refused. `None` only in
     /// tests.
     pub gateway: Option<GatewayIdentity>,
+    /// Serves the HTTP part of a snapshot; without it a snapshot with an HTTP listener is
+    /// refused.
+    pub http: Option<Arc<HttpRuntime>>,
 }
 
 impl std::fmt::Debug for GatewaySinkConfig {
@@ -164,8 +168,30 @@ impl GatewaySinkConfig {
             after_apply: None,
             warnings: None,
             gateway: None,
+            http: None,
         }
     }
+}
+
+/// Builds a gateway snapshot and hands its HTTP part to `http`.
+pub(crate) fn build(
+    manifest: &Manifest,
+    objects: &ObjectBytes,
+    certs: &CertMap,
+    current: Option<&GatewaySnapshot>,
+    http: Option<&HttpRuntime>,
+) -> Result<GatewaySnapshot, Vec<SnapshotError>> {
+    let snapshot = build_gateway_snapshot(manifest, objects, certs, current)?;
+    match http {
+        Some(http) => http.install(&snapshot, objects)?,
+        None if snapshot.waf.is_some() => {
+            return Err(vec![SnapshotError::Format {
+                message: "this proxy serves no HTTP".into(),
+            }]);
+        }
+        None => {}
+    }
+    Ok(snapshot)
 }
 
 /// Counters for metrics and tests.
@@ -960,10 +986,11 @@ async fn apply_pending(
     let store = Arc::clone(&shared.store);
     let objects = pending.objects;
     let target = manifest.clone();
+    let http = shared.config.http.clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut all = Vec::new();
         let outcome = store.apply(|current| {
-            build_gateway_snapshot(&target, &objects, &certs, current).map_err(|errors| {
+            build(&target, &objects, &certs, current, http.as_deref()).map_err(|errors| {
                 let first =
                     errors
                         .first()

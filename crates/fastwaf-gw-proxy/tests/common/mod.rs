@@ -59,6 +59,7 @@ pub fn start_proxy() -> (Proxy, AuditLog) {
             sink.lock().unwrap().push(e.clone())
         })),
         seed: Some(7),
+        ..ProxyOptions::default()
     });
     (proxy, log)
 }
@@ -77,6 +78,7 @@ pub struct World {
     pub settings: GwSettingsIr,
     pub listeners: Vec<ListenerIr>,
     pub routes: Vec<RouteIr>,
+    pub http_routes: Vec<fastwaf_gw_model::http::HttpRouteIr>,
     pub builder: SnapshotBuilder,
     pub epoch: u64,
     pub sequence: u64,
@@ -97,6 +99,7 @@ impl World {
             settings,
             listeners: Vec::new(),
             routes: Vec::new(),
+            http_routes: Vec::new(),
             builder: SnapshotBuilder::new(),
             epoch: 1,
             sequence: 0,
@@ -315,7 +318,7 @@ impl World {
                 &GwTopologyIr {
                     listeners: self.listeners.clone(),
                     routes: self.routes.clone(),
-                    http_routes: vec![],
+                    http_routes: self.http_routes.clone(),
                 },
             )
             .unwrap();

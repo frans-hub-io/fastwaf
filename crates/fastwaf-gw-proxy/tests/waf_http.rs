@@ -6,6 +6,7 @@ use std::time::Duration;
 use fastwaf_core::{Digest, PluginRegistry, RouteKind};
 use fastwaf_dataplane::embedded::EmbeddedWaf;
 use fastwaf_dataplane::{DataPlaneConfig, source::SnapshotBuilder};
+use fastwaf_gw_proxy::http::RouteContext;
 use fastwaf_gw_proxy::waf::{WafInspector, route_id};
 use fastwaf_http_core::{
     Backend, BackendProtocol, BodyMode, ConnectionInfo, Listener, ListenerOptions, MemoryBudget,
@@ -16,6 +17,7 @@ use fastwaf_ir::{
     BindingTableIr, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
     UnmappedBindingIr,
 };
+use fastwaf_snapshot::EngineSnapshot;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -28,7 +30,7 @@ impl MemoryBudget for Unlimited {
     }
 }
 
-fn apply(waf: &EmbeddedWaf) {
+fn apply(waf: &EmbeddedWaf) -> Arc<EngineSnapshot> {
     let mut b = SnapshotBuilder::new();
     let rules = fastwaf_rules::load_rule_set_yaml(
         fastwaf_rules::BASE_RULES_YAML.as_bytes(),
@@ -63,7 +65,7 @@ fn apply(waf: &EmbeddedWaf) {
     })
     .expect("settings");
     let snapshot = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");
-    waf.applier().apply(|_| Ok(snapshot)).expect("apply");
+    waf.applier().apply(|_| Ok(snapshot)).expect("apply")
 }
 
 struct Env {
@@ -117,12 +119,10 @@ async fn env(route: &str, with_policy: bool) -> Env {
     let mut cfg = DataPlaneConfig::default();
     cfg.audit.stdout = false;
     let waf = Arc::new(EmbeddedWaf::new(PluginRegistry::new(), cfg).expect("waf"));
-    if with_policy {
-        apply(&waf);
-    }
+    let policies = with_policy.then(|| apply(&waf));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let addr = backend(Arc::clone(&seen)).await;
-    let routes = RouteTable::compile(&[RouteSpec {
+    let mut routes = RouteTable::compile(&[RouteSpec {
         id: route_id(RouteKind::HttpRoute, "shop", route),
         created: 0,
         hostnames: Vec::new(),
@@ -138,9 +138,14 @@ async fn env(route: &str, with_policy: bool) -> Env {
             body: BodyMode::Inspect {
                 max_bytes: 1024 * 1024,
             },
+            index: None,
+            connect_attempts: None,
         }],
     }])
     .expect("routes");
+    if let Some(p) = policies {
+        routes = routes.with_context(Arc::new(RouteContext::enforcing(p)));
+    }
     Env {
         proxy: Proxy::new(
             Arc::new(WafInspector::new(waf)),
@@ -162,6 +167,7 @@ impl Env {
             peer: "203.0.113.5:41000".parse().expect("peer"),
             local_port: 80,
             tls: false,
+            tls_scope: None,
         };
         let task = tokio::spawn(async move {
             proxy

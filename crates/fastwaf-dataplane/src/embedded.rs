@@ -20,7 +20,7 @@ use fastwaf_core::{
     PluginRegistry, RequestHead, RequestId, Step, StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
-use fastwaf_snapshot::EngineStore;
+use fastwaf_snapshot::{EngineSnapshot, EngineStore};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::audit::AuditSink;
@@ -286,6 +286,20 @@ impl EmbeddedWaf {
         candidates: Vec<BindingKey>,
         head: EmbeddedHead,
     ) -> Result<(Inspection, HeadDecision), EmbeddedError> {
+        self.inspect_in(self.shared.snapshot(), false, candidates, head)
+            .await
+    }
+
+    /// [`Self::inspect`] with the policies of `snapshot`, the one that belongs to the routes
+    /// the proxy matched with, whatever has been applied since. With `observe`, a policy that
+    /// enforces only records what it would have blocked.
+    pub async fn inspect_in(
+        &self,
+        snapshot: Option<Arc<EngineSnapshot>>,
+        observe: bool,
+        candidates: Vec<BindingKey>,
+        head: EmbeddedHead,
+    ) -> Result<(Inspection, HeadDecision), EmbeddedError> {
         let at = Instant::now();
         let runtime = self.runtime.as_ref().ok_or(EmbeddedError::Lost)?;
         let permit = Arc::clone(&self.shared.streams)
@@ -305,6 +319,7 @@ impl EmbeddedWaf {
         let (reply, answer) = oneshot::channel();
         runtime.spawn(run(
             Arc::clone(&self.shared),
+            (snapshot, observe),
             candidates,
             head,
             request_id.clone(),
@@ -349,6 +364,7 @@ fn body_decision(step: &Step) -> Option<BodyDecision> {
 #[allow(clippy::too_many_arguments)]
 async fn run(
     shared: Arc<Shared>,
+    (snapshot, observe): (Option<Arc<EngineSnapshot>>, bool),
     candidates: Vec<BindingKey>,
     head: EmbeddedHead,
     request_id: RequestId,
@@ -361,7 +377,6 @@ async fn run(
         &shared.metrics.streams_active,
         AdapterKind::Embedded.as_str(),
     );
-    let snapshot = shared.snapshot();
     let resolved = snapshot
         .as_ref()
         .map(|s| lookup(s, &candidates, GlueFilter::Any, GatewayKind::Fastwaf));
@@ -394,6 +409,7 @@ async fn run(
     };
     let mut facts = Facts::from_head(&request, shared.cfg.test_mode.ftw_markers);
     facts.client_ip_source = head.client_ip_source;
+    facts.observe = observe;
     let mut ex = Exchange::begin(
         Arc::clone(&shared),
         AdapterKind::Embedded,

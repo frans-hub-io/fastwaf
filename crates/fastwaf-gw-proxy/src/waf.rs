@@ -18,6 +18,8 @@ use fastwaf_http_core::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
+use crate::http::RouteContext;
+
 /// The id of a route in the HTTP core's route table.
 pub fn route_id(kind: RouteKind, namespace: &str, name: &str) -> String {
     let kind = match kind {
@@ -181,7 +183,20 @@ impl Inspection for WafInspection {
                 .as_ref()
                 .ok_or("request without a route")?;
             let keys = bindings(&matched.route, matched.rule).ok_or("unknown route id")?;
-            let (running, decision) = self.waf.inspect(keys, engine_head(&self.head)).await?;
+            let context = matched
+                .context
+                .as_ref()
+                .and_then(|c| c.downcast_ref::<RouteContext>())
+                .ok_or("route without its policies")?;
+            let (running, decision) = self
+                .waf
+                .inspect_in(
+                    Some(Arc::clone(&context.policies)),
+                    context.observes(),
+                    keys,
+                    engine_head(&self.head),
+                )
+                .await?;
             let id = running.request_id().as_str().to_owned();
             self.running = Some(running);
             Ok(match decision {
