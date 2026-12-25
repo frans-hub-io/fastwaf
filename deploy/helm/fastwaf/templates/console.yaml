@@ -201,6 +201,16 @@ spec:
               mountPath: /etc/fastwaf/mask-key
               readOnly: true
             {{- end }}
+            {{- if $c.federation.hubUrl }}
+            - name: hub-credential
+              mountPath: /etc/fastwaf/hub
+              readOnly: true
+            {{- if $c.federation.caConfigMap }}
+            - name: hub-ca
+              mountPath: /etc/fastwaf/hub-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if $collectorTls }}
             - name: collector-tls
               mountPath: /etc/fastwaf/console-tls
@@ -299,6 +309,23 @@ spec:
             items:
               - key: mask-key
                 path: mask-key
+        {{- end }}
+        {{- if $c.federation.hubUrl }}
+        - name: hub-credential
+          secret:
+            secretName: {{ $c.federation.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: credential
+                path: credential
+        {{- if $c.federation.caConfigMap }}
+        - name: hub-ca
+          configMap:
+            name: {{ $c.federation.caConfigMap }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- end }}
         {{- if $collectorTls }}
         - name: collector-tls

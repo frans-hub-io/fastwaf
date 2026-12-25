@@ -533,20 +533,27 @@ crt, key, caCrt (base64) and notAfter (string).
   "controller" (dict "mergeVersionCheck" true)
   "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond) "payloadBytesPerMinute" (include "fastwaf.bytes" ($c.ingest.payloadBytesPerMinute | default "1Mi") | int64))
   "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvals" $c.approvals "writeNamespaces" $c.writeNamespaces)
-  "hub" (dict "clusters" $c.hub.clusters)
+  "hub" (dict "staleAfterMinutes" (int $c.hub.staleAfterMinutes))
   "siem" (dict "destinations" $c.siem.destinations)
 -}}
 {{- $forced := dict
   "mode" (ternary "hub" "cluster" $c.hub.enabled)
   "clusterName" $c.clusterName
   "environment" $c.environment
-  "listen" (dict "http" "0.0.0.0:8080" "admin" "0.0.0.0:9090" "federation" "")
+  "listen" (dict "http" "0.0.0.0:8080" "admin" "0.0.0.0:9090")
   "dataPlane" (dict "namespace" .Release.Namespace "podSelector" $selector "portName" "snapshot" "expectedSan" (include "fastwaf.dataplaneSan" .))
   "controller" (dict "namespace" .Release.Namespace "entitlementsConfigMap" "fastwaf-entitlements")
   "store" $store
   "events" $events
   "auth" $auth
 -}}
+{{- if $c.federation.hubUrl -}}
+{{- $fed := dict "hubUrl" $c.federation.hubUrl "credentialFile" "/etc/fastwaf/hub/credential" "intervalSeconds" (int $c.federation.intervalSeconds) "events" $c.federation.events -}}
+{{- if $c.federation.caConfigMap -}}
+{{- $_ := set $fed "caFile" "/etc/fastwaf/hub-ca/ca.crt" -}}
+{{- end -}}
+{{- $_ := set $forced "federation" $fed -}}
+{{- end -}}
 {{- if $c.publicUrl -}}
 {{- $_ := set $forced "publicUrl" $c.publicUrl -}}
 {{- end -}}
@@ -586,6 +593,9 @@ crt, key, caCrt (base64) and notAfter (string).
 {{- if not (and $c.oidc.clientId $c.oidc.existingSecret $c.publicUrl) -}}
 {{- fail "console.oidc.issuerUrl needs console.oidc.clientId, console.oidc.existingSecret and console.publicUrl" -}}
 {{- end -}}
+{{- end -}}
+{{- if and $c.federation.hubUrl (not $c.federation.existingSecret) -}}
+{{- fail "console.federation.hubUrl needs console.federation.existingSecret (a Secret with the key credential, issued by the hub)" -}}
 {{- end -}}
 {{- $db := $c.database -}}
 {{- if eq $db.mode "trial" -}}

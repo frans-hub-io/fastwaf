@@ -6,7 +6,8 @@
     `console` feature. The Community image has no `console` subcommand; the chart renders the console only with
     `edition: enterprise` and `console.enabled: true`.
 
-The console is a web UI and API for one cluster: security events and request-id lookup, policies with their effective
+The console is a web UI and API for the cluster it runs in, and optionally an overview of
+[several clusters](#several-clusters): security events and request-id lookup, policies with their effective
 settings and where each value comes from, coverage of Gateways and routes, CVE packs and virtual patches, OpenAPI
 coverage, the license, and its own audit log. Users sign in with OIDC; roles come from an access file.
 
@@ -184,6 +185,51 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted), so admission policies that forbid the
 `default` ServiceAccount admit it; rename it or use an existing one with `console.database.trial.serviceAccount`.
 
+## Several clusters
+
+One console can show several clusters. Every cluster keeps its own console, which reports to the shared one, the hub.
+Connections go only from a cluster to the hub: the hub never connects to a cluster, holds no kubeconfig and cannot
+change anything there.
+
+1. On the hub, set `console.hub.enabled: true`. The hub is an ordinary console of its own cluster as well.
+2. In the hub's UI open **Clusters → Register a cluster**. This needs the `clusters:write` permission (role `admin`).
+   The credential is shown once; the hub stores only its hash.
+3. In the other cluster, store the credential and point its console to the hub:
+
+    ```sh
+    kubectl -n fastwaf-console create secret generic fastwaf-hub-credential --from-file=credential=./credential
+    ```
+
+    ```yaml
+    console:
+      federation:
+        hubUrl: https://waf-hub.example.com
+        existingSecret: fastwaf-hub-credential
+    ```
+
+    With `networkPolicy.enabled`, allow the connection in `console.networkPolicy.extraEgress`.
+
+A report is sent every five minutes (`console.federation.intervalSeconds`) and holds:
+
+- policies with mode, status, generation and digest, never their specification;
+- how many route rules are enforced, monitored, pending or without a policy, and the names of those without one;
+- rule set and CVE pack versions, the license state, component versions and the number of data-plane pods;
+- decision totals per hour, each marked complete or not;
+- the newest events since the last report, at most 500, with the client address reduced to its /24 or /48 network.
+  Set `console.federation.events: false` to keep events in the cluster. The hub keeps them for 7 days.
+
+**A cluster writes only as itself.** The hub takes the cluster from the credential and ignores anything in the report
+that names one. A credential opens no other part of the API, and users and API tokens cannot send reports. To rotate a
+credential, create a second one, install it, then revoke the first. Revoking applies to the next report; removing a
+cluster revokes all its credentials.
+
+**Silence is visible.** A cluster without a report for `console.hub.staleAfterMinutes` (15) is marked stale, its page
+says that the data is old, and totals name how many clusters they cover. Hours without complete counters are never
+presented as complete. When a connection was down, the next report fills in the missing hours of up to 30 days.
+
+Reading the overview needs `clusters:read` for the whole console; events of other clusters also need `events:read`.
+Namespace scopes apply only to the hub's own cluster.
+
 ## Access scope and limits
 
 - **Namespace scope.** A role granted in some namespaces only shows the policies, routes and spec counts of those
@@ -217,4 +263,5 @@ The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted
 | console pods restart with "the console schema is not migrated" | the migration Job has not run or failed: `kubectl -n fastwaf-console logs job/fastwaf-console-migrate` |
 | live tail answers `429 too_many_streams` | the user or token already has three tails open on that replica, or the replica's limit of 200 tails is reached |
 | console pods fail with `events.maskKeyFile: ... at least 32 random bytes` | the mask key Secret is too short: create a new one with at least 32 random bytes |
+| a cluster stays at "no report yet" or turns stale | the reporting console logs why: `401` means the credential is unknown, expired or revoked, `404` that `console.hub.enabled` is off there; also check the egress rule |
 | `helm install` fails before any pod starts | `fastwaf console migrate` could not reach the database, or a referenced Secret is missing in the console namespace |

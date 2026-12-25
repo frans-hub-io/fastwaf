@@ -352,12 +352,17 @@ console:
   writeNamespaces: []
   networkPolicy:
     ingressFrom: []
-    federationFrom: []
     databaseEgress: []
     extraEgress: []
   hub:
     enabled: false
-    clusters: []
+    staleAfterMinutes: 15
+  federation:
+    hubUrl: ""
+    existingSecret: ""
+    caConfigMap: ""
+    intervalSeconds: 300
+    events: true
   siem:
     destinations: []
   migration:

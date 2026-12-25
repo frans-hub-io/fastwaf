@@ -339,7 +339,7 @@ Controller:
 With the console (Enterprise):
 
 - console pods: ingress on 8080 from `console.networkPolicy.ingressFrom` (required), 9090 from
-  `networkPolicy.metricsFrom`, 9445 from `console.networkPolicy.federationFrom`; egress to the API server (as for the
+  `networkPolicy.metricsFrom`; egress to the API server (as for the
   controller), DNS, data-plane pods on 9444 in the release namespace, the trial database, and
   `console.networkPolicy.databaseEgress` and `extraEgress`;
 - data plane: one more policy, `fastwaf-dataplane-console`, admits 9444 from pods that match both the console
@@ -590,9 +590,12 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
-| `console.git`, `approvals`, `writeNamespaces`, `hub`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
+| `console.hub.enabled` / `staleAfterMinutes` | `false` / `15` | accept the reports of registered clusters; minutes without a report until a cluster shows as stale |
+| `console.federation.hubUrl` / `existingSecret` / `caConfigMap` | `""` | console this cluster reports to; Secret with key `credential` issued there; CA with key `ca.crt` for a private CA |
+| `console.federation.intervalSeconds` / `events` | `300` / `true` | time between reports; also send recent events, with masked addresses |
+| `console.git`, `approvals`, `writeNamespaces`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
 | `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
-| `console.networkPolicy.federationFrom` / `databaseEgress` / `extraEgress` | `[]` | peers on 9445 (hub, later); egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer) |
+| `console.networkPolicy.databaseEgress` / `extraEgress` | `[]` | egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer, hub console) |
 | `console.migration.backoffLimit` / `activeDeadlineSeconds` / `resources` | `3` / `600` / 100m/128Mi, 500m/256Mi | the migration Job |
 | `console.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
 

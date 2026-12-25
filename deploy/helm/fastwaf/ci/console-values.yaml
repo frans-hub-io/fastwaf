@@ -83,6 +83,12 @@ console:
   config:
     links:
       traceUrlTemplate: "https://tracing.example.com/trace/{traceId}"
+  hub:
+    enabled: true
+  federation:
+    hubUrl: https://waf-hub.example.com
+    existingSecret: fastwaf-hub-credential
+    caConfigMap: fastwaf-hub-ca
   networkPolicy:
     ingressFrom:
       - namespaceSelector:

@@ -30,13 +30,6 @@ spec:
         - port: 9090
           protocol: TCP
     {{- end }}
-    {{- with $cnp.federationFrom }}
-    - from:
-        {{- toYaml . | nindent 8 }}
-      ports:
-        - port: 9445
-          protocol: TCP
-    {{- end }}
   egress:
     - ports:
         {{- range $np.kubeApiPorts }}

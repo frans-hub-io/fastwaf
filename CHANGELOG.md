@@ -6,6 +6,18 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Console (Enterprise): multi-cluster overview. Clusters report to a console with `console.hub.enabled` over an
+  outgoing connection (`console.federation`), each with its own revocable credential; the overview shows policies,
+  coverage, rule versions, license state, decision totals and recent events per cluster, and marks clusters that
+  stopped reporting.
+
+### Changed
+
+- Chart: `console.hub.clusters` and `console.networkPolicy.federationFrom`, which had no effect, are replaced by
+  `console.hub.staleAfterMinutes` and `console.federation`.
+
 ## [0.1.4] - 2026-12-19
 
 Fixes from following 0.1.3 as a new user: MCP results that the official SDKs rejected, the permissions of the release

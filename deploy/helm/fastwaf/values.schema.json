@@ -988,7 +988,6 @@
           "additionalProperties": false,
           "properties": {
             "ingressFrom": {"type": "array", "items": {"$ref": "#/definitions/peer"}},
-            "federationFrom": {"type": "array", "items": {"$ref": "#/definitions/peer"}},
             "databaseEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
             "extraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
           }
@@ -997,8 +996,19 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {"type": "boolean"},
-            "clusters": {"type": "array", "items": {"type": "object"}}
+            "enabled": {"type": "boolean", "description": "Accept the reports of registered clusters."},
+            "staleAfterMinutes": {"type": "integer", "minimum": 2, "maximum": 1440}
+          }
+        },
+        "federation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hubUrl": {"type": "string", "pattern": "^(https://[^\\s]+)?$", "description": "Console that shows several clusters; empty = report nowhere."},
+            "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with key credential."},
+            "caConfigMap": {"$ref": "#/definitions/secretName", "description": "ConfigMap in the console namespace with key ca.crt."},
+            "intervalSeconds": {"type": "integer", "minimum": 60, "maximum": 3600},
+            "events": {"type": "boolean"}
           }
         },
         "siem": {
