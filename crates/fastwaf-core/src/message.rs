@@ -54,6 +54,12 @@ pub trait CompiledMessageInspector: Send + Sync {
     /// The longest message in either direction. The caller closes a connection whose message
     /// grows past it while it is still being reassembled.
     fn max_message_bytes(&self) -> u64;
+    /// Whether messages of this direction are inspected; the caller may forward the others as
+    /// they come.
+    fn inspects(&self, direction: MessageDirection) -> bool {
+        let _ = direction;
+        true
+    }
     /// Opens a session for one connection, from the head of its handshake request.
     fn begin(&self, handshake: &TxView<'_>) -> Box<dyn MessageSession>;
 }

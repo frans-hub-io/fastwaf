@@ -110,7 +110,7 @@ impl Transaction {
         for d in decisions {
             match d {
                 GuardDecision::Pass => {}
-                GuardDecision::Note(hit) => self.guard_hit(hit),
+                GuardDecision::Note(hits) => hits.into_iter().for_each(|h| self.guard_hit(h)),
                 GuardDecision::Deny {
                     hit,
                     reason,

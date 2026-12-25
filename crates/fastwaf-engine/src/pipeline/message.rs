@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastwaf_core::{
-    Action, Decoded, Enforcement, Finding, Findings, InspectError, Message, MessageSession, Mode,
-    Reason, TxView,
+    Action, Decoded, Enforcement, Finding, Findings, InspectError, Message, MessageDirection,
+    MessageSession, Mode, Reason, TxView,
 };
 use fastwaf_ir::FailureMode;
 use fastwaf_rules::{Pair, RequestFields, RuleSelection, ScanBudget, ScanState};
@@ -41,6 +41,7 @@ impl MessageVerdict {
     /// The WebSocket close code of a refused message (RFC 6455 §7.4.1).
     pub fn close_code(&self) -> u16 {
         match self.reason {
+            Reason::ParseError => 1007,
             Reason::BodyOversize => 1009,
             Reason::RateLimited | Reason::Overloaded => 1013,
             r if r.is_failure_mode() => 1011,
@@ -137,6 +138,14 @@ impl MessageInspection {
             .map(|i| i.max_message_bytes())
             .min()
             .unwrap_or(u64::MAX)
+    }
+
+    /// Whether messages of this direction are inspected.
+    pub fn inspects(&self, direction: MessageDirection) -> bool {
+        self.policy
+            .message_inspectors
+            .iter()
+            .any(|i| i.inspects(direction))
     }
 
     /// The policy.

@@ -40,6 +40,8 @@ struct State {
 pub struct MessageStream {
     runtime: tokio::runtime::Handle,
     max_message_bytes: u64,
+    to_backend: bool,
+    to_client: bool,
     state: Option<Box<State>>,
 }
 
@@ -56,6 +58,8 @@ impl Exchange {
         Some(MessageStream {
             runtime: tokio::runtime::Handle::current(),
             max_message_bytes: inspection.max_message_bytes(),
+            to_backend: inspection.inspects(MessageDirection::ToBackend),
+            to_client: inspection.inspects(MessageDirection::ToClient),
             state: Some(Box::new(State {
                 shared: Arc::clone(&self.shared),
                 inspection,
@@ -71,6 +75,15 @@ impl MessageStream {
     /// instead of collecting the rest.
     pub fn max_message_bytes(&self) -> u64 {
         self.max_message_bytes
+    }
+
+    /// Whether messages of this direction must be passed; frames of the other one may be
+    /// forwarded as they come.
+    pub fn inspects(&self, direction: MessageDirection) -> bool {
+        match direction {
+            MessageDirection::ToBackend => self.to_backend,
+            MessageDirection::ToClient => self.to_client,
+        }
     }
 
     /// Judges one complete message, unmasked and decompressed. A stream whose earlier call was

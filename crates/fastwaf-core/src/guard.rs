@@ -41,8 +41,8 @@ pub struct GuardHit {
 pub enum GuardDecision {
     /// Nothing to report.
     Pass,
-    /// Record the hit and go on.
-    Note(GuardHit),
+    /// Record the hits and go on.
+    Note(Vec<GuardHit>),
     /// Refuse the request.
     Deny {
         /// What matched.
