@@ -24,11 +24,13 @@ mod canonical;
 mod client_addr;
 mod compress;
 mod cors;
+mod fetch;
 pub mod framing;
 mod h1;
 mod h2;
 mod headers;
 mod inspect;
+mod jwt;
 mod mirror;
 pub mod path;
 mod proxy;
@@ -46,12 +48,17 @@ pub use client_addr::{
 };
 pub use compress::{Compression, ContentCoding};
 pub use cors::Cors;
+pub use fetch::{Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse, HttpsFetcher};
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
 pub use headers::HeaderChanges;
 pub use inspect::{
     BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HookError, HookFuture, Inspection,
     Inspector, MemoryBudget, RequestEnd, Reservation,
+};
+pub use jwt::{
+    AuthError, Authentication, ClaimHeader, Claims, JwtAlgorithm, JwtIssuer, JwtKeys, JwtRule,
+    JwtVerifier, RemoteKeys, TokenSource,
 };
 pub use mirror::{Mirror, MirrorOptions, MirrorStats};
 pub use path::PathOptions;

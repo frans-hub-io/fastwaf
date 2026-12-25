@@ -31,6 +31,7 @@ use crate::canonical::{
 use crate::compress::Compression;
 use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
+use crate::jwt::JwtRule;
 use crate::mirror::Mirror;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
@@ -128,6 +129,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Demands or reads a JSON Web Token. At most one filter for authentication per rule.
+    Jwt(JwtRule),
     /// Uses the listener's [`ListenerCache`](crate::ListenerCache). At most one per rule.
     Cache(CacheRule),
     /// Compresses responses. At most one per rule.
@@ -340,6 +343,12 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
 }
 
 /// A compiled rule.
+/// How a rule finds out who sent a request.
+#[derive(Debug)]
+pub(crate) enum Auth {
+    Jwt(JwtRule),
+}
+
 #[derive(Debug)]
 pub(crate) struct Rule {
     route: Arc<str>,
@@ -358,6 +367,7 @@ pub(crate) struct Rule {
     pub(crate) websocket: Option<WebSocketOptions>,
     pub(crate) compression: Option<Compression>,
     pub(crate) cache: Option<CacheRule>,
+    pub(crate) auth: Option<Auth>,
     pub(crate) body: BodyMode,
 }
 
@@ -498,6 +508,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         websocket: None,
         compression: None,
         cache: None,
+        auth: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -546,6 +557,12 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
                     return Err(format!("mirror {}/{}", m.numerator, m.denominator));
                 }
                 rule.mirrors.push(m.clone());
+            }
+            Filter::Jwt(jwt) => {
+                jwt.check()?;
+                if rule.auth.replace(Auth::Jwt(jwt.clone())).is_some() {
+                    return Err("two filters for authentication".into());
+                }
             }
             Filter::Cache(cache) => {
                 if rule.cache.replace(cache.clone()).is_some() {
@@ -848,6 +865,7 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jwt::Authentication;
     use http::Version;
 
     fn head(method: Method, host: &str, target: &str, headers: &[(&str, &str)]) -> RequestHead {
@@ -879,6 +897,7 @@ mod tests {
             client_source: crate::ClientSource::Peer,
             peer: "198.51.100.1:1".parse().unwrap(),
             matched: None,
+            authentication: Authentication::None,
             te_trailers: false,
         }
     }

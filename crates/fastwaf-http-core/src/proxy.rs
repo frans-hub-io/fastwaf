@@ -22,10 +22,11 @@ use crate::headers::strip_hop_by_hop;
 use crate::inspect::{
     DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open, wants,
 };
+use crate::jwt::{self, Authentication};
 use crate::mirror::{self, MirrorStats, Mirrors};
 use crate::path::PathOptions;
 use crate::response::{Inspecting, Reply};
-use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable, Selected, WeightedBackend};
+use crate::routes::{Auth, BackendTarget, BodyMode, Picker, RouteTable, Selected, WeightedBackend};
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
 use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
@@ -338,10 +339,24 @@ impl Proxy {
 
         head.matched = Some(selected.matched());
         head.body_inspectable = head.has_body && matches!(rule.body, BodyMode::Inspect { .. });
-        let head = Arc::new(head);
         let timeouts = rule.timeouts;
         let deadline = timeouts.request.or(options.timeouts.request);
         let deadline = deadline.and_then(|t| started.checked_add(t));
+        let mut body_mode = rule.body;
+        if let Some(Auth::Jwt(jwt)) = rule.auth.as_ref().filter(|_| !answered) {
+            let found = by(deadline, jwt.authenticate(&head.headers)).await;
+            let Some(found) = found else {
+                return Outcome::Reply(shape.timeout());
+            };
+            jwt::write_claims(&jwt.claim_headers, found.claims(), &mut head.headers);
+            if matches!(found, Authentication::Failed(_)) {
+                // The body of a request that is refused anyway is not worth reading.
+                body_mode = BodyMode::Stream;
+                head.body_inspectable = false;
+            }
+            head.authentication = found;
+        }
+        let head = Arc::new(head);
 
         let opened = open(
             &*self.0.inspector,
@@ -353,7 +368,7 @@ impl Proxy {
             Err(refused) => return Outcome::Reply(shape.refused(refused).0),
         };
         let state = body.state();
-        let inspected = opened.run(body, rule.body, &*self.0.budget);
+        let inspected = opened.run(body, body_mode, &*self.0.budget);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
             Some(Err(refused)) => {
@@ -367,6 +382,13 @@ impl Proxy {
             }
         };
 
+        if let Authentication::Failed(error) = head.authentication {
+            let mut response = shape.respond(jwt::refusal(error), None);
+            if let Some(cors) = &rule.cors {
+                cors.apply(&head.headers, response.headers_mut());
+            }
+            return Outcome::Reply(finish(response, ending));
+        }
         let Some((reference, backend)) = target else {
             let answer = rule.cors.as_ref().map(|c| c.answer(&head.headers));
             let (status, headers) = answer.unwrap_or_default();
@@ -392,6 +414,9 @@ impl Proxy {
             }
         };
         let mut outgoing = approved.into_outgoing();
+        if let Some(Auth::Jwt(jwt)) = &rule.auth {
+            jwt.hide_token(&mut outgoing.headers);
+        }
         let mut messages = None;
         if head.websocket {
             let session = ending.session();

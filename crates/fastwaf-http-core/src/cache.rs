@@ -467,7 +467,8 @@ impl Lookup {
             rule: matched.rule,
             keyed,
             headers: headers.clone(),
-            credentials: headers.contains_key(header::AUTHORIZATION)
+            credentials: head.authentication.claims().is_some()
+                || headers.contains_key(header::AUTHORIZATION)
                 || headers.contains_key(header::COOKIE),
             asked: Instant::now(),
         })
