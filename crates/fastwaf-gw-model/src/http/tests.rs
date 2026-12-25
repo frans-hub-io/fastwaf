@@ -437,6 +437,7 @@ fn features_of_a_rule_are_checked() {
             algorithms: vec![JwtAlgorithmIr::RS256, JwtAlgorithmIr::EdDSA],
             keys: JwtKeysIr::Remote {
                 url: "https://id.example.com/keys".into(),
+                ca_pem: None,
             },
             clock_skew_seconds: 60,
         }],
@@ -495,6 +496,7 @@ fn features_of_a_rule_are_checked() {
     let mut jwt = jwt;
     jwt.issuers[0].keys = JwtKeysIr::Remote {
         url: "http://id.example.com/keys".into(),
+        ca_pem: None,
     };
     jwt.sources.clear();
     jwt.claim_headers[0].header = "host".into();
@@ -522,6 +524,7 @@ fn a_login_needs_its_paths_and_a_secret() {
     let oidc = OidcIr {
         issuer: "https://id.example.com".into(),
         endpoints: None,
+        ca_pem: None,
         client_id: "shop".into(),
         credentials: Digest::sha256(b"other"),
         scopes: vec!["email".into()],

@@ -1,7 +1,9 @@
 //! The data plane of one Gateway (§5.3, GW-12, GW-16, GW-21): a Deployment, Service,
 //! NetworkPolicy and PDB in the controller's namespace, rendered as JSON for server-side apply.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use fastwaf_gw_model::http::{NOT_PUBLIC_V4, NOT_PUBLIC_V6};
 
 use fastwaf_core::Digest;
 use serde_json::{Value, json};
@@ -174,8 +176,44 @@ pub fn min_ready_seconds(t: &DataPlaneTemplate) -> u64 {
     (u64::from(t.drain.accept_grace_ms) + u64::from(t.drain.window_ms)).div_ceil(1000)
 }
 
+/// Egress to the servers of signing keys and identity providers on `ports`: public addresses
+/// and the allowed ranges, and the DNS that resolves them.
+fn fetch_egress(t: &DataPlaneTemplate, ports: &BTreeSet<u16>) -> Vec<Value> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let dns = if t.dns_selector.is_object() {
+        t.dns_selector.clone()
+    } else {
+        json!({
+            "namespaceSelector": {"matchLabels": {NAMESPACE_NAME_LABEL: "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        })
+    };
+    let mut to = vec![
+        json!({"ipBlock": {"cidr": "0.0.0.0/0", "except": NOT_PUBLIC_V4}}),
+        json!({"ipBlock": {"cidr": "2000::/3", "except": NOT_PUBLIC_V6}}),
+    ];
+    to.extend(
+        t.tenancy
+            .identity_provider_cidrs
+            .iter()
+            .map(|n| json!({"ipBlock": {"cidr": n.trunc().to_string()}})),
+    );
+    vec![
+        json!({
+            "to": [dns],
+            "ports": [{"port": 53, "protocol": "UDP"}, {"port": 53, "protocol": "TCP"}],
+        }),
+        json!({
+            "to": to,
+            "ports": ports.iter().map(|p| json!({"port": p, "protocol": "TCP"})).collect::<Vec<_>>(),
+        }),
+    ]
+}
+
 /// Renders the data plane of `gateway` (with `metadata.uid` `uid`) serving `ports`, allowed to
-/// reach `egress`. The proxy container gets the Gateway identity (`FASTWAF_GATEWAY_NAMESPACE`,
+/// reach `egress` and, on `fetch_ports`, key servers and identity providers. The proxy container gets the Gateway identity (`FASTWAF_GATEWAY_NAMESPACE`,
 /// `FASTWAF_GATEWAY_NAME`, `FASTWAF_GATEWAY_UID`; it refuses snapshots of any other Gateway) and
 /// mounts the Gateway's own certificate Secret (`<name>-tls`, issued by the controller). It also
 /// gets `MIMALLOC_ALLOW_THP=0`, so the allocator turns transparent huge pages off when the
@@ -188,6 +226,7 @@ pub fn render(
     t: &DataPlaneTemplate,
     ports: &[ServingPort],
     egress: &[EgressTarget],
+    fetch_ports: &BTreeSet<u16>,
 ) -> ProvisionSpec {
     let name = object_name(gateway);
     let sel = selector(gateway);
@@ -344,6 +383,7 @@ pub fn render(
                 "ports": ports,
             })
         })
+        .chain(fetch_egress(t, fetch_ports))
         .collect();
     let network_policy = json!({
         "apiVersion": "networking.k8s.io/v1",
@@ -430,6 +470,7 @@ mod tests {
                 protocol: "TCP",
             }],
             &[],
+            &BTreeSet::new(),
         );
         let pod = &p.deployment["spec"]["template"]["spec"];
         assert_eq!(pod["automountServiceAccountToken"], false);
@@ -504,14 +545,30 @@ mod tests {
         let mut one = template();
         one.replicas = 1;
         one.service_type = "ClusterIP".into();
-        let p1 = render(&gw("a"), "uid-a", "fastwaf-system", &one, &[], &[]);
+        let p1 = render(
+            &gw("a"),
+            "uid-a",
+            "fastwaf-system",
+            &one,
+            &[],
+            &[],
+            &BTreeSet::new(),
+        );
         assert!(p1.pdb.is_none());
         assert!(p1.service["spec"].get("externalTrafficPolicy").is_none());
     }
 
     #[test]
     fn proxy_pods_use_the_configured_service_account_and_scheduling() {
-        let plain = render(&gw("a"), "uid-a", "fastwaf-system", &template(), &[], &[]);
+        let plain = render(
+            &gw("a"),
+            "uid-a",
+            "fastwaf-system",
+            &template(),
+            &[],
+            &[],
+            &BTreeSet::new(),
+        );
         let pod = &plain.deployment["spec"]["template"]["spec"];
         for k in [
             "serviceAccountName",
@@ -532,7 +589,15 @@ mod tests {
             "hostNetwork": true,
             "containers": [],
         }));
-        let p = render(&gw("a"), "uid-a", "fastwaf-system", &t, &[], &[]);
+        let p = render(
+            &gw("a"),
+            "uid-a",
+            "fastwaf-system",
+            &t,
+            &[],
+            &[],
+            &BTreeSet::new(),
+        );
         let pod = &p.deployment["spec"]["template"]["spec"];
         assert_eq!(pod["serviceAccountName"], "fastwaf-gateway-proxy");
         assert_eq!(pod["automountServiceAccountToken"], false);
@@ -556,7 +621,15 @@ mod tests {
         let mut t = template();
         t.drain.accept_grace_ms = 7_000;
         t.drain.window_ms = 60_500;
-        let p = render(&gw("a"), "uid-a", "fastwaf-system", &t, &[], &[]);
+        let p = render(
+            &gw("a"),
+            "uid-a",
+            "fastwaf-system",
+            &t,
+            &[],
+            &[],
+            &BTreeSet::new(),
+        );
         let spec = &p.deployment["spec"];
         assert_eq!(spec["minReadySeconds"], 68, "ceil(7 s + 60.5 s)");
         assert_eq!(
@@ -618,6 +691,7 @@ mod tests {
                     port: 1883,
                 },
             ],
+            &BTreeSet::new(),
         );
         let spec = &p.network_policy["spec"];
         assert_eq!(spec["policyTypes"], json!(["Ingress", "Egress"]));

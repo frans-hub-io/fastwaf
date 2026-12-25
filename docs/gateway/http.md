@@ -49,7 +49,8 @@ chart. The controller then writes no configuration for other gateways.
 | Part | Served |
 |---|---|
 | Matches | path `Exact` and `PathPrefix`, method, headers and query parameters `Exact`; gRPC service, method and headers `Exact` |
-| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, and for `HTTPRoute` `RequestRedirect` and `URLRewrite` (host and path) |
+| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestMirror`, and for `HTTPRoute` `RequestRedirect`, `URLRewrite` (host and path) and `CORS` |
+| With a [`FastWafRoutePolicy`](reference/routepolicy.md) | authentication, compression, caching, WebSocket limits |
 | Timeouts | `request` and `backendRequest` |
 | Retry | `retry.attempts`, for failed connections only |
 | Backends | Services with weights; `appProtocol` unset or `http` (HTTP/1.1, for gRPC HTTP/2), `kubernetes.io/h2c`, `kubernetes.io/ws`; `https` and `kubernetes.io/wss` only with a `BackendTLSPolicy` |
@@ -66,6 +67,7 @@ never narrower than written, and answers 500:
 | A rule has both a redirect and a rewrite | 500 | the same, reason `IncompatibleFilters` |
 | A backend reference is not valid | 500 for its share of the weight | `ResolvedRefs=False`, for example `BackendNotFound`, `RefNotPermitted`, `InvalidKind` or `UnsupportedProtocol` |
 | The backend of a `RequestMirror` filter is not valid | the rule is served, without that copy | `ResolvedRefs=False`, the same reasons |
+| A `FastWafRoutePolicy` of the rule cannot be applied | 500 | the route's `fastwaf.franshub.io/PolicyAttached=False`, and the policy's status |
 | A rule has no backend with a weight above 0 | 500 | |
 
 Among the unsupported parts are regular expression matches, `ExternalAuth` and `ExtensionRef` filters, `CORS` on a

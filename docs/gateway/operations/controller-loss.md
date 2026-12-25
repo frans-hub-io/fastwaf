@@ -23,7 +23,7 @@ The proxies need the controller for changes, not for traffic. With every control
 
 The controller needs `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute` and
 `BackendTLSPolicy` (`gateway.networking.k8s.io/v1`) and `FastWafBrokerPolicy`, `FastWafListenerPolicy`,
-`FastWafListenerOverride` and `FastWafProxyConfig` (`fastwaf.franshub.io/v1alpha1`). It
+`FastWafListenerOverride`, `FastWafRoutePolicy` and `FastWafProxyConfig` (`fastwaf.franshub.io/v1alpha1`). It
 asks the API server which of them it serves, tries again after an error, and becomes Ready only when all of them are
 served and listed. It repeats the question every 30 seconds, so a CustomResourceDefinition installed later is picked up
 without a restart.

@@ -416,8 +416,8 @@ starts keeps no label and is not removed automatically; find it with
 `gateway.enabled: true` installs FastWAF Gateway: the controller Deployment `fastwaf-controller` then runs
 `fastwaf gateway controller`, which is the WAF controller and the gateway controller in one process. The gateway
 controller implements Gateway API `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute` and `UDPRoute`. The chart adds the
-GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy`, `FastWafListenerOverride`
-and `FastWafProxyConfig`, and RBAC bound to the controller's ServiceAccount. The controller provisions one proxy
+GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy`, `FastWafListenerOverride`,
+`FastWafRoutePolicy` and `FastWafProxyConfig`, and RBAC bound to the controller's ServiceAccount. The controller provisions one proxy
 Deployment and Service per Gateway of the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
 references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings: [Security model](../../../docs/gateway/security-model.md).
 
@@ -425,14 +425,15 @@ references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings:
 |---|---|---|
 | `gateway.enabled` | `false` | run the gateway controller in the controller pods, and install its GatewayClass, CRDs and RBAC |
 | `gateway.className` | `fastwaf` | name of the GatewayClass (`controllerName: fastwaf.franshub.io/gateway`) |
-| `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets and client CA ConfigMaps; the controller may `get` Secrets and ConfigMaps by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
+| `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets and client CA ConfigMaps, and whose `FastWafRoutePolicy` objects may reference login Secrets; the controller may `get` Secrets and ConfigMaps by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
 | `gateway.tenancy.namespaceSelector` / `namespaces` / `allNamespaces` | `{}` / `[]` / `false` | namespaces whose Gateways of the class are accepted: those matching the selector (empty: labelled `fastwaf.franshub.io/gateway-class=<className>`), those listed, or every namespace. Others get `Accepted=False` with reason `NamespaceNotAllowed` |
 | `gateway.tenancy.maxGatewaysPerNamespace` | `8` | accepted Gateways of FastWAF classes per namespace, oldest first; the rest get `LimitExceeded` |
 | `gateway.tenancy.maxRoutesPerNamespace` / `maxBackendRefsPerRoute` / `maxSnapshotObjects` | `64` / `16` / `4096` | per-Gateway budgets; a route over one gets `Accepted=False` with reason `LimitExceeded` and the rest of the Gateway still builds |
 | `gateway.tenancy.allowUnmanagedEndpoints` | `false` | accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage |
+| `gateway.tenancy.identityProviderCIDRs` | `[]` | ranges, besides public addresses, where the proxies may ask for the signing keys and tokens that a `FastWafRoutePolicy` names |
 | `gateway.tenancy.proxyMaxima.replicas` / `cpu` / `memory` / `serviceTypes` | `10` / `4` / `4Gi` / `[ClusterIP]` | the most a `FastWafProxyConfig` may ask for; an empty `cpu` or `memory` is no maximum |
 | `gateway.parametersRef.name` / `namespace` | empty | the `FastWafProxyConfig` the GatewayClass names; the namespace defaults to the release namespace |
-| `gateway.crds.install` | `true` | render the four gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
+| `gateway.crds.install` | `true` | render the five gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
 | `gateway.proxy.replicas` | `2` | proxy replicas per Gateway (rollouts drain one old pod at a time) |
 | `gateway.proxy.serviceType` | `LoadBalancer` | `LoadBalancer` (Gateway address from `status.loadBalancer`) or `ClusterIP` (the ClusterIP becomes the Gateway address) |
 | `gateway.proxy.limits.maxConnections` / `maxConnectionsPerSource` | `10000` / `256` | default connection caps per listener and proxy pod (1 to 1 000 000; per source at most the total); a `FastWafListenerPolicy` overrides them per Gateway or listener |

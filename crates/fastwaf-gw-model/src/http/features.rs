@@ -237,6 +237,9 @@ pub enum JwtKeysIr {
     Remote {
         /// URL.
         url: String,
+        /// PEM certificates of the CAs to trust instead of the public ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_pem: Option<String>,
     },
 }
 
@@ -267,6 +270,9 @@ pub struct OidcIr {
     /// Endpoints; absent discovers them from the issuer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoints: Option<OidcEndpointsIr>,
+    /// PEM certificates of the CAs to trust instead of the public ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
     /// Client id.
     pub client_id: String,
     /// Digest of the [`OidcCredentialsIr`], a secret object.
@@ -442,7 +448,7 @@ impl JwtIr {
         for i in &self.issuers {
             let keys = match &i.keys {
                 JwtKeysIr::Inline { jwks } => !jwks.is_empty(),
-                JwtKeysIr::Remote { url } => is_https(url),
+                JwtKeysIr::Remote { url, .. } => is_https(url),
             };
             if i.issuer.is_empty()
                 || !seen.insert(&i.issuer)

@@ -32,13 +32,14 @@ struct Objects {
 type Shared = Arc<Mutex<Objects>>;
 
 /// Ends of the collection paths the controller lists.
-const COLLECTIONS: [&str; 21] = [
+const COLLECTIONS: [&str; 22] = [
     "/gatewayclasses",
     "/gateways",
     "/httproutes",
     "/grpcroutes",
     "/backendtlspolicies",
     "/fastwafproxyconfigs",
+    "/fastwafroutepolicies",
     "/tlsroutes",
     "/tcproutes",
     "/udproutes",
@@ -367,11 +368,12 @@ impl Harness {
     }
 }
 
-const ALL_POLICIES: [&str; 4] = [
+const ALL_POLICIES: [&str; 5] = [
     "fastwafbrokerpolicies",
     "fastwaflistenerpolicies",
     "fastwaflisteneroverrides",
     "fastwafproxyconfigs",
+    "fastwafroutepolicies",
 ];
 
 struct Running {
@@ -527,6 +529,7 @@ fn controller(
         issuer: (Some(Ok(Arc::new(ca))), Some(Instant::now())),
         secrets: RefCache::new(1, b"salt".to_vec()),
         client_cas: RefCache::new(1, Vec::new()),
+        logins: RefCache::new(1, Vec::new()),
         endpoints: EndpointGuard::default(),
         notify: Arc::default(),
         bundle: (Some("v1.7.1".into()), Some(Instant::now())),

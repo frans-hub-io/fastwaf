@@ -1108,6 +1108,7 @@ dependencies = [
  "fastwaf-controller",
  "fastwaf-core",
  "fastwaf-gw-model",
+ "fastwaf-http-core",
  "fastwaf-ir",
  "fastwaf-snapshot",
  "getrandom 0.4.3",

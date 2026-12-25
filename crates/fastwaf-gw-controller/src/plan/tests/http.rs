@@ -9,17 +9,17 @@ use super::*;
 use crate::model::{BackendTlsPolicyView, ProxyConfigView};
 use crate::waf::tests::TestWaf;
 
-const OLD: &str = "2026-01-01T00:00:00Z";
-const NEW: &str = "2026-02-01T00:00:00Z";
+pub(super) const OLD: &str = "2026-01-01T00:00:00Z";
+pub(super) const NEW: &str = "2026-02-01T00:00:00Z";
 
-fn http_world() -> (GwWorld, Arc<TestWaf>) {
+pub(super) fn http_world() -> (GwWorld, Arc<TestWaf>) {
     let mut w = world();
     let waf = Arc::new(TestWaf::default());
     w.waf = WafHandle(waf.clone());
     (w, waf)
 }
 
-fn web(w: &mut GwWorld) -> NsName {
+pub(super) fn web(w: &mut GwWorld) -> NsName {
     let g = gateway(
         "gw",
         1,
@@ -28,7 +28,13 @@ fn web(w: &mut GwWorld) -> NsName {
     add_gateway(w, g)
 }
 
-fn add_route(w: &mut GwWorld, kind: RouteKindIr, name: &str, created: &str, spec: Value) {
+pub(super) fn add_route(
+    w: &mut GwWorld,
+    kind: RouteKindIr,
+    name: &str,
+    created: &str,
+    spec: Value,
+) {
     let mut spec = spec;
     if spec.get("parentRefs").is_none() {
         spec["parentRefs"] = json!([{"name": "gw"}]);
@@ -36,11 +42,11 @@ fn add_route(w: &mut GwWorld, kind: RouteKindIr, name: &str, created: &str, spec
     w.routes.push(route(kind, NS, name, created, spec));
 }
 
-fn to(name: &str) -> Value {
+pub(super) fn to(name: &str) -> Value {
     json!([{"name": name, "port": 8080}])
 }
 
-fn ir<'a>(p: &'a GatewayPlan, name: &str) -> &'a HttpRouteIr {
+pub(super) fn ir<'a>(p: &'a GatewayPlan, name: &str) -> &'a HttpRouteIr {
     let topology = &p.snapshot.as_ref().unwrap().topology;
     topology
         .http_routes
@@ -456,7 +462,7 @@ fn a_backend_with_a_tls_policy_is_reached_over_tls_or_not_at_all() {
         backend_policy("first", OLD, tls_spec("ca")),
     ];
     assert_eq!(
-        crate::refs::wanted(&w).1,
+        crate::refs::wanted(&w).cas,
         [NsName::new(NS, "ca")],
         "the CA of a backend is read"
     );

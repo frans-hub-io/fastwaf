@@ -14,6 +14,7 @@ use crate::model::{
 use crate::status::Condition;
 
 mod http;
+mod route_policy;
 
 const NS: &str = "app";
 

@@ -825,6 +825,34 @@ impl BackendTlsPolicyView {
     }
 }
 
+/// A `FastWafRoutePolicy`: optional features and the authentication of routes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutePolicyView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRefs`; `sectionName` is the name of a rule.
+    pub target_refs: Vec<TargetRef>,
+    /// `spec`.
+    pub spec: Value,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl RoutePolicyView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<RoutePolicyView> {
+        Some(RoutePolicyView {
+            meta: Meta::from_value(v)?,
+            target_refs: array_at(v, "/spec/targetRefs")
+                .iter()
+                .filter_map(TargetRef::from_value)
+                .collect(),
+            spec: v.get("spec").cloned().unwrap_or(Value::Null),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
 /// A `FastWafProxyConfig`: how many proxies a Gateway gets and how they are exposed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProxyConfigView {

@@ -42,19 +42,20 @@ use rustls::pki_types::CertificateDer;
 use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
-use crate::certs::ListenerCert;
+use crate::certs::{ListenerCert, LoginSecret};
 use crate::http::{BackendTlsPlans, HttpRoutePlan, plan_route};
 use crate::listener_http;
 use crate::model::{
     BackendRef, BackendTlsPolicyView, BrokerPolicyView, ClassView, FromNamespaces,
     FrontendValidation, GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView,
-    ListenerPolicyView, ListenerSpec, ProxyConfigView, RouteView, ServiceView, route_kind_name,
-    route_kind_of,
+    ListenerPolicyView, ListenerSpec, ProxyConfigView, RoutePolicyView, RouteView, ServiceView,
+    route_kind_name, route_kind_of,
 };
 use crate::params::{class_template, gateway_template};
 pub use crate::provision::ProvisionSpec;
 use crate::provision::{self, EgressTarget, ServingPort};
 use crate::refs::{Loaded, MAX_GATEWAY_REFS, SharedDigests, gateway_refs, is_object_name};
+use crate::route_policy::RoutePolicies;
 use crate::status::{Condition, find, reasons, types};
 pub use crate::status::{
     GatewayClassStatusPatch, GatewayStatusPatch, ListenerStatusPatch, PolicyStatusPatch,
@@ -220,6 +221,13 @@ pub struct GwWorld {
     pub overrides: Vec<ListenerOverrideView>,
     /// `BackendTLSPolicy` objects.
     pub backend_tls: Vec<BackendTlsPolicyView>,
+    /// `FastWafRoutePolicy` objects.
+    pub route_policies: Vec<RoutePolicyView>,
+    /// Secrets of the logins that `FastWafRoutePolicy` objects name. A key that is neither here
+    /// nor in `unread_logins` does not exist.
+    pub logins: BTreeMap<NsName, Loaded<LoginSecret>>,
+    /// Login Secrets that were never read, and why.
+    pub unread_logins: BTreeMap<NsName, String>,
     /// `FastWafProxyConfig` objects.
     pub proxy_configs: BTreeMap<NsName, ProxyConfigView>,
     /// Where the WAF part of a Gateway with HTTP listeners comes from.
@@ -443,6 +451,8 @@ pub struct GatewayPlan {
     pub policy_notes: Vec<PolicyNote>,
     /// Conditions of every `BackendTLSPolicy` the routes use, for this Gateway as ancestor.
     pub backend_tls: Vec<(NsName, Vec<Condition>)>,
+    /// The same for every `FastWafRoutePolicy` that targets one of the routes.
+    pub route_policies: Vec<(NsName, Vec<Condition>)>,
 }
 
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -2285,6 +2295,7 @@ fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
         events: Vec::new(),
         policy_notes: Vec::new(),
         backend_tls: Vec::new(),
+        route_policies: Vec::new(),
     }
 }
 
@@ -2407,6 +2418,7 @@ pub fn plan_gateway(
     let mut attached_count = vec![0i32; listeners.len()];
     let mut served: Vec<Served> = vec![Vec::new(); listeners.len()];
     let mut backend_tls = BackendTlsPlans::new(world, gw);
+    let mut route_policies = RoutePolicies::new(world, gw);
     let mut budget = RouteBudget::new(world, &listeners);
     for route in &routes {
         let refs: Vec<_> = route
@@ -2419,7 +2431,7 @@ pub fn plan_gateway(
         }
         let rg = route.meta.generation;
         let (resolved, backends) = if route.kind.is_http() {
-            let plan = plan_route(world, route, &mut backend_tls);
+            let plan = plan_route(world, route, &mut backend_tls, &mut route_policies);
             (plan.resolved.clone(), RouteBackends::Http(plan))
         } else {
             let (resolved, backends) = resolve_backends(world, route);
@@ -2569,6 +2581,13 @@ pub fn plan_gateway(
             }
             attachment.listeners.clear();
         }
+        if let RouteBackends::Http(plan) = &backends
+            && let Some(attached) = &plan.policy
+        {
+            for p in parents.iter_mut() {
+                p.conditions.push(attached.clone());
+            }
+        }
         let verdict = match &backends {
             RouteBackends::Http(plan) => plan.verdict(rg),
             RouteBackends::L4(_) => None,
@@ -2610,6 +2629,7 @@ pub fn plan_gateway(
         .iter()
         .flat_map(|l| l.unread.iter())
         .chain(&backend_tls.unread)
+        .chain(&route_policies.unread)
         .map(String::as_str)
         .collect();
     let unread = (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "));
@@ -2707,6 +2727,7 @@ pub fn plan_gateway(
         let mut http_irs = Vec::new();
         let mut waf_routes = Vec::new();
         let mut egress = Vec::new();
+        let mut fetch_ports = BTreeSet::new();
         let mut attached: Vec<(RouteKey, Condition, BTreeSet<usize>)> = Vec::new();
         for (route, att, backends) in &attachments {
             let backends = match backends {
@@ -2748,7 +2769,13 @@ pub fn plan_gateway(
                         namespace: route.meta.key.namespace.clone(),
                         name: route.meta.key.name.clone(),
                         attachments,
-                        rules: plan.build(&mut builder, &mut shared, &mut egress, &mut problems),
+                        rules: plan.build(
+                            &mut builder,
+                            &mut shared,
+                            &mut egress,
+                            &mut fetch_ports,
+                            &mut problems,
+                        ),
                     });
                     continue;
                 }
@@ -2991,6 +3018,7 @@ pub fn plan_gateway(
         settings.budget = world.dataplane.budget.clone();
         settings.drain = world.dataplane.drain.clone();
         settings.udp = world.dataplane.udp.clone();
+        settings.fetch = (!fetch_ports.is_empty()).then(|| world.dataplane.tenancy.fetch());
         if listener_irs.iter().any(|l| l.protocol.is_http()) {
             let request = WafRequest {
                 gateway: gateway.clone(),
@@ -3066,6 +3094,7 @@ pub fn plan_gateway(
             &template,
             &serving,
             &egress,
+            &fetch_ports,
         ));
     }
     if hold.is_some() {
@@ -3275,6 +3304,7 @@ pub fn plan_gateway(
         events,
         policy_notes,
         backend_tls: backend_tls.statuses(),
+        route_policies: route_policies.statuses(),
     }
 }
 

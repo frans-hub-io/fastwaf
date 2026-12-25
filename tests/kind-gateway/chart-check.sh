@@ -40,8 +40,8 @@ echo "lint: ok"
 for kind in Deployment PodDisruptionBudget NetworkPolicy GatewayClass ServiceAccount ClusterRole ClusterRoleBinding Role RoleBinding Secret CustomResourceDefinition; do
   grep -q "^kind: $kind\$" "$work/on.yaml" || fail "no $kind rendered"
 done
-[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 4 ] || fail "expected 4 gateway CRDs"
-for crd in fastwafbrokerpolicies fastwaflistenerpolicies fastwaflisteneroverrides fastwafproxyconfigs; do
+[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 5 ] || fail "expected 5 gateway CRDs"
+for crd in fastwafbrokerpolicies fastwaflistenerpolicies fastwaflisteneroverrides fastwafroutepolicies fastwafproxyconfigs; do
   grep -q "name: $crd.fastwaf.franshub.io\$" "$work/on.yaml" || fail "CRD $crd not rendered"
 done
 grep -q 'controllerName: fastwaf.franshub.io/gateway' "$work/on.yaml" || fail "GatewayClass controllerName"

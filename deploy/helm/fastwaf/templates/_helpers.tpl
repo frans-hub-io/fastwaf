@@ -429,7 +429,7 @@ seccompProfile:
 {{- $g := .Values.gateway -}}
 {{- $ns := .Release.Namespace -}}
 {{- $tn := $g.tenancy -}}
-{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints "proxyMaxima" (dict "replicas" (int $tn.proxyMaxima.replicas) "cpu" (toString $tn.proxyMaxima.cpu) "memory" (toString $tn.proxyMaxima.memory) "serviceTypes" (uniq $tn.proxyMaxima.serviceTypes | sortAlpha)) -}}
+{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints "proxyMaxima" (dict "replicas" (int $tn.proxyMaxima.replicas) "cpu" (toString $tn.proxyMaxima.cpu) "memory" (toString $tn.proxyMaxima.memory) "serviceTypes" (uniq $tn.proxyMaxima.serviceTypes | sortAlpha)) "identityProviderCIDRs" ($tn.identityProviderCIDRs | default list) -}}
 {{- if $tn.namespaceSelector -}}
 {{- $_ := set $tenancy "namespaceSelector" $tn.namespaceSelector -}}
 {{- end -}}
@@ -468,6 +468,8 @@ seccompProfile:
   value: {{ toJson $selector | quote }}
 - name: FASTWAF_GATEWAY_MONITORING_SELECTORS
   value: {{ toJson $g.networkPolicy.monitoringSelectors | quote }}
+- name: FASTWAF_GATEWAY_DNS_SELECTOR
+  value: {{ toJson .Values.networkPolicy.dnsSelector | quote }}
 - name: FASTWAF_GATEWAY_PROXY_RESOURCES
   value: {{ toJson $g.proxy.resources | quote }}
 - name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT

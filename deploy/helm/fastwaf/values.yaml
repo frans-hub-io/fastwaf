@@ -395,6 +395,7 @@ gateway:
     maxBackendRefsPerRoute: 16
     maxSnapshotObjects: 4096
     allowUnmanagedEndpoints: false
+    identityProviderCIDRs: []
     proxyMaxima:
       replicas: 10
       cpu: "4"

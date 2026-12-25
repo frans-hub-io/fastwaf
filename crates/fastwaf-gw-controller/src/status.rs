@@ -74,6 +74,8 @@ pub mod reasons {
     /// `ReferenceOutdated` (event): a certificate or client CA in use may be older than the
     /// object it comes from.
     pub const REFERENCE_OUTDATED: &str = "ReferenceOutdated";
+    /// `InvalidSecretRef`.
+    pub const INVALID_SECRET_REF: &str = "InvalidSecretRef";
     /// `RefNotPermitted`.
     pub const REF_NOT_PERMITTED: &str = "RefNotPermitted";
     /// `InvalidRouteKinds`.
