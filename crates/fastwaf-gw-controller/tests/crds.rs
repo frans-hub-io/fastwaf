@@ -170,6 +170,76 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
 }
 
 #[test]
+fn http_fields_have_the_bounds_of_the_model() {
+    use fastwaf_gw_model::http as m;
+    let doc = crd("fastwaf-gateway-listenerpolicies.yaml");
+    let spec = &schema(&doc)["properties"]["spec"];
+    assert_eq!(
+        spec["x-kubernetes-validations"][0]["rule"],
+        "has(self.limits) || has(self.udp) || has(self.http)"
+    );
+    let http = &spec["properties"]["http"]["properties"];
+    let defaults = serde_json::to_value(m::HttpListenerIr::default()).unwrap();
+    for part in ["timeouts", "http2", "headers"] {
+        assert_eq!(
+            keys(&http[part]["properties"]),
+            keys(&defaults[part]),
+            "{part}"
+        );
+    }
+    let bound = |part: &str, field: &str, b: &str| http[part]["properties"][field][b].clone();
+    for (part, field, min, max) in [
+        ("timeouts", "requestMs", 0, m::MAX_HTTP_TIMEOUT_MS),
+        (
+            "http2",
+            "maxConcurrentStreams",
+            1,
+            m::MAX_CONCURRENT_STREAMS,
+        ),
+        (
+            "http2",
+            "streamWindowBytes",
+            m::MIN_HTTP2_WINDOW,
+            m::MAX_HTTP2_WINDOW,
+        ),
+        (
+            "http2",
+            "maxFrameBytes",
+            m::MIN_HTTP2_FRAME,
+            m::MAX_HTTP2_FRAME,
+        ),
+        ("headers", "maxCount", 1, m::MAX_HEADER_COUNT),
+        ("headers", "maxBytes", 1024, m::MAX_HEADER_BYTES),
+        (
+            "headers",
+            "maxRequestLineBytes",
+            256,
+            m::MAX_REQUEST_LINE_BYTES,
+        ),
+    ] {
+        assert_eq!(bound(part, field, "minimum"), min, "{field}");
+        assert_eq!(bound(part, field, "maximum"), max, "{field}");
+    }
+    let client = &http["clientAddress"]["properties"];
+    assert_eq!(client["trustedProxies"]["maxItems"], m::MAX_TRUSTED_PROXIES);
+    assert_eq!(client["trustedHops"]["maximum"], m::MAX_TRUSTED_HOPS);
+}
+
+#[test]
+fn proxy_configs_are_namespaced_and_offer_the_known_service_types() {
+    use fastwaf_gw_controller::params::{PROXY_CONFIG_KIND, SERVICE_TYPES};
+    let doc = crd("fastwaf-gateway-proxyconfigs.yaml");
+    assert_eq!(doc["spec"]["scope"], "Namespaced");
+    assert_eq!(doc["spec"]["names"]["kind"], PROXY_CONFIG_KIND);
+    let spec = &schema(&doc)["properties"]["spec"]["properties"];
+    assert_eq!(keys(spec), ["maxima", "replicas", "resources", "service"]);
+    assert_eq!(
+        spec["service"]["properties"]["type"]["enum"],
+        serde_json::json!(SERVICE_TYPES)
+    );
+}
+
+#[test]
 fn every_gateway_crd_reports_accepted_in_its_columns_and_status() {
     for file in [
         "fastwaf-gateway-brokerpolicies.yaml",

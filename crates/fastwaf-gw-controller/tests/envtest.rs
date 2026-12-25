@@ -523,6 +523,92 @@ fn tcp_route(name: &str, backend: &str) -> Value {
     })
 }
 
+/// The API server takes `spec.http` and `FastWafProxyConfig`, refuses mistakes in them, and the
+/// controller may read the HTTP kinds and write their status with its own RBAC.
+async fn http_checks(admin: &Client) {
+    let policy = |http: Value| {
+        let mut p = listener_policy("http", section("mqtt"), None, None);
+        p["spec"]["http"] = http;
+        p
+    };
+    let trusted = json!(["198.51.100.0/24"]);
+    for (what, http, needle) in [
+        (
+            "a proxy list that trusts everyone",
+            json!({"clientAddress": {"trustedProxies": ["0.0.0.0/0"]}}),
+            "prefix longer than 0",
+        ),
+        (
+            "a custom header without its name",
+            json!({"clientAddress": {"trustedProxies": trusted, "header": "Custom"}}),
+            "customHeader is required",
+        ),
+        (
+            "a backend timeout above the request timeout",
+            json!({"timeouts": {"requestMs": 1, "backendRequestMs": 2}}),
+            "backendRequestMs must not exceed",
+        ),
+        (
+            "an unknown relaxation",
+            json!({"relaxations": ["BareLineFeed"]}),
+            "Unsupported value",
+        ),
+    ] {
+        rejected(admin, what, policy(http), needle).await;
+    }
+    let good = policy(json!({
+        "timeouts": {"requestMs": 5000},
+        "relaxations": ["FoldedHeaders"],
+        "clientAddress": {"proxyProtocol": true, "trustedProxies": trusted, "header": "XForwardedFor", "trustedHops": 1}
+    }));
+    apply(admin, good.clone()).await;
+    eventually("spec.http on a TCP listener is reported", || async {
+        let p = get(admin, &good).await?;
+        p["status"]["conditions"][0]["message"]
+            .as_str()?
+            .contains("spec.http has no effect")
+            .then_some(())
+    })
+    .await;
+    delete(admin, &good).await;
+
+    let config = |spec: Value| {
+        json!({
+            "apiVersion": "fastwaf.franshub.io/v1alpha1",
+            "kind": "FastWafProxyConfig",
+            "metadata": {"namespace": APP, "name": "proxies"},
+            "spec": spec
+        })
+    };
+    rejected(
+        admin,
+        "a quantity that is not one",
+        config(json!({"resources": {"limits": {"cpu": "two"}}})),
+        "resources.limits.cpu",
+    )
+    .await;
+    apply(
+        admin,
+        config(json!({"replicas": 1, "resources": {"limits": {"cpu": 1, "memory": "512Mi"}}})),
+    )
+    .await;
+
+    let route = json!({
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "HTTPRoute",
+        "metadata": {"namespace": APP, "name": "web"},
+        "spec": {"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "web", "port": 80}]}]}
+    });
+    apply(admin, route.clone()).await;
+    eventually("status of an HTTPRoute no listener takes", || async {
+        let r = get(admin, &route).await?;
+        (r["status"]["parents"][0]["conditions"][0]["reason"] == "NotAllowedByListeners")
+            .then_some(())
+    })
+    .await;
+    delete(admin, &route).await;
+}
+
 async fn tenancy_checks(admin: &Client, controller: &Client, certs: &Path) {
     let gw = get(admin, &gateway()).await.unwrap();
     let uid = gw["metadata"]["uid"].as_str().unwrap().to_owned();
@@ -935,6 +1021,7 @@ async fn envtest_suite() {
             PathBuf::from(gateway_api),
             crds.join("fastwaf-gateway-listenerpolicies.yaml"),
             crds.join("fastwaf-gateway-listeneroverrides.yaml"),
+            crds.join("fastwaf-gateway-proxyconfigs.yaml"),
         ],
     )
     .await;
@@ -1079,6 +1166,7 @@ async fn envtest_suite() {
 
     tenancy_checks(&admin, &cluster.controller, &certs).await;
     reference_checks(&admin).await;
+    http_checks(&admin).await;
 
     let soon = at(chrono::Duration::hours(1));
     rejected(
@@ -1126,7 +1214,7 @@ async fn envtest_suite() {
         &admin,
         "listener policy without limits",
         listener_policy("l1", section("mqtt"), None, None),
-        "limits or udp is required",
+        "limits, udp or http is required",
     )
     .await;
     rejected(

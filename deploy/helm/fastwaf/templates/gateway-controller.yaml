@@ -28,7 +28,7 @@
 {{- end }}
 {{- end }}
 {{- $tn := $g.tenancy }}
-{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints }}
+{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints "proxyMaxima" (dict "replicas" (int $tn.proxyMaxima.replicas) "cpu" (toString $tn.proxyMaxima.cpu) "memory" (toString $tn.proxyMaxima.memory) "serviceTypes" (uniq $tn.proxyMaxima.serviceTypes | sortAlpha)) }}
 {{- if $tn.namespaceSelector }}
 {{- $_ := set $tenancy "namespaceSelector" $tn.namespaceSelector }}
 {{- end }}

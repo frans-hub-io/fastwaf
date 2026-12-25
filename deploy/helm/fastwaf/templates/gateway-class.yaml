@@ -7,4 +7,11 @@ metadata:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
 spec:
   controllerName: fastwaf.franshub.io/gateway
+  {{- with .Values.gateway.parametersRef.name }}
+  parametersRef:
+    group: fastwaf.franshub.io
+    kind: FastWafProxyConfig
+    name: {{ . }}
+    namespace: {{ $.Values.gateway.parametersRef.namespace | default $.Release.Namespace }}
+  {{- end }}
 {{- end }}

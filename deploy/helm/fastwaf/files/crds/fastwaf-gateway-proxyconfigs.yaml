@@ -1,0 +1,137 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafproxyconfigs.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafProxyConfig
+    listKind: FastWafProxyConfigList
+    plural: fastwafproxyconfigs
+    shortNames:
+    - fwpc
+    singular: fastwafproxyconfig
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.replicas
+      name: Replicas
+      type: integer
+    - jsonPath: .spec.service.type
+      name: Service
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: Settings of the proxies of a Gateway, named by parametersRef of a GatewayClass or by spec.infrastructure.parametersRef of a Gateway. Alpha; fields may change. The object that names it reports whether it is valid.
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            description: Unset fields keep the value of the GatewayClass configuration, then the platform default.
+            properties:
+              replicas:
+                type: integer
+                minimum: 1
+                maximum: 1000
+                description: Proxies of each Gateway.
+              resources:
+                type: object
+                description: Resources of one proxy, laid over the platform defaults field by field.
+                properties:
+                  requests:
+                    type: object
+                    description: What the scheduler reserves.
+                    properties:
+                      cpu:
+                        x-kubernetes-int-or-string: true
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                        description: CPU.
+                      memory:
+                        x-kubernetes-int-or-string: true
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                        description: Memory in bytes.
+                  limits:
+                    type: object
+                    description: The most a proxy may use; required for a resource that has a maximum.
+                    properties:
+                      cpu:
+                        x-kubernetes-int-or-string: true
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                        description: CPU.
+                      memory:
+                        x-kubernetes-int-or-string: true
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                        description: Memory in bytes.
+              service:
+                type: object
+                description: Service in front of the proxies.
+                properties:
+                  type:
+                    type: string
+                    enum:
+                    - LoadBalancer
+                    - ClusterIP
+                    description: Type of the Service.
+              maxima:
+                type: object
+                minProperties: 1
+                description: The most the configurations named by Gateways of the class may ask for. Only allowed in the configuration a GatewayClass names; it can lower the platform maxima and never raise them.
+                properties:
+                  replicas:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000
+                    description: Proxies of each Gateway.
+                  cpu:
+                    x-kubernetes-int-or-string: true
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                    description: CPU limit of one proxy.
+                  memory:
+                    x-kubernetes-int-or-string: true
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    pattern: ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$
+                    description: Memory limit of one proxy.
+                  serviceTypes:
+                    type: array
+                    maxItems: 2
+                    x-kubernetes-list-type: set
+                    description: Service types that may be chosen.
+                    items:
+                      type: string
+                      enum:
+                      - LoadBalancer
+                      - ClusterIP

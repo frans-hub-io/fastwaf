@@ -40,8 +40,8 @@ echo "lint: ok"
 for kind in Deployment PodDisruptionBudget NetworkPolicy GatewayClass ServiceAccount ClusterRole ClusterRoleBinding Role RoleBinding Secret CustomResourceDefinition; do
   grep -q "^kind: $kind\$" "$work/on.yaml" || fail "no $kind rendered"
 done
-[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 3 ] || fail "expected 3 gateway CRDs"
-for crd in fastwafbrokerpolicies fastwaflistenerpolicies fastwaflisteneroverrides; do
+[ "$(grep -c '^kind: CustomResourceDefinition$' "$work/on.yaml")" = 4 ] || fail "expected 4 gateway CRDs"
+for crd in fastwafbrokerpolicies fastwaflistenerpolicies fastwaflisteneroverrides fastwafproxyconfigs; do
   grep -q "name: $crd.fastwaf.franshub.io\$" "$work/on.yaml" || fail "CRD $crd not rendered"
 done
 grep -q 'controllerName: fastwaf.franshub.io/gateway' "$work/on.yaml" || fail "GatewayClass controllerName"
@@ -107,6 +107,8 @@ reject_limits "silent connections per source 0" --set gateway.proxy.limits.maxSi
 reject_limits "silent connections per source above the platform maximum" --set gateway.proxy.limits.maxSilentConnectionsPerSource=200 --set gateway.proxy.limitMaxima.maxSilentConnectionsPerSource=100
 reject_limits "unconfirmed UDP sessions above udpMaxSessions" --set gateway.proxy.limits.udpMaxSessions=10 --set gateway.proxy.limits.udpMaxSessionsPerSource=10 --set gateway.proxy.limits.udpMaxUnconfirmedSessions=11
 reject_limits "unknown tenancy key" --set gateway.tenancy.maxListeners=1
+reject_limits "proxy maxima without a replica" --set gateway.tenancy.proxyMaxima.replicas=0
+reject_limits "HTTP/2 window maximum below the protocol minimum" --set gateway.proxy.limitMaxima.http2StreamWindowBytes=1
 reject_limits "no Gateways per namespace" --set gateway.tenancy.maxGatewaysPerNamespace=0
 reject_limits "controller Secret without the CA Secret" --set gateway.tls.existingSecrets.controller=own-ctl
 reject_limits "proxy Secret is gone" --set gateway.tls.existingSecrets.proxy=own-proxy
@@ -119,6 +121,7 @@ if grep -q 'fastwaf-gateway-proxy-tls\|FASTWAF_GATEWAY_PROXY_TLS_SECRET' "$work/
 fi
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/on.yaml" | grep -qF '\"allNamespaces\":false' || fail "default tenancy not passed to the controller"
 grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"udpReplyRatio\":3' || fail "default limit maxima not passed to the controller"
+grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/on.yaml" | grep -qF '\"proxyMaxima\":{\"cpu\":\"4\",\"memory\":\"4Gi\",\"replicas\":10,\"serviceTypes\":[\"ClusterIP\"]}' || fail "default proxy maxima not passed to the controller"
 grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"socketBufferBytes\":32768' || fail "socket buffer maximum not passed to the controller"
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
   --set gateway.tenancy.allNamespaces=true --set 'gateway.tenancy.namespaces={b,a}' --set-json 'gateway.tenancy.namespaceSelector={"matchLabels":{"team":"iot"}}' \
@@ -128,6 +131,12 @@ grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"all
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaceSelector\":{\"matchLabels\":{\"team\":\"iot\"}}' || fail "tenancy.namespaceSelector not passed"
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaces\":[\"a\",\"b\"]' || fail "tenancy.namespaces not passed"
 grep -q 'secretName: own-ca$' "$work/tenancy.yaml" || fail "existing CA Secret not mounted"
+if grep -q 'parametersRef:' "$work/on.yaml"; then
+  fail "GatewayClass names a FastWafProxyConfig by default"
+fi
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
+  --set gateway.parametersRef.name=proxies --show-only templates/gateway-class.yaml > "$work/class.yaml"
+grep -A4 'parametersRef:$' "$work/class.yaml" | grep -q "namespace: $ns\$" || fail "gateway.parametersRef not rendered"
 echo "tenancy: settings, CA Secret and maxima passed to the controller"
 
 grep -A6 '^kind: ServiceAccount$' "$work/on.yaml" | grep -q 'name: fastwaf-gateway-proxy$' || fail "no proxy ServiceAccount rendered"
