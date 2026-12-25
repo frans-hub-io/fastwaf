@@ -1,0 +1,51 @@
+//! FastWAF's HTTP reverse-proxy core.
+//!
+//! [`Proxy::serve`] takes a connection that the caller accepted (limits, TLS and the PROXY
+//! header are done) and speaks HTTP/1.1 or HTTP/2 on it. Each request takes one way:
+//!
+//! 1. the [framing filter](framing) decides where it starts and ends, before the HTTP library
+//!    reads it;
+//! 2. it becomes a [`RequestHead`], with one [normalised path](path) that routing, inspection
+//!    and the backend share;
+//! 3. the [`RouteTable`] picks a rule and a backend;
+//! 4. the caller's [`Inspector`] decides; without its explicit permission nothing reaches a
+//!    backend;
+//! 5. a new request is written to the backend, and the response is streamed back.
+//!
+//! Nothing here knows Kubernetes or the WAF engine. No type of the HTTP library appears in the
+//! public API, and no other crate of the workspace may use that library directly
+//! (`scripts/ci/check-http-imports.py`).
+
+mod body;
+mod canonical;
+mod client_addr;
+pub mod framing;
+mod h1;
+mod h2;
+mod headers;
+mod inspect;
+pub mod path;
+mod proxy;
+mod routes;
+mod tunnel;
+mod upstream;
+
+pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead};
+pub use client_addr::{ClientAddrOptions, is_trusted, read_proxy_header};
+pub use framing::{FramingOptions, HeadLimits, Reject};
+pub use h2::Http2Options;
+pub use headers::HeaderChanges;
+pub use inspect::{
+    BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HookError, HookFuture, Inspection,
+    Inspector, MemoryBudget, RequestEnd, Reservation,
+};
+pub use path::PathOptions;
+pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
+pub use routes::{
+    BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
+    RouteSpec, RouteTable, RuleSpec, RuleTimeouts, StringMatch, WeightedBackend,
+};
+pub use upstream::{
+    Backend, BackendProtocol, BackendTls, ConnectFuture, Connector, Io, TcpConnector,
+    UpstreamOptions,
+};

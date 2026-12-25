@@ -1,0 +1,495 @@
+//! Message bodies on their way through the proxy.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use bytes::Bytes;
+use h2::RecvStream;
+use http::HeaderMap;
+use http_body::{Body, Frame, SizeHint};
+use hyper::body::Incoming;
+use tokio::sync::oneshot;
+use tokio::time::{Instant, Sleep};
+use tokio_util::sync::WaitForCancellationFutureOwned;
+
+use crate::framing::{Reject, forbidden_trailer};
+use crate::h1::Shared;
+use crate::inspect::{Ending, Gated, Refused, RequestEnd};
+use crate::upstream::BackendBody;
+
+/// Why a body ended early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum BodyError {
+    #[error("the client went away")]
+    Aborted,
+    #[error("malformed body: {0}")]
+    Rejected(Reject),
+    #[error("no data in time")]
+    Idle,
+    #[error("the request took too long")]
+    Deadline,
+    #[error("the exchange is over")]
+    Over,
+    #[error("the backend broke off")]
+    Backend,
+    #[error("the inspection refused the rest of the body")]
+    Refused,
+}
+
+/// What became of a request body; outlives the body itself.
+#[derive(Debug, Default)]
+pub(crate) struct BodyState {
+    complete: AtomicBool,
+    failed: Mutex<Option<BodyError>>,
+    refused: Mutex<Option<Refused>>,
+}
+
+impl BodyState {
+    /// The last byte of the request was read.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn failure(&self) -> Option<BodyError> {
+        *self.failed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records why the inspection stopped a body that was already on its way.
+    pub(crate) fn refuse(&self, refused: Refused) {
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(refused);
+        self.fail(BodyError::Refused);
+    }
+
+    pub(crate) fn take_refused(&self) -> Option<Refused> {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn finish(&self) {
+        self.complete.store(true, Ordering::Release);
+    }
+
+    fn fail(&self, e: BodyError) {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(e);
+    }
+}
+
+pub(crate) enum Source {
+    Empty,
+    H1(Incoming, Arc<Shared>),
+    H2(RecvStream),
+}
+
+/// A timer that is armed while its owner waits.
+#[derive(Default)]
+pub(crate) struct IdleTimer(Option<Pin<Box<Sleep>>>);
+
+impl IdleTimer {
+    pub(crate) fn poll_expired(&mut self, cx: &mut Context<'_>, after: Duration) -> Poll<()> {
+        self.0
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(after)))
+            .as_mut()
+            .poll(cx)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// The body of a client's request, checked against its declared length.
+pub(crate) struct ClientBody {
+    source: Source,
+    length: Option<u64>,
+    seen: u64,
+    data_done: bool,
+    idle: Duration,
+    timer: IdleTimer,
+    state: Arc<BodyState>,
+    /// Asks the HTTP/2 stream for `100 Continue`; hyper does this itself for HTTP/1.1.
+    go_ahead: Option<oneshot::Sender<()>>,
+    over: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
+}
+
+impl ClientBody {
+    pub(crate) fn new(
+        source: Source,
+        length: Option<u64>,
+        idle: Duration,
+        go_ahead: Option<oneshot::Sender<()>>,
+    ) -> Self {
+        let state = Arc::new(BodyState::default());
+        if matches!(source, Source::Empty) {
+            state.finish();
+        }
+        ClientBody {
+            source,
+            length,
+            seen: 0,
+            data_done: false,
+            idle,
+            timer: IdleTimer::default(),
+            state,
+            go_ahead,
+            over: None,
+        }
+    }
+
+    pub(crate) fn state(&self) -> Arc<BodyState> {
+        Arc::clone(&self.state)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self.source, Source::Empty)
+    }
+
+    /// The last byte was read.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.state.is_complete()
+    }
+
+    /// All declared bytes were read; trailers may follow.
+    pub(crate) fn at_declared_end(&self) -> bool {
+        self.length == Some(self.seen)
+    }
+
+    /// Ends the body with an error when `over` resolves.
+    pub(crate) fn end_with(&mut self, over: WaitForCancellationFutureOwned) {
+        self.over = Some(Box::pin(over));
+    }
+
+    fn poll_source(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        match &mut self.source {
+            Source::Empty => Poll::Ready(None),
+            Source::H1(incoming, shared) => {
+                let frame = ready!(Pin::new(incoming).poll_frame(cx));
+                Poll::Ready(frame.map(|f| {
+                    f.map_err(|_| {
+                        shared
+                            .reject()
+                            .map_or(BodyError::Aborted, BodyError::Rejected)
+                    })
+                }))
+            }
+            Source::H2(stream) => {
+                if !self.data_done {
+                    match ready!(stream.poll_data(cx)) {
+                        Some(Ok(data)) => {
+                            let _ = stream.flow_control().release_capacity(data.len());
+                            return Poll::Ready(Some(Ok(Frame::data(data))));
+                        }
+                        Some(Err(_)) => return Poll::Ready(Some(Err(BodyError::Aborted))),
+                        None => self.data_done = true,
+                    }
+                }
+                Poll::Ready(match ready!(stream.poll_trailers(cx)) {
+                    Ok(None) => None,
+                    Ok(Some(t)) if t.keys().any(forbidden_trailer) => {
+                        Some(Err(BodyError::Rejected(Reject::Chunk)))
+                    }
+                    Ok(Some(t)) => Some(Ok(Frame::trailers(t))),
+                    Err(_) => Some(Err(BodyError::Aborted)),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        if let Some(e) = self.state.failure() {
+            return Poll::Ready(Some(Err(e)));
+        }
+        if self.state.is_complete() {
+            return Poll::Ready(None);
+        }
+        if let Some(go) = self.go_ahead.take() {
+            let _ = go.send(());
+        }
+        let result = if self
+            .over
+            .as_mut()
+            .is_some_and(|o| o.as_mut().poll(cx).is_ready())
+        {
+            Some(Err(BodyError::Over))
+        } else {
+            match self.poll_source(cx) {
+                Poll::Ready(r) => r,
+                Poll::Pending => {
+                    ready!(self.timer.poll_expired(cx, self.idle));
+                    Some(Err(BodyError::Idle))
+                }
+            }
+        };
+        self.timer.reset();
+        let result = match result {
+            Some(Ok(frame)) => {
+                self.seen += frame.data_ref().map_or(0, |d| d.len() as u64);
+                match self.length {
+                    Some(n) if self.seen > n => {
+                        Some(Err(BodyError::Rejected(Reject::LengthMismatch)))
+                    }
+                    Some(n) if self.seen == n && matches!(self.source, Source::H1(..)) => {
+                        self.state.finish();
+                        Some(Ok(frame))
+                    }
+                    _ => Some(Ok(frame)),
+                }
+            }
+            None if self.length.is_some_and(|n| n != self.seen) => {
+                Some(Err(BodyError::Rejected(Reject::LengthMismatch)))
+            }
+            None => {
+                self.state.finish();
+                None
+            }
+            error => error,
+        };
+        if let Some(Err(e)) = &result {
+            self.state.fail(*e);
+        }
+        Poll::Ready(result)
+    }
+
+    pub(crate) async fn next(&mut self) -> Option<Result<Frame<Bytes>, BodyError>> {
+        std::future::poll_fn(|cx| self.poll_next(cx)).await
+    }
+}
+
+/// What follows the first data of a [`ForwardBody`].
+pub(crate) enum Rest {
+    End,
+    Trailers(HeaderMap),
+    Open(ClientBody),
+    Gated(Gated),
+}
+
+/// The body of the request to the backend.
+pub(crate) struct ForwardBody {
+    first: Option<Bytes>,
+    rest: Rest,
+    remaining: Option<u64>,
+}
+
+impl ForwardBody {
+    pub(crate) fn new(first: Option<Bytes>, rest: Rest, length: Option<u64>) -> Self {
+        ForwardBody {
+            first,
+            rest,
+            remaining: length,
+        }
+    }
+
+    pub(crate) fn empty() -> Self {
+        ForwardBody::new(None, Rest::End, Some(0))
+    }
+
+    /// Ends a body that is still being read when `over` resolves.
+    pub(crate) fn end_with(&mut self, over: WaitForCancellationFutureOwned) {
+        match &mut self.rest {
+            Rest::Open(body) => body.end_with(over),
+            Rest::Gated(gated) => gated.end_with(over),
+            Rest::End | Rest::Trailers(_) => {}
+        }
+    }
+}
+
+impl Body for ForwardBody {
+    type Data = Bytes;
+    type Error = BodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        let me = self.get_mut();
+        let frame = if let Some(data) = me.first.take() {
+            Some(Ok(Frame::data(data)))
+        } else {
+            match &mut me.rest {
+                Rest::End => None,
+                Rest::Trailers(_) => match std::mem::replace(&mut me.rest, Rest::End) {
+                    Rest::Trailers(t) => Some(Ok(Frame::trailers(t))),
+                    _ => None,
+                },
+                Rest::Open(body) => ready!(body.poll_next(cx)),
+                Rest::Gated(gated) => ready!(gated.poll_next(cx)),
+            }
+        };
+        if let (Some(Ok(f)), Some(left)) = (&frame, &mut me.remaining) {
+            *left = left.saturating_sub(f.data_ref().map_or(0, |d| d.len() as u64));
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none()
+            && match &self.rest {
+                Rest::End => true,
+                Rest::Trailers(_) => false,
+                Rest::Open(body) => body.is_complete(),
+                Rest::Gated(gated) => gated.is_done(),
+            }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.remaining
+            .map_or_else(SizeHint::default, SizeHint::with_exact)
+    }
+}
+
+pub(crate) enum ReplySource {
+    Full(Option<Bytes>),
+    /// Trailers-only or a finished body.
+    Backend(Box<BackendBody>),
+}
+
+/// The body of a response to the client.
+pub(crate) struct ReplyBody {
+    source: ReplySource,
+    idle: Duration,
+    timer: IdleTimer,
+    deadline: Option<Pin<Box<Sleep>>>,
+    /// Reports the end of the request to the inspection.
+    ending: Option<Ending>,
+    /// Released when the exchange is over.
+    pub(crate) in_flight: Option<InFlight>,
+}
+
+/// Runs a callback on drop: tells the connection that a response is finished.
+pub(crate) struct InFlight(pub(crate) Arc<Shared>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.finished();
+    }
+}
+
+impl Drop for ReplyBody {
+    fn drop(&mut self) {
+        if self.is_end_stream()
+            && let Some(ending) = &mut self.ending
+        {
+            ending.set(RequestEnd::Completed);
+        }
+    }
+}
+
+impl ReplyBody {
+    /// Ties the end of the inspection to the end of this body.
+    pub(crate) fn ending(mut self, ending: Option<Ending>) -> Self {
+        self.ending = ending;
+        self
+    }
+
+    fn fail(&mut self, error: BodyError) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        if let Some(ending) = &mut self.ending {
+            ending.set(match error {
+                BodyError::Idle | BodyError::Deadline => RequestEnd::Timeout,
+                _ => RequestEnd::GatewayError,
+            });
+        }
+        Poll::Ready(Some(Err(error)))
+    }
+
+    pub(crate) fn full(data: Bytes) -> Self {
+        ReplyBody {
+            source: ReplySource::Full(Some(data).filter(|d| !d.is_empty())),
+            idle: Duration::MAX,
+            timer: IdleTimer::default(),
+            deadline: None,
+            ending: None,
+            in_flight: None,
+        }
+    }
+
+    pub(crate) fn backend(body: BackendBody, idle: Duration, deadline: Option<Instant>) -> Self {
+        ReplyBody {
+            source: ReplySource::Backend(Box::new(body)),
+            idle,
+            timer: IdleTimer::default(),
+            deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(d))),
+            ending: None,
+            in_flight: None,
+        }
+    }
+}
+
+impl Body for ReplyBody {
+    type Data = Bytes;
+    type Error = BodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        let me = self.get_mut();
+        let body = match &mut me.source {
+            ReplySource::Full(data) => {
+                return Poll::Ready(data.take().map(|d| Ok(Frame::data(d))));
+            }
+            ReplySource::Backend(body) => body,
+        };
+        if let Some(d) = &mut me.deadline
+            && d.as_mut().poll(cx).is_ready()
+        {
+            return me.fail(BodyError::Deadline);
+        }
+        let frame = match body.poll_next(cx) {
+            Poll::Ready(f) => f,
+            Poll::Pending => {
+                ready!(me.timer.poll_expired(cx, me.idle));
+                return me.fail(BodyError::Idle);
+            }
+        };
+        me.timer.reset();
+        if let Some(Err(e)) = frame {
+            return me.fail(e);
+        }
+        Poll::Ready(frame.map(|f| {
+            f.map(|f| match f.into_trailers() {
+                Ok(t) => Frame::trailers(clean_trailers(t)),
+                Err(f) => f,
+            })
+        }))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match &self.source {
+            ReplySource::Full(data) => data.is_none(),
+            ReplySource::Backend(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match &self.source {
+            ReplySource::Full(d) => SizeHint::with_exact(d.as_ref().map_or(0, |d| d.len() as u64)),
+            ReplySource::Backend(body) => body.size_hint(),
+        }
+    }
+}
+
+fn clean_trailers(mut trailers: HeaderMap) -> HeaderMap {
+    let drop: Vec<_> = trailers
+        .keys()
+        .filter(|n| forbidden_trailer(n))
+        .cloned()
+        .collect();
+    for name in drop {
+        trailers.remove(name);
+    }
+    trailers
+}

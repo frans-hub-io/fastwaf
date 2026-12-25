@@ -1,0 +1,538 @@
+//! The proxy: configuration, and the path of one request through it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use bytes::{Bytes, BytesMut};
+use http::header::{self, HeaderMap, HeaderValue};
+use http::{Method, Response, StatusCode};
+use http_body::Body as _;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::body::{BodyError, ClientBody, ReplyBody};
+use crate::canonical::{ConnectionInfo, RawRequest, canonicalize};
+use crate::client_addr::ClientAddrOptions;
+use crate::framing::{FramingOptions, HeadLimits, Reject};
+use crate::h2::Http2Options;
+use crate::headers::strip_hop_by_hop;
+use crate::inspect::{
+    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
+};
+use crate::path::PathOptions;
+use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
+use crate::upstream::{
+    Answer, BackendProtocol, Connector, SendError, Upgraded, Upstream, UpstreamOptions,
+};
+
+const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Time limits of a listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// From the first byte of a request head to its end.
+    pub head: Duration,
+    /// Without a request.
+    pub idle: Duration,
+    /// Without progress inside a request, a response or a tunnel.
+    pub stream_idle: Duration,
+    /// For each answer of the inspection.
+    pub inspect: Duration,
+    /// For the whole request, when the rule sets none.
+    pub request: Option<Duration>,
+    /// For requests in progress after the drain started.
+    pub drain: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            head: Duration::from_secs(10),
+            idle: Duration::from_secs(60),
+            stream_idle: Duration::from_secs(300),
+            inspect: Duration::from_secs(5),
+            request: None,
+            drain: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Settings of a listener. The defaults are strict.
+#[derive(Clone, Debug, Default)]
+pub struct ListenerOptions {
+    /// Relaxations of the HTTP/1.1 framing filter.
+    pub framing: FramingOptions,
+    /// Bounds of request heads.
+    pub limits: HeadLimits,
+    /// Path normalisation.
+    pub path: PathOptions,
+    /// Time limits.
+    pub timeouts: Timeouts,
+    /// HTTP/2 limits.
+    pub http2: Http2Options,
+    /// Whose `X-Forwarded-For` is believed.
+    pub client_addr: ClientAddrOptions,
+    /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
+    /// that counts as leaving, and the request is given up at once.
+    pub allow_half_close: bool,
+}
+
+/// A listener: its settings and its current routes.
+#[derive(Debug)]
+pub struct Listener {
+    pub(crate) options: ListenerOptions,
+    routes: ArcSwap<RouteTable>,
+}
+
+impl Listener {
+    /// A listener with its first routes.
+    pub fn new(options: ListenerOptions, routes: RouteTable) -> Arc<Self> {
+        Arc::new(Listener {
+            options,
+            routes: ArcSwap::from_pointee(routes),
+        })
+    }
+
+    /// Replaces the routes; requests in progress keep theirs.
+    pub fn set_routes(&self, routes: RouteTable) {
+        self.routes.store(Arc::new(routes));
+    }
+
+    /// The most memory one connection takes outside the [`MemoryBudget`], for the caller's
+    /// reservation per connection: heads, windows and copy buffers, without TLS.
+    pub fn connection_reserve(&self, http2: bool) -> u64 {
+        let head = 2 * self.options.limits.max_bytes as u64;
+        if http2 {
+            let o = &self.options.http2;
+            u64::from(o.connection_window)
+                + u64::from(o.max_concurrent_streams) * (head + o.max_send_buffer as u64)
+        } else {
+            head + 4 * 64 * 1024
+        }
+    }
+}
+
+/// The protocol of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    /// HTTP/1.1, or HTTP/2 when the connection starts with its preface. For connections
+    /// without ALPN.
+    Detect,
+    /// HTTP/1.1 (ALPN `http/1.1`).
+    Http1,
+    /// HTTP/2 (ALPN `h2`).
+    Http2,
+}
+
+/// What a connection did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionSummary {
+    /// Accepted request heads.
+    pub requests: u64,
+    /// The refusal that ended an HTTP/1.1 connection.
+    pub reject: Option<Reject>,
+}
+
+struct Inner {
+    inspector: Arc<dyn Inspector>,
+    budget: Arc<dyn MemoryBudget>,
+    upstream: Upstream,
+    picker: Picker,
+}
+
+/// The HTTP reverse proxy: backends, inspection and memory budget for any number of
+/// connections. Clones share everything.
+#[derive(Clone)]
+pub struct Proxy(Arc<Inner>);
+
+pub(crate) enum Outcome {
+    Reply(Response<ReplyBody>),
+    Tunnel(Response<()>, Upgraded, Option<Ending>),
+}
+
+impl Proxy {
+    /// A proxy. Every routed request goes through `inspector`.
+    pub fn new(
+        inspector: Arc<dyn Inspector>,
+        budget: Arc<dyn MemoryBudget>,
+        connector: Arc<dyn Connector>,
+        upstream: UpstreamOptions,
+    ) -> Self {
+        Proxy(Arc::new(Inner {
+            inspector,
+            budget,
+            upstream: Upstream::new(upstream, connector),
+            picker: Picker::new(),
+        }))
+    }
+
+    /// Serves one accepted connection, after TLS, until it is closed.
+    ///
+    /// Cancelling `drain` ends keep-alive, sends `GOAWAY` and gives requests in progress
+    /// [`Timeouts::drain`] to finish. Dropping the future closes the connection at once and
+    /// ends everything that works for it.
+    pub async fn serve<S>(
+        &self,
+        mut io: S,
+        conn: ConnectionInfo,
+        protocol: Protocol,
+        listener: Arc<Listener>,
+        drain: CancellationToken,
+    ) -> ConnectionSummary
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let mut early = BytesMut::new();
+        let http2 = match protocol {
+            Protocol::Http1 => false,
+            Protocol::Http2 => true,
+            Protocol::Detect => {
+                let detect = is_http2(&mut io, &mut early);
+                tokio::select! {
+                    found = tokio::time::timeout(listener.options.timeouts.head, detect) => {
+                        match found {
+                            Ok(Some(http2)) => http2,
+                            // Nothing usable came in time; what came may still be a slow head.
+                            Err(_) if !early.is_empty() => false,
+                            _ => return ConnectionSummary::default(),
+                        }
+                    }
+                    () = drain.cancelled() => return ConnectionSummary::default(),
+                }
+            }
+        };
+        let conn = Arc::new(conn);
+        if http2 {
+            let io = Replay { early, io };
+            let requests = crate::h2::serve(self.clone(), listener, conn, io, &drain).await;
+            ConnectionSummary {
+                requests,
+                reject: None,
+            }
+        } else {
+            let (requests, reject) =
+                crate::h1::serve(self.clone(), listener, conn, io, early, &drain).await;
+            ConnectionSummary { requests, reject }
+        }
+    }
+
+    pub(crate) fn reject(&self, reject: Reject) -> Response<ReplyBody> {
+        plain(reject.status())
+    }
+
+    pub(crate) async fn handle(
+        &self,
+        listener: &Listener,
+        conn: &ConnectionInfo,
+        raw: RawRequest,
+        body: ClientBody,
+    ) -> Outcome {
+        let started = Instant::now();
+        let options = &listener.options;
+        let mut head = match canonicalize(raw, conn, options.path, &options.client_addr) {
+            Ok(head) => head,
+            Err(reject) => return Outcome::Reply(self.reject(reject)),
+        };
+        let shape = Shape {
+            grpc: head.is_grpc(),
+            head_only: head.method == Method::HEAD,
+        };
+        let fail = |status| Outcome::Reply(shape.status(status));
+
+        let Some(selected) = listener.routes.load().select(&head) else {
+            return fail(StatusCode::NOT_FOUND);
+        };
+        if let Some((status, headers)) = selected.redirect(&head, conn) {
+            let mut response = plain(status);
+            *response.headers_mut() = headers;
+            return Outcome::Reply(response);
+        }
+        let Some(reference) = selected.pick(self.0.picker.next()) else {
+            return fail(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+        let backend = match &reference.target {
+            BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
+            BackendTarget::Backend(b) if !b.has_endpoints() => {
+                return fail(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            BackendTarget::Backend(b) => b,
+        };
+        if head.websocket && backend.protocol() == BackendProtocol::Http2 {
+            return fail(StatusCode::BAD_GATEWAY);
+        }
+
+        head.matched = Some(selected.matched());
+        head.body_inspectable =
+            head.has_body && matches!(selected.rule.body, BodyMode::Inspect { .. });
+        let timeouts = selected.rule.timeouts;
+        let deadline = timeouts.request.or(options.timeouts.request);
+        let deadline = deadline.and_then(|t| started.checked_add(t));
+
+        let opened = open(&*self.0.inspector, Arc::new(head), options.timeouts.inspect);
+        let (opened, mut ending) = match opened {
+            Ok(v) => v,
+            Err(refused) => return Outcome::Reply(shape.refused(refused).0),
+        };
+        let state = body.state();
+        let inspected = opened.run(body, selected.rule.body, &*self.0.budget);
+        let approved = match by(deadline, inspected).await {
+            Some(Ok(approved)) => approved,
+            Some(Err(refused)) => {
+                let (response, end) = shape.refused(refused);
+                ending.set(end);
+                return Outcome::Reply(finish(response, ending));
+            }
+            None => {
+                ending.set(RequestEnd::Timeout);
+                return Outcome::Reply(finish(shape.timeout(), ending));
+            }
+        };
+
+        let backend_deadline = timeouts
+            .backend_request
+            .and_then(|t| Instant::now().checked_add(t));
+        let deadline = match (deadline, backend_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A body still arriving has its own idle limit; the backend's starts after it.
+        let quiet = async {
+            loop {
+                let sent = state.is_complete();
+                tokio::time::sleep(options.timeouts.stream_idle).await;
+                if sent {
+                    return;
+                }
+            }
+        };
+        let sent = self
+            .0
+            .upstream
+            .send(approved, &selected, reference, backend);
+        let sent = async {
+            tokio::select! {
+                answer = sent => Some(answer),
+                () = quiet => None,
+            }
+        };
+        let answer = match by(deadline, sent).await.flatten() {
+            None => {
+                ending.set(RequestEnd::Timeout);
+                return Outcome::Reply(finish(shape.timeout(), ending));
+            }
+            Some(Err(error)) => {
+                let refused = state.take_refused();
+                let (response, end) = match (refused, error) {
+                    (Some(refused), _) => shape.refused(refused),
+                    (None, SendError::Client(e)) => shape.refused(Refused::Body(e)),
+                    (None, SendError::NoEndpoints | SendError::Connect) => (
+                        shape.status(StatusCode::SERVICE_UNAVAILABLE),
+                        RequestEnd::GatewayError,
+                    ),
+                    (None, SendError::Backend) => (
+                        shape.status(StatusCode::BAD_GATEWAY),
+                        RequestEnd::GatewayError,
+                    ),
+                };
+                ending.set(end);
+                return Outcome::Reply(finish(response, ending));
+            }
+            Some(Ok(answer)) => answer,
+        };
+        match answer {
+            Answer::Upgraded(mut response, upgraded) => {
+                clean_response(response.headers_mut());
+                selected.response_headers(Some(reference), response.headers_mut());
+                Outcome::Tunnel(response, upgraded, Some(ending))
+            }
+            Answer::Response(response) => {
+                let (mut parts, body) = response.into_parts();
+                let length = content_length_of_head(&parts.headers);
+                clean_response(&mut parts.headers);
+                selected.response_headers(Some(reference), &mut parts.headers);
+                let body = ReplyBody::backend(body, options.timeouts.stream_idle, deadline);
+                if let Some(length) = length.filter(|_| shape.head_only) {
+                    parts.headers.insert(header::CONTENT_LENGTH, length);
+                }
+                let mut response = Response::new(body.ending(Some(ending)));
+                *response.status_mut() = parts.status;
+                *response.headers_mut() = parts.headers;
+                Outcome::Reply(response)
+            }
+        }
+    }
+}
+
+async fn by<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
+fn plain(status: StatusCode) -> Response<ReplyBody> {
+    let mut response = Response::new(ReplyBody::full(Bytes::new()));
+    *response.status_mut() = status;
+    response
+}
+
+fn finish(response: Response<ReplyBody>, ending: Ending) -> Response<ReplyBody> {
+    response.map(|body| body.ending(Some(ending)))
+}
+
+fn clean_response(headers: &mut HeaderMap) {
+    // A backend that names an end-to-end header in `Connection` loses only the standard ones.
+    if strip_hop_by_hop(headers).is_err() {
+        headers.remove(header::CONNECTION);
+        let _ = strip_hop_by_hop(headers);
+    }
+    headers.remove(header::CONTENT_LENGTH);
+}
+
+fn content_length_of_head(headers: &HeaderMap) -> Option<HeaderValue> {
+    let length = crate::framing::content_length(headers, false).ok()??;
+    Some(length.into())
+}
+
+/// How the proxy's own responses to a request look.
+#[derive(Clone, Copy)]
+struct Shape {
+    grpc: bool,
+    head_only: bool,
+}
+
+impl Shape {
+    fn status(self, status: StatusCode) -> Response<ReplyBody> {
+        self.respond(DenyResponse::new(status), None)
+    }
+
+    fn timeout(self) -> Response<ReplyBody> {
+        self.respond(DenyResponse::new(StatusCode::GATEWAY_TIMEOUT), Some(4))
+    }
+
+    /// A gRPC client gets the matching `grpc-status` in an HTTP 200, any other the response
+    /// itself.
+    fn respond(self, deny: DenyResponse, grpc_status: Option<u16>) -> Response<ReplyBody> {
+        let mut headers = deny.headers;
+        clean_response(&mut headers);
+        headers.remove(header::TRAILER);
+        if self.grpc {
+            let code = grpc_status.unwrap_or(match deny.status.as_u16() {
+                400 => 13,
+                401 => 16,
+                403 => 7,
+                404 => 12,
+                429 | 500 | 502 | 503 | 504 => 14,
+                _ => 2,
+            });
+            let mut response = plain(StatusCode::OK);
+            let grpc = HeaderValue::from_static("application/grpc");
+            headers.insert(header::CONTENT_TYPE, grpc);
+            headers.insert("grpc-status", code.into());
+            *response.headers_mut() = headers;
+            return response;
+        }
+        let body = if self.head_only {
+            Bytes::new()
+        } else {
+            deny.body
+        };
+        let mut response = Response::new(ReplyBody::full(body));
+        *response.status_mut() = if deny.status.is_informational() {
+            StatusCode::FORBIDDEN
+        } else {
+            deny.status
+        };
+        *response.headers_mut() = headers;
+        debug_assert!(response.body().size_hint().exact().is_some());
+        response
+    }
+
+    fn refused(self, refused: Refused) -> (Response<ReplyBody>, RequestEnd) {
+        let failed = RequestEnd::GatewayError;
+        let (status, end) = match refused {
+            Refused::Deny(response) => {
+                return (self.respond(*response, None), RequestEnd::Completed);
+            }
+            Refused::Hook(HookFailure::Timeout) => {
+                (StatusCode::SERVICE_UNAVAILABLE, RequestEnd::Timeout)
+            }
+            Refused::Hook(_) | Refused::NoMemory => (StatusCode::SERVICE_UNAVAILABLE, failed),
+            Refused::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, RequestEnd::Completed),
+            Refused::Body(BodyError::Rejected(reject)) => (reject.status(), RequestEnd::Completed),
+            Refused::Body(BodyError::Idle | BodyError::Deadline) => {
+                (StatusCode::REQUEST_TIMEOUT, RequestEnd::Timeout)
+            }
+            Refused::Body(BodyError::Aborted) => {
+                (StatusCode::BAD_REQUEST, RequestEnd::ClientAborted)
+            }
+            Refused::Body(_) => (StatusCode::BAD_GATEWAY, failed),
+        };
+        (self.status(status), end)
+    }
+}
+
+/// Reads until the start of the connection differs from the HTTP/2 preface or matches all of
+/// it; `None` when the client leaves first.
+async fn is_http2<S: AsyncRead + Unpin>(io: &mut S, early: &mut BytesMut) -> Option<bool> {
+    loop {
+        let n = early.len().min(PREFACE.len());
+        if early[..n] != PREFACE[..n] {
+            return Some(false);
+        }
+        if n == PREFACE.len() {
+            return Some(true);
+        }
+        if io.read_buf(early).await.ok()? == 0 {
+            return None;
+        }
+    }
+}
+
+/// A stream that first returns bytes already read from it.
+struct Replay<S> {
+    early: BytesMut,
+    io: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Replay<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let me = self.get_mut();
+        if me.early.is_empty() {
+            return std::pin::Pin::new(&mut me.io).poll_read(cx, buf);
+        }
+        let n = me.early.len().min(buf.remaining());
+        buf.put_slice(&me.early.split_to(n));
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Replay<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}

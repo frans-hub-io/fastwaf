@@ -20,8 +20,9 @@ members = [
     "crates/fastwaf-gw-proxy",
     "crates/fastwaf-gw-controller",
     "crates/fastwaf-heapstats",
+    "crates/fastwaf-http-core",
 ]
-exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz", "crates/fastwaf-mqtt/fuzz", "crates/fastwaf-gw-model/fuzz", "crates/fastwaf-gw-proxy/fuzz", "crates/fastwaf-gw-controller/fuzz"]
+exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz", "crates/fastwaf-mqtt/fuzz", "crates/fastwaf-gw-model/fuzz", "crates/fastwaf-gw-proxy/fuzz", "crates/fastwaf-gw-controller/fuzz", "crates/fastwaf-http-core/fuzz"]
 
 [workspace.package]
 version = "0.1.4"
@@ -49,6 +50,7 @@ fastwaf-gw-model = { path = "crates/fastwaf-gw-model" }
 fastwaf-gw-proxy = { path = "crates/fastwaf-gw-proxy" }
 fastwaf-heapstats = { path = "crates/fastwaf-heapstats" }
 fastwaf-gw-controller = { path = "crates/fastwaf-gw-controller" }
+fastwaf-http-core = { path = "crates/fastwaf-http-core" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"
@@ -58,7 +60,10 @@ tokio = "=1.54.1"
 tokio-stream = "=0.1.19"
 tokio-util = "=0.7.20"
 socket2 = "=0.6.5"
+h2 = "=0.4.21"
+http-body = "=1.1.0"
 hyper = "=1.13.0"
+hyper-util = "=0.1.21"
 axum = "=0.8.9"
 rustls = "=0.23.46"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
