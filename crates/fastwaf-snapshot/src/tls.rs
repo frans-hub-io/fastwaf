@@ -760,6 +760,14 @@ impl ClientTls {
         })
     }
 
+    /// The same identity and CA for a server with another name.
+    pub fn for_server(&self, server_name: impl Into<String>) -> Self {
+        ClientTls {
+            material: self.material.clone(),
+            server_name: server_name.into(),
+        }
+    }
+
     /// Reload generation of the material new connections use.
     pub fn generation(&self) -> u64 {
         self.material.borrow().generation
