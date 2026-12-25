@@ -2,11 +2,11 @@
 
 FastWAF has two editions built from the same core.
 
-**Community** is Apache-2.0 and protects traffic completely. **Enterprise** adds management, scale, data-protection and
-compliance features, activated by an offline license file. There are no quantity limits in Community: no limit on
-requests, routes, policies, specifications or replicas.
+**Community** is Apache-2.0 and protects traffic completely: every inspection feature is in it. **Enterprise** adds
+management, scale and compliance features, activated by an offline license file. There are no quantity limits in
+Community: no limit on requests, routes, policies, specifications or replicas.
 
-The principle: *protecting traffic is free; managing, scaling, protecting data and proving compliance are paid.*
+The principle: *protecting traffic is free; managing it at scale and proving compliance are paid.*
 
 ## Feature comparison
 
@@ -20,16 +20,16 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
 | Specification sources: `FastWafApiSpec`, inline, file | yes | yes |
 | Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
+| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | yes | yes |
+| Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | yes | yes |
+| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) | yes | yes |
+| [IP reputation](guides/ip-reputation.md) with your own address lists, [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
+| [Rate limits per user or API key](guides/rate-limit-identity.md) | yes | yes |
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
-| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | | yes |
-| Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | | yes |
-| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages | | yes |
-| [Shared rate limits](guides/shared-rate-limits.md) over all pods, [limits per JWT claim or API key](guides/rate-limit-identity.md) | | yes |
+| [Shared rate limits](guides/shared-rate-limits.md): one count over all pods | | yes |
 | [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
 | Response service level for new CVE rules | | yes (later release) |
-| [IP reputation](guides/ip-reputation.md) with your own address lists or a feed | | yes |
-| [Adaptive layer-7 DDoS protection](guides/ddos-protection.md), [MCP and LLM traffic](guides/ai-traffic.md) inspection | | yes |
 | Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
 | Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |

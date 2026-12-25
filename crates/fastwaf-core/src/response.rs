@@ -26,7 +26,7 @@ use crate::request::ResponseHead;
 /// Most bytes a session can hold back between two windows of a streamed body.
 pub const MAX_RESPONSE_HOLD: usize = 64 * 1024;
 
-/// A response processor plugin (Enterprise; Community registers none).
+/// A response processor plugin.
 pub trait ResponseProcessor: Send + Sync + 'static {
     /// Plugin id.
     fn id(&self) -> &'static str;

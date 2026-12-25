@@ -203,7 +203,7 @@ impl PolicyExtension for NoopExtension {
     }
 
     fn feature(&self) -> Feature {
-        Feature::ResponseValidation
+        Feature::EventsPayloadCapture
     }
 
     fn fields(&self) -> &[&'static str] {
@@ -256,7 +256,7 @@ impl Detector for NoopDetector {
     }
 
     fn feature(&self) -> Option<Feature> {
-        Some(Feature::ResponseValidation)
+        Some(Feature::EventsPayloadCapture)
     }
 
     fn compile(

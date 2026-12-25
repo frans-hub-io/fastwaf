@@ -329,52 +329,36 @@ pub fn pointer_path(ptr: &str) -> String {
         .collect()
 }
 
-/// The Enterprise blocks of the inspection plugins that `s` sets: path in the settings, feature
-/// and value. The delivery settings of `responseInspection` belong to each of its blocks, so
-/// the value of a block carries them.
-pub(crate) fn inspection_fields(
-    s: &PolicySettings,
-) -> Vec<(&'static str, Feature, serde_json::Value)> {
-    fn json<T: serde::Serialize>(v: &T) -> serde_json::Value {
-        serde_json::to_value(v).unwrap_or_default()
-    }
+/// The blocks of the inspection plugins that `s` sets, as paths in the settings.
+pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     let mut out = Vec::new();
     if let Some(ri) = &s.response_inspection {
-        if ri.validation.is_some() || ri.dlp.is_none() {
-            let mut own = ri.clone();
-            own.dlp = None;
-            let path = if ri.validation.is_some() {
-                "responseInspection.validation"
-            } else {
-                "responseInspection"
-            };
-            out.push((path, Feature::ResponseValidation, json(&own)));
+        if ri.validation.is_some() {
+            out.push("responseInspection.validation");
+        } else if ri.dlp.is_none() {
+            out.push("responseInspection");
         }
         if ri.dlp.is_some() {
-            let mut own = ri.clone();
-            own.validation = None;
-            out.push(("responseInspection.dlp", Feature::ResponseDlp, json(&own)));
+            out.push("responseInspection.dlp");
         }
     }
     if let Some(p) = &s.protocols {
-        if let Some(v) = &p.graphql {
-            out.push(("protocols.graphql", Feature::GraphqlSchema, json(v)));
-        }
-        if let Some(v) = &p.grpc {
-            out.push(("protocols.grpc", Feature::GrpcSchema, json(v)));
-        }
-        if let Some(v) = &p.websocket {
-            out.push(("protocols.websocket", Feature::WebsocketMessages, json(v)));
-        }
-        if let Some(v) = &p.ai {
-            out.push(("protocols.ai", Feature::AiTraffic, json(v)));
+        for (path, set) in [
+            ("protocols.graphql", p.graphql.is_some()),
+            ("protocols.grpc", p.grpc.is_some()),
+            ("protocols.websocket", p.websocket.is_some()),
+            ("protocols.ai", p.ai.is_some()),
+        ] {
+            if set {
+                out.push(path);
+            }
         }
     }
-    if let Some(v) = &s.ip_reputation {
-        out.push(("ipReputation", Feature::FeedsIpReputation, json(v)));
+    if s.ip_reputation.is_some() {
+        out.push("ipReputation");
     }
-    if let Some(v) = &s.ddos_protection {
-        out.push(("ddosProtection", Feature::DdosAdaptive, json(v)));
+    if s.ddos_protection.is_some() {
+        out.push("ddosProtection");
     }
     out
 }
@@ -396,18 +380,9 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
                 }
             }
         }
-        if openapi.violation_actions.is_some() {
-            push(
-                format!("{base}.openapi.violationActions"),
-                Feature::OpenapiViolationActions,
-            );
-        }
     }
     for (i, rl) in s.rate_limits.iter().flatten().enumerate() {
         let p = format!("{base}.rateLimits[{i}]");
-        if matches!(rl.key.as_str(), "jwtClaim" | "apiKey") || rl.identity.is_some() {
-            push(format!("{p}.key"), Feature::RatelimitIdentityKeys);
-        }
         if rl.distributed == Some(true) {
             push(format!("{p}.distributed"), Feature::RatelimitDistributed);
         }
@@ -417,9 +392,6 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
             format!("{base}.payloadCapture"),
             Feature::EventsPayloadCapture,
         );
-    }
-    for (path, feature, _) in inspection_fields(s) {
-        push(format!("{base}.{path}"), feature);
     }
 }
 
@@ -480,27 +452,18 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
         .into_iter()
         .flatten()
     {
-        if let Some(openapi) = &mut s.openapi {
-            openapi.violation_actions = None;
-            if let Some(sources) = &mut openapi.sources {
-                sources.retain(|src| src.url.is_none() && src.git.is_none() && src.oci.is_none());
-                for src in sources.iter_mut() {
-                    src.refresh_interval = None;
-                    src.signature = None;
-                }
+        if let Some(sources) = s.openapi.as_mut().and_then(|o| o.sources.as_mut()) {
+            sources.retain(|src| src.url.is_none() && src.git.is_none() && src.oci.is_none());
+            for src in sources.iter_mut() {
+                src.refresh_interval = None;
+                src.signature = None;
             }
         }
         if let Some(rls) = &mut s.rate_limits {
-            rls.retain(|rl| !matches!(rl.key.as_str(), "jwtClaim" | "apiKey"));
             for rl in rls.iter_mut() {
                 rl.distributed = None;
-                rl.identity = None;
             }
         }
-        s.response_inspection = None;
-        s.protocols = None;
-        s.ip_reputation = None;
-        s.ddos_protection = None;
         s.payload_capture = None;
     }
     out

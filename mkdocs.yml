@@ -113,10 +113,10 @@ nav:
       - WebSocket, HTTP/2 and HTTP/3: concepts/protocols.md
       - What FastWAF does not inspect: concepts/limits.md
       - Policy merging: concepts/merging.md
-  - Enterprise guides:
+  - Protection guides:
       - Response inspection: guides/response-inspection.md
       - Rate limits per user or API key: guides/rate-limit-identity.md
-      - Shared rate limits: guides/shared-rate-limits.md
+      - Shared rate limits (Enterprise): guides/shared-rate-limits.md
       - GraphQL: guides/graphql.md
       - gRPC messages: guides/grpc.md
       - WebSocket messages: guides/websocket.md

@@ -1,7 +1,7 @@
-# WebSocket messages (Enterprise)
+# WebSocket messages
 
-The WebSocket handshake is inspected in every edition. With `protocols.websocket` FastWAF also inspects the messages of
-the open connection. The license feature is `websocket.messages`.
+The WebSocket handshake is always inspected. With `protocols.websocket` FastWAF also inspects the messages of
+the open connection.
 
 This works on FastWAF's own gateway. Other gateways do not pass WebSocket messages to FastWAF; there the policy has
 `Programmed=False` with reason `FieldUnsupported`, and its other settings keep working.

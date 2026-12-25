@@ -317,17 +317,17 @@ pub struct PolicySettings {
     /// Audit sampling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditSpec>,
-    /// Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+    /// Response inspection: validation against the OpenAPI documents, data-loss
     /// prevention, error details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_inspection: Option<ResponseInspectionSpec>,
-    /// GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+    /// GraphQL, gRPC, WebSocket and AI traffic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocols: Option<ProtocolsSpec>,
-    /// Actions for client addresses on reputation lists (Enterprise `feeds.ipReputation`).
+    /// Actions for client addresses on reputation lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_reputation: Option<IpReputationSpec>,
-    /// Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+    /// Adaptive layer-7 protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddos_protection: Option<DdosProtectionSpec>,
     /// Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
@@ -696,7 +696,7 @@ pub struct OpenApiSpec {
     /// Score per violation class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub violation_scores: Option<ViolationScoresSpec>,
-    /// Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+    /// Action per violation class: `block` (a
     /// violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
     /// recorded). Classes not listed are scored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1217,7 +1217,7 @@ pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     pub name: String,
-    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise).
+    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`.
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
     #[schemars(length(min = 1, max = 32))]
     pub key: String,
@@ -1237,8 +1237,7 @@ pub struct RateLimitSpec {
     /// `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distributed: Option<bool>,
-    /// Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
-    /// `ratelimit.identityKeys`).
+    /// Where the identity of the keys `jwtClaim` and `apiKey` comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<RateLimitIdentitySpec>,
 }

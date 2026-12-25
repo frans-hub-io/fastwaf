@@ -54,7 +54,7 @@ pub struct PolicyIr {
     pub timeouts: TimeoutsIr,
     /// allow sample permille, include matched snippet (bool, default false)
     pub audit: AuditIr,
-    /// Enterprise plugin objects: { plugin: String, digest: Digest }
+    /// Plugin objects: { plugin: String, digest: Digest }
     pub extensions: Vec<ExtensionRef>,
     /// Encrypted payload capture opted in by the policy (Enterprise `events.payloadCapture`);
     /// omitted from the canonical JSON when off.
@@ -806,7 +806,7 @@ pub struct AuditIr {
     pub include_matched_snippet: bool,
 }
 
-/// An Enterprise plugin object referenced by a policy.
+/// A plugin object referenced by a policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionRef {

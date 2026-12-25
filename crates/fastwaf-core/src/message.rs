@@ -36,7 +36,7 @@ pub struct Message<'a> {
     pub data: &'a [u8],
 }
 
-/// A message inspector plugin (Enterprise; Community registers none).
+/// A message inspector plugin.
 pub trait MessageInspector: Send + Sync + 'static {
     /// Plugin id.
     fn id(&self) -> &'static str;

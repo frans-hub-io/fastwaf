@@ -1,8 +1,7 @@
-# Adaptive layer-7 protection (Enterprise)
+# Adaptive layer-7 protection
 
 FastWAF learns the normal request rate and response time of each route. When the rate rises far above it and the backend
-shows distress at the same time (slow, failing or missing responses), FastWAF sheds the excess. The license feature is
-`ddos.adaptive`.
+shows distress at the same time (slow, failing or missing responses), FastWAF sheds the excess.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

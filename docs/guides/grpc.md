@@ -1,7 +1,7 @@
-# gRPC messages (Enterprise)
+# gRPC messages
 
 With the protobuf descriptors of your services FastWAF decodes gRPC, gRPC-Web and Connect messages and inspects every
-field. The license feature is `grpc.schema`.
+field.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

@@ -77,7 +77,7 @@ pub trait CompiledGuard: Send + Sync {
     }
 }
 
-/// Derives rate-limit keys from who sent the request (Enterprise).
+/// Derives rate-limit keys from who sent the request.
 pub trait LimitKeyer: Send + Sync + 'static {
     /// Plugin id.
     fn id(&self) -> &'static str;

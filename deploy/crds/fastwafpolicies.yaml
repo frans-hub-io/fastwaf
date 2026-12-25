@@ -161,7 +161,7 @@ spec:
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   ddosProtection:
-                    description: Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+                    description: Adaptive layer-7 protection.
                     nullable: true
                     properties:
                       enabled:
@@ -297,9 +297,7 @@ spec:
                     nullable: true
                     type: string
                   ipReputation:
-                    description: >-
-                      Actions for client addresses on reputation lists (Enterprise
-                      `feeds.ipReputation`).
+                    description: Actions for client addresses on reputation lists.
                     nullable: true
                     properties:
                       categories:
@@ -792,7 +790,7 @@ spec:
                         additionalProperties:
                           type: string
                         description: |-
-                          Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+                          Action per violation class: `block` (a
                           violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
                           recorded). Classes not listed are scored.
                         maxProperties: 7
@@ -905,7 +903,7 @@ spec:
                         type: array
                     type: object
                   protocols:
-                    description: GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+                    description: GraphQL, gRPC, WebSocket and AI traffic.
                     nullable: true
                     properties:
                       ai:
@@ -1299,9 +1297,7 @@ spec:
                           nullable: true
                           type: boolean
                         identity:
-                          description: |-
-                            Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
-                            `ratelimit.identityKeys`).
+                          description: Where the identity of the keys `jwtClaim` and `apiKey` comes from.
                           nullable: true
                           properties:
                             apiKey:
@@ -1447,7 +1443,7 @@ spec:
                           - message: exactly one of jwt, apiKey is required
                             rule: has(self.jwt) != has(self.apiKey)
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -1488,7 +1484,7 @@ spec:
                     type: array
                   responseInspection:
                     description: |-
-                      Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+                      Response inspection: validation against the OpenAPI documents, data-loss
                       prevention, error details.
                     nullable: true
                     properties:
@@ -2232,7 +2228,7 @@ spec:
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   ddosProtection:
-                    description: Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+                    description: Adaptive layer-7 protection.
                     nullable: true
                     properties:
                       enabled:
@@ -2368,9 +2364,7 @@ spec:
                     nullable: true
                     type: string
                   ipReputation:
-                    description: >-
-                      Actions for client addresses on reputation lists (Enterprise
-                      `feeds.ipReputation`).
+                    description: Actions for client addresses on reputation lists.
                     nullable: true
                     properties:
                       categories:
@@ -2863,7 +2857,7 @@ spec:
                         additionalProperties:
                           type: string
                         description: |-
-                          Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+                          Action per violation class: `block` (a
                           violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
                           recorded). Classes not listed are scored.
                         maxProperties: 7
@@ -2976,7 +2970,7 @@ spec:
                         type: array
                     type: object
                   protocols:
-                    description: GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+                    description: GraphQL, gRPC, WebSocket and AI traffic.
                     nullable: true
                     properties:
                       ai:
@@ -3370,9 +3364,7 @@ spec:
                           nullable: true
                           type: boolean
                         identity:
-                          description: |-
-                            Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
-                            `ratelimit.identityKeys`).
+                          description: Where the identity of the keys `jwtClaim` and `apiKey` comes from.
                           nullable: true
                           properties:
                             apiKey:
@@ -3518,7 +3510,7 @@ spec:
                           - message: exactly one of jwt, apiKey is required
                             rule: has(self.jwt) != has(self.apiKey)
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -3559,7 +3551,7 @@ spec:
                     type: array
                   responseInspection:
                     description: |-
-                      Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+                      Response inspection: validation against the OpenAPI documents, data-loss
                       prevention, error details.
                     nullable: true
                     properties:

@@ -46,7 +46,9 @@ pub use wiring::{Licensing, Wiring};
 pub const EDITION: &str = "community";
 
 /// The plugin registry of the Community edition: the engine's built-in `sqli` and `xss`
-/// detectors are always available to rules, so no extra plugins are registered.
+/// detectors are always available to rules; [`fastwaf_inspect`] adds the inspection plugins.
 pub fn community_registry() -> fastwaf_core::PluginRegistry {
-    fastwaf_core::PluginRegistry::new()
+    let mut registry = fastwaf_core::PluginRegistry::new();
+    fastwaf_inspect::register(&mut registry);
+    registry
 }

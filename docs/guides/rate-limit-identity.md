@@ -1,7 +1,7 @@
-# Rate limits per user or API key (Enterprise)
+# Rate limits per user or API key
 
 A limit can count per user of a signed token (`key: jwtClaim`) or per API key (`key: apiKey`) instead of per client
-address. The license feature is `ratelimit.identityKeys`.
+address.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

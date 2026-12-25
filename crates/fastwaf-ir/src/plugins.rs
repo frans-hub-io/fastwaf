@@ -1,4 +1,4 @@
-//! Configuration objects of the Enterprise data-plane plugins ([`crate::ExtensionIr::config`]).
+//! Configuration objects of the data-plane plugins ([`crate::ExtensionIr::config`]).
 //!
 //! The types are public so that the controller can lower the CRD fields to them; the plugins
 //! that read them are not part of the Community edition, whose data plane refuses a policy that

@@ -1,4 +1,4 @@
-//! The Enterprise inspection fields from a policy to the plugin objects of the snapshot, with
+//! The inspection fields from a policy to the plugin objects of the snapshot, with
 //! stand-in plugins that only read their configuration objects. The example of every guide in
 //! `docs/guides` compiles here.
 
@@ -242,8 +242,9 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
 }
 
 #[tokio::test]
-async fn without_a_license_the_rest_of_the_policy_applies() {
-    let mut i = input(&policy(EVERYTHING));
+async fn inspection_needs_no_license() {
+    let limits = r#"rateLimits: [{name: a, key: apiKey, requests: 5, distributed: true, identity: {apiKey: {header: X-Api-Key}}}]"#;
+    let mut i = input(&policy(&format!("{EVERYTHING}{limits}\n")));
     i.granted.clear();
     let r = offline::run(i).await.unwrap();
     let (status, reason, message) = condition(&r, "Accepted");
@@ -251,25 +252,26 @@ async fn without_a_license_the_rest_of_the_policy_applies() {
         (status.as_str(), reason.as_str()),
         ("False", "LicenseRequired")
     );
-    for field in [
-        "responseInspection.dlp",
-        "protocols.graphql",
-        "protocols.websocket",
-        "ddosProtection",
-    ] {
-        assert!(message.contains(field), "{field}: {message}");
+    assert!(message.contains("rateLimits[0].distributed"), "{message}");
+    for field in ["responseInspection", "protocols", "ddosProtection", ".key"] {
+        assert!(!message.contains(field), "{field}: {message}");
     }
     let p = route_policy(&r);
-    assert!(plugin_ids(&p).is_empty());
-    assert!(p["api"].is_string());
+    let ids = plugin_ids(&p);
+    for id in [
+        ids::RESPONSE_DLP,
+        ids::RATE_LIMIT_IDENTITY,
+        ids::GRAPHQL,
+        ids::WEBSOCKET,
+        ids::ADAPTIVE,
+    ] {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
 
     let mut i = input(&policy(EVERYTHING));
-    i.granted.remove(&Feature::ResponseDlp);
+    i.granted.clear();
     let r = offline::run(i).await.unwrap();
-    assert_eq!(
-        plugin_ids(&route_policy(&r)),
-        [ids::GRAPHQL, ids::WEBSOCKET, ids::ADAPTIVE]
-    );
+    assert_eq!(condition(&r, "Accepted").0, "True");
 }
 
 #[tokio::test]

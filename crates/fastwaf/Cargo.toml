@@ -29,6 +29,7 @@ fastwaf-crs.workspace = true
 fastwaf-observe.workspace = true
 fastwaf-gw-controller.workspace = true
 fastwaf-gw-proxy.workspace = true
+fastwaf-inspect.workspace = true
 fastwaf-heapstats = { workspace = true, optional = true }
 kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"] }
 regex-syntax.workspace = true
@@ -48,6 +49,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fastwaf-http-core.workspace = true
 axum = { workspace = true, features = ["http1", "tokio"] }
 jsonschema.workspace = true
 opentelemetry-proto = { workspace = true, features = ["gen-tonic", "trace", "logs"] }

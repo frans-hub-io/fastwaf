@@ -2202,7 +2202,7 @@ impl Resolver {
         r
     }
 
-    /// Adds the plugin objects of the built-in Enterprise fields and returns their references.
+    /// Adds the plugin objects of the built-in inspection fields and returns their references.
     fn add_inspection(
         &mut self,
         built: &[ExtensionIr],

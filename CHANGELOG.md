@@ -44,10 +44,11 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - `FastWafInstallation`: a cluster-scoped object for integrations, Traefik and Istio modes, the action for requests without a
   policy, engine limits, the tenant body limit, audit output and client address rules. It replaces the Helm values without
   a restart, and its status shows every value with its source, the edition and the license.
-- `FastWafPolicy` fields for the Enterprise inspection features: `responseInspection` (validation, data-loss prevention,
+- `FastWafPolicy` fields for more inspection, all in Community: `responseInspection` (validation, data-loss prevention,
   error leaks), `protocols` (`graphql`, `grpc`, `websocket`, `ai`), `ipReputation`, `ddosProtection`,
-  `rateLimits[].distributed` and the limit keys `jwtClaim` and `apiKey` with `rateLimits[].identity`. Each has a guide under
-  [Enterprise guides](docs/guides/response-inspection.md).
+  `openapi.violationActions` and the limit keys `jwtClaim` and `apiKey` with `rateLimits[].identity`. Each has a guide,
+  see [Response inspection](docs/guides/response-inspection.md). `rateLimits[].distributed` counts over all pods
+  (Enterprise).
 - `FastWafApiSpec` holds GraphQL schemas and protobuf descriptor sets (`type`), and `FastWafRuleSet` holds address lists
   (`type: ipReputation`).
 - `Programmed=False` with reason `FieldUnsupported` names a policy field that a Gateway kind cannot carry out.
@@ -79,6 +80,9 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Changed
 
+- Every inspection feature is part of Community. The license features `openapi.violationActions`, `response.validation`,
+  `response.dlp`, `graphql.schema`, `grpc.schema`, `ratelimit.identityKeys`, `websocket.messages`, `ddos.adaptive` and
+  `ai.traffic` no longer exist; a license that names them stays valid.
 - FastWAF's own Gateway keeps and reuses connections to HTTP/1.1 backends.
 - FastWAF's own Gateway keeps its last configuration when a new one cannot be built.
 - With `gateway.enabled`, one controller Deployment (`fastwaf-controller`) runs the WAF controller and the gateway

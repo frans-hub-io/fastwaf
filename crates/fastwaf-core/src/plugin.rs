@@ -35,27 +35,9 @@ pub enum Feature {
     /// `openapi.remoteSources`.
     #[serde(rename = "openapi.remoteSources")]
     OpenapiRemoteSources,
-    /// `openapi.violationActions`.
-    #[serde(rename = "openapi.violationActions")]
-    OpenapiViolationActions,
-    /// `response.validation`.
-    #[serde(rename = "response.validation")]
-    ResponseValidation,
-    /// `response.dlp`.
-    #[serde(rename = "response.dlp")]
-    ResponseDlp,
-    /// `graphql.schema`.
-    #[serde(rename = "graphql.schema")]
-    GraphqlSchema,
-    /// `grpc.schema`.
-    #[serde(rename = "grpc.schema")]
-    GrpcSchema,
     /// `ratelimit.distributed`.
     #[serde(rename = "ratelimit.distributed")]
     RatelimitDistributed,
-    /// `ratelimit.identityKeys`.
-    #[serde(rename = "ratelimit.identityKeys")]
-    RatelimitIdentityKeys,
     /// `feeds.virtualPatches`.
     #[serde(rename = "feeds.virtualPatches")]
     FeedsVirtualPatches,
@@ -74,59 +56,32 @@ pub enum Feature {
     /// `events.payloadCapture` (encrypted payload capture, contract §15.12.5).
     #[serde(rename = "events.payloadCapture")]
     EventsPayloadCapture,
-    /// `websocket.messages`.
-    #[serde(rename = "websocket.messages")]
-    WebsocketMessages,
-    /// `ddos.adaptive`.
-    #[serde(rename = "ddos.adaptive")]
-    DdosAdaptive,
-    /// `ai.traffic` (MCP and LLM requests).
-    #[serde(rename = "ai.traffic")]
-    AiTraffic,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 17] = [
+    pub const ALL: [Feature; 8] = [
         Feature::OpenapiRemoteSources,
-        Feature::OpenapiViolationActions,
-        Feature::ResponseValidation,
-        Feature::ResponseDlp,
-        Feature::GraphqlSchema,
-        Feature::GrpcSchema,
         Feature::RatelimitDistributed,
-        Feature::RatelimitIdentityKeys,
         Feature::FeedsVirtualPatches,
         Feature::FeedsIpReputation,
         Feature::ExportSiem,
         Feature::Console,
         Feature::ComplianceEvidence,
         Feature::EventsPayloadCapture,
-        Feature::WebsocketMessages,
-        Feature::DdosAdaptive,
-        Feature::AiTraffic,
     ];
 
     /// The feature id string.
     pub fn as_str(self) -> &'static str {
         match self {
             Feature::OpenapiRemoteSources => "openapi.remoteSources",
-            Feature::OpenapiViolationActions => "openapi.violationActions",
-            Feature::ResponseValidation => "response.validation",
-            Feature::ResponseDlp => "response.dlp",
-            Feature::GraphqlSchema => "graphql.schema",
-            Feature::GrpcSchema => "grpc.schema",
             Feature::RatelimitDistributed => "ratelimit.distributed",
-            Feature::RatelimitIdentityKeys => "ratelimit.identityKeys",
             Feature::FeedsVirtualPatches => "feeds.virtualPatches",
             Feature::FeedsIpReputation => "feeds.ipReputation",
             Feature::ExportSiem => "export.siem",
             Feature::Console => "console",
             Feature::ComplianceEvidence => "compliance.evidence",
             Feature::EventsPayloadCapture => "events.payloadCapture",
-            Feature::WebsocketMessages => "websocket.messages",
-            Feature::DdosAdaptive => "ddos.adaptive",
-            Feature::AiTraffic => "ai.traffic",
         }
     }
 

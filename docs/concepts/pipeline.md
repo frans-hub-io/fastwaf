@@ -92,7 +92,8 @@ skip them. A request that fails a protocol check or a header limit is not counte
   `clientIP` or `clientIPAndRoute` limit, all requests without a client address share one key, so they are limited together
   (`fastwaf_rate_limit_no_client_total` counts them). IPv6 clients count by their /64 prefix; an IPv6 address that carries an
   IPv4 address (IPv4-mapped or -compatible, NAT64 `64:ff9b::/96` and `64:ff9b:1::/96`, 6to4, Teredo) counts as that IPv4
-  address. `jwtClaim` and `apiKey` are Enterprise.
+  address. `jwtClaim` and `apiKey` count per user or API key, see
+  [Rate limits per user or API key](../guides/rate-limit-identity.md).
 - **Scope.** Limits count per effective policy: routes whose effective policy differs (another policy merged on top)
   count separately, even for a `clientIP` limit inherited from the Gateway. They count per data-plane pod: see
   [Rate limits and replicas](../operations/sizing.md#rate-limits-and-replicas).

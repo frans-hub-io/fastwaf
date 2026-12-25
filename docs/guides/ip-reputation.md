@@ -1,7 +1,6 @@
-# IP reputation (Enterprise)
+# IP reputation
 
-A policy can act on clients whose address is on a list, with an action per category. The license feature is
-`feeds.ipReputation`.
+A policy can act on clients whose address is on a list, with an action per category.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

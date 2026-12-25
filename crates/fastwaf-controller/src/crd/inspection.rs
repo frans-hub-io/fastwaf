@@ -1,4 +1,4 @@
-//! Fields of the Enterprise inspection plugins: `responseInspection`, `rateLimits[].identity`,
+//! Fields of the inspection plugins: `responseInspection`, `rateLimits[].identity`,
 //! `protocols`, `ipReputation` and `ddosProtection`. [`crate::inspection`] turns the merged
 //! settings into plugin objects.
 
@@ -19,7 +19,7 @@ pub enum CheckActionSpec {
     Block,
 }
 
-/// `responseInspection` (Enterprise).
+/// `responseInspection`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
@@ -201,7 +201,7 @@ pub enum LeakActionSpec {
     Block,
 }
 
-/// `rateLimits[].identity` (Enterprise `ratelimit.identityKeys`).
+/// `rateLimits[].identity`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
@@ -303,7 +303,7 @@ pub struct ApiKeySpec {
     pub query: Option<String>,
 }
 
-/// `protocols` (Enterprise): inspection of protocols inside HTTP.
+/// `protocols`: inspection of protocols inside HTTP.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolsSpec {
@@ -559,7 +559,7 @@ pub enum PromptInjectionActionSpec {
     Score,
 }
 
-/// `ipReputation` (Enterprise `feeds.ipReputation`).
+/// `ipReputation`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct IpReputationSpec {
@@ -612,7 +612,7 @@ pub enum ReputationActionKind {
     Block,
 }
 
-/// `ddosProtection` (Enterprise `ddos.adaptive`): protection of a route against a rate far
+/// `ddosProtection`: protection of a route against a rate far
 /// above its learned baseline while the backend shows distress. Each data-plane pod learns on
 /// its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

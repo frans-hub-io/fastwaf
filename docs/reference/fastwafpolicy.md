@@ -93,7 +93,7 @@ Validation rules (CEL, evaluated by the API server):
 
 ### ddosProtection
 
-Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+Adaptive layer-7 protection.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
@@ -138,7 +138,7 @@ Failure mode.
 
 ### ipReputation
 
-Actions for client addresses on reputation lists (Enterprise `feeds.ipReputation`).
+Actions for client addresses on reputation lists.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
@@ -245,7 +245,7 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
 | `openapi.sources[].url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `openapi.sources[].url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
-| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class (Enterprise `openapi.violationActions`): `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
+| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class: `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
 | `openapi.violationScores` | object |  |  |  | Score per violation class. |
 | `openapi.violationScores.authMissing` | integer (int64) |  |  | min 0; max 1000 | Authentication missing. |
 | `openapi.violationScores.bodySchema` | integer (int64) |  |  | min 0; max 1000 | Body schema. |
@@ -291,7 +291,7 @@ installation's public key; only the holder of the private key can read it.
 
 ### protocols
 
-GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+GraphQL, gRPC, WebSocket and AI traffic.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
@@ -370,7 +370,7 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 | `rateLimits` | []object |  |  | maxItems 16 |  |
 | `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
 | `rateLimits[].distributed` | boolean |  |  |  | Count over all data-plane pods in the shared store of the installation (Enterprise `ratelimit.distributed`). While the store does not answer, each pod counts on its own. |
-| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise `ratelimit.identityKeys`). |
+| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `jwtClaim` and `apiKey` comes from. |
 | `rateLimits[].identity.apiKey` | object |  |  |  | Key `apiKey`: where the key is. |
 | `rateLimits[].identity.apiKey.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header that carries the key. |
 | `rateLimits[].identity.apiKey.query` | string |  |  | minLength 1; maxLength 128 | Query parameter that carries the key. |
@@ -388,7 +388,7 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 | `rateLimits[].identity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
 | `rateLimits[].identity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `rateLimits[].identity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
+| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`. |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
 | `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
@@ -411,7 +411,7 @@ Validation rules (CEL, evaluated by the API server):
 
 ### responseInspection
 
-Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+Response inspection: validation against the OpenAPI documents, data-loss
 prevention, error details.
 
 | Field | Type | Required | Default | Constraints | Description |

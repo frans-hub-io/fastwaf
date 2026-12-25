@@ -1,7 +1,7 @@
-# MCP and LLM traffic (Enterprise)
+# MCP and LLM traffic
 
 FastWAF understands requests to Model Context Protocol (MCP) servers and to LLM APIs. It can limit which methods, tools
-and models a client may use, and how large a request may be. The license feature is `ai.traffic`.
+and models a client may use, and how large a request may be.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

@@ -21,6 +21,8 @@ members = [
     "crates/fastwaf-gw-controller",
     "crates/fastwaf-heapstats",
     "crates/fastwaf-http-core",
+    "crates/fastwaf-inspect",
+    "crates/fastwaf-testkit",
 ]
 exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz", "crates/fastwaf-mqtt/fuzz", "crates/fastwaf-gw-model/fuzz", "crates/fastwaf-gw-proxy/fuzz", "crates/fastwaf-gw-controller/fuzz", "crates/fastwaf-http-core/fuzz"]
 
@@ -51,6 +53,8 @@ fastwaf-gw-proxy = { path = "crates/fastwaf-gw-proxy" }
 fastwaf-heapstats = { path = "crates/fastwaf-heapstats" }
 fastwaf-gw-controller = { path = "crates/fastwaf-gw-controller" }
 fastwaf-http-core = { path = "crates/fastwaf-http-core" }
+fastwaf-inspect = { path = "crates/fastwaf-inspect" }
+fastwaf-testkit = { path = "crates/fastwaf-testkit" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"

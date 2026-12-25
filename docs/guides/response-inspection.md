@@ -1,7 +1,7 @@
-# Response inspection (Enterprise)
+# Response inspection
 
 FastWAF can check what your application sends back: against its OpenAPI document, for data that must not leave, and
-for error details such as stack traces. The license features are `response.validation` and `response.dlp`.
+for error details such as stack traces.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

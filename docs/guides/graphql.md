@@ -1,7 +1,7 @@
-# GraphQL (Enterprise)
+# GraphQL
 
 FastWAF parses GraphQL requests, limits their depth and cost, and inspects the values of arguments and variables like
-any other input. The license feature is `graphql.schema`.
+any other input.
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1

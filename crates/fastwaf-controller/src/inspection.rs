@@ -1,4 +1,4 @@
-//! Merged settings → objects of the Enterprise inspection plugins ([`fastwaf_ir::plugins`]):
+//! Merged settings → objects of the inspection plugins ([`fastwaf_ir::plugins`]):
 //! `responseInspection`, `rateLimits[].identity`, `protocols`, `ipReputation` and
 //! `ddosProtection`.
 //!

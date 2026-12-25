@@ -704,7 +704,7 @@ impl Planner<'_, '_> {
     ) {
         for (field, why) in inspection::unsupported(&eff.plugins, kind) {
             let own = any_layer(self.input.resolutions, p, |s| {
-                inspection_fields(s).iter().any(|(path, ..)| *path == field)
+                inspection_fields(s).contains(&field)
             });
             if own {
                 self.issue(

@@ -7,10 +7,7 @@
 //! | Entry | Key (status messages) |
 //! |---|---|
 //! | an `openapi.sources[]` item with any Enterprise field (`url`, `git`, `oci`, `refreshInterval`, `signature`) | `spec.defaults.openapi.sources[<name>]` |
-//! | `openapi.violationActions` | `spec.defaults.openapi.violationActions` |
-//! | a `rateLimits[]` item with an identity key or `distributed: true` | `spec.defaults.rateLimits[<name>]` |
-//! | `responseInspection.validation`, `responseInspection.dlp`, each with the delivery settings of the block | `spec.defaults.responseInspection.dlp` |
-//! | `protocols.graphql`, `.grpc`, `.websocket`, `.ai`, `ipReputation`, `ddosProtection` | `spec.defaults.protocols.graphql` |
+//! | a `rateLimits[]` item with `distributed: true` | `spec.defaults.rateLimits[<name>]` |
 //! | `payloadCapture` | `spec.defaults.payloadCapture` |
 //! | a field owned by a policy extension (outside the fields above) | `spec.defaults.<pointer as dotted path>` |
 //!
@@ -40,8 +37,8 @@ use serde_json::Value;
 
 use crate::crd::FastWafPolicySpec;
 use crate::entitlements::{
-    EnterpriseField, EntitlementState, LicenseStatus, enterprise_fields_with, inspection_fields,
-    pointer_path, strip_enterprise_with,
+    EnterpriseField, EntitlementState, LicenseStatus, enterprise_fields_with, pointer_path,
+    strip_enterprise_with,
 };
 use crate::plugin::PolicyExtension;
 
@@ -136,18 +133,7 @@ struct StoredForm {
     entries: Vec<SubsetEntry>,
 }
 
-const RESPONSE_INSPECTION: &str = "/responseInspection";
-
-const CRD_POINTERS: [&str; 8] = [
-    "/openapi/sources",
-    "/openapi/violationActions",
-    "/rateLimits",
-    RESPONSE_INSPECTION,
-    "/protocols",
-    "/ipReputation",
-    "/ddosProtection",
-    "/payloadCapture",
-];
+const CRD_POINTERS: [&str; 3] = ["/openapi/sources", "/rateLimits", "/payloadCapture"];
 
 fn covered_by_crd(ptr: &str) -> bool {
     CRD_POINTERS
@@ -185,45 +171,18 @@ impl EnterpriseSubset {
                         });
                     }
                 }
-                if let Some(va) = &openapi.violation_actions {
-                    out.push(SubsetEntry {
-                        section,
-                        pointer: "/openapi/violationActions".into(),
-                        item: None,
-                        index: 0,
-                        features: BTreeSet::from([Feature::OpenapiViolationActions]),
-                        value: serde_json::to_value(va).unwrap_or_default(),
-                    });
-                }
             }
             for (i, rl) in s.rate_limits.iter().flatten().enumerate() {
-                let mut features = BTreeSet::new();
-                if matches!(rl.key.as_str(), "jwtClaim" | "apiKey") || rl.identity.is_some() {
-                    features.insert(Feature::RatelimitIdentityKeys);
-                }
                 if rl.distributed == Some(true) {
-                    features.insert(Feature::RatelimitDistributed);
-                }
-                if !features.is_empty() {
                     out.push(SubsetEntry {
                         section,
                         pointer: "/rateLimits".into(),
                         item: Some(rl.name.clone()),
                         index: i,
-                        features,
+                        features: BTreeSet::from([Feature::RatelimitDistributed]),
                         value: serde_json::to_value(rl).unwrap_or_default(),
                     });
                 }
-            }
-            for (path, feature, value) in inspection_fields(s) {
-                out.push(SubsetEntry {
-                    section,
-                    pointer: format!("/{}", path.replace('.', "/")),
-                    item: None,
-                    index: 0,
-                    features: BTreeSet::from([feature]),
-                    value,
-                });
             }
             if let Some(pc) = &s.payload_capture {
                 out.push(SubsetEntry {
@@ -559,20 +518,6 @@ fn apply_entries(
     });
     for e in ordered {
         let sec = section_mut(&mut v, e.section);
-        if e.pointer.starts_with(RESPONSE_INSPECTION) {
-            if let (Some(Value::Object(slot)), Value::Object(own)) = (
-                slot_mut(sec, RESPONSE_INSPECTION).map(|s| {
-                    if !s.is_object() {
-                        *s = Value::Object(serde_json::Map::new());
-                    }
-                    s
-                }),
-                &e.value,
-            ) {
-                slot.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
-            }
-            continue;
-        }
         let Some(slot) = slot_mut(sec, &e.pointer) else {
             continue;
         };

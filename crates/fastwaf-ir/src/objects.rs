@@ -369,7 +369,7 @@ pub struct UnmappedBindingIr {
     pub policy: Option<Digest>,
 }
 
-/// `EXTENSION`: Enterprise plugin config.
+/// `EXTENSION`: plugin configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionIr {
