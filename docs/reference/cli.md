@@ -25,8 +25,8 @@ fastwaf <command>
 | `fastwaf rules gate` | check CVE rule packs against attack samples, variants, legitimate corpora, the CRS baseline and a time budget |
 | `fastwaf version` | print the version and edition |
 
-The Enterprise image adds `fastwaf console` (`serve`, `migrate`, `check-config`) for the
-[console](../operations/console.md), and `fastwaf check-config --role console`. Edition binaries add such subcommands
+The Enterprise image adds `fastwaf console` (`serve`, `migrate`, `check-config`, and `change verify|apply` for [approved changes](../operations/console.md#change-approval), and `evidence verify` for [compliance reports](../operations/console.md#compliance-evidence)) for the
+[console](../operations/console.md), and `fastwaf check-config --role console`, and `fastwaf feed` (`sync`, `verify`) for the [rule feed](../operations/rule-feed.md). Edition binaries add such subcommands
 to the same parser through `fastwaf::Wiring::commands` and `Wiring::check_config_roles`, so they appear in
 `fastwaf --help` and share its error handling; the Community subcommands stay the same in every edition.
 

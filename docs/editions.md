@@ -26,15 +26,20 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
 | GraphQL with a schema, gRPC with descriptors | | yes (later release) |
 | Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
-| Signed virtual-patch feed: rules pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback, a response service level; IP reputation | | yes (later release) |
+| [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
+| Response service level for new CVE rules | | yes (later release) |
 | Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
-| Management console for one cluster, read-only: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
+| Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
-| Console multi-cluster overview, change approval, SIEM export, compliance evidence | | yes (later release) |
+| Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |
+| Console [change approval](operations/console.md#change-approval) by a second person | | yes |
+| [SIEM export](operations/siem-export.md): syslog over TLS, Splunk HEC, HTTPS webhook; ECS and OCSF | | yes |
+| Console [roles and bindings](operations/console.md#who-may-do-what) as Kubernetes objects | | yes |
+| [Compliance evidence](operations/console.md#compliance-evidence): PCI DSS 4.0 6.4, OWASP Top 10; print or signed JSON | | yes |
 | Long-term support branches, support with a service level | | yes |
 
 CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The
-Enterprise feed adds delivery (automatic, staged and pinned) and a service level, not different rules. See
+Enterprise feed adds delivery (automatic, staged and pinned), not different rules. See
 [how new rules arrive](operations/releases.md#how-new-cve-rules-arrive).
 
 "Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise

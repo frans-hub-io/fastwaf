@@ -338,7 +338,7 @@ Controller:
 With the console (Enterprise):
 
 - console pods: ingress on 8080 from `console.networkPolicy.ingressFrom` (required), 9090 from
-  `networkPolicy.metricsFrom`, 9445 from `console.networkPolicy.federationFrom`; egress to the API server (as for the
+  `networkPolicy.metricsFrom`; egress to the API server (as for the
   controller), DNS, data-plane pods on 9444 in the release namespace, the trial database, and
   `console.networkPolicy.databaseEgress` and `extraEgress`;
 - data plane: one more policy, `fastwaf-dataplane-console`, admits 9444 from pods that match both the console
@@ -560,9 +560,14 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
 | `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
+| `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
+| `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
+| `siem.destinations` | `[]` | Enterprise: up to 8 SIEM destinations of the data plane; see [SIEM export](../../../docs/operations/siem-export.md) |
+| `siem.clusterName` | `""` | cluster name in exported events (default `console.clusterName`) |
+| `feed.*` | off | Enterprise: signed CVE rule packs and IP reputation from a feed (`source`, `publicKey`, `schedule`, `stagingHours`, `virtualPatches`, `ipReputation`); see [Rule feed](../../../docs/operations/rule-feed.md) |
 | `payloadCapture.enabled` | `false` | Enterprise: encrypted payload capture for policies that opt in (`payloadCapture.enabled` in the policy, feature `events.payloadCapture`); needs at least one key |
 | `payloadCapture.keys` | `[]` | up to 8 recipient public keys: `publicKey` (uncompressed P-256 point, base64), `label`, `namespaces` (policies of these namespaces may use the key; empty = all) |
 | `payloadCapture.activeKey` | `""` | key id used when a policy names no `keyId` (default: the first key) |
@@ -595,7 +600,6 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `console.config` | `{}` | merged into `console.yaml` (for example `links`, `audit`, `rollups`, `auth.session`); the keys the chart derives cannot be overridden |
 | `console.oidc.issuerUrl` / `clientId` / `existingSecret` | `""` | OIDC sign-in; the Secret holds key `client-secret` |
 | `console.staticTokens.existingSecret` | `""` | Secret with key `tokens` (static API tokens for automation) |
-| `console.access.existingConfigMap` | `""` | ConfigMap with key `access.yaml` (role bindings) |
 | `console.database.mode` | `external` | `external` (your PostgreSQL) or `trial` (one bundled PostgreSQL, labelled "trial database", not for production) |
 | `console.database.external.host` / `port` / `name` / `sslMode` / `caConfigMap` | `""` / `5432` / `fastwaf_console` / `verify-full` / `""` | `caConfigMap`: ConfigMap with key `ca.crt` for `verify-*` |
 | `console.database.external.existingSecrets.{collector,api,maintenance,owner}` | `""` | one Secret per login (keys `username`, `password`); `owner` is mounted only into the migration Job |
@@ -616,9 +620,14 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `console.ingest.perPodEventsPerSecond` / `ringBytes` | `100` / `16Mi` | the data-plane decision stream that feeds the console (`plugins.decision-stream`, on whenever the console is): events admitted per pod per second, and the ring buffer size (1Mi to 1Gi, an integer or a `Ki`/`Mi`/`Gi` quantity) |
 | `console.route.enabled` / `parentRefs` / `hostnames` | `false` / `[]` / `[waf-console.example.com]` | HTTPRoute to the console behind your Gateway |
 | `console.route.policy.enabled` | `true` | a `FastWafPolicy` for that route that excludes the event search and export endpoints from signature families (searches carry attack strings) |
-| `console.git`, `approvals`, `writeNamespaces`, `hub`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
+| `console.hub.enabled` / `staleAfterMinutes` | `false` / `15` | accept the reports of registered clusters; minutes without a report until a cluster shows as stale |
+| `console.federation.hubUrl` / `existingSecret` / `caConfigMap` | `""` | console this cluster reports to; Secret with key `credential` issued there; CA with key `ca.crt` for a private CA |
+| `console.federation.intervalSeconds` / `events` | `300` / `true` | time between reports; also send recent events, with masked addresses |
+| `console.signing.existingSecret` | `""` | Secret with key `key.pem` (Ed25519 private key, PKCS#8 PEM) that signs approved changes; empty: change approval is off |
+| `console.changes.approvalValidHours` | `24` | hours an approved change may be applied, 1 to 168 |
+| `console.git.mappings` | `[]` | repositories of the policies, for links |
 | `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
-| `console.networkPolicy.federationFrom` / `databaseEgress` / `extraEgress` | `[]` | peers on 9445 (hub, later); egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer) |
+| `console.networkPolicy.databaseEgress` / `extraEgress` | `[]` | egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer, hub console) |
 | `console.migration.backoffLimit` / `activeDeadlineSeconds` / `resources` | `3` / `600` / 100m/128Mi, 500m/256Mi | the migration Job |
 | `console.extraEnv`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `serviceAccount.annotations` | empty | as for the controller |
 

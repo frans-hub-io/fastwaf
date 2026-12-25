@@ -42,7 +42,7 @@ spec:
         - port: 9090
           protocol: TCP
     {{- end }}
-  {{- if $np.otelEgress }}
+  {{- if or $np.otelEgress $np.siemEgress }}
   egress:
     - to:
         {{- toYaml (list $np.dnsSelector) | nindent 8 }}
@@ -51,7 +51,9 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
-    {{- toYaml $np.otelEgress | nindent 4 }}
+    {{- with concat $np.otelEgress $np.siemEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- else }}
   egress: []
   {{- end }}

@@ -114,6 +114,18 @@ spec:
               mountPath: /etc/fastwaf/gateway-tls
               readOnly: true
             {{- end }}
+            {{- with .Values.siem.destinations }}
+            - name: entitlements
+              mountPath: /etc/fastwaf/entitlements
+              readOnly: true
+            {{- range . }}
+            {{- if .existingSecret }}
+            - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
+              mountPath: /etc/fastwaf/siem/{{ .name }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if include "fastwaf.consoleEnabled" . }}
             - name: console-ca
               mountPath: /etc/fastwaf/console-ca
@@ -145,6 +157,23 @@ spec:
           secret:
             secretName: {{ include "fastwaf.gatewayTlsSecret" . }}
             defaultMode: 0440
+        {{- end }}
+        {{- with .Values.siem.destinations }}
+        - name: entitlements
+          configMap:
+            name: fastwaf-entitlements
+            optional: true
+            items:
+              - key: summary.json
+                path: summary.json
+        {{- range . }}
+        {{- if .existingSecret }}
+        - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
+          secret:
+            secretName: {{ .existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- end }}
         {{- end }}
         {{- if include "fastwaf.consoleEnabled" . }}
         - name: console-ca

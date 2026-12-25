@@ -169,11 +169,47 @@ networkPolicy:
       matchLabels:
         k8s-app: kube-dns
   otelEgress: []
+  siemEgress: []
+  feedEgress: []
   controllerExtraEgress: []
 
 license:
   existingSecret: ""
   key: license.json
+
+siem:
+  clusterName: ""
+  destinations: []
+
+feed:
+  enabled: false
+  schedule: "17 * * * *"
+  source:
+    url: ""
+    oci: ""
+    existingSecret: ""
+    credentials: false
+    customCa: false
+    allowedCIDRs: []
+  publicKey: ""
+  stagingHours: 24
+  virtualPatches:
+    enabled: true
+    packs: {}
+  ipReputation:
+    enabled: false
+    stage: block
+    version: ""
+    except: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
 
 payloadCapture:
   enabled: false
@@ -273,8 +309,6 @@ console:
     existingSecret: ""
   staticTokens:
     existingSecret: ""
-  access:
-    existingConfigMap: ""
   database:
     mode: external
     external:
@@ -348,19 +382,23 @@ console:
   git:
     requireProtectedBranch: true
     mappings: []
-  approvals:
-    gitops: repository
-  writeNamespaces: []
+  signing:
+    existingSecret: ""
+  changes:
+    approvalValidHours: 24
   networkPolicy:
     ingressFrom: []
-    federationFrom: []
     databaseEgress: []
     extraEgress: []
   hub:
     enabled: false
-    clusters: []
-  siem:
-    destinations: []
+    staleAfterMinutes: 15
+  federation:
+    hubUrl: ""
+    existingSecret: ""
+    caConfigMap: ""
+    intervalSeconds: 300
+    events: true
   migration:
     backoffLimit: 3
     activeDeadlineSeconds: 600

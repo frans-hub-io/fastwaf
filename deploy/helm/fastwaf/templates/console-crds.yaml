@@ -1,0 +1,10 @@
+{{- if and .Values.crds.install (include "fastwaf.consoleEnabled" .) }}
+{{- $crd := .Files.Get "files/crds/fastwafconsoleaccesses.yaml" -}}
+{{- if not $crd }}
+{{- fail "files/crds/fastwafconsoleaccesses.yaml is missing; run scripts/sync-chart-crds.sh" }}
+{{- end }}
+{{- if .Values.crds.keep }}
+{{- $crd = replace "\nmetadata:\n" "\nmetadata:\n  annotations:\n    helm.sh/resource-policy: keep\n" $crd -}}
+{{- end }}
+{{ $crd }}
+{{- end }}

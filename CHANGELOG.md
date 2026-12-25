@@ -31,6 +31,20 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   policy, engine limits, the tenant body limit, audit output and client address rules. It replaces the Helm values without
   a restart, and its status shows every value with its source, the edition and the license.
 - `fastwaf migrate config-maps` converts older manifests and rule files.
+- Console (Enterprise): multi-cluster overview. Clusters report to a console with `console.hub.enabled` over an
+  outgoing connection (`console.federation`), each with its own revocable credential; the overview shows policies,
+  coverage, rule versions, license state, decision totals and recent events per cluster, and marks clusters that
+  stopped reporting.
+- Console (Enterprise): change approval. A policy change is proposed with its difference, risk and effect on routes,
+  approved by someone other than its author, and exported as a signed file that `fastwaf console change apply` writes
+  with the rights of whoever runs it. The console itself still cannot write to the cluster.
+- Console (Enterprise, `compliance.evidence`): a compliance report per cluster and period, mapped to PCI DSS 4.0
+  requirement 6.4 and the OWASP Top 10, to print or export as signed JSON.
+- SIEM export (Enterprise, `export.siem`): the data plane sends decisions to syslog over TLS, Splunk HEC and HTTPS
+  webhooks as ECS or OCSF (`siem.destinations`), through bounded queues that never hold up a request.
+- Rule feed (Enterprise, `feeds.virtualPatches`, `feeds.ipReputation`): `fastwaf feed sync` installs CVE rule packs and
+  an IP reputation list from a signed feed over HTTPS or OCI (`feed`), counts new rules before they block, refuses
+  downgrades, and supports pinning and going back.
 
 ### Changed
 
@@ -44,6 +58,11 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   `signature.publicKey`).
 - The controller installs the shipped CVE rule packs itself. `cvePacks.source` is `builtin` or `external`.
 - The controller no longer reads the ConfigMaps of tenants.
+- Chart: `console.hub.clusters` and `console.networkPolicy.federationFrom`, which had no effect, are replaced by
+  `console.hub.staleAfterMinutes` and `console.federation`; `console.approvals` and `console.writeNamespaces` by
+  `console.signing` and `console.changes`; `console.siem` by `siem`.
+- Console (Enterprise): roles and bindings are `FastWafConsoleAccess` objects in the console's namespace instead of the
+  `access.yaml` ConfigMap (`console.access.existingConfigMap` is gone). Changes apply without a restart.
 
 ### Removed
 
