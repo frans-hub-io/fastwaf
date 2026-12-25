@@ -292,42 +292,57 @@ impl Proxy {
             Err(reject) => return Outcome::Reply(self.reject(reject)),
         };
 
-        let Some(selected) = scope.routes.select(&head) else {
+        let preflight = scope.routes.preflight(&head);
+        let answered = preflight.is_some();
+        let Some(selected) = preflight.or_else(|| scope.routes.select(&head)) else {
             return fail(StatusCode::NOT_FOUND);
         };
-        if let Some((status, headers)) = selected.redirect(&head, conn) {
+        let rule = Arc::clone(&selected.rule);
+        if !answered && let Some((status, headers)) = selected.redirect(&head, conn) {
             let mut response = plain(status);
             *response.headers_mut() = headers;
+            if let Some(cors) = &rule.cors {
+                cors.apply(&head.headers, response.headers_mut());
+            }
             return Outcome::Reply(response);
         }
-        let Some(reference) = selected.pick(self.0.picker.next()) else {
-            return fail(StatusCode::INTERNAL_SERVER_ERROR);
-        };
-        let backend = match &reference.target {
-            BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
-            BackendTarget::Backend(b) if !b.has_endpoints() => {
-                return fail(StatusCode::SERVICE_UNAVAILABLE);
+        let target = if answered {
+            None
+        } else {
+            let Some(reference) = selected.pick(self.0.picker.next()) else {
+                return fail(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let backend = match &reference.target {
+                BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
+                BackendTarget::Backend(b) if !b.has_endpoints() => {
+                    return fail(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                BackendTarget::Backend(b) => b,
+            };
+            if head.websocket && backend.protocol() == BackendProtocol::Http2 {
+                return fail(StatusCode::BAD_GATEWAY);
             }
-            BackendTarget::Backend(b) => b,
+            Some((reference, backend))
         };
-        if head.websocket && backend.protocol() == BackendProtocol::Http2 {
-            return fail(StatusCode::BAD_GATEWAY);
-        }
 
         head.matched = Some(selected.matched());
-        head.body_inspectable =
-            head.has_body && matches!(selected.rule.body, BodyMode::Inspect { .. });
-        let timeouts = selected.rule.timeouts;
+        head.body_inspectable = head.has_body && matches!(rule.body, BodyMode::Inspect { .. });
+        let head = Arc::new(head);
+        let timeouts = rule.timeouts;
         let deadline = timeouts.request.or(options.timeouts.request);
         let deadline = deadline.and_then(|t| started.checked_add(t));
 
-        let opened = open(&*self.0.inspector, Arc::new(head), options.timeouts.inspect);
+        let opened = open(
+            &*self.0.inspector,
+            Arc::clone(&head),
+            options.timeouts.inspect,
+        );
         let (opened, mut ending) = match opened {
             Ok(v) => v,
             Err(refused) => return Outcome::Reply(shape.refused(refused).0),
         };
         let state = body.state();
-        let inspected = opened.run(body, selected.rule.body, &*self.0.budget);
+        let inspected = opened.run(body, rule.body, &*self.0.budget);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
             Some(Err(refused)) => {
@@ -341,6 +356,13 @@ impl Proxy {
             }
         };
 
+        let Some((reference, backend)) = target else {
+            let answer = rule.cors.as_ref().map(|c| c.answer(&head.headers));
+            let (status, headers) = answer.unwrap_or_default();
+            let mut response = plain(status);
+            *response.headers_mut() = headers;
+            return Outcome::Reply(finish(response, ending));
+        };
         let backend_deadline = timeouts
             .backend_request
             .and_then(|t| Instant::now().checked_add(t));
@@ -439,6 +461,9 @@ impl Proxy {
                     }
                 };
                 selected.response_headers(Some(reference), &mut reply.headers);
+                if let Some(cors) = &rule.cors {
+                    cors.apply(&head.headers, &mut reply.headers);
+                }
                 if let Some(length) = reply.length.filter(|_| shape.head_only) {
                     reply.headers.insert(header::CONTENT_LENGTH, length.into());
                 }

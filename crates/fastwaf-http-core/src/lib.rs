@@ -20,6 +20,7 @@
 mod body;
 mod canonical;
 mod client_addr;
+mod cors;
 pub mod framing;
 mod h1;
 mod h2;
@@ -37,6 +38,7 @@ pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, Tls
 pub use client_addr::{
     ClientAddrOptions, ClientAddressSource, ClientSource, is_trusted, read_proxy_header,
 };
+pub use cors::Cors;
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
 pub use headers::HeaderChanges;

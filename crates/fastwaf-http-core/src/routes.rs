@@ -27,6 +27,7 @@ use regex::Regex;
 use crate::canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
 };
+use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
@@ -123,6 +124,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Answers preflights and writes the CORS headers of responses. At most one per rule.
+    Cors(Cors),
 }
 
 /// What a backend reference points to.
@@ -338,6 +341,7 @@ pub(crate) struct Rule {
     total_weight: u64,
     pub(crate) timeouts: RuleTimeouts,
     pub(crate) connect_attempts: Option<u32>,
+    pub(crate) cors: Option<CorsRule>,
     pub(crate) body: BodyMode,
 }
 
@@ -357,6 +361,8 @@ pub struct RouteTable {
     wildcard: Vec<(String, Vec<Arc<Entry>>)>,
     any: Vec<Arc<Entry>>,
     context: Option<RouteContext>,
+    /// A rule has a CORS filter.
+    cors: bool,
 }
 
 /// Whether a hostname is a wildcard, and its host in lower case without `*.`; `None` when it is
@@ -471,6 +477,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         timeouts: spec.timeouts,
         connect_attempts: spec.connect_attempts,
         body: spec.body,
+        cors: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -513,6 +520,11 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
             Filter::Rewrite { hostname, path } => {
                 rule.rewrite_host = host(hostname)?;
                 rule.rewrite_path = check_modifier(path.as_ref(), &spec.matches)?;
+            }
+            Filter::Cors(cors) => {
+                if rule.cors.replace(CorsRule::compile(cors)?).is_some() {
+                    return Err("two CORS filters".into());
+                }
             }
         }
     }
@@ -557,6 +569,7 @@ impl RouteTable {
         let mut entries = Vec::new();
         for (index, spec) in route.rules.iter().enumerate() {
             let rule = Arc::new(compile_rule(&id, spec.index.unwrap_or(index), spec)?);
+            self.cors |= rule.cors.is_some();
             let all = [MatchSpec::default()];
             let matches = if spec.matches.is_empty() {
                 &all[..]
@@ -617,6 +630,22 @@ impl RouteTable {
             list.extend(entries.iter().cloned());
         }
         Ok(())
+    }
+
+    /// The rule whose CORS filter answers `head`, when that is a preflight.
+    pub(crate) fn preflight(&self, head: &RequestHead) -> Option<Selected> {
+        if !self.cors {
+            return None;
+        }
+        let method = crate::cors::preflight(head)?;
+        let as_sent = |s: &Selected| s.rule.cors.is_some();
+        let announced = RequestHead {
+            method,
+            ..head.clone()
+        };
+        self.select(&announced)
+            .filter(as_sent)
+            .or_else(|| self.select(head).filter(as_sent))
     }
 
     pub(crate) fn select(&self, head: &RequestHead) -> Option<Selected> {
