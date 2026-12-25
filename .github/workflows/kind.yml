@@ -13,6 +13,7 @@ on:
           - kgateway
           - istio
           - traefik
+          - fastwaf
   schedule:
     - cron: "37 2 * * *"
 
@@ -43,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GATEWAY" = all ]; then
-            echo 'matrix={"gateway":["eg","kgateway","istio","traefik"]}' >> "$GITHUB_OUTPUT"
+            echo 'matrix={"gateway":["eg","kgateway","istio","traefik","fastwaf"]}' >> "$GITHUB_OUTPUT"
           else
             echo "matrix={\"gateway\":[\"$GATEWAY\"]}" >> "$GITHUB_OUTPUT"
           fi
@@ -96,7 +97,7 @@ jobs:
     name: kind (${{ matrix.gateway }})
     needs: [plan, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -113,7 +114,18 @@ jobs:
         with:
           name: kind-dist
           path: dist
+      - name: run FastWAF's own gateway with the Gateway API conformance suite
+        if: ${{ matrix.gateway == 'fastwaf' }}
+        env:
+          OUT_DIR: ${{ runner.temp }}/kind-results
+          FASTWAF_IMAGE: fastwaf.local/fastwaf:kind
+          KIND_EXTERNAL_KUBECONFIG: "1"
+        run: |
+          chmod +x dist/amd64/fastwaf
+          docker buildx build --load --platform linux/amd64 --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" .
+          tests/kind-gateway/run.sh
       - name: run the matrix entry
+        if: ${{ matrix.gateway != 'fastwaf' }}
         env:
           OUT_DIR: ${{ runner.temp }}/kind-results
           TARGET_ARCH: amd64

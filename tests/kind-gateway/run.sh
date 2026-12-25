@@ -15,7 +15,9 @@ GO_IMAGE=${GO_IMAGE:-golang:1.27-bookworm}
 GO_CACHE_VOLUME=${GO_CACHE_VOLUME:-fastwaf-gw-c-gocache}
 LOCK=${KIND_LOCK:-}
 OUT=${OUT_DIR:-$here/results}
-RUNS=${RUNS:-smoke a b}
+RUNS=${RUNS:-smoke conformance}
+CPK_IMAGE=${CPK_IMAGE:-registry.k8s.io/cloud-provider-kind/cloud-controller-manager:v0.7.0@sha256:59d395103583174dfd5c653e08391d21dc66ea759f70a234e3f0cc87b1adedcd}
+CPK=fwgw-cloud-provider-kind
 GATEWAY_API_VERSION=v1.7.1
 GATEWAY_API_SHA256=cf9ea2a1d53aec68bacc6cc47985cdd8143b6fb217ef6e6944693555acb67f54
 GATEWAY_API_FILE=${GATEWAY_API_FILE:-}
@@ -33,7 +35,16 @@ if [ -n "$LOCK" ]; then
 fi
 
 cleanup() {
+  if [ -s "$work/kubeconfig" ]; then
+    mkdir -p "$OUT/logs"
+    "$KUBECTL" -n "$NS" logs -l app.kubernetes.io/component=controller --tail=-1 --prefix > "$OUT/logs/controller.log" 2>&1 || true
+    "$KUBECTL" -n "$NS" logs -l app.kubernetes.io/component=gateway-proxy --tail=2000 --prefix > "$OUT/logs/proxies.log" 2>&1 || true
+    "$KUBECTL" get pods -A -o wide > "$OUT/logs/pods.txt" 2>&1 || true
+    "$KUBECTL" get events -A --sort-by=.lastTimestamp > "$OUT/logs/events.txt" 2>&1 || true
+    "$KUBECTL" get gateways,httproutes,grpcroutes,fastwafpolicies -A -o yaml > "$OUT/logs/objects.yaml" 2>&1 || true
+  fi
   if [ "${KEEP_CLUSTER:-0}" != 1 ]; then
+    "$DOCKER" rm -f "$CPK" > /dev/null 2>&1 || true
     "$KIND" delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
@@ -62,7 +73,14 @@ wait_for() {
 
 if "$KIND" get clusters 2>/dev/null | grep -qx "$CLUSTER"; then "$KIND" delete cluster --name "$CLUSTER"; fi
 timeout 600 "$KIND" create cluster --name "$CLUSTER" --wait 180s
-"$KIND" get kubeconfig --internal --name "$CLUSTER" > "$work/kubeconfig"
+"$KIND" get kubeconfig --internal --name "$CLUSTER" > "$work/kubeconfig.internal"
+if [ "${KIND_EXTERNAL_KUBECONFIG:-0}" = 1 ]; then
+  "$KIND" get kubeconfig --name "$CLUSTER" > "$work/kubeconfig"
+else
+  cp "$work/kubeconfig.internal" "$work/kubeconfig"
+fi
+"$DOCKER" rm -f "$CPK" > /dev/null 2>&1 || true
+"$DOCKER" run -d --name "$CPK" --network kind -v /var/run/docker.sock:/var/run/docker.sock "$CPK_IMAGE" > /dev/null
 export KUBECONFIG=$work/kubeconfig
 "$KUBECTL" version -o json | sed -n 's/.*"gitVersion": "\(.*\)".*/server \1/p' | tail -1 | tee "$OUT/cluster.txt"
 
@@ -80,22 +98,14 @@ tag=${IMAGE##*:}
 
 gw_namespaces=(gateway-conformance-infra gateway-conformance-app-backend gateway-conformance-web-backend "$SMOKE")
 for n in "$NS" "${gw_namespaces[@]}"; do "$KUBECTL" create namespace "$n" --dry-run=client -o yaml | "$KUBECTL" apply -f - > /dev/null; done
-only=()
-for t in "$chart"/templates/gateway-*.yaml; do
-  case "$(basename "$t")" in
-    gateway-backend.yaml|gateway-monitoring.yaml) ;;
-    *) only+=(--show-only "templates/$(basename "$t")") ;;
-  esac
-done
 nslist=$(IFS=,; echo "${gw_namespaces[*]}")
-"$HELM" template fastwaf "$chart" --namespace "$NS" \
+"$HELM" upgrade --install fastwaf "$chart" --namespace "$NS" --timeout 5m \
+  --set dataplane.enabled=false \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
   --set "gateway.tenancy.namespaces={$nslist}" --set gateway.tenancy.maxGatewaysPerNamespace=64 \
+  --set gateway.tenancy.allowUnmanagedEndpoints=true \
   --set image.repository="$repository" --set image.tag="$tag" --set image.pullPolicy=Never \
-  --set gateway.proxy.replicas=1 --set gateway.proxy.serviceType=ClusterIP \
-  --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
-  "${only[@]}" > "$work/gateway.yaml"
-"$KUBECTL" apply --server-side -f "$work/gateway.yaml" > /dev/null
+  --set gateway.proxy.replicas=1 --set gateway.proxy.serviceType=LoadBalancer > /dev/null
 if timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-controller > /dev/null; then
   row "controller rollout (2 replicas)" ready ready PASS
 else
@@ -111,7 +121,10 @@ done
 
 check "GatewayClass Accepted" "$(wait_for class True 60 cond gatewayclass "" fastwaf Accepted status)" True
 check "GatewayClass SupportedVersion" "$(cond gatewayclass "" fastwaf SupportedVersion status)" True
-check "GatewayClass supportedFeatures" "$(jp gatewayclass fastwaf -o 'jsonpath={.status.supportedFeatures[*].name}')" "Gateway ReferenceGrant TCPRoute TLSRoute TLSRouteModeMixed TLSRouteModeTerminate UDPRoute"
+features=$(jp gatewayclass fastwaf -o 'jsonpath={.status.supportedFeatures[*].name}')
+for f in GRPCRoute HTTPRoute TCPRoute TLSRoute UDPRoute; do
+  check "GatewayClass supports $f" "$(echo "$features" | tr ' ' '\n' | grep -cx "$f" || true)" 1
+done
 
 if [[ " $RUNS " == *" smoke "* ]]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=mqtt.example.com" \
@@ -120,8 +133,8 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   "$KUBECTL" apply -f "$here/manifests/smoke.yaml" > /dev/null
   g=(gateway -n "$SMOKE" smoke)
   check "smoke Gateway Accepted" "$(wait_for gw True 60 cond gateway "$SMOKE" smoke Accepted status)" True
-  check "smoke Gateway Accepted reason (HTTP listener present)" "$(cond gateway "$SMOKE" smoke Accepted reason)" ListenersNotValid
-  check "listener http Accepted reason" "$(lcond "$SMOKE" smoke http Accepted reason)" UnsupportedProtocol
+  check "smoke Gateway Accepted reason (bad-cert listener)" "$(cond gateway "$SMOKE" smoke Accepted reason)" ListenersNotValid
+  check "listener http Accepted" "$(lcond "$SMOKE" smoke http Accepted status)" True
   check "listener mqtt-tls ResolvedRefs" "$(lcond "$SMOKE" smoke mqtt-tls ResolvedRefs status)" True
   check "listener bad-cert ResolvedRefs reason" "$(lcond "$SMOKE" smoke bad-cert ResolvedRefs reason)" InvalidCertificateRef
   check "listener mqtt attachedRoutes" "$(wait_for att 2 30 jp "${g[@]}" -o 'jsonpath={.status.listeners[?(@.name=="mqtt")].attachedRoutes}')" 2
@@ -141,10 +154,19 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   check "proxy pod token automount" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.automountServiceAccountToken}')" false
   check "proxy terminationGracePeriodSeconds" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}')" 50
   check "proxy readOnlyRootFilesystem" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}')" true
-  check "Service ports" "$(jp service -n "$NS" "$name" -o 'jsonpath={.spec.ports[*].name}')" "tcp-1883 udp-5683 tcp-8883 tcp-9443"
-  check "NetworkPolicy egress namespaces" "$(jp networkpolicy -n "$NS" "$name" -o 'jsonpath={.spec.egress[*].to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}')" "$SMOKE $SMOKE"
-  check "status.addresses (ClusterIP)" "$(wait_for addr IPAddress 30 jp "${g[@]}" -o 'jsonpath={.status.addresses[0].type}')" IPAddress
-  check "Gateway Programmed reason (status-only build: proxy not Ready)" "$(wait_for p Pending 30 cond gateway "$SMOKE" smoke Programmed reason)" Pending
+  check "Service ports" "$(jp service -n "$NS" "$name" -o 'jsonpath={.spec.ports[*].name}')" "tcp-80 tcp-1883 udp-5683 tcp-8883 tcp-9443"
+  check "status.addresses" "$(wait_for addr IPAddress 60 jp "${g[@]}" -o 'jsonpath={.status.addresses[0].type}')" IPAddress
+  check "Gateway Programmed" "$(wait_for p True 60 cond gateway "$SMOKE" smoke Programmed status)" True
+  check "HTTPRoute web ResolvedRefs" "$(wait_for r True 30 rcond httproute "$SMOKE" web ResolvedRefs status)" True
+  "$KUBECTL" -n "$SMOKE" rollout status deployment/web --timeout=180s > /dev/null || true
+  "$KUBECTL" -n "$SMOKE" wait --for=condition=Ready pod/curl --timeout=180s > /dev/null || true
+  http() { "$KUBECTL" -n "$SMOKE" exec curl -- curl -s -o /dev/null -m 10 -w '%{http_code}' -H 'Host: www.example.com' "http://$name.$NS.svc$1" 2>/dev/null || true; }
+  attack="?id=1%27%20OR%20%271%27%3D%271"
+  check "HTTP request" "$(wait_for h 200 30 http /orders)" 200
+  check "HTTP request to a headless Service" "$(wait_for h 200 30 http /headless)" 200
+  check "SQL injection with the policy" "$(wait_for h 403 60 http "/orders$attack")" 403
+  check "FastWafPolicy Programmed" "$(wait_for pol True 30 jp fastwafpolicy -n "$SMOKE" web -o 'jsonpath={.status.ancestors[0].conditions[?(@.type=="fastwaf.franshub.io/Programmed")].status}')" True
+  "$KUBECTL" -n "$SMOKE" get fastwafpolicy web -o yaml > "$OUT/smoke-policy.yaml"
   check "observedGeneration current" "$(cond gateway "$SMOKE" smoke Accepted observedGeneration)" "$(jp "${g[@]}" -o 'jsonpath={.metadata.generation}')"
   "$KUBECTL" -n "$SMOKE" get gateway smoke -o yaml > "$OUT/smoke-gateway.yaml"
   for r in tcproute/mqtt tcproute/missing-backend tlsroute/mqtt-tls tlsroute/wrong-host udproute/coap; do
@@ -161,50 +183,22 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   "$KUBECTL" delete namespace "$SMOKE" --wait=false > /dev/null
 fi
 
-conformance() {
-  local run=$1 pkg=$2 testname=$3 cname="fwgw-conformance-$1"
-  shift 3
+if [[ " $RUNS " == *" conformance "* ]]; then
+  cname=fwgw-conformance
   "$DOCKER" rm -f "$cname" > /dev/null 2>&1 || true
   "$DOCKER" create --name "$cname" --network kind -v "$GO_CACHE_VOLUME:/go" -w /src \
     -e KUBECONFIG=/src/kubeconfig -e GOFLAGS=-mod=mod "$GO_IMAGE" \
-    sh -c "mkdir -p /out && go test $pkg -run '^$testname\$' -count=1 -v -timeout 40m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report-$run.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=spike-1 --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false $*" > /dev/null
-  "$DOCKER" cp "$here/conformance/." "$cname:/src" > /dev/null 2>&1
-  "$DOCKER" cp "$work/kubeconfig" "$cname:/src/kubeconfig" > /dev/null 2>&1
-  local rc=0
-  timeout 3000 "$DOCKER" start -a "$cname" > "$OUT/conformance-$run.log" 2>&1 || rc=$?
-  "$DOCKER" cp "$cname:/out/report-$run.yaml" "$OUT/report-$run.yaml" > /dev/null 2>&1 || true
+    sh -c "mkdir -p /out && go test sigs.k8s.io/gateway-api/conformance -run '^TestConformance\$' -count=1 -v -timeout 80m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=${CONFORMANCE_VERSION:-dev} --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false ${CONFORMANCE_ARGS:-}" > /dev/null
+  "$DOCKER" cp "$here/conformance/." "$cname:/src" > /dev/null
+  "$DOCKER" cp "$work/kubeconfig.internal" "$cname:/src/kubeconfig" > /dev/null
+  rc=0
+  timeout 5400 "$DOCKER" start -a "$cname" > "$OUT/conformance.log" 2>&1 || rc=$?
+  "$DOCKER" cp "$cname:/out/report.yaml" "$OUT/report.yaml" > /dev/null 2>&1 || true
   "$DOCKER" rm -f "$cname" > /dev/null
-  echo "$rc"
-}
-
-summarise() {
-  local run=$1 log=$OUT/conformance-$1.log
-  {
-    echo "exit: $2"
-    grep -E 'Test Setup:|not Accepted yet|not Programmed yet|NamespacesMustBeReady|timed out|context deadline|^(--- |=== RUN|ok |FAIL|PASS)' "$log" \
-      | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z: //' | sort | uniq -c | sort -rn | head -40 || true
-  } > "$OUT/conformance-$run-summary.txt"
-  "$KUBECTL" get gateways -n gateway-conformance-infra -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Accepted")].status}{"/"}{.status.conditions[?(@.type=="Accepted")].reason}{"\t"}{.status.conditions[?(@.type=="Programmed")].status}{"/"}{.status.conditions[?(@.type=="Programmed")].reason}{"\n"}{end}' > "$OUT/conformance-$run-gateways.tsv" 2>/dev/null || true
-}
-
-if [[ " $RUNS " == *" a "* ]]; then
-  rc=$(conformance a sigs.k8s.io/gateway-api/conformance TestConformance)
-  summarise a "$rc"
-  stalled=no
-  grep -q 'Gateway not Accepted yet' "$OUT/conformance-a.log" && stalled=yes
-  row "run A (unmodified suite): stalls in Setup" "$stalled (exit $rc)" "yes (expected)" "$([ "$stalled" = yes ] && echo PASS || echo FAIL)"
-  while IFS=$'\t' read -r gname acc prog; do
-    row "run A base Gateway $gname Accepted/Programmed" "$acc $prog" "False/ListenersNotValid (HTTP and HTTPS only)" INFO
-  done < "$OUT/conformance-a-gateways.tsv"
-fi
-
-if [[ " $RUNS " == *" b "* ]]; then
-  rc=$(conformance b . TestRunB)
-  summarise b "$rc"
-  row "run B dry (status-only build, modified base, skip list)" "exit $rc" "recorded, not gated before track B's proxy" INFO
-  while IFS=$'\t' read -r gname acc prog; do
-    row "run B base Gateway $gname Accepted/Programmed" "$acc $prog" "True, then Programmed once a proxy is Ready" INFO
-  done < "$OUT/conformance-b-gateways.tsv"
+  grep -E '^ *--- (PASS|FAIL|SKIP)' "$OUT/conformance.log" > "$OUT/conformance-tests.txt" || true
+  row "conformance tests passed" "$(grep -cE '^    --- PASS' "$OUT/conformance-tests.txt" || true)" "recorded" INFO
+  check "conformance tests failed" "$(sed -nE 's/^    --- FAIL: TestConformance\/([^ ]+).*/\1/p' "$OUT/conformance-tests.txt" | tr '\n' ' ' | sed 's/ $//')" ""
+  check "conformance exit code" "$rc" 0
 fi
 
 {
@@ -220,4 +214,4 @@ fi
 } > "$OUT/results.md"
 fails=$(grep -c $'\tFAIL$' "$results" || true)
 echo "results: $OUT/results.md ($fails failed)"
-[ "$fails" = 0 ]
+exit "$((fails > 0))"

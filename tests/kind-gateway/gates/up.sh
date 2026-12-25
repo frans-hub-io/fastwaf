@@ -61,13 +61,6 @@ placement=()
 [ -z "${LOAD_NODE:-}" ] || placement+=(--set-json "controller.affinity=$(affinity "$LOAD_NODE")")
 [ -z "${PULL_SECRET:-}" ] || placement+=(--set-json "imagePullSecrets=[{\"name\":\"$PULL_SECRET\"}]")
 chart=$REPO/deploy/helm/fastwaf
-only=()
-for t in "$chart"/templates/gateway-*.yaml; do
-  case "$(basename "$t")" in
-    gateway-backend.yaml|gateway-monitoring.yaml) ;;
-    *) only+=(--show-only "templates/$(basename "$t")") ;;
-  esac
-done
 nslist=$(IFS=,; echo "${gw_namespaces[*]}")
 for n in "${gw_namespaces[@]}"; do k label namespace "$n" "fastwaf.franshub.io/gateway-class=$CLASS" --overwrite > /dev/null; done
 listed=()
@@ -75,15 +68,14 @@ for n in "${gw_namespaces[@]}"; do [ "$n" = "$GNS" ] || listed+=("$n"); done
 tenancy=(--set gateway.tenancy.maxGatewaysPerNamespace=64)
 [ "${#listed[@]}" = 0 ] || tenancy+=(--set "gateway.tenancy.namespaces={$(IFS=,; echo "${listed[*]}")}")
 read -ra chart_extra <<< "${CHART_EXTRA_ARGS:-}"
-"$HELM" template fastwaf "$chart" --namespace "$NS" \
+"$HELM" template fastwaf "$chart" --namespace "$NS" --include-crds --set dataplane.enabled=false \
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
   "${tenancy[@]}" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy="$IMAGE_PULL_POLICY" \
   --set gateway.className="$CLASS" --set controller.replicas="$CONTROLLER_REPLICAS" \
   --set gateway.proxy.replicas="$PROXY_REPLICAS" --set gateway.proxy.serviceType="$SERVICE_TYPE" \
   --set-json "gateway.networkPolicy.monitoringSelectors=[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$GNS\"}},\"podSelector\":{\"matchLabels\":{\"app\":\"harness\"}}}]" \
-  --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
-  "${placement[@]}" "${chart_extra[@]}" "${only[@]}" > "$WORK/gateway.yaml"
+  "${placement[@]}" "${chart_extra[@]}" > "$WORK/gateway.yaml"
 k apply --server-side -f "$WORK/gateway.yaml" > /dev/null
 timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-controller > /dev/null
 
