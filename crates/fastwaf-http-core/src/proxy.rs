@@ -19,6 +19,7 @@ use crate::client_addr::ClientAddrOptions;
 use crate::framing::{FramingOptions, HeadLimits, Reject};
 use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
+use crate::http3::AltSvc;
 use crate::inspect::{
     DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open, wants,
 };
@@ -87,6 +88,8 @@ pub struct ListenerOptions {
     pub allow_half_close: bool,
     /// Stored responses, for rules with a [`Filter::Cache`](crate::Filter::Cache).
     pub cache: Option<ListenerCache>,
+    /// Offers HTTP/3 to clients of this listener that come over TCP and TLS.
+    pub alt_svc: Option<AltSvc>,
 }
 
 /// A listener: its settings and its current routes.
@@ -271,7 +274,31 @@ impl Proxy {
         plain(reject.status())
     }
 
+    pub(crate) fn refuse(&self, status: StatusCode) -> Response<ReplyBody> {
+        plain(status)
+    }
+
     pub(crate) async fn handle(
+        &self,
+        listener: &Listener,
+        conn: &ConnectionInfo,
+        raw: RawRequest,
+        body: ClientBody,
+    ) -> Outcome {
+        let offer = listener.options.alt_svc.as_ref();
+        let offer = offer.filter(|_| conn.tls && raw.version != Version::HTTP_3);
+        let mut outcome = self.route(listener, conn, raw, body).await;
+        if let (Some(offer), Outcome::Reply(response)) = (offer, &mut outcome)
+            && response.status() != StatusCode::MISDIRECTED_REQUEST
+            && let Some(value) = offer.header()
+        {
+            // In place of one from the backend, which cannot know this port.
+            response.headers_mut().insert(header::ALT_SVC, value);
+        }
+        outcome
+    }
+
+    async fn route(
         &self,
         listener: &Listener,
         conn: &ConnectionInfo,

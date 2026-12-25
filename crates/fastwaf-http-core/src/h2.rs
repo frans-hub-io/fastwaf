@@ -182,8 +182,8 @@ where
     }
 }
 
-/// The rules of the framing filter that HTTP/2 leaves to the server.
-fn check(request: &Request<RecvStream>, limits: &HeadLimits) -> Result<(), Reject> {
+/// The rules of the framing filter that HTTP/2 and HTTP/3 leave to the server.
+pub(crate) fn check<T>(request: &Request<T>, limits: &HeadLimits) -> Result<(), Reject> {
     let headers = request.headers();
     if request.method() == Method::CONNECT {
         return Err(Reject::Connect);

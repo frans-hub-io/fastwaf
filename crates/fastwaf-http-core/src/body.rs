@@ -18,6 +18,7 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 
 use crate::framing::{Reject, forbidden_trailer};
 use crate::h1::Shared;
+use crate::http3::RequestBody;
 use crate::inspect::{Ending, Gated, Refused, RequestEnd};
 use crate::mirror::Tap;
 use crate::upstream::BackendBody;
@@ -90,6 +91,7 @@ pub(crate) enum Source {
     Empty,
     H1(Incoming, Arc<Shared>),
     H2(RecvStream),
+    H3(Box<RequestBody>),
 }
 
 /// A timer that is armed while its owner waits.
@@ -190,6 +192,7 @@ impl ClientBody {
                     })
                 }))
             }
+            Source::H3(body) => body.poll_next(cx),
             Source::H2(stream) => {
                 if !self.data_done {
                     match ready!(stream.poll_data(cx)) {

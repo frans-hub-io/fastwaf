@@ -1,7 +1,8 @@
 //! FastWAF's HTTP reverse-proxy core.
 //!
 //! [`Proxy::serve`] takes a connection that the caller accepted (limits, TLS and the PROXY
-//! header are done) and speaks HTTP/1.1 or HTTP/2 on it. Each request takes one way:
+//! header are done) and speaks HTTP/1.1 or HTTP/2 on it, and
+//! [`Proxy::serve_quic`] speaks HTTP/3 on a UDP socket. Each request takes one way:
 //!
 //! 1. the [framing filter](framing) decides where it starts and ends, before the HTTP library
 //!    reads it;
@@ -29,12 +30,14 @@ pub mod framing;
 mod h1;
 mod h2;
 mod headers;
+mod http3;
 mod inspect;
 mod jwt;
 mod mirror;
 mod oidc;
 pub mod path;
 mod proxy;
+mod quic;
 mod response;
 mod routes;
 mod scopes;
@@ -53,6 +56,7 @@ pub use fetch::{Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse, Htt
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
 pub use headers::HeaderChanges;
+pub use http3::{AdmitAll, AltSvc, Http3Options, QuicAdmission};
 pub use inspect::{
     BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HookError, HookFuture, Inspection,
     Inspector, MemoryBudget, RequestEnd, Reservation,
