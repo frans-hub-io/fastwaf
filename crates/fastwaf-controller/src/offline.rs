@@ -1616,6 +1616,22 @@ metadata:
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_openapi_source_without_a_document_is_an_error() {
+        let text = POLICY.replace(
+            "mode: enforce-known",
+            "mode: enforce-known\n    openapi:\n      sources:\n        - {name: orders, basePath: /api}",
+        );
+        let r = run(input(&text)).await.unwrap();
+        let failures = r.failures();
+        assert!(
+            failures.iter().flat_map(|(_, f)| f).any(|(t, _, m)| {
+                t == crate::status::RESOLVED_REFS && m.contains("exactly one of apiSpecRef")
+            }),
+            "{failures:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_installation_object_applies_over_the_configuration() {
         let with = |spec: &str| {
             input(&format!(

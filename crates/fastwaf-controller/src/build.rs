@@ -1740,8 +1740,17 @@ impl Resolver {
         let key = api_key(&list, strict);
         let mut fetch_failed: Option<Resolution> = None;
         for src in &list {
+            // The API server refuses such an entry, but does not check stored objects again when
+            // the CRD changes: a field it no longer knows is just gone.
             let Some(spec) = SourceSpec::from_openapi(src) else {
-                continue;
+                fetch_failed = Some(Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: format!(
+                        "openapi source {}: exactly one of apiSpecRef, inline, file, url, git, oci is required",
+                        src.name
+                    ),
+                });
+                break;
             };
             let reader = match &spec.source.api_spec_ref {
                 Some(r) => owner.key_for(apispec::KIND, r, &env.grants),

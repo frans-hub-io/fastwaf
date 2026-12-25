@@ -103,6 +103,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   policy; the rule got the action for requests without a policy.
 - A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart
   of the controller. The last good policies are now stored with their documents and survive a restart.
+- A stored policy whose OpenAPI source names no document, as after an upgrade before `fastwaf migrate config-maps`, was
+  accepted without that specification. It now reports `ResolvedRefs: False`, and the last good policy stays in force.
 
 ## [0.1.4] - 2026-12-19
 

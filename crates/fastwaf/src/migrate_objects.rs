@@ -502,6 +502,33 @@ fn keys_of(docs: &[Value], path: &str) -> BTreeMap<Name, BTreeSet<String>> {
     out
 }
 
+/// Drops what the API server set on an object read with `kubectl get -o yaml`: applied again, the old
+/// `resourceVersion` is a conflict.
+fn strip_server_fields(d: &mut Value) {
+    if let Some(o) = d.as_object_mut() {
+        o.remove("status");
+    }
+    let Some(meta) = d.get_mut("metadata").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for field in [
+        "creationTimestamp",
+        "generation",
+        "managedFields",
+        "resourceVersion",
+        "selfLink",
+        "uid",
+    ] {
+        meta.remove(field);
+    }
+    if let Some(a) = meta.get_mut("annotations").and_then(Value::as_object_mut) {
+        a.remove("kubectl.kubernetes.io/last-applied-configuration");
+        if a.is_empty() {
+            meta.remove("annotations");
+        }
+    }
+}
+
 /// Rewrites the documents.
 pub fn convert(docs: Vec<Value>) -> Converted {
     let mut c = Converter {
@@ -540,6 +567,7 @@ pub fn convert(docs: Vec<Value>) -> Converted {
         c.grant(g);
     }
     docs.retain(|d| !is_config_map(d) || !c.consumed(d));
+    docs.iter_mut().for_each(strip_server_fields);
     let mut documents: Vec<Value> = std::mem::take(&mut c.objects).into_values().collect();
     documents.append(&mut docs);
     Converted {
@@ -757,6 +785,36 @@ spec:
         assert!(o.is_default_pack());
         assert_eq!(o.metadata.name.as_deref(), Some("strapi"));
         assert_eq!(o.metadata.namespace.as_deref(), Some("fastwaf-system"));
+    }
+
+    #[test]
+    fn objects_read_from_the_cluster_can_be_applied() {
+        let docs = read_documents(
+            r#"apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: p
+  namespace: shop
+  labels: {team: shop}
+  annotations: {kubectl.kubernetes.io/last-applied-configuration: "{}"}
+  creationTimestamp: "2026-01-01T00:00:00Z"
+  generation: 3
+  resourceVersion: "42"
+  uid: 00000000-0000-0000-0000-000000000000
+spec: {defaults: {mode: monitor}}
+status: {ancestors: []}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            convert(docs).documents[0],
+            json!({
+                "apiVersion": "fastwaf.franshub.io/v1alpha1",
+                "kind": "FastWafPolicy",
+                "metadata": {"name": "p", "namespace": "shop", "labels": {"team": "shop"}},
+                "spec": {"defaults": {"mode": "monitor"}},
+            })
+        );
     }
 
     #[test]
