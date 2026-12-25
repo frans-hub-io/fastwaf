@@ -87,11 +87,7 @@ fn compile_writes_a_snapshot_that_inspect_verifies() {
     assert!(text(&out.stdout).contains("FAILED sha256 does not match"));
 
     let out = fastwaf(&["compile", "--policy", policy.to_str().unwrap()], &dir);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "the ConfigMap source is missing"
-    );
+    assert_eq!(out.status.code(), Some(1), "the FastWafApiSpec is missing");
     assert!(
         text(&out.stdout).contains("RefNotFound"),
         "{}",

@@ -330,6 +330,7 @@ mod tests {
             baseline_policy: baseline,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         })
         .unwrap();
         b.write_dir(dir, 0, 1).unwrap();

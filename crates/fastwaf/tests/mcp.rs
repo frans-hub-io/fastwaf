@@ -510,7 +510,7 @@ spec:
     openapi:
       sources:
         - name: orders
-          configMapRef: {name: orders-openapi, key: openapi.yaml}
+          apiSpecRef: {name: orders-openapi}
           basePath: /api
     signatures: {detectionParanoia: 2, blockingParanoia: 1}
 "#;

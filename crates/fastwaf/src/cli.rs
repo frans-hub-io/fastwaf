@@ -43,7 +43,8 @@ pub enum Command {
     Dataplane(DataplaneArgs),
     /// Run the controller (leader-elected; watches policies, writes glue, pushes snapshots).
     Controller(crate::controller_cmd::ControllerArgs),
-    /// Print the FastWafPolicy CustomResourceDefinition.
+    /// Print the FastWAF CustomResourceDefinitions (policies, API specs, rule sets and
+    /// installation settings).
     Crd,
     /// Print the version and edition.
     Version,
@@ -66,7 +67,7 @@ pub enum Command {
     Test(crate::test_cmd::TestArgs),
     /// Generate per-endpoint positive and negative go-ftw tests from the policy's OpenAPI specs.
     Conformance(crate::conformance::ConformanceArgs),
-    /// Translate another WAF's configuration into FastWafPolicy objects.
+    /// Translate another WAF's configuration, or older FastWAF manifests, into FastWAF objects.
     Migrate {
         /// Migration source.
         #[command(subcommand)]
@@ -556,6 +557,9 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::Migrate {
             command: crate::migrate::MigrateCommand::IngressNginx(args),
         } => crate::migrate::run_ingress_nginx(&args),
+        Command::Migrate {
+            command: crate::migrate::MigrateCommand::ConfigMaps(args),
+        } => crate::migrate_objects::run_config_maps(&args),
         Command::Glue(args) => crate::compile_cmd::run_glue(&args),
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
