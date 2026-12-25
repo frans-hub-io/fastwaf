@@ -56,7 +56,8 @@ pub enum ObjectKind {
 }
 
 impl ObjectKind {
-    /// True for the kinds of gateway manifests (format 2).
+    /// True for the gateway's own kinds, only in gateway manifests (format 2). The other kinds
+    /// make up a WAF snapshot, or the WAF part of a gateway manifest.
     pub fn is_gateway(self) -> bool {
         matches!(
             self,
@@ -184,7 +185,11 @@ impl Manifest {
 
     /// The gateway counterpart of [`Manifest::verify`]: the format must be a gateway format,
     /// `settings` must name a `GW_SETTINGS` object and `bindings` a `GW_TOPOLOGY` object,
-    /// every object must be of a gateway kind, and no object has a `plugin`.
+    /// and no gateway object has a `plugin`.
+    ///
+    /// A gateway manifest may also list the objects of one WAF snapshot (its WAF part): then
+    /// exactly one `SETTINGS` and one `BINDINGS`, with any number of the other WAF kinds. Which
+    /// digests they are is said by the `GW_SETTINGS` object, not here.
     pub fn verify_gateway(&self) -> Result<(), SnapshotError> {
         self.verify_family(SUPPORTED_GATEWAY_MANIFEST_FORMATS, Family::Gateway)
     }
@@ -232,16 +237,10 @@ impl Manifest {
                     message: format!("object {} is {} bytes", object.digest, object.size),
                 });
             }
-            if object.kind.is_gateway() != (family == Family::Gateway) {
+            if object.kind.is_gateway() && family == Family::Waf {
                 return Err(invalid(format!(
-                    "object {} of kind {:?} in a {} manifest",
-                    object.digest,
-                    object.kind,
-                    if family == Family::Gateway {
-                        "gateway"
-                    } else {
-                        "WAF"
-                    }
+                    "object {} of kind {:?} in a WAF manifest",
+                    object.digest, object.kind
                 )));
             }
             if (object.kind == ObjectKind::Extension) != object.plugin.is_some() {
@@ -252,6 +251,14 @@ impl Manifest {
             Family::Waf => (ObjectKind::Settings, ObjectKind::Bindings),
             Family::Gateway => (ObjectKind::GwSettings, ObjectKind::GwTopology),
         };
+        if family == Family::Gateway && self.objects.iter().any(|o| !o.kind.is_gateway()) {
+            for kind in [ObjectKind::Settings, ObjectKind::Bindings] {
+                let n = self.objects.iter().filter(|o| o.kind == kind).count();
+                if n != 1 {
+                    return Err(invalid(format!("{n} {kind:?} objects in the WAF part")));
+                }
+            }
+        }
         for (digest, kind) in [(self.settings, settings), (self.bindings, bindings)] {
             if self.object(&digest).map(|o| o.kind) != Some(kind) {
                 return Err(invalid(format!("{kind:?} object {digest} not listed")));
@@ -477,7 +484,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn verify_gateway_refuses_waf_kinds_and_format_1() {
+    fn verify_gateway_takes_a_whole_waf_part_and_refuses_format_1() {
         let g = gateway_sample(3, 9);
         g.verify_gateway().unwrap();
         g.verify_any().unwrap();
@@ -507,37 +514,49 @@ pub(crate) mod tests {
             Err(SnapshotError::Format { .. })
         ));
 
-        for kind in [
-            ObjectKind::Settings,
-            ObjectKind::Bindings,
-            ObjectKind::Policy,
-            ObjectKind::Ruleset,
-            ObjectKind::ApiModel,
-        ] {
+        let with = |kinds: &[(ObjectKind, Option<&str>)]| {
             let mut m = gateway_sample(1, 1);
-            m.objects.push(ObjectRef {
-                digest: Digest::sha256(b"smuggled"),
-                kind,
-                format: 1,
-                size: 10,
-                plugin: None,
-            });
-            let m = m.seal().unwrap();
+            for (i, (kind, plugin)) in kinds.iter().enumerate() {
+                m.objects.push(ObjectRef {
+                    digest: Digest::sha256(format!("waf-{i}").as_bytes()),
+                    kind: *kind,
+                    format: 1,
+                    size: 10,
+                    plugin: plugin.map(str::to_owned),
+                });
+            }
+            m.seal().unwrap()
+        };
+        let (settings, bindings) = ((ObjectKind::Settings, None), (ObjectKind::Bindings, None));
+        let policy = (ObjectKind::Policy, None);
+        let whole = with(&[
+            settings,
+            bindings,
+            policy,
+            (ObjectKind::Ruleset, None),
+            (ObjectKind::ApiModel, None),
+            (ObjectKind::Extension, Some("response-validation")),
+        ]);
+        whole.verify_gateway().unwrap();
+        assert!(whole.verify().is_err(), "still not a WAF manifest");
+        for (why, m) in [
+            ("no settings", with(&[bindings, policy])),
+            ("no bindings", with(&[settings, policy])),
+            ("two bindings", with(&[settings, bindings, bindings])),
+            (
+                "extension without plugin",
+                with(&[settings, bindings, (ObjectKind::Extension, None)]),
+            ),
+            (
+                "policy with plugin",
+                with(&[settings, bindings, (ObjectKind::Policy, Some("x"))]),
+            ),
+        ] {
             assert!(
                 matches!(m.verify_gateway(), Err(SnapshotError::Format { .. })),
-                "{kind:?} accepted in a gateway manifest"
+                "{why}"
             );
-            assert!(matches!(m.verify_any(), Err(SnapshotError::Format { .. })));
         }
-        let mut ext = gateway_sample(1, 1);
-        ext.objects.push(ObjectRef {
-            digest: Digest::sha256(b"smuggled"),
-            kind: ObjectKind::Extension,
-            format: 1,
-            size: 10,
-            plugin: Some("response-validation".into()),
-        });
-        assert!(ext.seal().unwrap().verify_gateway().is_err());
 
         let mut plugin = gateway_sample(1, 1);
         plugin.objects[3].plugin = Some("mqtt".into());
