@@ -65,10 +65,11 @@ never narrower than written, and answers 500:
 | Every rule does | the route answers 500 | `Accepted=False`, reason `UnsupportedValue`; the listener does not count the route in `attachedRoutes` |
 | A rule has both a redirect and a rewrite | 500 | the same, reason `IncompatibleFilters` |
 | A backend reference is not valid | 500 for its share of the weight | `ResolvedRefs=False`, for example `BackendNotFound`, `RefNotPermitted`, `InvalidKind` or `UnsupportedProtocol` |
+| The backend of a `RequestMirror` filter is not valid | the rule is served, without that copy | `ResolvedRefs=False`, the same reasons |
 | A rule has no backend with a weight above 0 | 500 | |
 
-Among the unsupported parts are regular expression matches, `RequestMirror`, `CORS`, `ExternalAuth` and `ExtensionRef`
-filters, filters on a single `backendRef`, `sessionPersistence`, `retry.codes` and `retry.backoff`.
+Among the unsupported parts are regular expression matches, `ExternalAuth` and `ExtensionRef` filters, `CORS` on a
+`GRPCRoute`, filters on a single `backendRef`, `sessionPersistence`, `retry.codes` and `retry.backoff`.
 
 ## TLS to backends
 

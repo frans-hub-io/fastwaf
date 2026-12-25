@@ -488,7 +488,7 @@ pub struct RouteView {
     pub parent_refs: Vec<ParentRef>,
     /// `spec.hostnames` (TLSRoute, HTTPRoute and GRPCRoute).
     pub hostnames: Vec<String>,
-    /// Every `rules[].backendRefs[]`.
+    /// Every `rules[].backendRefs[]`, and the backends of the `RequestMirror` filters.
     pub backends: Vec<BackendRef>,
     /// `spec.rules` of an HTTPRoute or GRPCRoute as written, so that a field this controller
     /// does not know is seen and not skipped; empty for the other kinds.
@@ -541,7 +541,13 @@ impl RouteView {
             .collect();
         let backends = array_at(v, "/spec/rules")
             .iter()
-            .flat_map(|r| array_at(r, "/backendRefs"))
+            .flat_map(|r| {
+                let mirrors = array_at(r, "/filters")
+                    .iter()
+                    .filter_map(|f| f.pointer("/requestMirror/backendRef"))
+                    .filter(|_| kind.is_http());
+                array_at(r, "/backendRefs").iter().chain(mirrors)
+            })
             .filter_map(|b| BackendRef::from_value(b, &ns))
             .collect();
         Some(RouteView {

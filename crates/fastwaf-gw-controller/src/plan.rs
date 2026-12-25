@@ -66,7 +66,7 @@ use crate::waf::{WafHandle, WafRequest, WafRoute};
 pub const CONTROLLER_NAME: &str = fastwaf_controller::GATEWAY_CONTROLLER_NAME;
 /// `GatewayClass.status.supportedFeatures` (GW-23, plus `TLSRouteModeMixed` after the kind
 /// conformance run of amendment A2), sorted.
-pub const SUPPORTED_FEATURES: [&str; 32] = [
+pub const SUPPORTED_FEATURES: [&str; 36] = [
     "BackendTLSPolicy",
     "BackendTLSPolicySANValidation",
     "GRPCRoute",
@@ -81,6 +81,7 @@ pub const SUPPORTED_FEATURES: [&str; 32] = [
     "HTTPRouteBackendProtocolH2C",
     "HTTPRouteBackendProtocolWebSocket",
     "HTTPRouteBackendTimeout",
+    "HTTPRouteCORS",
     "HTTPRouteHostRewrite",
     "HTTPRouteMethodMatching",
     "HTTPRouteNamedRouteRule",
@@ -89,6 +90,9 @@ pub const SUPPORTED_FEATURES: [&str; 32] = [
     "HTTPRoutePathRewrite",
     "HTTPRoutePortRedirect",
     "HTTPRouteQueryParamMatching",
+    "HTTPRouteRequestMirror",
+    "HTTPRouteRequestMultipleMirrors",
+    "HTTPRouteRequestPercentageMirror",
     "HTTPRouteRequestTimeout",
     "HTTPRouteResponseHeaderModification",
     "HTTPRouteRetryConnectionError",

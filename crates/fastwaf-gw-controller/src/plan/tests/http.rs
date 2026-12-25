@@ -2,6 +2,7 @@
 
 use fastwaf_gw_model::http::{
     AppProtocolIr, HttpActionIr, HttpPathIr, HttpTargetIr, ParsingRelaxation, RefuseReason,
+    RuleFeaturesIr,
 };
 
 use super::*;
@@ -215,8 +216,11 @@ fn unsupported_rules_are_reported_and_refused() {
     let (mut w, _) = http_world();
     let k = web(&mut w);
     let bad = [
-        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}}}]}),
-        json!({"filters": [{"type": "CORS", "cors": {}}]}),
+        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}, "percent": 101}}]}),
+        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}, "percent": 1, "fraction": {"numerator": 1}}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"maxAge": 0}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"allowOrigins": ["shop.example.com"]}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"allowPrivateNetwork": true}}]}),
         json!({"filters": [{"type": "ExtensionRef", "extensionRef": {"group": "x", "kind": "Y", "name": "z"}}]}),
         json!({"sessionPersistence": {"sessionName": "s"}}),
         json!({"somethingNew": true}),
@@ -265,6 +269,71 @@ fn unsupported_rules_are_reported_and_refused() {
         i32::try_from(bad.len()).unwrap(),
         "only accepted routes count"
     );
+    sealed_valid(&p);
+}
+
+#[test]
+fn cors_and_mirrors_reach_the_rule() {
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    let mirror = |v: Value| json!({"type": "RequestMirror", "requestMirror": v});
+    let rules = json!([{
+        "filters": [
+            {"type": "CORS", "cors": {"allowOrigins": ["https://*.example.com"], "allowMethods": ["GET", "PUT"], "allowCredentials": true}},
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}, "percent": 25})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}, "fraction": {"numerator": 1, "denominator": 1000}})),
+            mirror(json!({"backendRef": {"name": "gone", "port": 80}})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080, "namespace": "elsewhere"}})),
+        ],
+        "backendRefs": to("echo")
+    }]);
+    add_route(
+        &mut w,
+        RouteKindIr::Http,
+        "shop",
+        OLD,
+        json!({"hostnames": ["shop.example.com"], "rules": rules}),
+    );
+    let mirrored = json!([{"filters": [mirror(json!({"backendRef": {"name": "echo", "port": 8080}}))], "backendRefs": to("echo")}]);
+    add_route(
+        &mut w,
+        RouteKindIr::Grpc,
+        "calls",
+        OLD,
+        json!({"hostnames": ["grpc.example.com"], "rules": mirrored}),
+    );
+    let refused = json!([{"filters": [{"type": "CORS", "cors": {}}], "backendRefs": to("echo")}]);
+    add_route(
+        &mut w,
+        RouteKindIr::Grpc,
+        "cors",
+        OLD,
+        json!({"hostnames": ["cors.example.com"], "rules": refused}),
+    );
+    let p = plan_gateway(&w, &k, now());
+    assert!(accepted(&p, "calls").0 && !accepted(&p, "cors").0);
+    let rule = &ir(&p, "shop").rules[0];
+    assert!(matches!(rule.action, HttpActionIr::Forward { .. }));
+    let features: &RuleFeaturesIr = rule.features.as_deref().unwrap();
+    let cors = features.cors.as_ref().unwrap();
+    assert_eq!((cors.max_age, cors.allow_credentials), (5, true));
+    let shares: Vec<_> = features
+        .mirrors
+        .iter()
+        .map(|m| (m.numerator, m.denominator))
+        .collect();
+    assert_eq!(
+        shares,
+        [(1, 1), (25, 100), (1, 1000)],
+        "unusable ones are left out"
+    );
+    let resolved = cond(&parents(&p, "shop")[0].conditions, types::RESOLVED_REFS);
+    assert!(!resolved.status, "{resolved:?}");
+    assert_eq!(resolved.reason, reasons::BACKEND_NOT_FOUND);
+    assert!(resolved.message.contains("mirror") && resolved.message.contains("ReferenceGrant"));
+    let grpc = ir(&p, "calls").rules[0].features.as_deref().unwrap();
+    assert_eq!(grpc.mirrors.len(), 1);
     sealed_valid(&p);
 }
 
