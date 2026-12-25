@@ -593,7 +593,10 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `console.hub.enabled` / `staleAfterMinutes` | `false` / `15` | accept the reports of registered clusters; minutes without a report until a cluster shows as stale |
 | `console.federation.hubUrl` / `existingSecret` / `caConfigMap` | `""` | console this cluster reports to; Secret with key `credential` issued there; CA with key `ca.crt` for a private CA |
 | `console.federation.intervalSeconds` / `events` | `300` / `true` | time between reports; also send recent events, with masked addresses |
-| `console.git`, `approvals`, `writeNamespaces`, `siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
+| `console.signing.existingSecret` | `""` | Secret with key `key.pem` (Ed25519 private key, PKCS#8 PEM) that signs approved changes; empty: change approval is off |
+| `console.changes.approvalValidHours` | `24` | hours an approved change may be applied, 1 to 168 |
+| `console.git.mappings` | `[]` | repositories of the policies, for links |
+| `console.siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
 | `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
 | `console.networkPolicy.databaseEgress` / `extraEgress` | `[]` | egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer, hub console) |
 | `console.migration.backoffLimit` / `activeDeadlineSeconds` / `resources` | `3` / `600` / 100m/128Mi, 500m/256Mi | the migration Job |

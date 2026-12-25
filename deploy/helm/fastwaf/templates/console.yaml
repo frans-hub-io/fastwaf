@@ -201,6 +201,11 @@ spec:
               mountPath: /etc/fastwaf/mask-key
               readOnly: true
             {{- end }}
+            {{- if $c.signing.existingSecret }}
+            - name: signing-key
+              mountPath: /etc/fastwaf/signing
+              readOnly: true
+            {{- end }}
             {{- if $c.federation.hubUrl }}
             - name: hub-credential
               mountPath: /etc/fastwaf/hub
@@ -309,6 +314,15 @@ spec:
             items:
               - key: mask-key
                 path: mask-key
+        {{- end }}
+        {{- if $c.signing.existingSecret }}
+        - name: signing-key
+          secret:
+            secretName: {{ $c.signing.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: key.pem
+                path: key.pem
         {{- end }}
         {{- if $c.federation.hubUrl }}
         - name: hub-credential

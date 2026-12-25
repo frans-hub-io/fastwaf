@@ -83,6 +83,8 @@ console:
   config:
     links:
       traceUrlTemplate: "https://tracing.example.com/trace/{traceId}"
+  signing:
+    existingSecret: fastwaf-console-signing
   hub:
     enabled: true
   federation:

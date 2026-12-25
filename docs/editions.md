@@ -31,7 +31,8 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
 | Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |
-| Console change approval, SIEM export, compliance evidence | | yes (later release) |
+| Console [change approval](operations/console.md#change-approval) by a second person | | yes |
+| SIEM export, compliance evidence | | yes (later release) |
 | Long-term support branches, support with a service level | | yes |
 
 CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The

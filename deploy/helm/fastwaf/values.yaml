@@ -347,9 +347,10 @@ console:
   git:
     requireProtectedBranch: true
     mappings: []
-  approvals:
-    gitops: repository
-  writeNamespaces: []
+  signing:
+    existingSecret: ""
+  changes:
+    approvalValidHours: 24
   networkPolicy:
     ingressFrom: []
     databaseEgress: []

@@ -12,11 +12,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   outgoing connection (`console.federation`), each with its own revocable credential; the overview shows policies,
   coverage, rule versions, license state, decision totals and recent events per cluster, and marks clusters that
   stopped reporting.
+- Console (Enterprise): change approval. A policy change is proposed with its difference, risk and effect on routes,
+  approved by someone other than its author, and exported as a signed file that `fastwaf console change apply` writes
+  with the rights of whoever runs it. The console itself still cannot write to the cluster.
 
 ### Changed
 
 - Chart: `console.hub.clusters` and `console.networkPolicy.federationFrom`, which had no effect, are replaced by
-  `console.hub.staleAfterMinutes` and `console.federation`.
+  `console.hub.staleAfterMinutes` and `console.federation`; `console.approvals` and `console.writeNamespaces` by
+  `console.signing` and `console.changes`.
 
 ## [0.1.4] - 2026-12-19
 

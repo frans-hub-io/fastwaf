@@ -185,6 +185,55 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted), so admission policies that forbid the
 `default` ServiceAccount admit it; rename it or use an existing one with `console.database.trial.serviceAccount`.
 
+## Change approval
+
+A person proposes a policy change in the console, another person approves it, and someone with rights in the cluster
+applies it. It is off until the console has a signing key:
+
+```sh
+openssl genpkey -algorithm ed25519 -out key.pem
+openssl pkey -in key.pem -pubout -out console-signing.pub
+kubectl -n fastwaf-console create secret generic fastwaf-console-signing --from-file=key.pem
+```
+
+```yaml
+console:
+  signing:
+    existingSecret: fastwaf-console-signing
+```
+
+Give `console-signing.pub` to the people and pipelines that apply changes, through a channel other than the console.
+
+1. **Propose** (`changes:propose`): choose a policy under **Changes → New change** and either a guided edit (mode,
+   threshold, paranoia level, exclusion, CVE pack) or the whole YAML. The preview shows the difference, the effective
+   settings of every route before and after, computed with the controller's own merge code, and what these routes
+   blocked in the last 24 hours. A policy the controller would refuse cannot be proposed. The change counts as
+   *weakening* unless every difference is known to be stricter.
+2. **Approve or reject** (`changes:approve`): never the author, whatever their role. Tokens can neither propose nor
+   decide, because a token does not say who used it. A proposal waits for 14 days.
+3. **Apply** within `console.changes.approvalValidHours` (24): export the signed file and run
+
+    ```sh
+    fastwaf console change apply change-14.json --public-key console-signing.pub
+    ```
+
+    with your own kubeconfig (`--dry-run` asks the API server without storing). The command refuses a file with a wrong
+    signature, an expired approval, another cluster's policy, and a policy that changed since the proposal. With GitOps,
+    `fastwaf console change verify` checks the same signature and prints the manifest to commit instead.
+
+The console then watches the policy: *applied* when the approved specification is in the cluster, *in effect* when
+every data-plane pod runs it, *superseded* when the policy changed to something else. If a proposed specification
+appears without an approval, the change is marked *applied without approval*.
+
+Every step is a new record: proposals, comments, decisions, exports and outcomes are never edited or deleted, and the
+database refuses to. The same steps are in the console's audit log. While the license is
+frozen, changes cannot be proposed or approved; a change that was approved before can still be exported.
+
+**Why a signed file.** The console has no write permission in the cluster, and approval does not add one: a console
+that could write policies would be a way to switch the WAF off. The person or pipeline that applies a change already has
+the right to edit the policy, and the signature shows them that two people agreed on exactly this content. Grant
+`update` and `patch` on `fastwafpolicies` with RBAC only to those who apply approved changes.
+
 ## Several clusters
 
 One console can show several clusters. Every cluster keeps its own console, which reports to the shared one, the hub.

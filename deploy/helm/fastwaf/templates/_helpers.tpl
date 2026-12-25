@@ -532,7 +532,7 @@ crt, key, caCrt (base64) and notAfter (string).
   "logFormat" "json"
   "controller" (dict "mergeVersionCheck" true)
   "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond) "payloadBytesPerMinute" (include "fastwaf.bytes" ($c.ingest.payloadBytesPerMinute | default "1Mi") | int64))
-  "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvals" $c.approvals "writeNamespaces" $c.writeNamespaces)
+  "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvalValidHours" (int $c.changes.approvalValidHours))
   "hub" (dict "staleAfterMinutes" (int $c.hub.staleAfterMinutes))
   "siem" (dict "destinations" $c.siem.destinations)
 -}}
@@ -547,6 +547,9 @@ crt, key, caCrt (base64) and notAfter (string).
   "events" $events
   "auth" $auth
 -}}
+{{- if $c.signing.existingSecret -}}
+{{- $_ := set $forced "signing" (dict "keyFile" "/etc/fastwaf/signing/key.pem") -}}
+{{- end -}}
 {{- if $c.federation.hubUrl -}}
 {{- $fed := dict "hubUrl" $c.federation.hubUrl "credentialFile" "/etc/fastwaf/hub/credential" "intervalSeconds" (int $c.federation.intervalSeconds) "events" $c.federation.events -}}
 {{- if $c.federation.caConfigMap -}}

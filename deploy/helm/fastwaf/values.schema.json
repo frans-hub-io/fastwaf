@@ -977,12 +977,16 @@
             "mappings": {"type": "array", "items": {"type": "object"}}
           }
         },
-        "approvals": {
+        "signing": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"gitops": {"type": "string", "enum": ["repository", "console"]}}
+          "properties": {"existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with key key.pem (Ed25519 private key, PKCS#8 PEM); turns change approval on."}}
         },
-        "writeNamespaces": {"type": "array", "items": {"type": "string"}},
+        "changes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"approvalValidHours": {"type": "integer", "minimum": 1, "maximum": 168}}
+        },
         "networkPolicy": {
           "type": "object",
           "additionalProperties": false,
