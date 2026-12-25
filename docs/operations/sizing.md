@@ -286,8 +286,8 @@ Size a limit for the replicas you normally run: to allow a client about R reques
 the replica count: sized for the minimum replicas, the limit is looser when the data plane scales out; sized for the
 maximum, it is stricter while fewer pods run. A new pod starts with empty counters and a removed pod's counters are
 gone; the other pods keep theirs. Where the exact number matters (a login endpoint, a paid quota), pin the data-plane
-replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise distributed limiter
-(later release) counts across pods.
+replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise
+[shared rate limits](../guides/shared-rate-limits.md) count across pods.
 
 `route` limits multiply the same way: a route limit of 1000 per second lets about 1000 per second through each pod.
 

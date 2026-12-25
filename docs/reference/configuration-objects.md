@@ -5,8 +5,8 @@ Besides [`FastWafPolicy`](fastwafpolicy.md), FastWAF is configured with three ki
 
 | Kind | Scope | Holds | Used by |
 |---|---|---|---|
-| [`FastWafApiSpec`](#fastwafapispec) | namespace | one OpenAPI document | `openapi.sources[].apiSpecRef` |
-| [`FastWafRuleSet`](#fastwafruleset) | namespace | custom signatures or a CVE rule pack | `signatures.ruleSetRefs`, `virtualPatchRefs` |
+| [`FastWafApiSpec`](#fastwafapispec) | namespace | one OpenAPI document, GraphQL schema or protobuf descriptor set | `openapi.sources[].apiSpecRef`, `protocols.graphql.schemaRef`, `protocols.grpc.descriptorSetRef` |
+| [`FastWafRuleSet`](#fastwafruleset) | namespace | custom signatures, a CVE rule pack or address lists | `signatures.ruleSetRefs`, `virtualPatchRefs`, `ipReputation.ruleSetRefs` |
 | [`FastWafInstallation`](#fastwafinstallation) | cluster, one object | settings of the installation | the controller and the data plane |
 
 `fastwaf crd` prints the CRDs, and `kubectl explain fastwafrulesets.spec` shows every field.
@@ -77,6 +77,16 @@ YAML
 The condition `Accepted` in the status says whether the document parsed. A policy uses the document with
 `openapi.sources[]: {name: orders, apiSpecRef: {name: orders}}`; an optional `sha256` pins it.
 
+### Other document types
+
+`type` says what the object holds; the default is `openapi`.
+
+| `type` | Content | Used by |
+|---|---|---|
+| `openapi` | an OpenAPI or Swagger document | `openapi.sources[].apiSpecRef` |
+| `graphqlSchema` | a GraphQL schema in SDL | `protocols.graphql.schemaRef`, see [GraphQL](../guides/graphql.md) |
+| `protobufDescriptorSet` | a compiled `FileDescriptorSet`, only in `gzip` | `protocols.grpc.descriptorSetRef`, see [gRPC messages](../guides/grpc.md) |
+
 ## FastWafRuleSet
 
 ```yaml
@@ -111,6 +121,21 @@ rules and reports the result in the condition `Accepted`; `status.rules` is the 
 
 A CVE rule pack in the FastWAF namespace with the label `fastwaf.franshub.io/default-pack: "true"` applies to every policy.
 The controller installs the shipped packs this way; see [CVE rule packs](../concepts/cve-packs.md).
+
+### Address lists
+
+A rule set of type `ipReputation` has `addresses` instead of `rules`: IPv4 and IPv6 addresses and networks by category.
+See [IP reputation](../guides/ip-reputation.md).
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafRuleSet
+metadata: {name: scanners, namespace: shop}
+spec:
+  type: ipReputation
+  addresses:
+    scanner: [198.51.100.0/25, "2001:db8:10::/48"]
+```
 
 ## FastWafInstallation
 

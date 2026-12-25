@@ -198,8 +198,8 @@ status:
   with `log` or `ignore`; or correct the specification.
 - **Line-delimited JSON is not parsed per line.** An `application/x-ndjson` body is matched against the declared media
   types, but its lines are not validated against a schema, and the whole body is scanned as one text.
-- **Only the request side is imported.** Responses are not validated, and response bodies are not inspected (see
-  [What FastWAF does not inspect](limits.md)).
+- **Only the request side is checked by default.** The Enterprise field `responseInspection.validation` compares responses
+  with the same document, see [Response inspection](../guides/response-inspection.md).
 - **Presence, not validity, of credentials.** `authMissing` means the header, query parameter or cookie that a security
   scheme names is absent; tokens are not verified.
 - **Remote and non-local `$ref` are not fetched** ([Inputs](#inputs)).

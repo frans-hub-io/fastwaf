@@ -113,6 +113,16 @@ nav:
       - WebSocket, HTTP/2 and HTTP/3: concepts/protocols.md
       - What FastWAF does not inspect: concepts/limits.md
       - Policy merging: concepts/merging.md
+  - Enterprise guides:
+      - Response inspection: guides/response-inspection.md
+      - Rate limits per user or API key: guides/rate-limit-identity.md
+      - Shared rate limits: guides/shared-rate-limits.md
+      - GraphQL: guides/graphql.md
+      - gRPC messages: guides/grpc.md
+      - WebSocket messages: guides/websocket.md
+      - MCP and LLM traffic: guides/ai-traffic.md
+      - IP reputation: guides/ip-reputation.md
+      - Adaptive layer-7 protection: guides/ddos-protection.md
   - Gateways:
       - Overview: gateways/index.md
       - Envoy Gateway: gateways/envoy-gateway.md

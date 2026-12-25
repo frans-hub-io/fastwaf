@@ -4,7 +4,8 @@ Tested with Traefik 3.7 and its Gateway API provider. Traefik has no `ext_proc`;
 `ForwardAuth` middleware.
 
 !!! warning "Costs and limits"
-    - ForwardAuth is **request-only**: no response inspection.
+    - ForwardAuth is **request-only**: no response inspection. A policy with `responseInspection` or `ddosProtection` gets
+      `Programmed=False` with reason `FieldUnsupported`; its other settings are in force.
     - It is an extra HTTP call with a copy of the body. In measurements it cost about **three times** as much per
       request as `ext_proc` on the other gateways. Size the data plane accordingly.
     - Traefik answers **401** (not 413) when the body is larger than the middleware's `maxBodySize`. The generated
