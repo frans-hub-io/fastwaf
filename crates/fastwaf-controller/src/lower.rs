@@ -41,6 +41,8 @@ pub struct LowerInput<'a> {
     pub origins: Vec<PolicyOrigin>,
     /// `RULESET` object (built-in CRS plus user rule sets).
     pub rule_set: Digest,
+    /// User rule sets with `stage: count`: their rules run as `count` patches.
+    pub counted: &'a [CountedRules],
     /// `API_MODEL` object.
     pub api: Option<Digest>,
     /// Now (virtual patch expiry, pack `reviewBy` dates).
@@ -49,6 +51,15 @@ pub struct LowerInput<'a> {
     pub packs: &'a [ResolvedPack],
     /// CVE rule packs installed with FastWAF (empty when `cvePacks.default` is `off`).
     pub defaults: &'a [ResolvedPack],
+}
+
+/// The rules of a `FastWafRuleSet` of type `signatures` with `stage: count`.
+#[derive(Clone, Debug)]
+pub struct CountedRules {
+    /// Rule set name.
+    pub name: String,
+    /// The rules.
+    pub rules: std::sync::Arc<Vec<RuleIr>>,
 }
 
 /// A lowered policy and its warnings.
@@ -510,6 +521,26 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             scope: None,
         });
     }
+    let mut counted = Vec::new();
+    for set in input.counted {
+        for rule in set.rules.iter().filter(|r| {
+            ir.signatures.enabled
+                && r.paranoia <= ir.signatures.detection_pl
+                && ir.signatures.families.get(&r.family) != Some(&false)
+                && !ir.signatures.disabled_rules.contains(&r.id)
+        }) {
+            counted.push(VirtualPatchIr {
+                id: rule.id.clone(),
+                comment: format!("rule {} of rule set {} (count)", rule.id, set.name),
+                owner: Some(format!("rules:{}", set.name)),
+                expires: None,
+                stage: PatchStage::Count,
+                rule: rule.clone(),
+                scope: None,
+            });
+        }
+    }
+    ir.virtual_patches.extend(counted);
     lower_packs(
         s,
         input.packs,
@@ -782,6 +813,7 @@ mod tests {
             now: DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
+            counted: &[],
             packs: &[],
             defaults: &[],
         }

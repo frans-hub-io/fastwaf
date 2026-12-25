@@ -1,12 +1,16 @@
 //! FastWAF controller (contract §2.3, §5, §6, §7, §8.4, §10).
 
+pub mod apispec;
 pub mod crd;
 pub mod entitlements;
 pub mod freeze;
+pub mod installation;
+pub mod last_good;
 pub mod lower;
 pub mod merge;
 pub mod packs;
 pub mod payload;
+pub mod ruleset;
 
 /// Current time (chrono without its `clock` feature).
 pub fn now() -> chrono::DateTime<chrono::Utc> {
@@ -33,7 +37,7 @@ pub use config::ControllerConfig;
 pub use controller::{
     ControllerOptions, run_controller, run_controller_with, run_controller_with_options,
 };
-pub use crd::{FastWafPolicy, FastWafPolicySpec, FastWafPolicyStatus, crd_yaml};
+pub use crd::{FastWafPolicy, FastWafPolicySpec, FastWafPolicyStatus, crd_yaml, crds};
 pub use entitlements::{
     ClusterBinding, CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseDetails,
     LicenseStateStore, LicenseStatus, ProductionClusters,

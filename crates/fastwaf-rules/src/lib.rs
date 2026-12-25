@@ -71,6 +71,20 @@ pub use crs::{
 /// operator kind; the CRS set comes from the transpiler).
 pub const BASE_RULES_YAML: &str = include_str!("../../../rules/builtin/fastwaf-base.yaml");
 
+/// The CVE rule packs shipped with FastWAF (`rules/cve/*.yaml`) as `(pack id, native YAML)`,
+/// ordered by id.
+pub const CVE_PACKS: &[(&str, &str)] = &[
+    ("drupal", include_str!("../../../rules/cve/drupal.yaml")),
+    ("gitlab", include_str!("../../../rules/cve/gitlab.yaml")),
+    ("nextjs", include_str!("../../../rules/cve/nextjs.yaml")),
+    ("spring", include_str!("../../../rules/cve/spring.yaml")),
+    ("strapi", include_str!("../../../rules/cve/strapi.yaml")),
+    (
+        "wordpress",
+        include_str!("../../../rules/cve/wordpress.yaml"),
+    ),
+];
+
 /// Times an expression when the `profile` feature is on; otherwise the bare expression.
 #[cfg(not(feature = "profile"))]
 macro_rules! timed {
@@ -85,6 +99,21 @@ pub(crate) use timed;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_pack_file_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/cve");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| {
+                let name = e.unwrap().file_name().into_string().unwrap();
+                name.strip_suffix(".yaml").map(str::to_owned)
+            })
+            .collect();
+        files.sort();
+        let embedded: Vec<&str> = super::CVE_PACKS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(embedded, files);
+    }
+
     #[test]
     fn shared_types_are_thread_safe() {
         fn send_sync<T: Send + Sync>() {}

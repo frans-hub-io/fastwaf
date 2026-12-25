@@ -1,0 +1,357 @@
+//! `FastWafRuleSet` (`fastwaf.franshub.io/v1alpha1`): rules in the native format, either
+//! custom signatures (`signatures.ruleSetRefs`) or a CVE rule pack (`virtualPatchRefs`).
+//!
+//! The object is turned into the native document (`rules.fastwaf.franshub.io/v1`, kinds
+//! `RuleSet` and `VirtualPatchPack`) and loaded by `fastwaf-rules` with the same limits and
+//! checks as rule files. The object's name is the rule set name and the pack id.
+//!
+//! `stage: count` reports matches without acting on them: every rule of a pack becomes a
+//! `count` patch, and signatures run as `count` patches instead of adding to the score.
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use fastwaf_core::Digest;
+use kube::CustomResource;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::config::PackSettings;
+use crate::controller::accepted;
+use crate::crd::{Condition, PatchStageSpec};
+use crate::plugin::{FetchedDocument, SourceError};
+
+/// Kind.
+pub const KIND: &str = "FastWafRuleSet";
+/// Label of a rule set in the controller namespace that applies to every policy
+/// (`virtualPatchDefaults`), value `true`.
+pub const LABEL_DEFAULT_PACK: &str = "fastwaf.franshub.io/default-pack";
+
+/// `FastWafRuleSet` spec.
+#[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[kube(
+    group = "fastwaf.franshub.io",
+    version = "v1alpha1",
+    kind = "FastWafRuleSet",
+    plural = "fastwafrulesets",
+    shortname = "fwrs",
+    category = "fastwaf",
+    namespaced,
+    status = "FastWafRuleSetStatus",
+    printcolumn = r#"{"name":"Type","type":"string","jsonPath":".spec.type"}"#,
+    printcolumn = r#"{"name":"Stage","type":"string","jsonPath":".spec.stage"}"#,
+    printcolumn = r#"{"name":"Version","type":"string","jsonPath":".spec.version"}"#,
+    printcolumn = r#"{"name":"Accepted","type":"string","jsonPath":".status.conditions[?(@.type==\"Accepted\")].status"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)", "message": "type virtualPatches requires version and product; product is only used with it"}
+]))]
+pub struct FastWafRuleSetSpec {
+    /// `signatures` (scored rules, `signatures.ruleSetRefs`) or `virtualPatches` (a CVE rule
+    /// pack, `virtualPatchRefs`: one match blocks).
+    pub r#type: RuleSetType,
+    /// `block` (default) or `count`: matches are reported and never change the decision.
+    #[serde(default)]
+    pub stage: PatchStageSpec,
+    /// Version, shown in statuses and audit events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub version: Option<String>,
+    /// Protected product (`virtualPatches` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub product: Option<String>,
+    /// Rules in the native format. In a CVE rule pack every id starts with the object's name
+    /// and a dash, and `advisories` and `reviewBy` are required.
+    #[schemars(schema_with = "rules_schema")]
+    pub rules: Vec<Value>,
+}
+
+fn rules_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 1000,
+        "items": {
+            "type": "object",
+            "required": ["id", "targets", "match"],
+            "properties": {
+                "id": {"type": "string", "pattern": "^[0-9A-Za-z_.-]{1,32}$"},
+                "targets": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "maxLength": 256}}
+            },
+            "x-kubernetes-preserve-unknown-fields": true
+        }
+    })
+}
+
+/// What a rule set holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleSetType {
+    /// Scored rules.
+    #[default]
+    Signatures,
+    /// A CVE rule pack.
+    VirtualPatches,
+}
+
+impl RuleSetType {
+    /// `signatures` or `virtualPatches`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleSetType::Signatures => "signatures",
+            RuleSetType::VirtualPatches => "virtualPatches",
+        }
+    }
+}
+
+/// `FastWafRuleSet` status.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FastWafRuleSetStatus {
+    /// `Accepted`: `True` when every rule loaded and compiled.
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub conditions: Vec<Condition>,
+    /// Generation the status was computed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+    /// sha256 of the native document made from the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// Rules loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<i64>,
+}
+
+/// `FastWafRuleSet <namespace>/<name>`, as messages and origins name it.
+pub fn shown(ns: &str, name: &str) -> String {
+    format!("{KIND} {ns}/{name}")
+}
+
+impl FastWafRuleSet {
+    /// The native document (`RuleSet` or `VirtualPatchPack`). With `stage: count` every pack
+    /// rule gets `stage: count`.
+    pub fn native(&self) -> Value {
+        let name = self.metadata.name.clone().unwrap_or_default();
+        let mut meta = Map::new();
+        meta.insert("name".into(), json!(name));
+        if let Some(v) = &self.spec.version {
+            meta.insert("version".into(), json!(v));
+        }
+        if let Some(p) = &self.spec.product {
+            meta.insert("product".into(), json!(p));
+        }
+        let mut rules = self.spec.rules.clone();
+        let kind = match self.spec.r#type {
+            RuleSetType::Signatures => fastwaf_rules::loader::KIND,
+            RuleSetType::VirtualPatches => {
+                if self.spec.stage == PatchStageSpec::Count {
+                    for r in rules.iter_mut().filter_map(Value::as_object_mut) {
+                        r.insert("stage".into(), json!("count"));
+                    }
+                }
+                fastwaf_rules::pack::PACK_KIND
+            }
+        };
+        json!({
+            "apiVersion": fastwaf_rules::loader::API_VERSION,
+            "kind": kind,
+            "metadata": meta,
+            "rules": rules,
+        })
+    }
+
+    /// True for a CVE rule pack labelled [`LABEL_DEFAULT_PACK`].
+    pub fn is_default_pack(&self) -> bool {
+        self.spec.r#type == RuleSetType::VirtualPatches
+            && self
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get(LABEL_DEFAULT_PACK))
+                .is_some_and(|v| v == "true")
+    }
+
+    /// The native document as bytes, with where it came from.
+    pub fn document(&self) -> Result<FetchedDocument, SourceError> {
+        let origin = shown(
+            self.metadata.namespace.as_deref().unwrap_or_default(),
+            self.metadata.name.as_deref().unwrap_or_default(),
+        );
+        let bytes = fastwaf_ir::canonical::value_to_canonical_vec(&self.native())
+            .map_err(|e| SourceError::Invalid(format!("{origin}: {e}")))?;
+        Ok(FetchedDocument {
+            digest: Digest::sha256(&bytes),
+            bytes: Bytes::from(bytes),
+            media_type: Some("application/json".into()),
+            origin,
+            fetched_at: crate::now(),
+            version: Some(crate::apispec::version_of(&self.metadata)),
+            verified_by: None,
+        })
+    }
+
+    /// The object for a native rule document (`RuleSet` or `VirtualPatchPack`). `name` is the
+    /// object name to use when it differs from `metadata.name` of the document (rule sets
+    /// only: a pack's rule ids carry its name).
+    pub fn from_native(doc: &Value, name: Option<&str>) -> Result<FastWafRuleSet, String> {
+        let text = |ptr: &str| doc.pointer(ptr).and_then(Value::as_str).map(str::to_owned);
+        let kind = text("/kind").unwrap_or_default();
+        let r#type = if kind == fastwaf_rules::loader::KIND {
+            RuleSetType::Signatures
+        } else if kind == fastwaf_rules::pack::PACK_KIND {
+            RuleSetType::VirtualPatches
+        } else {
+            return Err(format!(
+                "kind {kind:?} is neither {} nor {}",
+                fastwaf_rules::loader::KIND,
+                fastwaf_rules::pack::PACK_KIND
+            ));
+        };
+        let own = text("/metadata/name").ok_or("metadata.name is missing")?;
+        if r#type == RuleSetType::VirtualPatches && name.is_some_and(|n| n != own) {
+            return Err(format!("pack {own} cannot be renamed"));
+        }
+        let rules = doc
+            .get("rules")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(FastWafRuleSet::new(
+            name.unwrap_or(&own),
+            FastWafRuleSetSpec {
+                r#type,
+                stage: PatchStageSpec::Block,
+                version: text("/metadata/version"),
+                product: (r#type == RuleSetType::VirtualPatches)
+                    .then(|| text("/metadata/product"))
+                    .flatten(),
+                rules,
+            },
+        ))
+    }
+}
+
+/// Label value of `app.kubernetes.io/managed-by` on rule sets the controller installs.
+const MANAGED_BY: &str = "fastwaf-controller";
+
+/// True for a rule set the controller installed itself.
+pub fn is_managed(o: &FastWafRuleSet) -> bool {
+    o.metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get("app.kubernetes.io/managed-by"))
+        .is_some_and(|v| v == MANAGED_BY)
+}
+
+/// The built-in CVE rule packs as objects (without a namespace), as `settings` wants them.
+pub fn builtin_packs(settings: &BTreeMap<String, PackSettings>) -> Vec<FastWafRuleSet> {
+    fastwaf_rules::CVE_PACKS
+        .iter()
+        .filter_map(|(name, text)| {
+            let s = settings.get(*name).cloned().unwrap_or_default();
+            if !s.enabled {
+                return None;
+            }
+            let native: Value = serde_saphyr::from_str(text).ok()?;
+            let mut o = FastWafRuleSet::from_native(&native, None).ok()?;
+            o.spec.stage = s.stage;
+            o.metadata.labels = Some(BTreeMap::from([
+                (LABEL_DEFAULT_PACK.to_owned(), "true".to_owned()),
+                (
+                    "app.kubernetes.io/managed-by".to_owned(),
+                    MANAGED_BY.to_owned(),
+                ),
+            ]));
+            Some(o)
+        })
+        .collect()
+}
+
+/// The status for the outcome of a check (`Err`: reason and message).
+pub fn status(
+    r: Result<(Digest, usize), (&'static str, String)>,
+    generation: i64,
+    old: &[Condition],
+) -> FastWafRuleSetStatus {
+    let (condition, digest, rules) = match r {
+        Ok((digest, n)) => (
+            accepted(
+                true,
+                "Accepted",
+                &format!("{n} rules loaded"),
+                generation,
+                old,
+            ),
+            Some(digest.to_string()),
+            i64::try_from(n).ok(),
+        ),
+        Err((reason, message)) => (
+            accepted(false, reason, &message, generation, old),
+            None,
+            None,
+        ),
+    };
+    FastWafRuleSetStatus {
+        conditions: vec![condition],
+        observed_generation: Some(generation),
+        digest,
+        rules,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastwaf_rules::{LoadLimits, load_rule_set_yaml, load_virtual_patch_pack_yaml};
+
+    #[test]
+    fn shipped_packs_survive_the_round_trip() {
+        for (name, text) in fastwaf_rules::CVE_PACKS {
+            let native: Value = serde_saphyr::from_str(text).unwrap();
+            let mut o = FastWafRuleSet::from_native(&native, None).unwrap();
+            assert_eq!(o.metadata.name.as_deref(), Some(*name));
+            let direct = load_virtual_patch_pack_yaml(text.as_bytes(), &LoadLimits::default());
+            let doc = o.document().unwrap();
+            let loaded = load_virtual_patch_pack_yaml(&doc.bytes, &LoadLimits::default()).unwrap();
+            assert!(loaded.is_clean(), "{name}: {:?}", loaded.diagnostics);
+            assert_eq!(loaded.pack, direct.unwrap().pack, "{name}");
+            o.spec.stage = PatchStageSpec::Count;
+            let counted =
+                load_virtual_patch_pack_yaml(&o.document().unwrap().bytes, &LoadLimits::default())
+                    .unwrap();
+            assert!(
+                counted
+                    .pack
+                    .rules
+                    .iter()
+                    .all(|r| r.stage == fastwaf_ir::PatchStage::Count)
+            );
+        }
+    }
+
+    #[test]
+    fn signatures_become_a_native_rule_set() {
+        let mut o = FastWafRuleSet::new(
+            "shop-rules",
+            FastWafRuleSetSpec {
+                rules: vec![json!({
+                    "id": "shop-1", "family": "custom", "severity": "critical",
+                    "targets": ["query.values"], "match": {"contains": "\"evil\\u0001\n"}
+                })],
+                ..Default::default()
+            },
+        );
+        o.metadata.namespace = Some("shop".into());
+        let doc = o.document().unwrap();
+        assert_eq!(doc.origin, "FastWafRuleSet shop/shop-rules");
+        let l = load_rule_set_yaml(&doc.bytes, &LoadLimits::default()).unwrap();
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!(l.rule_set.rules.len(), 1);
+        assert!(FastWafRuleSet::from_native(&json!({"kind": "ConfigMap"}), None).is_err());
+    }
+}
