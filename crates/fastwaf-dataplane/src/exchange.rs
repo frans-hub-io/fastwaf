@@ -86,6 +86,10 @@ pub trait Inspect: Phases + Send + 'static {
     fn message_inspection(&self) -> Option<MessageInspection> {
         None
     }
+    /// Whether the request body is read as a stream of messages; known after the headers.
+    fn reads_messages(&self) -> bool {
+        false
+    }
     /// Ids of rules that hit their backtrack limit (counted as no match), each once.
     fn backtrack_limited_rules(&self) -> Vec<String> {
         Vec::new()
@@ -131,6 +135,9 @@ pub trait Inspect: Phases + Send + 'static {
 impl Inspect for Transaction {
     fn message_inspection(&self) -> Option<MessageInspection> {
         self.message_inspection()
+    }
+    fn reads_messages(&self) -> bool {
+        self.reads_body_messages()
     }
     fn findings(&self) -> &Findings {
         Transaction::findings(self)
@@ -580,6 +587,12 @@ impl Exchange {
     /// Whether the selected policy needs the request body.
     pub fn needs_body(&self) -> bool {
         self.policy.as_ref().is_none_or(|p| p.needs.request_body)
+    }
+
+    /// Whether the request body is read as a stream of messages, each decided on its own. Known
+    /// after [`Self::headers`]; the gateway can then pass every part on after its decision.
+    pub fn reads_messages(&self) -> bool {
+        matches!(&self.slot, Slot::Idle(tx) if tx.reads_messages())
     }
 
     fn enforced(&self) -> bool {

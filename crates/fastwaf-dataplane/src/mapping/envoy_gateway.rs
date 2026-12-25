@@ -20,6 +20,9 @@ const MAX_ROUTE_NAME: usize = 1024;
 /// without matches: `grpcroute/<ns>/<name>/rule/0/match/-1/<host>`, §12 E4).
 const NO_MATCH: &str = "-1";
 
+/// Segment EG adds before the host in the route it generates for CORS preflight requests.
+const CORS_PREFLIGHT: &str = "cors-preflight";
+
 /// Parses an EG route name `httproute/<ns>/<name>/rule/<i>/match/<j>/<host>` (or `grpcroute/…`).
 ///
 /// Returns `Ok(None)` when the name does not start with an EG route prefix (another gateway's
@@ -34,7 +37,10 @@ pub fn parse_route_name(s: &str) -> Result<Option<(RouteKind, String, String, u3
     if s.len() > MAX_ROUTE_NAME {
         return Err(MappingError::RouteName("too long"));
     }
-    let parts: Vec<&str> = s.split('/').collect();
+    let mut parts: Vec<&str> = s.split('/').collect();
+    if parts.len() == 9 && parts[7] == CORS_PREFLIGHT {
+        parts.remove(7);
+    }
     let [_, ns, name, rule_kw, rule, match_kw, m, host] = parts.as_slice() else {
         return Err(MappingError::RouteName("expected 8 segments"));
     };

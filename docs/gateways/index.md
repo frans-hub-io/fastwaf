@@ -6,7 +6,7 @@ call the data plane.
 
 | Gateway | Tested version | Call | Route-level policies | Notes |
 |---|---|---|---|---|
-| [Envoy Gateway](envoy-gateway.md) | 1.10 | ext_proc | HTTPRoute; GRPCRoute not yet | recommended; most complete |
+| [Envoy Gateway](envoy-gateway.md) | 1.10 | ext_proc | HTTPRoute, GRPCRoute | recommended; most complete |
 | [kgateway](kgateway.md) | 2.5 | ext_proc | HTTPRoute (rule sections widened to the whole route) | cross-namespace data plane uses a ReferenceGrant; no shadow mode |
 | [Istio](istio.md) | 1.32 | ext_proc (via `EnvoyFilter`) | HTTPRoute, GRPCRoute, single rules | one controller-owned `EnvoyFilter` per Gateway, shared by its routes |
 | [Traefik](traefik.md) | 3.7 | forward-auth (HTTP) | HTTPRoute, attached with an `ExtensionRef` filter | request-only, about three times more costly per request than ext_proc |

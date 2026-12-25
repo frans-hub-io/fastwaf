@@ -83,6 +83,11 @@ fn eg_route_names() {
         no_match,
         Some((RouteKind::GrpcRoute, "shop".into(), "grpc".into(), 0))
     );
+    let preflight = "httproute/demo/backend/rule/1/match/0/cors-preflight/www_example_com";
+    assert_eq!(
+        parse_route_name(preflight).unwrap(),
+        Some((RouteKind::HttpRoute, "demo".into(), "backend".into(), 1))
+    );
     assert_eq!(
         parse_route_name(
             "listener~10030~www_example_com-route-0-httproute-backend-demo-0-0-matcher-0"
@@ -95,6 +100,7 @@ fn eg_route_names() {
     for bad in [
         "httproute/demo/backend/rule/0/match/0",
         "httproute/demo/backend/rule/0/match/0/host/extra",
+        "httproute/demo/backend/rule/0/match/0/cors-preflight/host/extra",
         "httproute/Demo/backend/rule/0/match/0/h",
         "httproute/demo/-x/rule/0/match/0/h",
         "httproute/demo/backend/rules/0/match/0/h",

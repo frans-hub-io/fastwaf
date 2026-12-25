@@ -10,7 +10,9 @@
 //! `x-fastwaf-tags` for the Tag action; nothing else is mutated (no `:path`, `:authority`,
 //! `host`, no route cache clearing). A request decided at the headers (no body, WebSocket
 //! upgrade, policy without body inspection) gets `mode_override` with request body `NONE` and
-//! response headers `SKIP`, so the body and WebSocket frames never reach the data plane.
+//! response headers `SKIP`, so the body and WebSocket frames never reach the data plane. A gRPC
+//! call to a GRPCRoute is answered the same way when nothing decodes its messages; when a decoder
+//! does, `mode_override` streams the body and every part is decided before it goes on.
 //!
 //! Without a snapshot and with `noSnapshotAction: gateway` the stream ends at the request
 //! headers with gRPC `UNAVAILABLE` ([`no_snapshot_status`]): Envoy then applies the filter's
@@ -46,9 +48,10 @@ use fastwaf_core::names::{
 };
 use fastwaf_core::{
     Action, AdapterKind, BindingResolution, GatewayKind, HeaderList, RequestHead, RequestId,
-    RequestIdSource, ResponseChanges, ResponseHead, Step, StreamEnd, Verdict,
+    RequestIdSource, ResponseChanges, ResponseHead, RouteKind, Step, StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
+use fastwaf_ir::plugins::ids::GRPC;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -198,6 +201,17 @@ pub fn is_bodyless_websocket(p: &ParsedHead) -> bool {
             .get_all(b"content-length")
             .all(|v| v.trim_ascii() == b"0");
     is_websocket(p) && method_ok && no_body
+}
+
+/// The media type of a gRPC call: `application/grpc` or `application/grpc+<codec>`.
+fn is_grpc_media(p: &ParsedHead) -> bool {
+    p.headers.first(b"content-type").is_some_and(|v| {
+        let essence = v.split(|b| *b == b';').next().unwrap_or(v).trim_ascii();
+        essence.eq_ignore_ascii_case(b"application/grpc")
+            || essence
+                .get(..17)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"application/grpc+"))
+    })
 }
 
 /// Parses `source.address` (`ip:port`, `[v6]:port` or a bare IP).
@@ -566,6 +580,12 @@ async fn on_headers(
     let mut facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
     facts.client_ip_source = client.source;
     facts.client_ip_shared_peer = client.shared_peer;
+    // Only the route kind makes it a gRPC call: any other backend may ignore the content type.
+    let grpc = resolved
+        .as_ref()
+        .is_some_and(|r| r.route_kind == Some(RouteKind::GrpcRoute))
+        && is_grpc_media(&parsed);
+    facts.message_parts = grpc;
     let mut ex = Exchange::begin(
         Arc::clone(shared),
         AdapterKind::ExtProc,
@@ -583,11 +603,20 @@ async fn on_headers(
             .policy()
             .is_some_and(|p| p.ir.body.mode == BodyMode::Streamed);
     }
-    let skip_body = websocket || !ex.needs_body();
+    let decoded = ex
+        .policy()
+        .is_some_and(|p| p.ir.extensions.iter().any(|e| e.plugin == GRPC));
+    let skip_body = websocket || !ex.needs_body() || (grpc && !decoded);
     head.end_of_stream = h.end_of_stream || skip_body || st.no_body;
     let deadline = ex.message_deadline(at);
     let step = ex.headers(&head, deadline).await;
     let step = ex.settle(step, deadline).await;
+
+    let by_message = grpc && matches!(step, Step::NeedBody) && ex.reads_messages() && !st.streamed;
+    if by_message {
+        st.streamed = true;
+        st.request_body_mode = Some(BodySendMode::Streamed as i32);
+    }
 
     let inspect_response = ex.wants_response();
     let (more, set) = ex.response_request_headers(&parsed.headers);
@@ -640,13 +669,19 @@ async fn on_headers(
             let mode = if matches!(step, Step::Continue) {
                 Some(rest())
             } else {
-                inspect_response.then(|| {
-                    with_response(st.request_body_mode.unwrap_or(if st.streamed {
-                        BodySendMode::Streamed as i32
-                    } else {
-                        BodySendMode::BufferedPartial as i32
-                    }))
-                })
+                let body = st.request_body_mode.unwrap_or(if st.streamed {
+                    BodySendMode::Streamed as i32
+                } else {
+                    BodySendMode::BufferedPartial as i32
+                });
+                if inspect_response {
+                    Some(with_response(body))
+                } else {
+                    by_message.then(|| ProcessingMode {
+                        request_body_mode: body,
+                        ..skip_rest()
+                    })
+                }
             };
             reply(
                 Resp::RequestHeaders(HeadersResponse {
@@ -876,6 +911,8 @@ async fn on_response_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instan
     }
 }
 
+#[cfg(test)]
+mod grpc_tests;
 #[cfg(test)]
 mod response_tests;
 #[cfg(test)]

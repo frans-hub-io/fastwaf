@@ -33,6 +33,9 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - `fastwaf migrate config-maps` converts older manifests and rule files.
 - Istio: policies that target an `HTTPRoute`, a `GRPCRoute` or one named rule. Rules on one listener and host that have
   the same name and different policies are refused and reported as `AmbiguousRoute`.
+- Envoy Gateway: `GRPCRoute` targets are documented and tested.
+- Envoy Gateway, Istio and kgateway: the body of a gRPC call to a `GRPCRoute` is not held back. Calls that no extension
+  decodes are forwarded after the inspection of their headers, the messages of the others are passed one by one.
 
 ### Changed
 
@@ -55,6 +58,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Fixed
 
+- Envoy Gateway: CORS preflight requests of a route with a `CORS` filter run the policy of the route.
 - A policy attached only to one rule of a route (`sectionName`) was not bound when neither the route nor its Gateway had a
   policy; the rule got the action for requests without a policy.
 - A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart
