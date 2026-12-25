@@ -90,6 +90,12 @@ jobs:
             target: roundtrip
             dict: ""
             flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+          - crate: fastwaf-http-core
+            target: framing_vs_hyper
+            dict: ""
+          - crate: fastwaf-http-core
+            target: path_normalize
+            dict: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

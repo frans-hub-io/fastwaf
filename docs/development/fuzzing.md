@@ -13,6 +13,7 @@ files are in `crates/<crate>/fuzz/corpus/<target>/` and dictionaries next to `Ca
 | `fastwaf-libinjection` | `detect` | SQLi and XSS detection |
 | `fastwaf-snapshot` | `sync_messages` | snapshot sync messages |
 | `fastwaf-dataplane` | `ext_proc_mapping`, `forward_auth_headers` | ext_proc and forward-auth mapping |
+| `fastwaf-http-core` | `framing_vs_hyper`, `path_normalize` | request boundaries of the HTTP/1.1 framing filter compared with those of hyper, path normalisation |
 
 Some targets also assert that the result does not depend on how the input is split into chunks.
 
