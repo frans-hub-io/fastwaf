@@ -45,7 +45,8 @@ use crate::kinds::{Kind, Kinds, NOT_SYNCED};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
     BackendTlsPolicyView, BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView,
-    ListenerOverrideView, ListenerPolicyView, ProxyConfigView, RouteView, ServiceView,
+    ListenerOverrideView, ListenerPolicyView, ProxyConfigView, RoutePolicyView, RouteView,
+    ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
@@ -53,7 +54,7 @@ use crate::plan::{
 };
 use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
-use crate::refs::{self, Certificates, ClientCas, RefCache, read_error};
+use crate::refs::{self, Certificates, ClientCas, Logins, RefCache, read_error};
 use crate::status::{
     Condition, RouteParentStatusPatch, render_ancestor_status, render_route_status,
 };
@@ -140,6 +141,11 @@ pub(crate) fn with_env_defaults(
                     "gateway-controller".to_owned(),
                 )])
             });
+    }
+    if t.dns_selector.is_null() {
+        t.dns_selector = env("FASTWAF_GATEWAY_DNS_SELECTOR")
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
     }
     if t.monitoring_selectors.is_empty() {
         t.monitoring_selectors = env("FASTWAF_GATEWAY_MONITORING_SELECTORS")
@@ -322,6 +328,7 @@ struct Ctl {
     issuer: (Option<Result<Arc<IssuingCa>, String>>, Option<Instant>),
     secrets: RefCache<Certificates>,
     client_cas: RefCache<ClientCas>,
+    logins: RefCache<Logins>,
     endpoints: EndpointGuard,
     notify: Arc<Notify>,
     bundle: (Option<String>, Option<Instant>),
@@ -468,6 +475,7 @@ impl Ctl {
             ListenerOverrideView::from_value,
         );
         world.backend_tls = views(w, Kind::BackendTlsPolicy, BackendTlsPolicyView::from_value);
+        world.route_policies = views(w, Kind::RoutePolicy, RoutePolicyView::from_value);
         world.proxy_configs = views(w, Kind::ProxyConfig, ProxyConfigView::from_value)
             .into_iter()
             .map(|c| (c.meta.key.clone(), c))
@@ -612,18 +620,25 @@ impl Ctl {
                 .endpoints
                 .check(slices.iter().map(Arc::as_ref), Instant::now());
         }
-        let (certificates, cas) = refs::wanted(&world);
+        let refs::Wanted {
+            certificates,
+            cas,
+            logins,
+        } = refs::wanted(&world);
         let left = tokio::join!(
             self.secrets.refresh_from(&self.client, &certificates),
             self.client_cas.refresh_from(&self.client, &cas),
+            self.logins.refresh_from(&self.client, &logins),
         );
-        if left.0 || left.1 {
+        if left.0 || left.1 || left.2 {
             self.notify.notify_one();
         }
         world.secrets = self.secrets.loaded();
         world.unread_secrets = self.secrets.unread(&certificates);
         world.ca_config_maps = self.client_cas.loaded();
         world.unread_ca_config_maps = self.client_cas.unread(&cas);
+        world.logins = self.logins.loaded();
+        world.unread_logins = self.logins.unread(&logins);
         if let Err(e) = self.issuer() {
             for obs in world.dataplanes.values_mut() {
                 obs.identity_error.get_or_insert_with(|| {
@@ -709,7 +724,14 @@ impl Ctl {
             }
         }
         self.policy_statuses(&world, &plans, now).await;
-        self.backend_tls_statuses(&world, &plans, now).await;
+        let current = |p: &BackendTlsPolicyView| (p.meta.key.clone(), p.status.clone());
+        let current = world.backend_tls.iter().map(current).collect();
+        self.ancestor_statuses(Kind::BackendTlsPolicy, current, &plans, now)
+            .await;
+        let current = |p: &RoutePolicyView| (p.meta.key.clone(), p.status.clone());
+        let current = world.route_policies.iter().map(current).collect();
+        self.ancestor_statuses(Kind::RoutePolicy, current, &plans, now)
+            .await;
         let held: BTreeMap<NsName, String> = plans
             .iter()
             .filter(|(_, p)| p.hold.is_some())
@@ -757,17 +779,23 @@ impl Ctl {
         }
     }
 
-    /// Writes `status.ancestors[]` of the `BackendTLSPolicy` objects: one entry per Gateway whose
-    /// routes use the policy; an entry nobody uses any more is removed.
-    async fn backend_tls_statuses(
+    /// Writes `status.ancestors[]` of the `BackendTLSPolicy` or `FastWafRoutePolicy` objects: one
+    /// entry per Gateway whose routes use the policy; an entry nobody uses any more is removed.
+    async fn ancestor_statuses(
         &self,
-        world: &GwWorld,
+        kind: Kind,
+        current: Vec<(NsName, Value)>,
         plans: &[(NsName, GatewayPlan)],
         now: DateTime<Utc>,
     ) {
         let mut ours: BTreeMap<&NsName, Vec<(Value, Vec<Condition>)>> = BTreeMap::new();
         for (gateway, plan) in plans {
-            for (policy, conditions) in &plan.backend_tls {
+            let list = if kind == Kind::RoutePolicy {
+                &plan.route_policies
+            } else {
+                &plan.backend_tls
+            };
+            for (policy, conditions) in list {
                 let ancestor = json!({
                     "group": GATEWAY_GROUP,
                     "kind": "Gateway",
@@ -779,18 +807,17 @@ impl Ctl {
                     .push((ancestor, conditions.clone()));
             }
         }
-        let ar = Kind::BackendTlsPolicy.resource();
-        for p in &world.backend_tls {
-            let key = &p.meta.key;
+        let ar = kind.resource();
+        for (key, status) in &current {
             let entries = ours.get(key).map(Vec::as_slice).unwrap_or(&[]);
-            let rendered = render_ancestor_status(&p.status, CONTROLLER_NAME, entries, now);
+            let rendered = render_ancestor_status(status, CONTROLLER_NAME, entries, now);
             let empty = rendered["ancestors"].as_array().is_none_or(Vec::is_empty);
-            if rendered == p.status || (empty && p.status.get("ancestors").is_none()) {
+            if rendered == *status || (empty && status.get("ancestors").is_none()) {
                 continue;
             }
             let api: Api<DynamicObject> =
                 Api::namespaced_with(self.client.clone(), &key.namespace, &ar);
-            write_status(&api, &key.name, &p.status, rendered, "BackendTLSPolicy").await;
+            write_status(&api, &key.name, status, rendered, &ar.kind).await;
         }
     }
 
@@ -1627,6 +1654,7 @@ pub(crate) async fn run(
         issuer: (None, None),
         secrets: RefCache::new(1, Vec::new()),
         client_cas: RefCache::new(1, Vec::new()),
+        logins: RefCache::new(1, Vec::new()),
         endpoints: EndpointGuard::default(),
         notify: Arc::clone(&notify),
         bundle: (None, None),
@@ -1645,6 +1673,7 @@ pub(crate) async fn run(
                 getrandom::fill(&mut salt_key)
                     .map_err(|e| anyhow::anyhow!("random salt key: {e}"))?;
                 let namespaces = ctl.cfg.gateway_namespaces.len();
+                ctl.logins = RefCache::new(namespaces, salt_key.clone());
                 ctl.secrets = RefCache::new(namespaces, salt_key);
                 ctl.client_cas = RefCache::new(namespaces, Vec::new());
                 ctl.leading = Some(Leading::new(st.epoch));

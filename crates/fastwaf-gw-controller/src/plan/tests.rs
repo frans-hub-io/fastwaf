@@ -14,6 +14,7 @@ use crate::model::{
 use crate::status::Condition;
 
 mod http;
+mod route_policy;
 
 const NS: &str = "app";
 
@@ -441,8 +442,13 @@ fn handshake(p: &GatewayPlan, listener: &str, client: Option<(&str, &str)>) -> b
             (o.digest, std::sync::Arc::new(c.unwrap()))
         })
         .collect();
+    let secrets = fastwaf_gw_model::apply::SecretMap {
+        certs,
+        ..Default::default()
+    };
     let snapshot =
-        fastwaf_gw_model::apply::build_gateway_snapshot(&manifest, &objects, &certs, None).unwrap();
+        fastwaf_gw_model::apply::build_gateway_snapshot(&manifest, &objects, &secrets, None)
+            .unwrap();
     let id = topo_listener(p, listener).id;
     let server = snapshot.listener(id).unwrap().tls.clone().unwrap();
     let mut roots = rustls::RootCertStore::empty();

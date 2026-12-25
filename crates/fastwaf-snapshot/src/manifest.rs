@@ -53,6 +53,9 @@ pub enum ObjectKind {
     /// One listener certificate with its private key (`TlsCertIr`). Secret: never cached,
     /// listed or served back.
     GwTlsCert,
+    /// Client secret and cookie keys of one OpenID Connect login (`OidcCredentialsIr`). Secret,
+    /// as `GwTlsCert`.
+    GwOidcCredentials,
 }
 
 impl ObjectKind {
@@ -67,12 +70,14 @@ impl ObjectKind {
                 | ObjectKind::GwPolicy
                 | ObjectKind::GwClientCa
                 | ObjectKind::GwTlsCert
+                | ObjectKind::GwOidcCredentials
         )
     }
 
-    /// True for kinds that carry private keys (only `GW_TLS_CERT`).
+    /// True for kinds that carry private keys or other secrets (`GW_TLS_CERT` and
+    /// `GW_OIDC_CREDENTIALS`).
     pub fn is_secret(self) -> bool {
-        self == ObjectKind::GwTlsCert
+        matches!(self, ObjectKind::GwTlsCert | ObjectKind::GwOidcCredentials)
     }
 }
 
@@ -350,6 +355,7 @@ pub(crate) mod tests {
                 object(Digest::sha256(b"gw-policy"), ObjectKind::GwPolicy),
                 object(Digest::sha256(b"gw-client-ca"), ObjectKind::GwClientCa),
                 object(Digest::sha256(b"gw-tls-cert"), ObjectKind::GwTlsCert),
+                object(Digest::sha256(b"gw-oidc"), ObjectKind::GwOidcCredentials),
             ],
             digest: Digest::from_bytes([0; 32]),
         }
@@ -404,6 +410,7 @@ pub(crate) mod tests {
             ObjectKind::GwPolicy,
             ObjectKind::GwClientCa,
             ObjectKind::GwTlsCert,
+            ObjectKind::GwOidcCredentials,
         ]
         .iter()
         .map(|k| serde_json::to_string(k).unwrap())
@@ -423,6 +430,7 @@ pub(crate) mod tests {
                 "\"GW_POLICY\"",
                 "\"GW_CLIENT_CA\"",
                 "\"GW_TLS_CERT\"",
+                "\"GW_OIDC_CREDENTIALS\"",
             ]
         );
         let gateway: Vec<ObjectKind> = gateway_sample(1, 1)
@@ -433,7 +441,7 @@ pub(crate) mod tests {
         assert!(gateway.iter().all(|k| k.is_gateway()));
         assert_eq!(
             gateway.iter().filter(|k| k.is_secret()).collect::<Vec<_>>(),
-            [&ObjectKind::GwTlsCert]
+            [&ObjectKind::GwTlsCert, &ObjectKind::GwOidcCredentials]
         );
         for k in sample(1, 1).objects.iter().map(|o| o.kind) {
             assert!(!k.is_gateway() && !k.is_secret());
@@ -465,6 +473,7 @@ pub(crate) mod tests {
             ObjectKind::GwPolicy,
             ObjectKind::GwClientCa,
             ObjectKind::GwTlsCert,
+            ObjectKind::GwOidcCredentials,
         ] {
             let mut m = sample(1, 1);
             m.objects.push(ObjectRef {

@@ -629,7 +629,8 @@ fn kind_label(kind: ObjectKind) -> &'static str {
         | ObjectKind::GwEndpoints
         | ObjectKind::GwPolicy
         | ObjectKind::GwClientCa
-        | ObjectKind::GwTlsCert => "gateway",
+        | ObjectKind::GwTlsCert
+        | ObjectKind::GwOidcCredentials => "gateway",
     }
 }
 

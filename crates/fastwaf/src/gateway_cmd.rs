@@ -351,7 +351,7 @@ async fn run_controllers(
     wiring: &Wiring,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    let joined = Arc::new(GatewayWaf::default());
+    let joined = Arc::new(GatewayWaf::watching(&waf.watch_namespaces));
     let client = crate::controller_cmd::client().await?;
     let stop = shutdown.child_token();
     let both = |r| {

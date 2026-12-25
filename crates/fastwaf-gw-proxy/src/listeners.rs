@@ -55,7 +55,8 @@
 //! listener ([`fastwaf_gw_model::GatewaySnapshot::listener_for`]), and the connection is
 //! passed through or terminated with that listener's configuration. HTTPS listeners belong to
 //! the same socket. HTTP listeners share a port too; the `Host` of each request selects one
-//! ([`crate::http`]).
+//! ([`crate::http`]). HTTPS listeners with `http3` have a UDP socket as well
+//! ([`crate::quic`]).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -102,7 +103,7 @@ pub const BIND_RETRY_MAX: Duration = Duration::from_secs(60);
 /// expiry) before it reads the clock again.
 pub const CLOCK_STEP: Duration = Duration::from_secs(60);
 /// How much longer than `drain.flushMs` a connection asked to close may take.
-const CLOSE_GRACE: Duration = Duration::from_millis(500);
+pub(crate) const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// Connections of the pod that may wait at once for the memory of a closed one.
 pub const ROOM_WAITERS: usize = 256;
 /// Those of one source.
@@ -211,7 +212,7 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
     let lid = conn.listener_id();
     let same_socket = snap
         .listener(lid)
-        .is_some_and(|l| BindKey::of(&l.ir) == conn.key);
+        .is_some_and(|l| conn.key.serves(&l.ir) && conn.certificates_kept(&l.ir));
     if !same_socket {
         return false;
     }
@@ -379,6 +380,11 @@ impl ListenerManager {
                 .entry(BindKey::of(&l.ir))
                 .or_default()
                 .push((l.ir.id, (l.ir.name.clone(), protocol_label(l.ir.protocol))));
+            let quic = BindKey::quic(l.ir.port);
+            if quic.serves(&l.ir) {
+                let labels = (l.ir.name.clone(), quic.protocol_label());
+                wanted.entry(quic).or_default().push((l.ir.id, labels));
+            }
         }
         let bound_gauge = |(name, protocol): &(String, &'static str), v: i64| {
             self.ctx
@@ -634,6 +640,14 @@ impl ListenerManager {
                 let sock = Arc::new(bind_udp(self.ctx.bind_ip, key.port)?);
                 tokio::spawn(crate::udp::serve(sock, key, state, ctx, stop.clone()))
             }
+            L4Protocol::Https => {
+                let sock = std::net::UdpSocket::bind(SocketAddr::new(self.ctx.bind_ip, key.port))?;
+                self.ctx.conns.add_listener(&state);
+                tokio::spawn(crate::quic::serve(sock, key, state, ctx, stop.clone()));
+                // The socket stays for the open connections; nobody waits for them here.
+                let stop = stop.clone();
+                tokio::spawn(async move { stop.cancelled().await })
+            }
             _ => {
                 let listener = bind_tcp(self.ctx.bind_ip, key.port)?;
                 self.ctx.conns.add_listener(&state);
@@ -703,23 +717,23 @@ pub fn hold_peer_for_recheck(
 }
 
 /// An admitted connection: its slot, its budget reservation and its table entry.
-struct Admitted {
+pub(crate) struct Admitted {
     /// The socket's first listener (the only one unless TLS listeners share the port).
     listener: ListenerId,
-    name: String,
+    pub(crate) name: String,
     mode: ListenerMode,
     /// Several TLS listeners share the port: the SNI selects the listener.
-    shared: bool,
+    pub(crate) shared: bool,
     /// Socket buffer size of the admitting listener (`limits.socketBufferBytes`, else
     /// `budget.socketBufferBytes`) in the snapshot that admitted the connection.
     socket_buffer: u32,
     _slot: SlotGuard,
-    _reservation: Reservation,
+    pub(crate) reservation: Reservation,
     claim: Claim,
-    guard: ConnGuard,
+    pub(crate) guard: ConnGuard,
 }
 
-fn override_audit(ctx: &Ctx, name: &str, mode: ListenerMode, ip: IpAddr) {
+pub(crate) fn override_audit(ctx: &Ctx, name: &str, mode: ListenerMode, ip: IpAddr) {
     if mode != ListenerMode::Enforce {
         ctx.audit.emit(AuditEvent {
             kind: "override_connection",
@@ -783,16 +797,16 @@ fn audit_evicted(ctx: &Ctx, closed: &ConnInfo) {
 }
 
 /// A connection that holds its slot, before its memory is reserved.
-struct Slotted {
+pub(crate) struct Slotted {
     key: BindKey,
     state: Arc<ListenerState>,
     ip: IpAddr,
     claim: Claim,
     slot: SlotGuard,
-    full: bool,
+    pub(crate) full: bool,
 }
 
-fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
+pub(crate) fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
     ctx.metrics.connection(name, r.label());
     ctx.audit.refused(name, ip, r.label());
     if r == Refusal::Admission {
@@ -804,14 +818,14 @@ fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
 }
 
 /// The listener whose caps and rate count on a bound socket, and whether others share it.
-fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&CompiledListener, bool)> {
+pub(crate) fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&CompiledListener, bool)> {
     let mut on = key.listeners(snap);
     let first = on.next()?;
     Some((first, on.next().is_some()))
 }
 
 /// Whether the CIDR lists of at least one listener on the socket let `ip` in.
-fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
+pub(crate) fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
     key.listeners(snap).any(|l| cidr_allowed(&l.ir.limits, ip))
 }
 
@@ -819,7 +833,7 @@ fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
 /// several TLS listeners the peer must be allowed by the CIDR lists of at least one of them,
 /// and the caps and the rate come from the port's first listener; the selected listener's CIDR
 /// lists are checked again after the SNI is known.
-fn take_slot(
+pub(crate) fn take_slot(
     ctx: &Ctx,
     snap: &GatewaySnapshot,
     key: BindKey,
@@ -854,7 +868,7 @@ fn take_slot(
 
 /// The rest of the admission, once the connection's memory is reserved (`None`: the budget is
 /// spent).
-fn admit(
+pub(crate) fn admit(
     ctx: &Ctx,
     snap: &GatewaySnapshot,
     mut s: Slotted,
@@ -894,7 +908,7 @@ fn admit(
         socket_buffer: l.ir.limits.socket_buffer(&snap.settings.budget),
         claim: s.claim.registered(),
         _slot: s.slot,
-        _reservation: reservation,
+        reservation,
         guard,
     })
 }
@@ -1198,7 +1212,7 @@ async fn serve_http(
         return "no_route";
     };
     let needed = listener.connection_reserve(protocol == Protocol::Http2);
-    let extra = needed.saturating_sub(adm._reservation.bytes());
+    let extra = needed.saturating_sub(adm.reservation.bytes());
     let Some(_reservation) =
         reserve_making_room(ctx, conn.key, &mut adm.claim.clone(), extra).await
     else {
@@ -1251,11 +1265,11 @@ async fn serve_http(
     }
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     i64::try_from(crate::audit::now_ms() / 1000).unwrap_or(i64::MAX)
 }
 
-fn client_cert_expired(ctx: &Ctx, conn: &ConnInfo, mode: &'static str) {
+pub(crate) fn client_cert_expired(ctx: &Ctx, conn: &ConnInfo, mode: &'static str) {
     ctx.audit.emit(AuditEvent {
         kind: CLIENT_CERT_EXPIRED,
         listener: conn.listener_name(),
@@ -1270,7 +1284,11 @@ fn client_cert_expired(ctx: &Ctx, conn: &ConnInfo, mode: &'static str) {
 /// Asks the connection to close once its client certificate has expired (close reason
 /// `client_cert_expired`, amendment A40-P), unless the listener asks for no client certificate
 /// any more. Never returns: the connection ends through its drain.
-async fn close_at_expiry(ctx: &Ctx, conn: &ConnInfo, expires: Option<i64>) -> Infallible {
+pub(crate) async fn close_at_expiry(
+    ctx: &Ctx,
+    conn: &ConnInfo,
+    expires: Option<i64>,
+) -> Infallible {
     if let Some(last) = expires {
         let until_ms = u64::try_from(last.saturating_add(1).saturating_mul(1000)).unwrap_or(0);
         loop {

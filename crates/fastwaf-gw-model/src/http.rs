@@ -31,7 +31,9 @@ use crate::ir::{L4Protocol, ListenerIr, MAX_WEIGHT, Problems, RouteKindIr, codes
 use crate::store::{host_score, normalize_host};
 
 mod features;
+mod fetch;
 pub use features::*;
+pub use fetch::*;
 
 /// Longest HTTP timeout: one day.
 pub const MAX_HTTP_TIMEOUT_MS: u32 = 86_400_000;
@@ -322,6 +324,9 @@ impl HttpListenerIr {
         }
         if let Some(http3) = &self.http3 {
             http3.problems(&mut out);
+            if c.proxy_protocol {
+                out.push("http.http3 with http.clientAddress.proxyProtocol".to_owned());
+            }
         }
         if let Some(ClientAddressHeader::Custom { name }) = &c.header
             && (!is_lower_token(name)
@@ -610,6 +615,8 @@ pub enum RefuseReason {
     Unsupported,
     /// The rule has no backend with a weight above 0.
     NoBackend,
+    /// A policy of the rule cannot be applied, and the rule must not be served without it.
+    Policy,
 }
 
 /// One `backendRefs[]` entry.
@@ -867,6 +874,12 @@ pub(crate) fn validate_http_routes(
                 continue;
             };
             features::validate_credentials(manifest, &what, features, p);
+            if let Some(path) = uncovered_login_path(&r.rules, features) {
+                p.push(
+                    codes::ROUTE,
+                    format!("{what}: no match for {path} of the login"),
+                );
+            }
             for (i, m) in features.mirrors.iter().enumerate() {
                 let what = format!("{what} mirror {i}");
                 validate_target(manifest, &what, r.kind, &m.target, p);
@@ -1018,14 +1031,6 @@ fn validate_rule(
         for problem in features.problems() {
             bad(true, problem);
         }
-        if let Some(AuthenticationIr::Oidc(oidc)) = &features.authentication {
-            for path in [&oidc.callback_path, &oidc.logout_path] {
-                bad(
-                    !rule.matches.iter().any(|m| covers_path(&m.path, path)),
-                    format!("no match for {path} of the login"),
-                );
-            }
-        }
     }
     let HttpActionIr::Forward { backends } = &rule.action else {
         return;
@@ -1044,6 +1049,36 @@ fn validate_rule(
         }
         validate_target(manifest, &what, kind, &b.target, p);
     }
+}
+
+/// The callback or logout path of a login that no rule with the same login serves.
+pub fn uncovered_login_path<'f>(
+    rules: &[HttpRuleIr],
+    features: &'f RuleFeaturesIr,
+) -> Option<&'f str> {
+    let login = features.authentication.as_ref()?;
+    let AuthenticationIr::Oidc(oidc) = login else {
+        return None;
+    };
+    let served = |path: &str| {
+        rules
+            .iter()
+            .filter(|r| {
+                !matches!(r.action, HttpActionIr::Refuse { .. })
+                    && r.features.as_ref().and_then(|f| f.authentication.as_ref()) == Some(login)
+            })
+            .flat_map(|r| &r.matches)
+            .any(|m| {
+                m.headers.is_empty()
+                    && m.query.is_empty()
+                    && m.method.as_deref().is_none_or(|m| m == "GET")
+                    && covers_path(&m.path, path)
+            })
+    };
+    [&oidc.callback_path, &oidc.logout_path]
+        .into_iter()
+        .map(String::as_str)
+        .find(|p| !served(p))
 }
 
 fn covers_path(own: &HttpPathIr, path: &str) -> bool {

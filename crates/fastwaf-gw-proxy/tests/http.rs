@@ -12,6 +12,7 @@ use fastwaf_core::{Digest, RouteKind};
 use fastwaf_gw_model::http::*;
 use fastwaf_gw_model::ir::*;
 use fastwaf_gw_model::{ListenerId, RouteId};
+use fastwaf_http_core::http3_client::Client;
 use fastwaf_ir::{
     BindingTableIr, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
     UnmappedBindingIr, to_canonical_vec,
@@ -23,7 +24,14 @@ use tokio::net::TcpListener;
 const ATTACK: &str = "/orders?id=1%27%20OR%20%271%27%3D%271";
 
 /// An HTTP/1.1 backend that answers with its name and records the request heads.
-async fn web(name: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+async fn web(name: &'static str) -> (SocketAddr, Seen) {
+    web_with(name, "").await
+}
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// The same with more response headers, each with its line end.
+async fn web_with(name: &'static str, headers: &'static str) -> (SocketAddr, Seen) {
     let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
     let addr = l.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -44,7 +52,7 @@ async fn web(name: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     .unwrap()
                     .push(String::from_utf8_lossy(&raw).to_ascii_lowercase());
                 let answer = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{name}",
+                    "HTTP/1.1 200 OK\r\n{headers}content-length: {}\r\n\r\n{name}",
                     name.len()
                 );
                 let _ = s.write_all(answer.as_bytes()).await;
@@ -120,6 +128,16 @@ impl Site {
         if !self.bound.contains(&name) {
             self.bound.push(name);
         }
+    }
+
+    /// The optional features of the only rule of route `id`.
+    fn features(&mut self, id: u32) -> &mut RuleFeaturesIr {
+        let route = self
+            .world
+            .http_routes
+            .iter_mut()
+            .find(|r| r.id == RouteId(id));
+        route.unwrap().rules[0].features.get_or_insert_default()
     }
 
     /// Adds the WAF part: the base rules for every route in `bound`, nothing for others.
@@ -438,4 +456,515 @@ async fn a_snapshot_that_cannot_be_served_changes_nothing() {
 
 fn unix_now() -> i64 {
     i64::try_from(fastwaf_gw_proxy::audit::now_ms() / 1000).unwrap()
+}
+
+/// Sends one request on its own connection and reads everything: the head in lower case and the
+/// body.
+async fn fetch(port: u16, request: &str) -> (String, Vec<u8>) {
+    let mut c = connect(port).await;
+    let request = format!("{request}\r\nHost: shop.example.com\r\nConnection: close\r\n\r\n");
+    c.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut raw));
+    read.await.expect("an answer in time").unwrap();
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+    (head, raw[end + 4..].to_vec())
+}
+
+async fn shop(port: u16, to: SocketAddr) -> Site {
+    let mut site = Site::new();
+    site.http_listener(1, port, L4Protocol::Http, None);
+    site.route(1, "shop", 1, "shop.example.com", to);
+    site
+}
+
+/// An Ed25519 key that signs tokens of `https://id.example.com` for `shop`.
+struct Signer(aws_lc_rs::signature::Ed25519KeyPair);
+
+impl Signer {
+    fn new() -> Self {
+        Signer(aws_lc_rs::signature::Ed25519KeyPair::generate().unwrap())
+    }
+
+    fn jwks(&self) -> String {
+        use aws_lc_rs::signature::KeyPair as _;
+        let x = base64url(self.0.public_key().as_ref());
+        format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","kid":"k","x":"{x}"}}]}}"#)
+    }
+
+    fn token(&self) -> String {
+        let claims = format!(
+            r#"{{"iss":"https://id.example.com","aud":"shop","sub":"jane","exp":{}}}"#,
+            unix_now() + 300
+        );
+        let head = base64url(br#"{"alg":"EdDSA","kid":"k"}"#);
+        let text = format!("{head}.{}", base64url(claims.as_bytes()));
+        let signature = base64url(self.0.sign(text.as_bytes()).as_ref());
+        format!("{text}.{signature}")
+    }
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn tokens(keys: JwtKeysIr) -> Option<AuthenticationIr> {
+    Some(AuthenticationIr::Jwt(JwtIr {
+        issuers: vec![JwtIssuerIr {
+            issuer: "https://id.example.com".into(),
+            audiences: vec!["shop".into()],
+            algorithms: vec![JwtAlgorithmIr::EdDSA],
+            keys,
+            clock_skew_seconds: 30,
+        }],
+        sources: vec![TokenSourceIr::Bearer],
+        optional: false,
+        claim_headers: vec![ClaimHeaderIr {
+            claim: "sub".into(),
+            header: "x-user".into(),
+        }],
+        forward_token: false,
+    }))
+}
+
+#[tokio::test]
+async fn cors_mirrors_and_compression_of_a_rule() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, seen) = web_with("a page", "content-type: text/plain\r\n").await;
+    let (copy, copies) = web("copy").await;
+    let mut site = shop(port, to).await;
+    let endpoints = site.world.endpoints("copy", copy);
+    *site.features(1) = RuleFeaturesIr {
+        cors: Some(CorsIr {
+            allow_origins: vec!["https://app.example.com".into()],
+            allow_credentials: false,
+            allow_methods: vec!["PUT".into()],
+            allow_headers: vec![],
+            expose_headers: vec![],
+            max_age: 60,
+        }),
+        mirrors: vec![MirrorIr {
+            target: HttpTargetIr::Service {
+                endpoints,
+                protocol: AppProtocolIr::Http1,
+                tls: None,
+            },
+            numerator: 1,
+            denominator: 1,
+        }],
+        compression: Some(CompressionIr {
+            encodings: vec![ContentCodingIr::Gzip],
+            types: vec![],
+            min_bytes: 0,
+            sensitive: false,
+        }),
+        ..RuleFeaturesIr::default()
+    };
+    site.apply(&proxy).await;
+    let origin = "Origin: https://app.example.com\r\n";
+    let (head, _) = fetch(
+        port,
+        &format!("OPTIONS / HTTP/1.1\r\n{origin}Access-Control-Request-Method: PUT"),
+    )
+    .await;
+    assert!(head.contains("access-control-allow-methods: put"), "{head}");
+    assert!(seen.lock().unwrap().is_empty(), "a preflight stays here");
+    let (head, body) = fetch(
+        port,
+        &format!("GET / HTTP/1.1\r\n{origin}Accept-Encoding: gzip"),
+    )
+    .await;
+    assert!(head.contains("access-control-allow-origin: https://app.example.com"));
+    assert!(head.contains("content-encoding: gzip"), "{head}");
+    assert!(body != b"a page");
+    eventually("the copy", Duration::from_secs(5), || {
+        copies.lock().unwrap().len() == 1
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rule_with_tokens_refuses_others() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, seen) = web("shop").await;
+    let signer = Signer::new();
+    let mut site = shop(port, to).await;
+    site.features(1).authentication = tokens(JwtKeysIr::Inline {
+        jwks: signer.jwks(),
+    });
+    site.apply(&proxy).await;
+    let (head, _) = fetch(port, "GET / HTTP/1.1").await;
+    assert!(head.starts_with("http/1.1 401"), "{head}");
+    let bearer = format!(
+        "GET / HTTP/1.1\r\nX-User: root\r\nAuthorization: Bearer {}",
+        signer.token()
+    );
+    let (head, _) = fetch(port, &bearer).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let (head, _) = fetch(port, &bearer.replace("GET /", &format!("GET {ATTACK}"))).await;
+    assert!(head.starts_with("http/1.1 403"), "{head}");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("x-user: jane") && !seen[0].contains("root"));
+        assert!(!seen[0].contains("authorization"));
+    }
+
+    // Keys the proxy cannot use cost the rule, not the snapshot.
+    site.features(1).authentication = tokens(JwtKeysIr::Inline { jwks: "{}".into() });
+    site.apply(&proxy).await;
+    assert!(fetch(port, &bearer).await.0.starts_with("http/1.1 500"));
+}
+
+/// A server of `body` with TLS on 127.0.0.1, the PEM of its CA, and the requests it got.
+async fn key_server(body: String) -> (SocketAddr, String, Seen) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, SanType};
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+    let key = KeyPair::generate().unwrap();
+    let mut leaf = CertificateParams::new(Vec::<String>::new()).unwrap();
+    leaf.subject_alt_names.push(SanType::IpAddress(LOCAL));
+    let leaf = leaf
+        .signed_by(&key, &Issuer::from_params(&ca, &ca_key))
+        .unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Seen::default();
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let Ok(mut s) = acceptor.accept(s).await else {
+                continue;
+            };
+            let mut buf = [0; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+            let _ = s.write_all(format!("{head}{body}").as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+    (addr, ca_pem, seen)
+}
+
+#[tokio::test]
+async fn remote_keys_are_fetched_from_permitted_addresses_and_kept_across_snapshots() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, _) = web("shop").await;
+    let signer = Signer::new();
+    let (keys, ca_pem, asked) = key_server(signer.jwks()).await;
+    let mut site = shop(port, to).await;
+    let remote = |path: &str| JwtKeysIr::Remote {
+        url: format!("https://{keys}{path}"),
+        ca_pem: Some(ca_pem.clone()),
+    };
+    site.world.settings.fetch = Some(FetchIr::default());
+    site.features(1).authentication = tokens(remote("/a"));
+    site.apply(&proxy).await;
+    let bearer = format!("GET / HTTP/1.1\r\nAuthorization: Bearer {}", signer.token());
+    let (head, _) = fetch(port, &bearer).await;
+    assert!(head.starts_with("http/1.1 503"), "not permitted: {head}");
+    assert!(asked.lock().unwrap().is_empty());
+
+    site.world.settings.fetch = Some(FetchIr {
+        allowed_cidrs: vec!["127.0.0.0/8".parse().unwrap()],
+    });
+    site.features(1).authentication = tokens(remote("/b"));
+    site.apply(&proxy).await;
+    assert!(fetch(port, &bearer).await.0.starts_with("http/1.1 200"));
+    let (other, _) = web("other").await;
+    let auth = site.features(1).authentication.clone();
+    site.route(1, "shop", 1, "shop.example.com", other);
+    site.features(1).authentication = auth;
+    site.apply(&proxy).await;
+    assert_eq!(fetch(port, &bearer).await.1, b"other");
+    assert_eq!(asked.lock().unwrap().len(), 1, "the keys are kept");
+}
+
+#[tokio::test]
+async fn a_login_sends_the_browser_to_the_provider() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, seen) = web("shop").await;
+    let mut site = Site::new();
+    site.http_listener(1, port, L4Protocol::Https, Some("a.example.com"));
+    let cert = site.world.cert("a");
+    site.world.terminate(1, vec![cert]);
+    site.route(1, "shop", 1, "a.example.com", to);
+    let credentials = site.world.login_credentials("hidden");
+    site.features(1).authentication = Some(AuthenticationIr::Oidc(Box::new(OidcIr {
+        issuer: "https://id.example.com".into(),
+        endpoints: Some(OidcEndpointsIr {
+            authorization: "https://id.example.com/authorize".into(),
+            token: "https://id.example.com/token".into(),
+            jwks: "https://id.example.com/keys".into(),
+            end_session: None,
+        }),
+        ca_pem: None,
+        client_id: "shop".into(),
+        credentials,
+        scopes: vec![],
+        algorithms: vec![JwtAlgorithmIr::ES256],
+        cookie_name: "session".into(),
+        callback_path: "/oauth2/callback".into(),
+        logout_path: "/oauth2/logout".into(),
+        after_logout: None,
+        session_seconds: 3600,
+        claim_headers: vec![],
+        forward_access_token: false,
+    })));
+    site.apply(&proxy).await;
+    let mut tls = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    let request = "GET / HTTP/1.1\r\nHost: a.example.com\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nConnection: close\r\n\r\n";
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_string(&mut raw)).await;
+    assert!(raw.contains("https://id.example.com/authorize?"), "{raw}");
+    assert!(raw.contains("client_id=shop") && !raw.contains("hidden"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_cache_outlives_snapshots_but_not_a_change_of_its_routes() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, seen) = web_with("shop", "cache-control: max-age=600\r\n").await;
+    let mut site = shop(port, to).await;
+    let http = site.world.listener_mut(1).http.as_mut().unwrap();
+    http.cache = Some(ListenerCacheIr {
+        max_bytes: 1024 * 1024,
+        max_entry_bytes: 1024,
+        max_ttl_seconds: 600,
+    });
+    site.features(1).cache = Some(CacheRuleIr::default());
+    site.apply(&proxy).await;
+    let count = || seen.lock().unwrap().len();
+    for _ in 0..3 {
+        assert_eq!(fetch(port, "GET / HTTP/1.1").await.1, b"shop");
+        site.apply(&proxy).await;
+    }
+    assert_eq!(count(), 1, "the same configuration keeps the responses");
+
+    site.features(1).web_socket = Some(WebSocketIr::default());
+    site.apply(&proxy).await;
+    assert_eq!(fetch(port, "GET / HTTP/1.1").await.1, b"shop");
+    assert_eq!(count(), 2, "the route changed");
+
+    site.bound.clear();
+    site.apply(&proxy).await;
+    let (head, _) = fetch(port, "GET / HTTP/1.1").await;
+    assert!(
+        head.starts_with("http/1.1 503"),
+        "no policy, no answer: {head}"
+    );
+}
+
+#[tokio::test]
+async fn long_websocket_messages_end_the_connection() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let to = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0; 4096];
+        while !raw.ends_with(b"\r\n\r\n") {
+            let n = s.read(&mut buf).await.unwrap();
+            raw.extend_from_slice(&buf[..n]);
+        }
+        let head = String::from_utf8(raw).unwrap();
+        let key = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("sec-websocket-key:")
+                    .then(|| l[18..].trim().to_owned())
+            })
+            .unwrap();
+        let hash = aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+        );
+        use base64::Engine as _;
+        let accept = base64::engine::general_purpose::STANDARD.encode(hash);
+        let answer = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        s.write_all(answer.as_bytes()).await.unwrap();
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 {
+                return;
+            }
+        }
+    });
+    let mut site = shop(port, to).await;
+    site.features(1).web_socket = Some(WebSocketIr {
+        max_frame_bytes: 125,
+        max_message_bytes: 200,
+    });
+    site.apply(&proxy).await;
+    let mut c = connect(port).await;
+    c.write_all(b"GET / HTTP/1.1\r\nHost: shop.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n").await.unwrap();
+    assert_eq!(answer(&mut c).await.0, 101);
+    // A masked binary frame that announces 126 bytes.
+    c.write_all(&[0x82, 0xfe, 0, 126, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    let mut close = [0; 4];
+    let read = tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut close));
+    read.await.unwrap().unwrap();
+    assert_eq!(
+        (close[0], u16::from_be_bytes([close[2], close[3]])),
+        (0x88, 1009)
+    );
+}
+
+async fn http3(from: u8, port: u16, name: &str, client: Option<&str>) -> Result<Client, String> {
+    let from = SocketAddr::from(([127, 0, 0, from], 0));
+    let to = SocketAddr::new(LOCAL, port);
+    let tls = client_config(client);
+    let connecting = Client::connect(from, to, name, &tls);
+    tokio::time::timeout(Duration::from_secs(10), connecting)
+        .await
+        .unwrap()
+}
+
+/// Two HTTPS listeners on a port, the first one with HTTP/3.
+async fn http3_site(port: u16) -> Site {
+    let (shop, _) = web("shop").await;
+    let mut site = Site::new();
+    for (id, host) in [(1, "a.example.com"), (2, "b.example.com")] {
+        site.http_listener(id, port, L4Protocol::Https, Some(host));
+        let cert = site.world.cert(&host[..1]);
+        site.world.terminate(id, vec![cert]);
+    }
+    site.route(1, "shop", 1, "a.example.com", shop);
+    http3_of(&mut site).max_connections = 3;
+    site
+}
+
+fn http3_of(site: &mut Site) -> &mut Http3Ir {
+    let http = site.world.listener_mut(1).http.as_mut().unwrap();
+    http.http3.get_or_insert_default()
+}
+
+#[tokio::test]
+async fn http3_follows_the_rules_of_its_listener() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut site = http3_site(port).await;
+    site.world.listener_mut(1).limits.max_connections_per_source = 1;
+    site.world.listener_mut(1).limits.deny_cidrs = vec!["127.0.0.9/32".parse().unwrap()];
+    site.apply(&proxy).await;
+
+    let mut tls = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    let head = "GET / HTTP/1.1\r\nhost: a.example.com\r\nconnection: close\r\n\r\n";
+    tls.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let _ = tls.read_to_string(&mut answer).await;
+    let offer = format!("alt-svc: h3=\":{port}\"; ma=86400");
+    assert!(answer.contains(&offer), "{answer}");
+
+    let mut c = http3(1, port, "a.example.com", None).await.unwrap();
+    let (status, _, body) = c.get("https://a.example.com/").await.unwrap();
+    assert_eq!((status, body.as_slice()), (200, b"shop".as_slice()));
+    let attack = c.get(&format!("https://a.example.com{ATTACK}")).await;
+    assert_eq!(attack.unwrap().0, 403);
+    assert_eq!(c.get("https://b.example.com/").await.unwrap().0, 421);
+
+    assert!(http3(1, port, "a.example.com", None).await.is_err());
+    assert!(http3(2, port, "b.example.com", None).await.is_err());
+    assert!(http3(9, port, "a.example.com", None).await.is_err());
+    let m = &proxy.ctx.metrics;
+    for result in ["source_full", "denied"] {
+        assert_eq!(m.connections_value("l1", result), 1, "{result}");
+    }
+    assert_eq!(m.closed_value("l1", "sni"), 1);
+
+    // Another certificate ends the connections made with the old one.
+    let cert = site.world.cert("b");
+    site.world.terminate(1, vec![cert]);
+    site.apply(&proxy).await;
+    let closed = tokio::time::timeout(Duration::from_secs(20), c.closed());
+    closed.await.unwrap();
+    eventually("the close", Duration::from_secs(5), || {
+        proxy.ctx.conns.all().is_empty()
+    })
+    .await;
+
+    // Without http3 the port is closed, and TCP goes on.
+    let cert = site.world.cert("a");
+    site.world.terminate(1, vec![cert]);
+    site.world.listener_mut(1).http.as_mut().unwrap().http3 = None;
+    site.apply(&proxy).await;
+    assert!(http3(1, port, "a.example.com", None).await.is_err());
+    tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn http3_checks_client_certificates_and_ends_with_the_proxy() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut site = http3_site(port).await;
+    let ca = site.world.client_ca("client-ca");
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_ca = Some(ca);
+    tls.client_auth = ClientAuth::Required;
+    site.apply(&proxy).await;
+
+    if let Ok(mut c) = http3(1, port, "a.example.com", None).await {
+        assert!(c.get("https://a.example.com/").await.is_err());
+    }
+    let mut c = http3(1, port, "a.example.com", Some("client"))
+        .await
+        .unwrap();
+    assert_eq!(c.get("https://a.example.com/").await.unwrap().0, 200);
+
+    // The client of an open connection is checked against the new rules.
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_sans = vec!["nobody.example.com".into()];
+    site.apply(&proxy).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.closed());
+    closed.await.unwrap();
+    if let Ok(mut c) = http3(1, port, "a.example.com", Some("client")).await {
+        assert!(c.get("https://a.example.com/").await.is_err());
+    }
+
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_sans.clear();
+    site.world.settings.drain.accept_grace_ms = 0;
+    site.world.settings.drain.window_ms = 100;
+    site.apply(&proxy).await;
+    let mut c = http3(1, port, "a.example.com", Some("client"))
+        .await
+        .unwrap();
+    assert_eq!(c.get("https://a.example.com/").await.unwrap().0, 200);
+    proxy.shutdown().await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.closed());
+    closed.await.unwrap();
 }

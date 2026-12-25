@@ -21,9 +21,15 @@ use h3::server::{RequestResolver, RequestStream};
 use http::header::{self, HeaderMap, HeaderValue};
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body::{Body, Frame};
-use quinn::crypto::rustls::QuicServerConfig;
-use quinn::{EndpointConfig, IdleTimeout, TokioRuntime, TransportConfig, VarInt};
+use quinn::crypto::rustls::{HandshakeData, QuicServerConfig};
+use quinn::{
+    EndpointConfig, IdleTimeout, NoneTokenLog, TokioRuntime, TransportConfig,
+    ValidationTokenConfig, VarInt,
+};
 use rustls::ServerConfig;
+use rustls::pki_types::CertificateDer;
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -43,13 +49,14 @@ const PIECE: usize = 16 * 1024;
 const CONNECTION: u64 = 64 * 1024;
 /// A client that waits for a slow backend sends nothing by itself.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// How often the traffic of a connection with open requests is reported.
+const METER: Duration = Duration::from_secs(1);
 /// Time for the client to close a connection that is over.
 const LINGER: Duration = Duration::from_secs(1);
 
-/// Limits of [`Proxy::serve_quic`]. The field section is bounded by
-/// [`HeadLimits`](crate::HeadLimits).
+/// Limits of a UDP socket for [`Proxy::serve_quic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Http3Options {
+pub struct QuicLimits {
     /// Connections at a time; more are refused.
     pub max_connections: usize,
     /// Handshakes at a time; packets that would start another one are dropped.
@@ -57,13 +64,34 @@ pub struct Http3Options {
     /// From this many handshakes on, a client must first prove its address (Retry). With 0 it
     /// always must.
     pub retry_from: usize,
-    /// Concurrent requests of a connection.
+}
+
+impl Default for QuicLimits {
+    fn default() -> Self {
+        QuicLimits {
+            max_connections: 1000,
+            max_handshakes: 256,
+            retry_from: 32,
+        }
+    }
+}
+
+/// Limits of one HTTP/3 connection. The field section is bounded by
+/// [`HeadLimits`](crate::HeadLimits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Http3Options {
+    /// Time for the handshake.
+    pub handshake_timeout: Duration,
+    /// A client from which nothing at all came for this long has vanished. It should not be
+    /// shorter than the idle limits of the [`Listener`].
+    pub max_silence: Duration,
+    /// Concurrent requests.
     pub max_concurrent_streams: u32,
     /// Flow-control window of a stream.
     pub stream_window: u32,
     /// Flow-control window of the connection.
     pub connection_window: u32,
-    /// Response bytes of a connection that are sent or wait and are not confirmed.
+    /// Response bytes that are sent or wait and are not confirmed.
     pub max_send_buffer: u32,
     /// Requests the client may break off beyond those that were answered; more end the
     /// connection.
@@ -73,9 +101,8 @@ pub struct Http3Options {
 impl Default for Http3Options {
     fn default() -> Self {
         Http3Options {
-            max_connections: 1000,
-            max_handshakes: 256,
-            retry_from: 32,
+            handshake_timeout: Duration::from_secs(10),
+            max_silence: Duration::from_secs(61),
             max_concurrent_streams: 100,
             stream_window: 64 * 1024,
             connection_window: 256 * 1024,
@@ -103,26 +130,62 @@ impl AltSvc {
 
 /// The caller's say on QUIC connections. It must not block.
 pub trait QuicAdmission: Send + Sync + 'static {
-    /// Asked before the handshake of a client. `None` refuses it; the value is dropped when the
-    /// connection has ended, for limits per address.
-    fn accept(&self, peer: SocketAddr) -> Option<Reservation> {
-        let _ = peer;
-        Some(Box::new(()))
-    }
-
-    /// The hosts a connection may be used for, from the name in its handshake
-    /// ([`ConnectionInfo::tls_scope`]).
-    fn tls_scope(&self, server_name: Option<&str>) -> Option<TlsScope> {
-        let _ = server_name;
-        None
-    }
+    /// Asked before the handshake of a client. Unless `validated`, the address may be forged.
+    fn accept(&self, peer: SocketAddr, validated: bool) -> QuicDecision;
 }
 
-/// Admits every connection for every host.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AdmitAll;
+/// What becomes of a client before its handshake.
+pub enum QuicDecision {
+    /// It is refused.
+    Refuse,
+    /// It must first prove its address. It is refused when it has done so already.
+    Retry,
+    /// Its handshake begins.
+    Serve(Box<QuicGuest>),
+}
 
-impl QuicAdmission for AdmitAll {}
+/// A client whose handshake may begin.
+pub struct QuicGuest {
+    /// Certificates and the rules for those of clients. It needs TLS 1.3 with
+    /// `TLS13_AES_128_GCM_SHA256`; the protocols for ALPN are set by the proxy.
+    pub tls: Arc<ServerConfig>,
+    /// Limits of the connection.
+    pub options: Http3Options,
+    /// Asks the connection to end: requests in progress are done or
+    /// [`Timeouts::drain`](crate::Timeouts::drain) is over.
+    pub drain: CancellationToken,
+    /// Ends the connection at once, also during the handshake.
+    pub kill: CancellationToken,
+    /// Called when the handshake is done; dropped when it fails. `None` closes the connection
+    /// before a request is read.
+    pub ready: Box<dyn FnOnce(QuicPeer) -> Option<QuicSite> + Send>,
+}
+
+/// What a client showed in its handshake.
+#[derive(Clone, Debug, Default)]
+pub struct QuicPeer {
+    /// The name it asked for.
+    pub server_name: Option<String>,
+    /// Its certificate, verified by the TLS configuration, and those above it. For a resumed
+    /// session they are from its first handshake.
+    pub certificates: Vec<CertificateDer<'static>>,
+}
+
+/// Called with the bytes received and sent since the last call. There are calls while requests
+/// are open, and when one begins or ends.
+pub type QuicTraffic = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+/// Where a connection is served.
+pub struct QuicSite {
+    /// The listener.
+    pub listener: Arc<Listener>,
+    /// The hosts it may be used for ([`ConnectionInfo::tls_scope`]).
+    pub tls_scope: Option<TlsScope>,
+    /// Is told about traffic.
+    pub traffic: Option<QuicTraffic>,
+    /// Dropped when the connection has ended.
+    pub held: Reservation,
+}
 
 /// Counts a handshake while it lives.
 struct Handshake(Arc<AtomicUsize>);
@@ -133,21 +196,29 @@ impl Drop for Handshake {
     }
 }
 
-fn server_config(
-    tls: &ServerConfig,
-    listener: &Listener,
-    o: &Http3Options,
-) -> io::Result<quinn::ServerConfig> {
+/// Has no certificate: every connection gets a configuration of its own.
+#[derive(Debug)]
+struct NoCertificate;
+
+impl ResolvesServerCert for NoCertificate {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+}
+
+fn unusable(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, e)
+}
+
+fn server_config(tls: &ServerConfig, o: &Http3Options) -> io::Result<quinn::ServerConfig> {
     let mut tls = tls.clone();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     tls.max_early_data_size = 0;
     tls.send_half_rtt_data = false;
-    let crypto = QuicServerConfig::try_from(tls);
-    let crypto = crypto.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let crypto = QuicServerConfig::try_from(tls).map_err(unusable)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    let timeouts = &listener.options.timeouts;
-    // The proxy ends idle connections itself; this is for clients that vanished.
-    let quiet = timeouts.idle.max(timeouts.stream_idle) + LINGER;
+    let mut tokens = ValidationTokenConfig::default();
+    tokens.sent(0).log(Arc::new(NoneTokenLog));
     let mut transport = TransportConfig::default();
     transport
         .max_concurrent_bidi_streams(o.max_concurrent_streams.into())
@@ -157,46 +228,56 @@ fn server_config(
         .receive_window(o.connection_window.into())
         .send_window(o.max_send_buffer.into())
         .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Some((quiet / 3).min(KEEP_ALIVE)))
-        .max_idle_timeout(IdleTimeout::try_from(quiet).ok());
+        .keep_alive_interval(Some((o.max_silence / 3).min(KEEP_ALIVE)))
+        .max_idle_timeout(IdleTimeout::try_from(o.max_silence).ok());
     config
         .transport_config(Arc::new(transport))
         .migration(false)
-        .max_incoming(o.max_handshakes.max(1))
-        .incoming_buffer_size(16 * 1024)
-        .incoming_buffer_size_total(16 * 1024 * o.max_handshakes.max(1) as u64);
+        // Only Retry proves an address: the keys of a configuration end with its connection.
+        .validation_token_config(tokens);
     Ok(config)
 }
 
+fn endpoint(socket: UdpSocket, limits: &QuicLimits) -> io::Result<quinn::Endpoint> {
+    socket.set_nonblocking(true)?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(unusable)?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(NoCertificate));
+    let mut config = server_config(&tls, &Http3Options::default())?;
+    let handshakes = limits.max_handshakes.max(1);
+    config
+        .max_incoming(handshakes)
+        .incoming_buffer_size(16 * 1024)
+        .incoming_buffer_size_total(16 * 1024 * handshakes as u64);
+    let runtime = Arc::new(TokioRuntime);
+    quinn::Endpoint::new(EndpointConfig::default(), Some(config), socket, runtime)
+}
+
 impl Proxy {
-    /// Serves HTTP/3 on `socket` until `drain` is cancelled and requests in progress are done
-    /// or [`Timeouts::drain`](crate::Timeouts::drain) is over. Dropping the future closes every
-    /// connection at once.
+    /// Serves HTTP/3 on `socket` for the clients that `admission` lets in. After `stop` is
+    /// cancelled no new client is served, and the future ends with the last connection.
+    /// Dropping it closes every connection at once.
     ///
-    /// `tls` needs TLS 1.3 with `TLS13_AES_128_GCM_SHA256`; the protocols for ALPN are set
-    /// here. Each connection reserves its windows from the [`MemoryBudget`](crate::MemoryBudget)
-    /// and is refused without them.
+    /// Each connection reserves its windows from the [`MemoryBudget`](crate::MemoryBudget) and
+    /// is refused without them.
     pub async fn serve_quic(
         &self,
         socket: UdpSocket,
-        tls: &ServerConfig,
-        listener: Arc<Listener>,
-        options: Http3Options,
+        limits: QuicLimits,
         admission: Arc<dyn QuicAdmission>,
-        drain: CancellationToken,
+        stop: CancellationToken,
     ) -> io::Result<()> {
-        socket.set_nonblocking(true)?;
-        let config = server_config(tls, &listener, &options)?;
-        let runtime = Arc::new(TokioRuntime);
-        let endpoint =
-            quinn::Endpoint::new(EndpointConfig::default(), Some(config), socket, runtime)?;
+        let endpoint = endpoint(socket, &limits)?;
         let local_port = endpoint.local_addr()?.port();
         let handshakes = Arc::new(AtomicUsize::new(0));
         let mut connections = JoinSet::new();
         loop {
             let incoming = tokio::select! {
                 biased;
-                () = drain.cancelled() => break,
+                () = stop.cancelled() => break,
                 Some(_) = connections.join_next(), if !connections.is_empty() => continue,
                 incoming = endpoint.accept() => incoming,
             };
@@ -204,57 +285,94 @@ impl Proxy {
                 return Err(io::Error::other("the QUIC endpoint is closed"));
             };
             let running = handshakes.load(Ordering::Acquire);
-            if running >= options.max_handshakes {
+            if running >= limits.max_handshakes {
                 incoming.ignore();
                 continue;
             }
-            if running >= options.retry_from && !incoming.remote_address_validated() {
+            let validated = incoming.remote_address_validated();
+            if running >= limits.retry_from && !validated {
                 // It only fails for a validated address.
                 let _ = incoming.retry();
                 continue;
             }
+            if connections.len() >= limits.max_connections {
+                incoming.refuse();
+                continue;
+            }
             let peer = incoming.remote_address();
-            let windows = u64::from(options.connection_window) + u64::from(options.max_send_buffer);
-            let held = (connections.len() < options.max_connections)
-                .then(|| admission.accept(peer))
-                .flatten()
-                .zip(self.budget().try_reserve(windows + CONNECTION));
-            let Some(held) = held else {
+            let guest = match admission.accept(peer, validated) {
+                QuicDecision::Serve(guest) => guest,
+                QuicDecision::Retry if !validated => {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                QuicDecision::Retry | QuicDecision::Refuse => {
+                    incoming.refuse();
+                    continue;
+                }
+            };
+            let o = &guest.options;
+            let windows = u64::from(o.connection_window) + u64::from(o.max_send_buffer);
+            let held = self.budget().try_reserve(windows + CONNECTION);
+            let (Some(held), Ok(config)) = (held, server_config(&guest.tls, &guest.options)) else {
                 incoming.refuse();
                 continue;
             };
             handshakes.fetch_add(1, Ordering::AcqRel);
             let handshake = Handshake(Arc::clone(&handshakes));
-            let serving = Serving {
-                proxy: self.clone(),
-                listener: Arc::clone(&listener),
-                options,
-                drain: drain.clone(),
-            };
-            let admission = Arc::clone(&admission);
+            let proxy = self.clone();
             connections.spawn(async move {
                 let _held = held;
-                let timeout = serving.listener.options.timeouts.head;
-                let connected = async { incoming.accept().ok()?.await.ok() };
-                let connected = tokio::time::timeout(timeout, connected).await;
+                let guest = *guest;
+                let kill = guest.kill.clone();
+                let connected = async { incoming.accept_with(Arc::new(config)).ok()?.await.ok() };
+                let connected = tokio::select! {
+                    quic = tokio::time::timeout(guest.options.handshake_timeout, connected) => {
+                        quic.ok().flatten()
+                    }
+                    () = kill.cancelled() => None,
+                };
                 drop(handshake);
-                let Ok(Some(quic)) = connected else {
+                let Some(quic) = connected else {
                     return;
                 };
                 let data = quic.handshake_data();
-                let data =
-                    data.and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok());
-                let name = data.and_then(|d| d.server_name);
+                let data = data.and_then(|d| d.downcast::<HandshakeData>().ok());
+                let identity = quic.peer_identity();
+                let identity = identity.and_then(|i| i.downcast::<Vec<CertificateDer>>().ok());
+                let site = (guest.ready)(QuicPeer {
+                    server_name: data.and_then(|d| d.server_name),
+                    certificates: identity.map(|i| *i).unwrap_or_default(),
+                });
+                let Some(site) = site else {
+                    quic.close(quic_code(Code::H3_REQUEST_REJECTED), b"");
+                    return;
+                };
                 let conn = ConnectionInfo {
                     peer,
                     local_port,
                     tls: true,
-                    tls_scope: admission.tls_scope(name.as_deref()),
+                    tls_scope: site.tls_scope,
                 };
-                serving.connection(quic, Arc::new(conn)).await;
+                let _site = site.held;
+                let serving = Serving {
+                    proxy,
+                    listener: site.listener,
+                    options: guest.options,
+                    drain: guest.drain,
+                };
+                let traffic = Meter {
+                    quic: quic.clone(),
+                    seen: (0, 0),
+                    report: site.traffic,
+                };
+                tokio::select! {
+                    () = serving.connection(quic.clone(), Arc::new(conn), traffic) => {}
+                    () = kill.cancelled() => quic.close(quic_code(Code::H3_NO_ERROR), b""),
+                }
             });
         }
-        // Nobody new; those who are here get the drain time from their own loops.
+        // Nobody new; those who are here end by their own signals.
         while !connections.is_empty() {
             tokio::select! {
                 _ = connections.join_next() => {}
@@ -264,6 +382,35 @@ impl Proxy {
         endpoint.close(quic_code(Code::H3_NO_ERROR), b"");
         let _ = tokio::time::timeout(LINGER, endpoint.wait_idle()).await;
         Ok(())
+    }
+}
+
+/// Reports the traffic of a connection.
+struct Meter {
+    quic: quinn::Connection,
+    seen: (u64, u64),
+    report: Option<QuicTraffic>,
+}
+
+impl Meter {
+    fn read(&mut self) {
+        if let Some(report) = &self.report {
+            let stats = self.quic.stats();
+            let now = (stats.udp_rx.bytes, stats.udp_tx.bytes);
+            report(
+                now.0.saturating_sub(self.seen.0),
+                now.1.saturating_sub(self.seen.1),
+            );
+            self.seen = now;
+        }
+    }
+
+    /// The next time to read while requests are open.
+    async fn tick(&self) {
+        match self.report {
+            Some(_) => tokio::time::sleep(METER).await,
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -286,7 +433,7 @@ async fn goaway(h3: &mut Server) -> bool {
     matches!(sent, Ok(Ok(())))
 }
 
-/// What the connections of an endpoint share.
+/// What the requests of a connection share.
 #[derive(Clone)]
 struct Serving {
     proxy: Proxy,
@@ -296,7 +443,12 @@ struct Serving {
 }
 
 impl Serving {
-    async fn connection(self, quic: quinn::Connection, conn: Arc<ConnectionInfo>) {
+    async fn connection(
+        self,
+        quic: quinn::Connection,
+        conn: Arc<ConnectionInfo>,
+        mut traffic: Meter,
+    ) {
         let options = &self.listener.options;
         let max_head = options.limits.max_bytes;
         let counter = Counter::default();
@@ -335,6 +487,7 @@ impl Serving {
             };
             tokio::select! {
                 biased;
+                () = traffic.tick(), if !streams.is_empty() => traffic.read(),
                 () = self.drain.cancelled(), if stop_at.is_none() => {
                     if !goaway(&mut h3).await {
                         return;
@@ -349,6 +502,7 @@ impl Serving {
                 }
                 Some(end) = streams.join_next(), if !streams.is_empty() => {
                     idle_since = Instant::now();
+                    traffic.read();
                     match end {
                         Ok(StreamEnd::Answered) => resets = resets.saturating_sub(1),
                         _ => resets += 1,
@@ -373,6 +527,7 @@ impl Serving {
                     let Some(ticket) = quic::take(&counter) else {
                         return;
                     };
+                    traffic.read();
                     // The head, as it arrives and in canonical form, and what comes with it.
                     let share = 2 * max_head as u64 + u64::from(self.options.stream_window);
                     let Some(held) = self.proxy.budget().try_reserve(share) else {
@@ -656,4 +811,67 @@ async fn answer(
         }
     }
     within(stall, send.finish()).await
+}
+
+/// A small HTTP/3 client for the tests of crates that may not use the libraries themselves.
+#[cfg(feature = "test-client")]
+#[doc(hidden)]
+#[allow(missing_docs, clippy::missing_errors_doc)]
+pub mod client {
+    use super::*;
+
+    /// A connection to a server.
+    pub struct Client {
+        send: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+        quic: quinn::Connection,
+        _endpoint: quinn::Endpoint,
+    }
+
+    impl Client {
+        pub async fn connect(
+            from: SocketAddr,
+            to: SocketAddr,
+            name: &str,
+            tls: &rustls::ClientConfig,
+        ) -> Result<Self, String> {
+            let text = |e: &dyn std::fmt::Display| e.to_string();
+            let mut tls = tls.clone();
+            tls.alpn_protocols = vec![b"h3".to_vec()];
+            let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls);
+            let config = quinn::ClientConfig::new(Arc::new(tls.map_err(|e| text(&e))?));
+            let endpoint = quinn::Endpoint::client(from).map_err(|e| text(&e))?;
+            let connecting = endpoint.connect_with(config, to, name);
+            let quic = connecting.map_err(|e| text(&e))?.await;
+            let quic = quic.map_err(|e| text(&e))?;
+            let made = h3::client::new(h3_quinn::Connection::new(quic.clone())).await;
+            let (mut driver, send) = made.map_err(|e| text(&e))?;
+            tokio::spawn(async move {
+                std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+            });
+            Ok(Client {
+                send,
+                quic,
+                _endpoint: endpoint,
+            })
+        }
+
+        /// The status, the headers and the body of the answer to a `GET`.
+        pub async fn get(&mut self, url: &str) -> Result<(u16, HeaderMap, Vec<u8>), String> {
+            let request = Request::get(url).body(()).map_err(|e| e.to_string())?;
+            let mut stream = self.send.send_request(request).await;
+            let stream = stream.as_mut().map_err(|e| e.to_string())?;
+            stream.finish().await.map_err(|e| e.to_string())?;
+            let head = stream.recv_response().await.map_err(|e| e.to_string())?;
+            let mut body = Vec::new();
+            while let Some(mut data) = stream.recv_data().await.map_err(|e| e.to_string())? {
+                body.extend_from_slice(&data.copy_to_bytes(data.remaining()));
+            }
+            Ok((head.status().as_u16(), head.headers().clone(), body))
+        }
+
+        /// Waits until the connection is closed.
+        pub async fn closed(&self) -> String {
+            self.quic.closed().await.to_string()
+        }
+    }
 }

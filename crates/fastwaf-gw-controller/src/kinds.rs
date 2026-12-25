@@ -48,12 +48,13 @@ pub(crate) enum Kind {
     ReferenceGrant,
     BackendTlsPolicy,
     Policy(PolicyKind),
+    RoutePolicy,
     ProxyConfig,
 }
 
 impl Kind {
     /// Every kind.
-    pub(crate) const ALL: [Kind; 13] = [
+    pub(crate) const ALL: [Kind; 14] = [
         Kind::GatewayClass,
         Kind::Gateway,
         Kind::Route(RouteKindIr::Http),
@@ -66,6 +67,7 @@ impl Kind {
         Kind::Policy(PolicyKind::Broker),
         Kind::Policy(PolicyKind::Listener),
         Kind::Policy(PolicyKind::Override),
+        Kind::RoutePolicy,
         Kind::ProxyConfig,
     ];
 
@@ -91,6 +93,12 @@ impl Kind {
                 "v1",
                 "BackendTLSPolicy",
                 "backendtlspolicies",
+            ),
+            Kind::RoutePolicy => (
+                FASTWAF_GROUP,
+                "v1alpha1",
+                "FastWafRoutePolicy",
+                "fastwafroutepolicies",
             ),
             Kind::ProxyConfig => (
                 FASTWAF_GROUP,

@@ -283,6 +283,7 @@ fn resource_of(obj: &Value) -> ApiResource {
         "FastWafBrokerPolicy" => "fastwafbrokerpolicies".to_owned(),
         "FastWafListenerPolicy" => "fastwaflistenerpolicies".to_owned(),
         "FastWafListenerOverride" => "fastwaflisteneroverrides".to_owned(),
+        "FastWafRoutePolicy" => "fastwafroutepolicies".to_owned(),
         k => format!("{}s", k.to_ascii_lowercase()),
     };
     ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk(group, version, kind), &plural)

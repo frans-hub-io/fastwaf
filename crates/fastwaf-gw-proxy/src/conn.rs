@@ -28,9 +28,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
-use fastwaf_core::{LimitKey, LimitOutcome, RateLimitIr};
+use fastwaf_core::{Digest, LimitKey, LimitOutcome, RateLimitIr};
 use fastwaf_engine::ratelimit::LocalLimiter;
-use fastwaf_gw_model::ir::{L4Protocol, ListenerLimitsIr, NsNameIr};
+use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerLimitsIr, NsNameIr};
 use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId, RouteId};
 use ipnet::IpNet;
 use tokio::net::TcpStream;
@@ -47,6 +47,7 @@ use crate::mqtt::PeerTls;
 /// Keys a bound socket: the port and the listener protocol, with `TLS` for `HTTPS` listeners
 /// too ([`BindKey::of`]). TCP and TLS share the TCP port space; the snapshot validation lets
 /// only listeners with distinct hostnames share one: `HTTP` ones, or `TLS` and `HTTPS` ones.
+/// `HTTPS` is the UDP socket for the HTTP/3 of a port ([`BindKey::quic`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindKey {
     /// Port.
@@ -57,7 +58,7 @@ pub struct BindKey {
 
 impl BindKey {
     /// The socket of a listener.
-    pub fn of(l: &fastwaf_gw_model::ir::ListenerIr) -> Self {
+    pub fn of(l: &ListenerIr) -> Self {
         BindKey {
             port: l.port,
             protocol: match l.protocol {
@@ -67,16 +68,35 @@ impl BindKey {
         }
     }
 
+    /// The UDP socket for the HTTP/3 of the HTTPS listeners on `port`.
+    pub fn quic(port: u16) -> Self {
+        BindKey {
+            port,
+            protocol: L4Protocol::Https,
+        }
+    }
+
+    /// Whether the listener is served on this socket.
+    pub fn serves(self, l: &ListenerIr) -> bool {
+        if self.protocol != L4Protocol::Https {
+            return Self::of(l) == self;
+        }
+        l.port == self.port
+            && l.protocol == L4Protocol::Https
+            && l.http.as_ref().is_some_and(|h| h.http3.is_some())
+    }
+
     /// The listeners of this socket, by id.
     pub fn listeners(self, snap: &GatewaySnapshot) -> impl Iterator<Item = &CompiledListener> {
-        snap.listeners
-            .iter()
-            .filter(move |l| Self::of(&l.ir) == self)
+        snap.listeners.iter().filter(move |l| self.serves(&l.ir))
     }
 
     /// Metric label of the protocol.
     pub fn protocol_label(self) -> &'static str {
-        protocol_label(self.protocol)
+        match self.protocol {
+            L4Protocol::Https => "HTTP3",
+            p => protocol_label(p),
+        }
     }
 }
 
@@ -182,6 +202,9 @@ pub struct ConnInfo {
     epoch: Instant,
     peer_tls: Mutex<Option<PeerTls>>,
     close_reason: Mutex<Option<&'static str>>,
+    /// Certificates of the listener at the handshake, when a change of them ends the
+    /// connection.
+    certificates: OnceLock<Vec<Digest>>,
     /// Staged drain: stop reading from the client, flush, close.
     pub drain: CancellationToken,
     /// Immediate close (eviction, listener gone during a handshake).
@@ -430,6 +453,17 @@ impl ConnInfo {
             return true;
         };
         peer.still_valid(listener)
+    }
+
+    /// The connection ends when its listener no longer has exactly these certificates.
+    pub fn set_certificates(&self, certificates: Vec<Digest>) {
+        let _ = self.certificates.set(certificates);
+    }
+
+    /// See [`ConnInfo::set_certificates`].
+    pub fn certificates_kept(&self, listener: &ListenerIr) -> bool {
+        let now = listener.tls.as_ref().map(|t| &t.certificates);
+        self.certificates.get().is_none_or(|c| Some(c) == now)
     }
 
     /// Closes the connection at once and counts the close under `reason` instead of
@@ -758,6 +792,11 @@ impl ListenerState {
     /// Open connections.
     pub fn open(&self) -> u32 {
         self.open.load(Ordering::Acquire)
+    }
+
+    /// Whether `source` has a connection.
+    pub fn holds(&self, source: IpAddr) -> bool {
+        lock(&self.per_source).contains_key(&source)
     }
 
     /// Counts one connection attempt against the per-source rate; `false` when limited. The
@@ -1232,6 +1271,7 @@ impl ConnTable {
             epoch: self.epoch,
             peer_tls: Mutex::new(None),
             close_reason: Mutex::new(None),
+            certificates: OnceLock::new(),
             drain: CancellationToken::new(),
             kill: CancellationToken::new(),
         });

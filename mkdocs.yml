@@ -131,6 +131,7 @@ nav:
       - FastWafBrokerPolicy: gateway/reference/brokerpolicy.md
       - FastWafListenerPolicy: gateway/reference/listenerpolicy.md
       - FastWafListenerOverride: gateway/reference/listeneroverride.md
+      - FastWafRoutePolicy: gateway/reference/routepolicy.md
       - FastWafProxyConfig: gateway/reference/proxyconfig.md
       - Conditions and reasons: gateway/reference/conditions.md
       - Metrics and alerts: gateway/reference/metrics.md

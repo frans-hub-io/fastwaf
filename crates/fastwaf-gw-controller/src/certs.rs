@@ -5,7 +5,10 @@
 
 use base64::Engine;
 use fastwaf_core::Digest;
+use fastwaf_gw_model::http::{MIN_COOKIE_KEY_BYTES, OidcCredentialsIr};
 use fastwaf_gw_model::ir::{NsNameIr, TlsCertIr};
+use k8s_openapi::api::core::v1::Secret;
+use kube::ResourceExt;
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -15,6 +18,10 @@ use crate::model::{CaConfigMapView, SecretView};
 
 /// Largest accepted Secret payload (certificate chain plus key).
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
+/// Type of a Secret with the client secret and the cookie keys of a login.
+pub const LOGIN_SECRET_TYPE: &str = "fastwaf.franshub.io/oidc";
+/// Largest data of such a Secret.
+pub const MAX_LOGIN_SECRET_BYTES: usize = 8 * 1024;
 /// Largest accepted `ca.crt` of a client CA ConfigMap.
 pub const MAX_CA_BYTES: usize = 64 * 1024;
 
@@ -42,6 +49,70 @@ impl Drop for ListenerCert {
     fn drop(&mut self) {
         self.0.key_pem.zeroize();
     }
+}
+
+/// The secrets of a login as the snapshot carries them, zeroed when the last user drops them.
+#[derive(Debug)]
+pub struct LoginSecret(OidcCredentialsIr);
+
+impl std::ops::Deref for LoginSecret {
+    type Target = OidcCredentialsIr;
+
+    fn deref(&self) -> &OidcCredentialsIr {
+        &self.0
+    }
+}
+
+impl Drop for LoginSecret {
+    fn drop(&mut self) {
+        self.0.client_secret.zeroize();
+        self.0.cookie_keys.zeroize();
+    }
+}
+
+/// The client secret and cookie keys of a Secret of [`LOGIN_SECRET_TYPE`], or why they are not
+/// usable: `client-secret` as text, `cookie-key` and optionally `cookie-key-previous` as bytes.
+pub fn login_secret(secret: &Secret, salt_key: &[u8]) -> Result<LoginSecret, String> {
+    let type_ = secret.type_.as_deref().unwrap_or_default();
+    if type_ != LOGIN_SECRET_TYPE {
+        return Err(format!("Secret type is {type_:?}, not {LOGIN_SECRET_TYPE}"));
+    }
+    let data = secret.data.iter().flatten();
+    if data.clone().map(|(_, v)| v.0.len()).sum::<usize>() > MAX_LOGIN_SECRET_BYTES {
+        return Err(format!(
+            "Secret is larger than {MAX_LOGIN_SECRET_BYTES} bytes"
+        ));
+    }
+    let find = |name: &str| data.clone().find(|(k, _)| *k == name).map(|(_, v)| &v.0);
+    let text = find("client-secret")
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .map(|v| v.trim_end_matches(['\r', '\n']))
+        .filter(|v| !v.is_empty() && !v.contains(char::is_control))
+        .ok_or("the key client-secret is missing or not a line of text")?;
+    let mut out = LoginSecret(OidcCredentialsIr {
+        salt: salt_of(
+            salt_key,
+            &secret.uid().unwrap_or_default(),
+            &secret.resource_version().unwrap_or_default(),
+        ),
+        client_secret: text.to_owned(),
+        cookie_keys: Vec::new(),
+    });
+    for (name, required) in [("cookie-key", true), ("cookie-key-previous", false)] {
+        match find(name) {
+            Some(key) if key.len() >= MIN_COOKIE_KEY_BYTES => {
+                let key = base64::engine::general_purpose::STANDARD.encode(key);
+                out.0.cookie_keys.push(key);
+            }
+            None if !required => {}
+            _ => {
+                return Err(format!(
+                    "the key {name} is missing or shorter than {MIN_COOKIE_KEY_BYTES} bytes"
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The CA certificates of a ConfigMap's `ca.crt`, or why they are not usable. Every certificate
@@ -146,12 +217,16 @@ pub fn certificate(secret: &SecretView, salt_key: &[u8]) -> Result<TlsCertIr, St
 /// 32 hex digits from a per-leadership random key, the Secret uid and resourceVersion: random
 /// per (uid, resourceVersion, leader epoch) and stable within one leadership.
 fn salt(salt_key: &[u8], secret: &SecretView) -> String {
+    salt_of(salt_key, &secret.uid, &secret.resource_version)
+}
+
+fn salt_of(salt_key: &[u8], uid: &str, resource_version: &str) -> String {
     let mut input = Vec::with_capacity(salt_key.len() + 128);
     input.extend_from_slice(salt_key);
     input.push(0);
-    input.extend_from_slice(secret.uid.as_bytes());
+    input.extend_from_slice(uid.as_bytes());
     input.push(0);
-    input.extend_from_slice(secret.resource_version.as_bytes());
+    input.extend_from_slice(resource_version.as_bytes());
     Digest::sha256(&input).to_hex()[..32].to_owned()
 }
 

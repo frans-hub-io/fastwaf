@@ -21,6 +21,14 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   gRPC calls stay full duplex, and a call that no extension decodes is forwarded after the inspection of its headers.
 - `FastWafListenerPolicy.spec.http`: timeouts, HTTP/2 and header limits, parsing relaxations and the source of the client
   address, with platform maxima in `gateway.proxy.limitMaxima`.
+- Gateway controller: the `CORS` and `RequestMirror` filters.
+- `FastWafRoutePolicy`: authentication with JSON Web Tokens or an OpenID Connect login, compression, caching and WebSocket
+  limits for the rules of an `HTTPRoute`, and JSON Web Tokens for a `GRPCRoute`. A rule whose policy cannot be applied
+  answers 500. Chart value `gateway.tenancy.identityProviderCIDRs`.
+- `FastWafListenerPolicy.spec.http`: `http3` serves HTTP/3 on the UDP port of an HTTPS listener, `cache` gives a listener
+  a response cache, `webSocketOverHttp2` offers WebSocket over HTTP/2. Platform maxima `httpCacheBytes` and
+  `http3MaxConnections`, metrics `fastwaf_gw_cache_responses_total` and `fastwaf_gw_cache_bytes`.
+- A Gateway with HTTP listeners outside `controller.config.watchNamespaces` says so in its status.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
   a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
 - `FastWafApiSpec`: an OpenAPI document as text or gzip, with a status that says whether it parsed. Policies use it with
@@ -59,8 +67,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
   and probes are on port 9091.
 - Istio: when several listeners share a port, the routes of each listener run that listener's policy.
-- The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
-  Ready.
+- The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy`, `FastWafRoutePolicy` and
+  `FastWafProxyConfig` to become Ready.
 - CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,
   `signature.publicKey`).
 - The controller installs the shipped CVE rule packs itself. `cvePacks.source` is `builtin` or `external`.

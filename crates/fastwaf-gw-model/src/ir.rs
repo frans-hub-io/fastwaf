@@ -11,6 +11,7 @@
 //! | `GW_POLICY` | per attached policy | - | [`GwPolicyIr`] (tagged `protocol: "mqtt"`) |
 //! | `GW_CLIENT_CA` | per CA bundle | - | [`ClientCaIr`], for client and for backend certificates |
 //! | `GW_TLS_CERT` | per certificate | - | [`TlsCertIr`], secret (GW-18) |
+//! | `GW_OIDC_CREDENTIALS` | per login | - | [`crate::http::OidcCredentialsIr`], secret (GW-18) |
 //!
 //! A gateway manifest may also carry a WAF part: the objects of a WAF snapshot (`SETTINGS`,
 //! `BINDINGS`, `POLICY`, `RULESET`, `API_MODEL`, `EXTENSION`), named by `GwSettingsIr.waf`.
@@ -116,6 +117,9 @@ pub struct GwSettingsIr {
     /// The WAF part of this snapshot; required with an HTTP or HTTPS listener.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waf: Option<WafRefIr>,
+    /// The proxy's own requests, for signing keys and identity providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<crate::http::FetchIr>,
 }
 
 /// The WAF objects of a gateway snapshot: what `settings` and `bindings` are in a WAF manifest.
@@ -139,6 +143,7 @@ impl GwSettingsIr {
             udp: UdpDefaultsIr::default(),
             upstream: UpstreamIr::default(),
             waf: None,
+            fetch: None,
         }
     }
 }

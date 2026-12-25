@@ -488,7 +488,7 @@ pub struct RouteView {
     pub parent_refs: Vec<ParentRef>,
     /// `spec.hostnames` (TLSRoute, HTTPRoute and GRPCRoute).
     pub hostnames: Vec<String>,
-    /// Every `rules[].backendRefs[]`.
+    /// Every `rules[].backendRefs[]`, and the backends of the `RequestMirror` filters.
     pub backends: Vec<BackendRef>,
     /// `spec.rules` of an HTTPRoute or GRPCRoute as written, so that a field this controller
     /// does not know is seen and not skipped; empty for the other kinds.
@@ -541,7 +541,13 @@ impl RouteView {
             .collect();
         let backends = array_at(v, "/spec/rules")
             .iter()
-            .flat_map(|r| array_at(r, "/backendRefs"))
+            .flat_map(|r| {
+                let mirrors = array_at(r, "/filters")
+                    .iter()
+                    .filter_map(|f| f.pointer("/requestMirror/backendRef"))
+                    .filter(|_| kind.is_http());
+                array_at(r, "/backendRefs").iter().chain(mirrors)
+            })
             .filter_map(|b| BackendRef::from_value(b, &ns))
             .collect();
         Some(RouteView {
@@ -815,6 +821,34 @@ impl BackendTlsPolicyView {
             options: labels_at(v, "/spec/options").into_keys().collect(),
             status: v.get("status").cloned().unwrap_or(Value::Null),
             meta,
+        })
+    }
+}
+
+/// A `FastWafRoutePolicy`: optional features and the authentication of routes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutePolicyView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRefs`; `sectionName` is the name of a rule.
+    pub target_refs: Vec<TargetRef>,
+    /// `spec`.
+    pub spec: Value,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl RoutePolicyView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<RoutePolicyView> {
+        Some(RoutePolicyView {
+            meta: Meta::from_value(v)?,
+            target_refs: array_at(v, "/spec/targetRefs")
+                .iter()
+                .filter_map(TargetRef::from_value)
+                .collect(),
+            spec: v.get("spec").cloned().unwrap_or(Value::Null),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
         })
     }
 }

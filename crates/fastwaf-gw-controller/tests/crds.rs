@@ -220,6 +220,25 @@ fn http_fields_have_the_bounds_of_the_model() {
         assert_eq!(bound(part, field, "minimum"), min, "{field}");
         assert_eq!(bound(part, field, "maximum"), max, "{field}");
     }
+    for (part, field, min, max) in [
+        ("cache", "maxBytes", 1, m::MAX_CACHE_BYTES),
+        ("cache", "maxTtlSeconds", 1, m::MAX_CACHE_TTL_SECONDS.into()),
+        (
+            "http3",
+            "maxConnections",
+            1,
+            m::MAX_HTTP3_CONNECTIONS.into(),
+        ),
+        (
+            "http3",
+            "maxConcurrentStreams",
+            1,
+            m::MAX_CONCURRENT_STREAMS.into(),
+        ),
+    ] {
+        assert_eq!(bound(part, field, "minimum"), min, "{field}");
+        assert_eq!(bound(part, field, "maximum"), max, "{field}");
+    }
     let client = &http["clientAddress"]["properties"];
     assert_eq!(client["trustedProxies"]["maxItems"], m::MAX_TRUSTED_PROXIES);
     assert_eq!(client["trustedHops"]["maximum"], m::MAX_TRUSTED_HOPS);
@@ -264,4 +283,50 @@ fn every_gateway_crd_reports_accepted_in_its_columns_and_status() {
             serde_json::json!({})
         );
     }
+}
+
+#[test]
+fn route_policy_bounds_are_those_of_the_model() {
+    use fastwaf_gw_model::http as m;
+    let doc = crd("fastwaf-gateway-routepolicies.yaml");
+    assert_eq!(
+        doc["metadata"]["labels"]["gateway.networking.k8s.io/policy"],
+        "direct"
+    );
+    let root = schema(&doc);
+    let ancestors = &root["properties"]["status"]["properties"]["ancestors"];
+    assert_eq!(
+        ancestors["items"]["properties"]["conditions"]["x-kubernetes-list-map-keys"][0],
+        "type"
+    );
+    let spec = &root["properties"]["spec"]["properties"];
+    assert_eq!(
+        keys(spec),
+        [
+            "authentication",
+            "cache",
+            "compression",
+            "targetRefs",
+            "webSocket"
+        ]
+    );
+    let ws = &spec["webSocket"]["properties"];
+    assert_eq!(ws["maxMessageBytes"]["maximum"], m::MAX_WEBSOCKET_BYTES);
+    let auth = &spec["authentication"]["properties"];
+    let issuers = &auth["jwt"]["properties"]["issuers"];
+    assert_eq!(issuers["maxItems"], m::MAX_JWT_ISSUERS);
+    let issuer = &issuers["items"]["properties"];
+    assert_eq!(
+        issuer["clockSkewSeconds"]["maximum"],
+        m::MAX_CLOCK_SKEW_SECONDS
+    );
+    assert_eq!(
+        issuer["jwks"]["properties"]["inline"]["maxLength"],
+        fastwaf_gw_controller::MAX_INLINE_JWKS
+    );
+    for a in issuer["algorithms"]["items"]["enum"].as_array().unwrap() {
+        serde_json::from_value::<m::JwtAlgorithmIr>(a.clone()).unwrap();
+    }
+    let session = &auth["oidc"]["properties"]["sessionSeconds"];
+    assert_eq!(session["maximum"], m::MAX_SESSION_SECONDS);
 }

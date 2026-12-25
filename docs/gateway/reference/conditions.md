@@ -46,7 +46,8 @@ controllers are kept.
 | `fastwaf.franshub.io/PolicyAttached` | True | `Attached`: a [`FastWafBrokerPolicy`](brokerpolicy.md) inspects the route's MQTT traffic |
 | `fastwaf.franshub.io/PolicyAttached` | False | `AppProtocol`: parsed only because a backend port has `appProtocol: mqtt`, every operation allowed. `Invalid`: the policy does not compile, every topic operation is denied |
 
-`PolicyAttached` is absent on routes without MQTT inspection, and on a `parentRef` that reaches only TLS `Passthrough`
+On an `HTTPRoute` or `GRPCRoute` the condition tells about a [`FastWafRoutePolicy`](routepolicy.md): `Attached`, or `Invalid`
+when rules answer 500 because of it. `PolicyAttached` is absent on routes without a policy or MQTT inspection, and on a `parentRef` that reaches only TLS `Passthrough`
 listeners.
 
 ## BackendTLSPolicy (`status.ancestors[]` entry for a FastWAF Gateway)
@@ -55,6 +56,13 @@ listeners.
 |---|---|---|
 | `Accepted` | False | `Conflicted` (an older policy has the same target), `NoValidCACertificate`, `Invalid` (for example `wellKnownCACertificates`) |
 | `ResolvedRefs` | False | `InvalidCACertificateRef`, `InvalidKind`, `Pending` (a CA ConfigMap was not read) |
+
+## FastWafRoutePolicy (`status.ancestors[]` entry for a FastWAF Gateway)
+
+| Type | Status | Reasons |
+|---|---|---|
+| `Accepted` | False | `Invalid`, `Conflicted` (an older policy has the same target), `TargetNotFound` (the route has no rule of that name), `InvalidSecretRef`, `Pending` (the Secret was not read), `LimitExceeded` |
+| `ResolvedRefs` | False | `InvalidSecretRef`, `Pending` |
 
 ## FastWAF gateway policies and overrides
 

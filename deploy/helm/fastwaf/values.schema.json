@@ -1139,6 +1139,7 @@
             "maxBackendRefsPerRoute": {"type": "integer", "minimum": 1, "maximum": 1000},
             "maxSnapshotObjects": {"type": "integer", "minimum": 16, "maximum": 10000},
             "allowUnmanagedEndpoints": {"type": "boolean", "description": "Accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage."},
+            "identityProviderCIDRs": {"type": "array", "uniqueItems": true, "maxItems": 64, "description": "Ranges, besides public addresses, where the proxies may ask for signing keys and tokens (FastWafRoutePolicy).", "items": {"type": "string", "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"}},
             "proxyMaxima": {
               "type": "object",
               "description": "The most a FastWafProxyConfig may ask for; an empty cpu or memory is no maximum.",
@@ -1163,7 +1164,7 @@
         },
         "crds": {
           "type": "object",
-          "description": "The FastWafBrokerPolicy, FastWafListenerPolicy, FastWafListenerOverride and FastWafProxyConfig CRDs.",
+          "description": "The FastWafBrokerPolicy, FastWafListenerPolicy, FastWafListenerOverride, FastWafRoutePolicy and FastWafProxyConfig CRDs.",
           "additionalProperties": false,
           "properties": {"install": {"type": "boolean"}}
         },
@@ -1211,7 +1212,9 @@
                 "http2StreamWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
                 "http2ConnectionWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
                 "http2MaxFrameBytes": {"type": "integer", "minimum": 16384, "maximum": 1048576},
-                "httpHeaderBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
+                "httpHeaderBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+                "httpCacheBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
+                "http3MaxConnections": {"type": "integer", "minimum": 1, "maximum": 100000}
               }
             },
             "resources": {"$ref": "#/definitions/resources"},

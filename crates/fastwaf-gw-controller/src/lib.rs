@@ -31,6 +31,8 @@ pub mod plan;
 pub mod provision;
 pub mod rbac;
 pub mod refs;
+mod route_policy;
+pub use route_policy::MAX_INLINE_JWKS;
 mod runtime;
 pub mod status;
 pub mod tenancy;
@@ -77,6 +79,9 @@ pub struct DataPlaneTemplate {
     pub listener_limits: ListenerLimitsIr,
     /// UDP session settings of every Gateway (`gateway.proxy.limits`, amendment A12).
     pub udp: UdpDefaultsIr,
+    /// NetworkPolicy peer that answers the proxies' DNS queries; null is `kube-dns` in
+    /// `kube-system`. Only proxies that ask identity providers need it.
+    pub dns_selector: serde_json::Value,
     /// ServiceAccount of the proxy pods; empty leaves `serviceAccountName` unset.
     pub service_account: String,
     /// `nodeSelector`, `affinity` and `tolerations` of the proxy pods, copied as given.
@@ -149,7 +154,7 @@ pub struct GatewayControllerConfig {
 /// `FASTWAF_GATEWAY_CONTROLLER_LABELS` (JSON object), `FASTWAF_GATEWAY_MONITORING_SELECTORS`
 /// (JSON array), `FASTWAF_GATEWAY_IMAGE_PULL_POLICY`, `FASTWAF_GATEWAY_IMAGE_PULL_SECRETS`
 /// (comma-separated), `FASTWAF_GATEWAY_PROXY_RESOURCES` (JSON),
-/// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
+/// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_DNS_SELECTOR` (JSON object), `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
 /// `nodeSelector`, `affinity`, `tolerations`), `FASTWAF_GATEWAY_TENANCY` and
 /// `FASTWAF_GATEWAY_LIMIT_MAXIMA` (JSON objects, [`tenancy::TenancyConfig`] and
 /// [`tenancy::LimitMaxima`]), `FASTWAF_GATEWAY_CA_CERT`, `FASTWAF_GATEWAY_CA_KEY`,

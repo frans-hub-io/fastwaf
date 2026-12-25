@@ -198,7 +198,7 @@ fn expect(p: &Parts, expect: &[&str]) {
 fn an_http_gateway_is_applied_with_its_waf_part() {
     let p = built(|_, _| {});
     assert_eq!(problems(&p), Vec::<String>::new());
-    let snap = build_gateway_snapshot(&p.manifest, &p.objects, &HashMap::new(), None).unwrap();
+    let snap = build_gateway_snapshot(&p.manifest, &p.objects, &Default::default(), None).unwrap();
     assert_eq!(snap.http_routes, p.topology.http_routes);
     assert_eq!(snap.http_endpoints.len(), 1);
     assert_eq!(snap.waf.unwrap().bindings, p.settings.waf.unwrap().bindings);
@@ -208,7 +208,7 @@ fn an_http_gateway_is_applied_with_its_waf_part() {
 fn http_without_a_waf_part_is_refused() {
     let p = built(|_, s| s.waf = None);
     expect(&p, &["Http without a WAF part", "object sha256:"]);
-    assert!(build_gateway_snapshot(&p.manifest, &p.objects, &HashMap::new(), None).is_err());
+    assert!(build_gateway_snapshot(&p.manifest, &p.objects, &Default::default(), None).is_err());
     let p = built(|t, s| {
         s.waf.as_mut().unwrap().bindings = s.waf.unwrap().settings;
         t.http_routes.clear();
@@ -259,7 +259,8 @@ fn port_sharing_by_protocol_and_hostname() {
 #[test]
 fn a_name_of_an_https_listener_is_not_passed_through() {
     let p = built(|t, _| t.http_routes.clear());
-    let mut snap = build_gateway_snapshot(&p.manifest, &p.objects, &HashMap::new(), None).unwrap();
+    let mut snap =
+        build_gateway_snapshot(&p.manifest, &p.objects, &Default::default(), None).unwrap();
     let compiled = |ir| crate::CompiledListener {
         ir,
         tls: None,
@@ -436,6 +437,7 @@ fn features_of_a_rule_are_checked() {
             algorithms: vec![JwtAlgorithmIr::RS256, JwtAlgorithmIr::EdDSA],
             keys: JwtKeysIr::Remote {
                 url: "https://id.example.com/keys".into(),
+                ca_pem: None,
             },
             clock_skew_seconds: 60,
         }],
@@ -494,6 +496,7 @@ fn features_of_a_rule_are_checked() {
     let mut jwt = jwt;
     jwt.issuers[0].keys = JwtKeysIr::Remote {
         url: "http://id.example.com/keys".into(),
+        ca_pem: None,
     };
     jwt.sources.clear();
     jwt.claim_headers[0].header = "host".into();
@@ -521,6 +524,7 @@ fn a_login_needs_its_paths_and_a_secret() {
     let oidc = OidcIr {
         issuer: "https://id.example.com".into(),
         endpoints: None,
+        ca_pem: None,
         client_id: "shop".into(),
         credentials: Digest::sha256(b"other"),
         scopes: vec!["email".into()],
@@ -539,7 +543,7 @@ fn a_login_needs_its_paths_and_a_secret() {
     };
     expect(
         &with_features(features(oidc.clone())),
-        &["not a listed secret"],
+        &["not a listed GW_OIDC_CREDENTIALS"],
     );
     let p = built(|t, _| {
         let rule = &mut t.http_routes[0].rules[1];
@@ -552,7 +556,7 @@ fn a_login_needs_its_paths_and_a_secret() {
     expect(
         &p,
         &[
-            "not a listed secret",
+            "not a listed GW_OIDC_CREDENTIALS",
             "no match for /oauth2/logout",
             "not an https URL",
         ],

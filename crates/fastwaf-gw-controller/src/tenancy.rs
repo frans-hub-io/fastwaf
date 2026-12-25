@@ -10,12 +10,14 @@
 use std::collections::BTreeMap;
 
 use fastwaf_gw_model::http::{
-    HttpListenerIr, MAX_CONCURRENT_STREAMS, MAX_HEADER_BYTES, MAX_HTTP2_FRAME, MAX_HTTP2_WINDOW,
+    FetchIr, HttpListenerIr, MAX_CONCURRENT_STREAMS, MAX_HEADER_BYTES, MAX_HTTP2_FRAME,
+    MAX_HTTP2_WINDOW, MAX_HTTP3_CONNECTIONS,
 };
 use fastwaf_gw_model::ir::{
     DEFAULT_SOCKET_BUFFER_BYTES, ListenerLimitsIr, MAX_LISTENER_CONNECTIONS, MAX_UDP_DATAGRAM,
     MAX_UDP_IDLE_MS, MAX_UDP_SESSIONS, UdpDefaultsIr,
 };
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,6 +60,10 @@ pub struct TenancyConfig {
     pub allow_unmanaged_endpoints: bool,
     /// The most a `FastWafProxyConfig` may ask for.
     pub proxy_maxima: ProxyMaxima,
+    /// Ranges, besides public addresses, in which the identity providers and key sets of
+    /// `FastWafRoutePolicy` objects may be.
+    #[serde(rename = "identityProviderCIDRs")]
+    pub identity_provider_cidrs: Vec<IpNet>,
 }
 
 /// The platform's ceilings for a `FastWafProxyConfig`. They bound what such an object sets, not
@@ -122,6 +128,7 @@ impl Default for TenancyConfig {
             max_snapshot_objects: 4096,
             allow_unmanaged_endpoints: false,
             proxy_maxima: ProxyMaxima::default(),
+            identity_provider_cidrs: Vec::new(),
         }
     }
 }
@@ -150,6 +157,13 @@ impl TenancyConfig {
         }
         out.extend(self.proxy_maxima.problems());
         out
+    }
+
+    /// Where the proxies may send their own requests.
+    pub(crate) fn fetch(&self) -> FetchIr {
+        FetchIr {
+            allowed_cidrs: self.identity_provider_cidrs.clone(),
+        }
     }
 
     /// Whether Gateways of `class` are accepted in `namespace` with `labels`.
@@ -230,6 +244,11 @@ pub struct LimitMaxima {
     pub http2_max_frame_bytes: u32,
     /// `http.headers.maxBytes`.
     pub http_header_bytes: u32,
+    /// `http.cache.maxBytes`.
+    pub http_cache_bytes: u32,
+    /// `http.http3.maxConnections`; `http.http3.maxConcurrentStreams` has the maximum of
+    /// HTTP/2.
+    pub http3_max_connections: u32,
 }
 
 impl Default for LimitMaxima {
@@ -254,6 +273,8 @@ impl Default for LimitMaxima {
             http2_connection_window_bytes: MAX_HTTP2_WINDOW,
             http2_max_frame_bytes: MAX_HTTP2_FRAME,
             http_header_bytes: MAX_HEADER_BYTES,
+            http_cache_bytes: 1 << 30,
+            http3_max_connections: MAX_HTTP3_CONNECTIONS,
         }
     }
 }
@@ -381,6 +402,31 @@ impl LimitMaxima {
             ),
         ] {
             over(&mut out, field, value, max);
+        }
+        if let Some(c) = &http.cache {
+            let bytes = u32::try_from(c.max_bytes).unwrap_or(u32::MAX);
+            over(
+                &mut out,
+                "http.cache.maxBytes",
+                bytes,
+                self.http_cache_bytes,
+            );
+        }
+        if let Some(h) = &http.http3 {
+            for (field, value, max) in [
+                (
+                    "http.http3.maxConnections",
+                    h.max_connections,
+                    self.http3_max_connections,
+                ),
+                (
+                    "http.http3.maxConcurrentStreams",
+                    h.max_concurrent_streams,
+                    self.http2_max_concurrent_streams,
+                ),
+            ] {
+                over(&mut out, field, value, max);
+            }
         }
         out
     }

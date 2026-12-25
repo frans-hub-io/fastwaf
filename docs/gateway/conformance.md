@@ -73,6 +73,7 @@ the default limit of 64 UDP sessions per source, and raising `udp.maxSessionsPer
 - `HTTPRouteBackendProtocolH2C`
 - `HTTPRouteBackendProtocolWebSocket`
 - `HTTPRouteBackendTimeout`
+- `HTTPRouteCORS`
 - `HTTPRouteHostRewrite`
 - `HTTPRouteMethodMatching`
 - `HTTPRouteNamedRouteRule`
@@ -81,6 +82,9 @@ the default limit of 64 UDP sessions per source, and raising `udp.maxSessionsPer
 - `HTTPRoutePathRewrite`
 - `HTTPRoutePortRedirect`
 - `HTTPRouteQueryParamMatching`
+- `HTTPRouteRequestMirror`
+- `HTTPRouteRequestMultipleMirrors`
+- `HTTPRouteRequestPercentageMirror`
 - `HTTPRouteRequestTimeout`
 - `HTTPRouteResponseHeaderModification`
 - `HTTPRouteRetryConnectionError`

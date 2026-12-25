@@ -168,6 +168,7 @@ async fn keys_are_delivered_once_never_advertised_never_served() {
     let be = backend(None).await;
     let port = free_port();
     let (mut w, cert) = tls_world(be.addr, port);
+    let login = w.login_credentials("login-secret");
 
     let mut raw = Raw::open(addr, "controller", 1).await.unwrap();
     assert_eq!(raw.ack.formats, vec![2]);
@@ -180,7 +181,7 @@ async fn keys_are_delivered_once_never_advertised_never_served() {
     let (need, applied) = raw.push(&m, &o).await;
     assert!(applied.ok, "{:?}", applied.errors);
     assert!(applied.errors.is_empty());
-    assert!(need.contains(&cert));
+    assert!(need.contains(&cert) && need.contains(&login));
     assert_eq!(need.len(), m.objects.len());
     assert!(proxy.ctx.ready());
     let mut t = tls_connect(port, "a.example.com", client_config(None))
@@ -190,16 +191,16 @@ async fn keys_are_delivered_once_never_advertised_never_served() {
 
     let cached = sink.cached();
     assert!(
-        !cached.contains(&cert),
-        "GW_TLS_CERT is not in the object cache"
+        !cached.contains(&cert) && !cached.contains(&login),
+        "secret objects are not in the object cache"
     );
-    assert_eq!(cached.len(), m.objects.len() - 1);
+    assert_eq!(cached.len(), m.objects.len() - 2);
 
     let mut raw2 = Raw::open(addr, "controller", 1).await.unwrap();
     let advertised: Vec<Digest> = raw2.ack.cached.iter().map(|d| d.parse().unwrap()).collect();
     assert!(
-        !advertised.contains(&cert),
-        "HelloAck.cached never lists a key"
+        !advertised.contains(&cert) && !advertised.contains(&login),
+        "HelloAck.cached never lists a secret"
     );
     assert_eq!(
         raw2.ack.current.as_ref().unwrap().digest,
@@ -212,18 +213,20 @@ async fn keys_are_delivered_once_never_advertised_never_served() {
         .unwrap()
         .digest;
     raw2.send(C::Fetch(Fetch {
-        digests: vec![cert.to_string(), endpoints.to_string()],
+        digests: vec![cert.to_string(), login.to_string(), endpoints.to_string()],
     }))
     .await;
-    match raw2.next().await {
-        D::Chunk(c) => {
-            assert_eq!(c.digest, cert.to_string());
-            assert!(
-                c.data.is_empty() && c.last,
-                "a key fetch gets the unavailable chunk"
-            );
+    for secret in [cert, login] {
+        match raw2.next().await {
+            D::Chunk(c) => {
+                assert_eq!(c.digest, secret.to_string());
+                assert!(
+                    c.data.is_empty() && c.last,
+                    "a fetch of a secret gets the unavailable chunk"
+                );
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     match raw2.next().await {
         D::Chunk(c) => {
@@ -237,16 +240,19 @@ async fn keys_are_delivered_once_never_advertised_never_served() {
     let (m2, o2) = w.seal();
     let (need2, applied2) = raw2.push(&m2, &o2).await;
     assert!(applied2.ok);
-    assert!(!need2.contains(&cert), "the key store already holds it");
+    assert!(
+        !need2.contains(&cert) && !need2.contains(&login),
+        "the key store already holds them"
+    );
     assert_eq!(need2.len(), 1, "only the changed settings object");
 
     let stats = sink.stats();
-    assert_eq!(stats.secrets_received, 1);
-    assert_eq!(stats.fetch_unavailable, 1);
+    assert_eq!(stats.secrets_received, 2);
+    assert_eq!(stats.fetch_unavailable, 2);
     assert_eq!(stats.applied_ok, 2);
     assert!(echo_roundtrip(&mut t, b"open session kept").await);
     let text = proxy.ctx.metrics.render();
-    assert!(!text.contains("PRIVATE KEY"));
+    assert!(!text.contains("PRIVATE KEY") && !text.contains("login-secret"));
     assert!(!format!("{:?}", proxy.ctx.keys).contains("PRIVATE"));
     server.shutdown().await;
 }

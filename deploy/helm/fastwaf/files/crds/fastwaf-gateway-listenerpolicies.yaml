@@ -367,6 +367,63 @@ spec:
                     x-kubernetes-validations:
                     - rule: '(has(self.header) && self.header == ''Custom'') == has(self.customHeader)'
                       message: customHeader is required with header Custom and not allowed without it
+                  cache:
+                    type: object
+                    description: Memory of each proxy for responses that route policies allow to be cached. Without it nothing is cached. The memory is taken from the budget of the proxy, of which all caches together may use half.
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: false on one listener undoes the cache of the Gateway (default true).
+                      maxBytes:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                        maximum: 1073741824
+                        description: Memory for responses (default 67108864).
+                      maxEntryBytes:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                        maximum: 1073741824
+                        description: The largest response that is stored; at most maxBytes (default 1048576).
+                      maxTtlSeconds:
+                        type: integer
+                        minimum: 1
+                        maximum: 2592000
+                        description: No response is served from the cache for longer (default 86400).
+                    x-kubernetes-validations:
+                    - rule: '!has(self.maxBytes) || !has(self.maxEntryBytes) || self.maxEntryBytes <= self.maxBytes'
+                      message: maxEntryBytes must not exceed maxBytes
+                  webSocketOverHttp2:
+                    type: boolean
+                    description: Offers WebSocket over HTTP/2 (RFC 8441) to clients (default false).
+                  http3:
+                    type: object
+                    description: Offers HTTP/3 on the UDP port with the number of the listener. HTTPS listeners only; a UDP listener keeps its port.
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: false on one listener undoes the setting of the Gateway (default true).
+                      maxConnections:
+                        type: integer
+                        minimum: 1
+                        maximum: 100000
+                        description: Open HTTP/3 connections of the port per proxy, within limits.maxConnections (default 1000).
+                      maxConcurrentStreams:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Open requests per connection (default 100).
+                      advertisedPort:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                        description: The port clients are told about, when it differs from the port of the listener.
+                      advertisedSeconds:
+                        type: integer
+                        minimum: 0
+                        maximum: 31536000
+                        description: How long clients may remember the offer (default 86400). With 0 it is not made.
           status:
             type: object
             description: 'Accepted: whether the settings apply to at least one listener.'

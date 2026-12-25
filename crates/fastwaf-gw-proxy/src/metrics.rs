@@ -95,6 +95,11 @@ pub struct Metrics {
     pub object_cache_bytes: Gauge,
     /// `fastwaf_gw_object_cache_objects`: snapshot objects in the sink's cache.
     pub object_cache_objects: Gauge,
+    /// `fastwaf_gw_cache_responses_total{listener, result}`: `hit`, `miss`, `stored` and
+    /// `evicted`.
+    pub cache: Family<L2, Counter>,
+    /// `fastwaf_gw_cache_bytes{listener}`.
+    pub cache_bytes: Family<L1, Gauge>,
     /// `fastwaf_gw_heap_live_bytes`: bytes allocated and not freed through the global
     /// allocator; exported only when the binary installs a [`HeapProbe`].
     pub heap_live: Gauge,
@@ -373,6 +378,16 @@ impl Metrics {
             "fastwaf_gw_object_cache_objects",
             "Snapshot objects cached",
             self.object_cache_objects
+        );
+        reg!(
+            "fastwaf_gw_cache_responses",
+            "Lookups and changes of the response cache",
+            self.cache
+        );
+        reg!(
+            "fastwaf_gw_cache_bytes",
+            "Memory of the response cache",
+            self.cache_bytes
         );
         if HEAP_PROBE.get().is_some() {
             reg!(

@@ -35,10 +35,11 @@ use serde::de::DeserializeOwned;
 use tokio::task::{self, JoinSet};
 use tokio::time::Instant;
 
-use crate::certs::{self, ListenerCert};
+use crate::certs::{self, ListenerCert, LoginSecret};
 use crate::http::backend_cas;
 use crate::model::{CaConfigMapView, CertRef, FrontendValidation, GatewayView, SecretView};
 use crate::plan::{GwWorld, NsName, refusal};
+use crate::route_policy::login_secrets;
 
 /// Distinct certificate Secrets and client CA ConfigMaps one Gateway may reference.
 pub const MAX_GATEWAY_REFS: usize = 128;
@@ -172,10 +173,20 @@ pub fn gateway_refs(world: &GwWorld, gw: &GatewayView) -> GatewayRefs {
     out
 }
 
-/// The certificate Secrets and CA ConfigMaps (of clients and of backends) of every Gateway the
-/// controller serves, those of older Gateways first. Refused Gateways cause no reads, unless
-/// their data plane stays as it is.
-pub(crate) fn wanted(world: &GwWorld) -> (Vec<NsName>, Vec<NsName>) {
+/// The objects to read for every Gateway the controller serves, those of older Gateways first.
+#[derive(Debug, Default)]
+pub(crate) struct Wanted {
+    /// Certificate Secrets.
+    pub(crate) certificates: Vec<NsName>,
+    /// CA ConfigMaps, of clients and of backends.
+    pub(crate) cas: Vec<NsName>,
+    /// Secrets of logins.
+    pub(crate) logins: Vec<NsName>,
+}
+
+/// What the Gateways reference. Refused Gateways cause no reads, unless their data plane stays
+/// as it is.
+pub(crate) fn wanted(world: &GwWorld) -> Wanted {
     let mut gateways: Vec<&GatewayView> = world
         .our_gateways()
         .iter()
@@ -183,22 +194,28 @@ pub(crate) fn wanted(world: &GwWorld) -> (Vec<NsName>, Vec<NsName>) {
         .filter(|gw| refusal(world, gw).is_none_or(|r| r.hold))
         .collect();
     gateways.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
-    let (mut certificates, mut cas) = (Vec::new(), Vec::new());
+    let mut out = Wanted::default();
     let (mut seen_certificates, mut seen_cas) = (BTreeSet::new(), BTreeSet::new());
+    let mut seen_logins = BTreeSet::new();
     for gw in gateways {
         let refs = gateway_refs(world, gw);
         for k in refs.certificates {
             if seen_certificates.insert(k.clone()) {
-                certificates.push(k);
+                out.certificates.push(k);
             }
         }
         for k in refs.client_cas.into_iter().chain(backend_cas(world, gw).0) {
             if seen_cas.insert(k.clone()) {
-                cas.push(k);
+                out.cas.push(k);
+            }
+        }
+        for k in login_secrets(world, gw).0 {
+            if seen_logins.insert(k.clone()) {
+                out.logins.push(k);
             }
         }
     }
-    (certificates, cas)
+    out
 }
 
 /// An object kind read by name.
@@ -288,6 +305,34 @@ impl Referenced for Certificates {
 
     fn parse(key: &NsName, object: Secret, salt_key: &[u8]) -> Result<ListenerCert, String> {
         certs::certificate(&secret_view(key, object), salt_key).map(ListenerCert::new)
+    }
+
+    fn discard(mut object: Secret) {
+        zero_data(&mut object);
+    }
+}
+
+/// Secrets of logins.
+#[derive(Debug)]
+pub(crate) struct Logins;
+
+impl Referenced for Logins {
+    type Object = Secret;
+    type Data = LoginSecret;
+    const TOTAL_BYTES: usize = 4 * 1024 * 1024;
+    const NAMESPACE_BYTES: usize = 512 * 1024;
+    const NAMESPACE_MIN_BYTES: usize = 64 * 1024;
+    const MAX_OBJECT_BYTES: usize = certs::MAX_LOGIN_SECRET_BYTES;
+    const WHAT: &'static str = "login";
+
+    fn size(object: &Secret) -> usize {
+        Certificates::size(object)
+    }
+
+    fn parse(_: &NsName, mut object: Secret, salt_key: &[u8]) -> Result<LoginSecret, String> {
+        let out = certs::login_secret(&object, salt_key);
+        zero_data(&mut object);
+        out
     }
 
     fn discard(mut object: Secret) {

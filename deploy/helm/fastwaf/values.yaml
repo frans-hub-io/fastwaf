@@ -433,6 +433,7 @@ gateway:
     maxBackendRefsPerRoute: 16
     maxSnapshotObjects: 4096
     allowUnmanagedEndpoints: false
+    identityProviderCIDRs: []
     proxyMaxima:
       replicas: 10
       cpu: "4"
@@ -475,6 +476,8 @@ gateway:
       http2ConnectionWindowBytes: 16777216
       http2MaxFrameBytes: 1048576
       httpHeaderBytes: 1048576
+      httpCacheBytes: 1073741824
+      http3MaxConnections: 100000
     resources:
       requests:
         cpu: 250m

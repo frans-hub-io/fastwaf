@@ -18,12 +18,12 @@ It ships in the same image and chart as the WAF for other gateways and is off by
 | GatewayClass | `controllerName: fastwaf.franshub.io/gateway`; the chart creates one class, `fastwaf` by default |
 | Listeners | `HTTP`, `HTTPS`, `TLS` (Terminate and Passthrough), `TCP` and `UDP`. Several HTTP listeners share a port by hostname; HTTPS and TLS listeners share one by SNI. Every other protocol gets `Accepted=False` with reason `UnsupportedProtocol` |
 | Routes | `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute` and `UDPRoute` in `gateway.networking.k8s.io/v1`; Service backends, weights, cross-namespace backends with a `ReferenceGrant`. See [HTTP routes](http.md) |
-| HTTP | HTTP/1.1 with strict parsing, HTTP/2, gRPC and WebSocket; matches, redirects, rewrites, header changes, timeouts; TLS to backends with `BackendTLSPolicy`; a WAF policy for every route |
+| HTTP | HTTP/1.1 with strict parsing, HTTP/2, HTTP/3, gRPC and WebSocket; matches, redirects, rewrites, header changes, timeouts; TLS to backends with `BackendTLSPolicy`; a WAF policy for every route |
 | MQTT | 3.1.1 and 5 on TCP and TLS Terminate listeners: client id and username lists, topic rules for publish, subscribe, delivery and the Will, highest QoS, retain, publish rate limits, audit |
 | L4 protection | first-byte and handshake deadlines, connection caps per listener and per source (IPv6 per /64), per-source connection rate, CIDR allow and deny lists before the TLS handshake, UDP session caps and an anti-amplification ratio |
 | Operations | per-message policy, staged drain on rollouts, a memory budget with admission, temporary `Observe` and `Passthrough` overrides, Prometheus metrics, JSON audit events |
 
-Not in scope: HTTP/3, request mirroring, CORS, external authentication, session persistence, Kafka, static Gateway
+Not in scope: external authentication, session persistence, Kafka, static Gateway
 addresses, and `infrastructure.labels` and `infrastructure.annotations`. The client address the gateway sees is the
 socket peer; keep it by running the proxy Service with `externalTrafficPolicy: Local`, which the controller sets for
 `LoadBalancer` Services. HTTP and HTTPS listeners can also take it from the PROXY protocol or a header, see
@@ -36,6 +36,7 @@ socket peer; keep it by running the proxy Service with `externalTrafficPolicy: L
 | `GatewayClass`, `Gateway`, routes | you (the class: the chart) | standard Gateway API |
 | [`FastWafBrokerPolicy`](reference/brokerpolicy.md) | route owners | MQTT rules for one or more `TCPRoute` or `TLSRoute` |
 | [`FastWafListenerPolicy`](reference/listenerpolicy.md) | Gateway owners | limits and HTTP settings for every listener of a Gateway, or for one listener |
+| [`FastWafRoutePolicy`](reference/routepolicy.md) | route owners | authentication (JWT, OpenID Connect), compression, caching and WebSocket limits for an `HTTPRoute`; JWT for a `GRPCRoute` |
 | [`FastWafProxyConfig`](reference/proxyconfig.md) | platform team, Gateway owners | replicas, resources and Service type of the proxies |
 | `BackendTLSPolicy` | Service owners | standard Gateway API: TLS from the proxy to a Service |
 | [`FastWafListenerOverride`](reference/listeneroverride.md) | admins with the override role | a temporary `Observe` or `Passthrough` mode for one listener, at most 7 days |
@@ -51,7 +52,8 @@ socket peer; keep it by running the proxy Service with `externalTrafficPolicy: L
 - [Policy freshness](policy-freshness.md): what a change does to new and open connections.
 - [Fail closed](fail-closed.md): what the proxy refuses and what happens when something is missing.
 - Reference: [FastWafBrokerPolicy](reference/brokerpolicy.md), [FastWafListenerPolicy](reference/listenerpolicy.md),
-  [FastWafListenerOverride](reference/listeneroverride.md), [FastWafProxyConfig](reference/proxyconfig.md),
+  [FastWafListenerOverride](reference/listeneroverride.md), [FastWafRoutePolicy](reference/routepolicy.md),
+  [FastWafProxyConfig](reference/proxyconfig.md),
   [conditions and reasons](reference/conditions.md),
   [metrics and alerts](reference/metrics.md).
 - Operations: [rollout and drain](operations/rollout.md), [controller loss](operations/controller-loss.md),

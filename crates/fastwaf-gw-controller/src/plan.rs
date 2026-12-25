@@ -42,19 +42,20 @@ use rustls::pki_types::CertificateDer;
 use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
-use crate::certs::ListenerCert;
+use crate::certs::{ListenerCert, LoginSecret};
 use crate::http::{BackendTlsPlans, HttpRoutePlan, plan_route};
 use crate::listener_http;
 use crate::model::{
     BackendRef, BackendTlsPolicyView, BrokerPolicyView, ClassView, FromNamespaces,
     FrontendValidation, GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView,
-    ListenerPolicyView, ListenerSpec, ProxyConfigView, RouteView, ServiceView, route_kind_name,
-    route_kind_of,
+    ListenerPolicyView, ListenerSpec, ProxyConfigView, RoutePolicyView, RouteView, ServiceView,
+    route_kind_name, route_kind_of,
 };
 use crate::params::{class_template, gateway_template};
 pub use crate::provision::ProvisionSpec;
 use crate::provision::{self, EgressTarget, ServingPort};
 use crate::refs::{Loaded, MAX_GATEWAY_REFS, SharedDigests, gateway_refs, is_object_name};
+use crate::route_policy::RoutePolicies;
 use crate::status::{Condition, find, reasons, types};
 pub use crate::status::{
     GatewayClassStatusPatch, GatewayStatusPatch, ListenerStatusPatch, PolicyStatusPatch,
@@ -66,7 +67,7 @@ use crate::waf::{WafHandle, WafRequest, WafRoute};
 pub const CONTROLLER_NAME: &str = fastwaf_controller::GATEWAY_CONTROLLER_NAME;
 /// `GatewayClass.status.supportedFeatures` (GW-23, plus `TLSRouteModeMixed` after the kind
 /// conformance run of amendment A2), sorted.
-pub const SUPPORTED_FEATURES: [&str; 32] = [
+pub const SUPPORTED_FEATURES: [&str; 36] = [
     "BackendTLSPolicy",
     "BackendTLSPolicySANValidation",
     "GRPCRoute",
@@ -81,6 +82,7 @@ pub const SUPPORTED_FEATURES: [&str; 32] = [
     "HTTPRouteBackendProtocolH2C",
     "HTTPRouteBackendProtocolWebSocket",
     "HTTPRouteBackendTimeout",
+    "HTTPRouteCORS",
     "HTTPRouteHostRewrite",
     "HTTPRouteMethodMatching",
     "HTTPRouteNamedRouteRule",
@@ -89,6 +91,9 @@ pub const SUPPORTED_FEATURES: [&str; 32] = [
     "HTTPRoutePathRewrite",
     "HTTPRoutePortRedirect",
     "HTTPRouteQueryParamMatching",
+    "HTTPRouteRequestMirror",
+    "HTTPRouteRequestMultipleMirrors",
+    "HTTPRouteRequestPercentageMirror",
     "HTTPRouteRequestTimeout",
     "HTTPRouteResponseHeaderModification",
     "HTTPRouteRetryConnectionError",
@@ -216,6 +221,13 @@ pub struct GwWorld {
     pub overrides: Vec<ListenerOverrideView>,
     /// `BackendTLSPolicy` objects.
     pub backend_tls: Vec<BackendTlsPolicyView>,
+    /// `FastWafRoutePolicy` objects.
+    pub route_policies: Vec<RoutePolicyView>,
+    /// Secrets of the logins that `FastWafRoutePolicy` objects name. A key that is neither here
+    /// nor in `unread_logins` does not exist.
+    pub logins: BTreeMap<NsName, Loaded<LoginSecret>>,
+    /// Login Secrets that were never read, and why.
+    pub unread_logins: BTreeMap<NsName, String>,
     /// `FastWafProxyConfig` objects.
     pub proxy_configs: BTreeMap<NsName, ProxyConfigView>,
     /// Where the WAF part of a Gateway with HTTP listeners comes from.
@@ -439,6 +451,8 @@ pub struct GatewayPlan {
     pub policy_notes: Vec<PolicyNote>,
     /// Conditions of every `BackendTLSPolicy` the routes use, for this Gateway as ancestor.
     pub backend_tls: Vec<(NsName, Vec<Condition>)>,
+    /// The same for every `FastWafRoutePolicy` that targets one of the routes.
+    pub route_policies: Vec<(NsName, Vec<Condition>)>,
 }
 
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -1713,10 +1727,9 @@ fn apply_listener_policy(
     p: &ListenerPolicyView,
     protocol: Option<L4Protocol>,
 ) -> Result<ListenerSettings, String> {
-    let http = if protocol.is_some_and(L4Protocol::is_http) {
-        listener_http::apply(&base.http, maxima, &p.http)?
-    } else {
-        base.http.clone()
+    let http = match protocol.filter(|p| p.is_http()) {
+        Some(protocol) => listener_http::apply(&base.http, maxima, &p.http, protocol)?,
+        None => base.http.clone(),
     };
     let base = &base.limits;
     let spec: LimitsSpec = if p.limits.is_null() {
@@ -1901,6 +1914,7 @@ fn plan_listener_settings(
     let refusing = |i: usize| gateway_ok && listeners[i].refusing;
     let mut refusing_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     let mut gateway_level: Option<&ListenerPolicyView> = None;
+    let mut set_by: Vec<Vec<&ListenerPolicyView>> = vec![Vec::new(); listeners.len()];
     let mut listener_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     for p in &policies {
         for t in p
@@ -1985,6 +1999,7 @@ fn plan_listener_settings(
                 Ok(list) => {
                     for (i, l) in list {
                         out[i] = l;
+                        set_by[i].push(p);
                     }
                     for i in (0..listeners.len()).filter(|i| refusing(*i)) {
                         let protocol = listeners[i].protocol;
@@ -2020,6 +2035,7 @@ fn plan_listener_settings(
         match apply_listener_policy(&out[i], udp_base, maxima, p, l.protocol) {
             Ok(settings) => {
                 out[i] = settings;
+                set_by[i].push(p);
                 notes.push(note(
                     k,
                     &p.meta.key,
@@ -2042,7 +2058,61 @@ fn plan_listener_settings(
             )),
         }
     }
+    let budget = cache_budget(world, gw);
+    let mut cached = 0;
+    for (i, l) in listeners.iter().enumerate() {
+        let http = &mut out[i].http;
+        let mut without = |field: &str, reason, why: String| {
+            let set = |p: &&&ListenerPolicyView| !p.http[field].is_null();
+            if let Some(p) = set_by[i].iter().rev().find(set) {
+                let message = format!("listener {}: {why}", l.spec.name);
+                notes.push(note(k, &p.meta.key, false, reason, message));
+            }
+        };
+        if http.http3.is_some()
+            && let Some(udp) = listeners.iter().find(|o| {
+                o.accepted.status
+                    && o.protocol == Some(L4Protocol::Udp)
+                    && o.spec.port == l.spec.port
+            })
+        {
+            http.http3 = None;
+            let why = format!(
+                "HTTP/3 is not served, because listener {} has UDP port {}",
+                udp.spec.name, udp.spec.port
+            );
+            without("http3", reasons::CONFLICTED, why);
+        }
+        let Some(bytes) = http.cache.as_ref().map(|c| c.max_bytes) else {
+            continue;
+        };
+        if !programmed(i) || !l.is_http() {
+            continue;
+        }
+        if cached + bytes > budget {
+            http.cache = None;
+            let why = format!(
+                "no response cache, because its {bytes} bytes and the {cached} bytes of the caches of other listeners exceed the {budget} bytes for caches in a proxy with this memory limit"
+            );
+            without("cache", reasons::INVALID, why);
+        } else {
+            cached += bytes;
+        }
+    }
     out
+}
+
+/// What the response caches of a proxy may use together: half of the memory it gives to
+/// connections and buffers, which is 70 % of its memory limit, or 1 GiB without a limit.
+fn cache_budget(world: &GwWorld, gw: &GatewayView) -> u64 {
+    let template = gateway_template(world, gw).unwrap_or_else(|_| world.dataplane.clone());
+    let limit = template
+        .resources
+        .as_ref()
+        .and_then(|r| crate::params::milli(&r.limits.as_ref()?.get("memory")?.0))
+        .and_then(|m| u64::try_from(m / 1000).ok());
+    let pod = world.dataplane.budget.pod_bytes;
+    pod.or(limit.map(|l| l / 100 * 70)).unwrap_or(1 << 30) / 2
 }
 
 /// The `status` of every FastWAF policy and override, from the notes of every Gateway plan.
@@ -2237,7 +2307,7 @@ struct Attachment {
 /// What an attached route sends its traffic to.
 enum RouteBackends<'a> {
     L4(Vec<ResolvedBackend<'a>>),
-    Http(HttpRoutePlan<'a>),
+    Http(Box<HttpRoutePlan<'a>>),
 }
 
 /// The HTTPRoutes and GRPCRoutes one listener serves so far: kind, name and hostnames.
@@ -2281,6 +2351,7 @@ fn empty_plan(class_status: Option<GatewayClassStatusPatch>) -> GatewayPlan {
         events: Vec::new(),
         policy_notes: Vec::new(),
         backend_tls: Vec::new(),
+        route_policies: Vec::new(),
     }
 }
 
@@ -2403,6 +2474,7 @@ pub fn plan_gateway(
     let mut attached_count = vec![0i32; listeners.len()];
     let mut served: Vec<Served> = vec![Vec::new(); listeners.len()];
     let mut backend_tls = BackendTlsPlans::new(world, gw);
+    let mut route_policies = RoutePolicies::new(world, gw);
     let mut budget = RouteBudget::new(world, &listeners);
     for route in &routes {
         let refs: Vec<_> = route
@@ -2415,8 +2487,8 @@ pub fn plan_gateway(
         }
         let rg = route.meta.generation;
         let (resolved, backends) = if route.kind.is_http() {
-            let plan = plan_route(world, route, &mut backend_tls);
-            (plan.resolved.clone(), RouteBackends::Http(plan))
+            let plan = plan_route(world, route, &mut backend_tls, &mut route_policies);
+            (plan.resolved.clone(), RouteBackends::Http(Box::new(plan)))
         } else {
             let (resolved, backends) = resolve_backends(world, route);
             (resolved, RouteBackends::L4(backends))
@@ -2565,6 +2637,13 @@ pub fn plan_gateway(
             }
             attachment.listeners.clear();
         }
+        if let RouteBackends::Http(plan) = &backends
+            && let Some(attached) = &plan.policy
+        {
+            for p in parents.iter_mut() {
+                p.conditions.push(attached.clone());
+            }
+        }
         let verdict = match &backends {
             RouteBackends::Http(plan) => plan.verdict(rg),
             RouteBackends::L4(_) => None,
@@ -2606,6 +2685,7 @@ pub fn plan_gateway(
         .iter()
         .flat_map(|l| l.unread.iter())
         .chain(&backend_tls.unread)
+        .chain(&route_policies.unread)
         .map(String::as_str)
         .collect();
     let unread = (!unread.is_empty()).then(|| unread.into_iter().collect::<Vec<_>>().join("; "));
@@ -2703,6 +2783,7 @@ pub fn plan_gateway(
         let mut http_irs = Vec::new();
         let mut waf_routes = Vec::new();
         let mut egress = Vec::new();
+        let mut fetch_ports = BTreeSet::new();
         let mut attached: Vec<(RouteKey, Condition, BTreeSet<usize>)> = Vec::new();
         for (route, att, backends) in &attachments {
             let backends = match backends {
@@ -2744,7 +2825,13 @@ pub fn plan_gateway(
                         namespace: route.meta.key.namespace.clone(),
                         name: route.meta.key.name.clone(),
                         attachments,
-                        rules: plan.build(&mut builder, &mut shared, &mut egress, &mut problems),
+                        rules: plan.build(
+                            &mut builder,
+                            &mut shared,
+                            &mut egress,
+                            &mut fetch_ports,
+                            &mut problems,
+                        ),
                     });
                     continue;
                 }
@@ -2987,6 +3074,7 @@ pub fn plan_gateway(
         settings.budget = world.dataplane.budget.clone();
         settings.drain = world.dataplane.drain.clone();
         settings.udp = world.dataplane.udp.clone();
+        settings.fetch = (!fetch_ports.is_empty()).then(|| world.dataplane.tenancy.fetch());
         if listener_irs.iter().any(|l| l.protocol.is_http()) {
             let request = WafRequest {
                 gateway: gateway.clone(),
@@ -3048,10 +3136,19 @@ pub fn plan_gateway(
         };
         let serving: Vec<ServingPort> = listeners
             .iter()
-            .filter(|l| l.servable)
-            .map(|l| ServingPort {
-                port: u16::try_from(l.spec.port).unwrap_or(0),
-                protocol: l.transport(),
+            .zip(&settings_of)
+            .filter(|(l, _)| l.servable)
+            .flat_map(|(l, s)| {
+                let http3 = l.protocol == Some(L4Protocol::Https)
+                    && l.in_topology
+                    && s.http.http3.is_some();
+                [Some(l.transport()), http3.then_some("UDP")]
+                    .into_iter()
+                    .flatten()
+                    .map(|protocol| ServingPort {
+                        port: u16::try_from(l.spec.port).unwrap_or(0),
+                        protocol,
+                    })
             })
             .collect();
         let template = gateway_template(world, gw).unwrap_or_else(|_| world.dataplane.clone());
@@ -3062,6 +3159,7 @@ pub fn plan_gateway(
             &template,
             &serving,
             &egress,
+            &fetch_ports,
         ));
     }
     if hold.is_some() {
@@ -3271,6 +3369,7 @@ pub fn plan_gateway(
         events,
         policy_notes,
         backend_tls: backend_tls.statuses(),
+        route_policies: route_policies.statuses(),
     }
 }
 

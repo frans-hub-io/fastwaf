@@ -28,6 +28,10 @@ pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_CACHE_TTL_SECONDS: u32 = 2_592_000;
 /// Longest session of a login: 30 days.
 pub const MAX_SESSION_SECONDS: u32 = 2_592_000;
+/// Shortest key for the cookies of a login.
+pub const MIN_COOKIE_KEY_BYTES: usize = 32;
+/// Most keys for the cookies of a login.
+pub const MAX_COOKIE_KEYS: usize = 8;
 /// Largest `http3.maxConnections`.
 pub const MAX_HTTP3_CONNECTIONS: u32 = 100_000;
 
@@ -233,6 +237,9 @@ pub enum JwtKeysIr {
     Remote {
         /// URL.
         url: String,
+        /// PEM certificates of the CAs to trust instead of the public ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_pem: Option<String>,
     },
 }
 
@@ -263,6 +270,9 @@ pub struct OidcIr {
     /// Endpoints; absent discovers them from the issuer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoints: Option<OidcEndpointsIr>,
+    /// PEM certificates of the CAs to trust instead of the public ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
     /// Client id.
     pub client_id: String,
     /// Digest of the [`OidcCredentialsIr`], a secret object.
@@ -419,6 +429,8 @@ fn claim_headers(list: &[ClaimHeaderIr], out: &mut Vec<String>) {
         if c.claim.is_empty()
             || !is_lower_token(&c.header)
             || is_reserved_header(&c.header)
+            || matches!(c.header.as_str(), "authorization" | "cookie")
+            || c.header.starts_with("x-forwarded-")
             || !seen.insert(&c.header)
         {
             out.push(format!("claimHeaders: header {:?}", c.header));
@@ -438,7 +450,7 @@ impl JwtIr {
         for i in &self.issuers {
             let keys = match &i.keys {
                 JwtKeysIr::Inline { jwks } => !jwks.is_empty(),
-                JwtKeysIr::Remote { url } => is_https(url),
+                JwtKeysIr::Remote { url, .. } => is_https(url),
             };
             if i.issuer.is_empty()
                 || !seen.insert(&i.issuer)
@@ -481,7 +493,11 @@ impl OidcIr {
                 out.push(format!("oidc: {url:?} is not an https URL"));
             }
         }
-        if self.client_id.is_empty() || self.algorithms.is_empty() || !is_token(&self.cookie_name) {
+        if self.client_id.is_empty()
+            || self.algorithms.is_empty()
+            || !is_token(&self.cookie_name)
+            || self.cookie_name.len() > 64
+        {
             out.push("oidc needs clientId, algorithms and cookieName".to_owned());
         }
         let scope = |s: &String| !s.is_empty() && is_header_value(s) && !s.contains(' ');
@@ -559,7 +575,7 @@ impl RuleFeaturesIr {
     }
 }
 
-/// The secrets of a login must be listed as a secret object that is not a certificate.
+/// The secrets of a login must be listed as such.
 pub(super) fn validate_credentials(
     manifest: &Manifest,
     what: &str,
@@ -568,10 +584,12 @@ pub(super) fn validate_credentials(
 ) {
     if let Some(AuthenticationIr::Oidc(oidc)) = &features.authentication {
         let kind = manifest.object(&oidc.credentials).map(|o| o.kind);
-        if !kind.is_some_and(|k| k.is_secret() && k != ObjectKind::GwTlsCert) {
+        if kind != Some(ObjectKind::GwOidcCredentials) {
             p.push(
                 codes::REFERENCE,
-                format!("{what}: the login's credentials are not a listed secret"),
+                format!(
+                    "{what}: the login's credentials are not a listed GW_OIDC_CREDENTIALS object"
+                ),
             );
         }
     }

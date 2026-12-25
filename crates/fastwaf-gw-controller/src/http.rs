@@ -13,10 +13,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use fastwaf_gw_model::http::{
-    AppProtocolIr, BackendTlsIr, HeaderChangesIr, HeaderIr, HttpActionIr, HttpBackendIr,
-    HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr, MAX_CONNECT_RETRIES, MAX_HTTP_TIMEOUT_MS,
-    PathChangeIr, RedirectIr, RefuseReason, RuleTimeoutsIr, SanIr, SchemeIr, UrlRewriteIr,
-    ValueMatchIr, is_header_value, is_reserved_header, is_route_path, is_token,
+    AppProtocolIr, AuthenticationIr, BackendTlsIr, CorsIr, HeaderChangesIr, HeaderIr, HttpActionIr,
+    HttpBackendIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr, MAX_CONNECT_RETRIES,
+    MAX_HTTP_TIMEOUT_MS, MirrorIr, PathChangeIr, RedirectIr, RefuseReason, RuleFeaturesIr,
+    RuleTimeoutsIr, SanIr, SchemeIr, UrlRewriteIr, ValueMatchIr, is_header_value,
+    is_reserved_header, is_route_path, is_token, uncovered_login_path,
 };
 use fastwaf_gw_model::ir::{ClientCaIr, EndpointsIr, MAX_WEIGHT, NsNameIr, RouteKindIr};
 use fastwaf_snapshot::ObjectKind;
@@ -29,6 +30,7 @@ use crate::plan::{
 };
 use crate::provision::EgressTarget;
 use crate::refs::{MAX_GATEWAY_REFS, SharedDigests, is_object_name};
+use crate::route_policy::{RoutePolicies, Settings};
 use crate::status::{Condition, reasons, types};
 
 fn text<'a>(v: &'a Value, field: &str) -> Option<&'a str> {
@@ -397,6 +399,83 @@ fn redirect(v: &Value, prefixes: bool, faults: &mut Faults) -> RedirectIr {
     }
 }
 
+/// The strings of a list; entries of another type are a fault.
+fn strings(v: &Value, what: &str, field: &str, faults: &mut Faults) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in list(v, field) {
+        match e.as_str() {
+            Some(s) if out.iter().any(|o| o == s) => {}
+            Some(s) => out.push(s.to_owned()),
+            None => faults.add(format!("{what}.{field} is not a list of strings")),
+        }
+    }
+    out
+}
+
+fn cors(v: &Value, faults: &mut Faults) -> CorsIr {
+    let known = [
+        "allowOrigins",
+        "allowCredentials",
+        "allowMethods",
+        "allowHeaders",
+        "exposeHeaders",
+        "maxAge",
+    ];
+    faults.fields("cors", v, &known);
+    let max_age = match given(v, "maxAge") {
+        None => 5,
+        Some(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+    };
+    CorsIr {
+        allow_origins: strings(v, "cors", "allowOrigins", faults),
+        allow_credentials: v.get("allowCredentials").and_then(Value::as_bool) == Some(true),
+        allow_methods: strings(v, "cors", "allowMethods", faults),
+        allow_headers: strings(v, "cors", "allowHeaders", faults),
+        expose_headers: strings(v, "cors", "exposeHeaders", faults),
+        max_age,
+    }
+}
+
+/// A `RequestMirror` filter: the backend and the share of the requests that is copied.
+struct Mirror {
+    /// `None` when the reference is not readable.
+    backend: Option<BackendRef>,
+    numerator: u32,
+    denominator: u32,
+}
+
+fn mirror(v: &Value, ns: &str, faults: &mut Faults) -> Mirror {
+    faults.fields("requestMirror", v, &["backendRef", "percent", "fraction"]);
+    let number = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    let share = match (given(v, "percent"), given(v, "fraction")) {
+        (None, None) => Some((1, 1)),
+        (Some(p), None) => number(p).map(|p| (p, 100)),
+        (None, Some(f)) => {
+            faults.fields("fraction", f, &["numerator", "denominator"]);
+            let denominator = given(f, "denominator").map_or(Some(100), number);
+            given(f, "numerator").and_then(number).zip(denominator)
+        }
+        (Some(_), Some(_)) => None,
+    };
+    let (numerator, denominator) = share.filter(|(n, d)| *d > 0 && n <= d).unwrap_or_else(|| {
+        faults.add("requestMirror needs a percent of 0..=100 or a fraction of at most 1");
+        (0, 1)
+    });
+    let backend = given(v, "backendRef");
+    if let Some(b) = backend {
+        faults.fields(
+            "requestMirror.backendRef",
+            b,
+            &["group", "kind", "name", "namespace", "port"],
+        );
+    }
+    Mirror {
+        backend: backend.and_then(|b| BackendRef::from_value(b, ns)),
+        numerator,
+        denominator,
+    }
+}
+
 /// What the filters of a rule do.
 #[derive(Default)]
 struct Filters {
@@ -404,9 +483,17 @@ struct Filters {
     response_headers: Option<HeaderChangesIr>,
     rewrite: Option<UrlRewriteIr>,
     redirect: Option<RedirectIr>,
+    cors: Option<CorsIr>,
+    mirrors: Vec<Mirror>,
 }
 
-fn filters(kind: RouteKindIr, rule: &Value, prefixes: bool, faults: &mut Faults) -> Filters {
+fn filters(
+    kind: RouteKindIr,
+    ns: &str,
+    rule: &Value,
+    prefixes: bool,
+    faults: &mut Faults,
+) -> Filters {
     let mut out = Filters::default();
     let http = kind == RouteKindIr::Http;
     for f in list(rule, "filters") {
@@ -416,6 +503,8 @@ fn filters(kind: RouteKindIr, rule: &Value, prefixes: bool, faults: &mut Faults)
             "ResponseHeaderModifier" => "responseHeaderModifier",
             "RequestRedirect" if http => "requestRedirect",
             "URLRewrite" if http => "urlRewrite",
+            "CORS" if http => "cors",
+            "RequestMirror" => "requestMirror",
             other => {
                 faults.add(format!("filter {other} is not supported"));
                 continue;
@@ -439,6 +528,11 @@ fn filters(kind: RouteKindIr, rule: &Value, prefixes: bool, faults: &mut Faults)
                 .redirect
                 .replace(redirect(v, prefixes, faults))
                 .is_some(),
+            "CORS" => out.cors.replace(cors(v, faults)).is_some(),
+            "RequestMirror" => {
+                out.mirrors.push(mirror(v, ns, faults));
+                false
+            }
             _ => {
                 faults.fields("urlRewrite", v, &["hostname", "path"]);
                 let rewrite = UrlRewriteIr {
@@ -527,6 +621,27 @@ struct RulePlan<'a> {
     ir: HttpRuleIr,
     /// Weight and target of each backend of a rule that forwards.
     backends: Vec<(u32, Option<Target<'a>>)>,
+    /// Target, numerator and denominator of each mirror that can be used.
+    mirrors: Vec<(Target<'a>, u32, u32)>,
+    /// What the policies of the rule need besides what `ir` has.
+    policy: Settings,
+}
+
+impl RulePlan<'_> {
+    /// The rule answers 500 and does nothing else.
+    fn refuse(&mut self, reason: RefuseReason) {
+        let ir = &mut self.ir;
+        ir.request_headers = None;
+        ir.response_headers = None;
+        ir.rewrite = None;
+        ir.timeouts = RuleTimeoutsIr::default();
+        ir.connect_retries = None;
+        ir.action = HttpActionIr::Refuse { reason };
+        ir.features = None;
+        self.backends.clear();
+        self.mirrors.clear();
+        self.policy = Settings::default();
+    }
 }
 
 /// An `HTTPRoute` or `GRPCRoute` as one Gateway serves it.
@@ -538,6 +653,8 @@ pub(crate) struct HttpRoutePlan<'a> {
     /// The refused rules: index and why.
     refused: Vec<(usize, String)>,
     incompatible: bool,
+    /// `PolicyAttached`, with a `FastWafRoutePolicy`.
+    pub(crate) policy: Option<Condition>,
 }
 
 /// Reads the rules of `route` and resolves their backends.
@@ -545,6 +662,7 @@ pub(crate) fn plan_route<'a>(
     world: &'a GwWorld,
     route: &RouteView,
     tls: &mut BackendTlsPlans<'a>,
+    policies: &mut RoutePolicies<'a>,
 ) -> HttpRoutePlan<'a> {
     let kind = route.kind;
     let ns = &route.meta.key.namespace;
@@ -559,6 +677,7 @@ pub(crate) fn plan_route<'a>(
         ),
         refused: Vec::new(),
         incompatible: false,
+        policy: None,
     };
     let mut problems: Vec<Problem> = Vec::new();
     let known: &[&str] = if kind == RouteKindIr::Http {
@@ -580,7 +699,7 @@ pub(crate) fn plan_route<'a>(
         let prefixes = matches
             .iter()
             .all(|m| matches!(m.path, HttpPathIr::Prefix { .. }));
-        let filters = filters(kind, v, prefixes, &mut faults);
+        let filters = filters(kind, ns, v, prefixes, &mut faults);
         let timeouts = timeouts(v, &mut faults);
         let connect_retries = retries(v, &mut faults);
         let mut backends = Vec::new();
@@ -609,6 +728,28 @@ pub(crate) fn plan_route<'a>(
             });
             backends.push(weight.unwrap_or((1, None)));
         }
+        let mut mirrors = Vec::new();
+        for m in &filters.mirrors {
+            // A copy that cannot be sent is left out; the requests are served.
+            let found = match &m.backend {
+                Some(b) => target(world, kind, ns, b, tls),
+                None => Err((
+                    reasons::BACKEND_NOT_FOUND,
+                    "requestMirror has no usable backendRef".to_owned(),
+                )),
+            };
+            match found {
+                Ok(t) => mirrors.push((t, m.numerator, m.denominator)),
+                Err((reason, why)) => problems.push((reason, format!("mirror {why}"))),
+            }
+        }
+        let features = RuleFeaturesIr {
+            cors: filters.cors,
+            ..RuleFeaturesIr::default()
+        };
+        for problem in features.problems() {
+            faults.add(format!("{problem} is not valid"));
+        }
         let mut ir = HttpRuleIr {
             index: u32::try_from(index).unwrap_or(u32::MAX),
             name: text(v, "name").map(str::to_owned),
@@ -621,31 +762,27 @@ pub(crate) fn plan_route<'a>(
             action: HttpActionIr::Refuse {
                 reason: RefuseReason::NoBackend,
             },
-            features: None,
+            features: (features != RuleFeaturesIr::default()).then(|| Box::new(features)),
         };
-        if !faults.messages.is_empty() {
-            out.incompatible |= faults.incompatible;
-            out.refused.push((index, faults.messages.join(", ")));
-            backends.clear();
-            ir = HttpRuleIr {
-                request_headers: None,
-                response_headers: None,
-                rewrite: None,
-                timeouts: RuleTimeoutsIr::default(),
-                connect_retries: None,
-                action: HttpActionIr::Refuse {
-                    reason: RefuseReason::Unsupported,
-                },
-                features: None,
-                ..ir
-            };
-        } else if let Some(redirect) = filters.redirect {
+        if let Some(redirect) = filters.redirect {
             ir.action = HttpActionIr::Redirect { redirect };
         } else if backends.iter().all(|(w, _)| *w == 0) {
             backends.clear();
         }
-        out.rules.push(RulePlan { ir, backends });
+        let mut rule = RulePlan {
+            ir,
+            backends,
+            mirrors,
+            policy: Settings::default(),
+        };
+        if !faults.messages.is_empty() {
+            out.incompatible |= faults.incompatible;
+            out.refused.push((index, faults.messages.join(", ")));
+            rule.refuse(RefuseReason::Unsupported);
+        }
+        out.rules.push(rule);
     }
+    out.policy = apply_policies(world, route, &mut out.rules, policies);
     if let Some((reason, _)) = problems.first() {
         let mut messages: Vec<&str> = Vec::new();
         for (_, m) in &problems {
@@ -662,6 +799,94 @@ pub(crate) fn plan_route<'a>(
         );
     }
     out
+}
+
+/// Adds what the `FastWafRoutePolicy` objects of the route say to its rules. A rule whose
+/// policies cannot be applied answers 500.
+fn apply_policies(
+    world: &GwWorld,
+    route: &RouteView,
+    rules: &mut [RulePlan<'_>],
+    policies: &mut RoutePolicies<'_>,
+) -> Option<Condition> {
+    let mut refused: Vec<(u32, String)> = Vec::new();
+    let mut attached = false;
+    for (i, rule) in rules.iter_mut().enumerate() {
+        let name = rule.ir.name.clone();
+        let Some(settings) = policies.for_rule(world, route, i, name.as_deref()) else {
+            continue;
+        };
+        attached = true;
+        // A rule that is refused for its own sake stays so.
+        let unsupported = matches!(
+            rule.ir.action,
+            HttpActionIr::Refuse {
+                reason: RefuseReason::Unsupported
+            }
+        );
+        match settings {
+            _ if unsupported => {}
+            Ok(settings) => {
+                let own = rule.ir.features.take().map(|f| *f).unwrap_or_default();
+                let features = RuleFeaturesIr {
+                    cors: own.cors,
+                    mirrors: own.mirrors,
+                    ..settings.features.clone()
+                };
+                rule.ir.features =
+                    (features != RuleFeaturesIr::default()).then(|| Box::new(features));
+                rule.policy = settings;
+            }
+            Err(why) => {
+                rule.refuse(RefuseReason::Policy);
+                refused.push((rule.ir.index, why));
+            }
+        }
+    }
+    let names: Vec<Option<String>> = rules.iter().map(|r| r.ir.name.clone()).collect();
+    policies.check_sections(route, &names.iter().flatten().map(String::as_str).collect());
+    // The provider sends the browser back to a path that a rule with the same login must serve.
+    loop {
+        let irs: Vec<HttpRuleIr> = rules
+            .iter()
+            .map(|r| {
+                let mut ir = r.ir.clone();
+                if !r.backends.is_empty() {
+                    ir.action = HttpActionIr::Forward { backends: vec![] };
+                }
+                ir
+            })
+            .collect();
+        let missing = irs.iter().enumerate().find_map(|(i, ir)| {
+            let path = uncovered_login_path(&irs, ir.features.as_deref()?)?;
+            Some((i, path.to_owned()))
+        });
+        let Some((i, path)) = missing else { break };
+        let why = format!(
+            "no rule with this login matches GET {path} without other conditions, and the login needs it"
+        );
+        policies.withdraw(route, i, names[i].as_deref(), &why);
+        rules[i].refuse(RefuseReason::Policy);
+        refused.push((rules[i].ir.index, why));
+    }
+    if !attached {
+        return None;
+    }
+    let names: Vec<Option<&str>> = names.iter().map(Option::as_deref).collect();
+    let by = policies.names(route, &names).into_iter();
+    let by = by.collect::<Vec<_>>().join(", ");
+    let g = route.meta.generation;
+    Some(if refused.is_empty() {
+        let message = format!("FastWafRoutePolicy {by} applies");
+        Condition::new(types::POLICY_ATTACHED, true, reasons::ATTACHED, message, g)
+    } else {
+        let why: Vec<String> = refused
+            .iter()
+            .map(|(i, why)| format!("rule {i}: {why}"))
+            .collect();
+        let message = format!("{}; requests that match get a 500", why.join("; "));
+        Condition::new(types::POLICY_ATTACHED, false, reasons::INVALID, message, g)
+    })
 }
 
 fn target<'a>(
@@ -733,7 +958,12 @@ impl<'a> HttpRoutePlan<'a> {
             .targets()
             .filter_map(|t| t.tls.as_ref().map(|t| &t.policy))
             .collect();
-        targets.len() + cas.len()
+        let logins: BTreeSet<usize> = self
+            .rules
+            .iter()
+            .filter_map(|r| r.policy.login.as_ref().map(|l| Arc::as_ptr(l).addr()))
+            .collect();
+        targets.len() + cas.len() + logins.len()
     }
 
     /// Different Service ports the route names.
@@ -745,9 +975,10 @@ impl<'a> HttpRoutePlan<'a> {
     }
 
     fn targets(&self) -> impl Iterator<Item = &Target<'a>> {
-        self.rules
-            .iter()
-            .flat_map(|r| r.backends.iter().filter_map(|(_, t)| t.as_ref()))
+        self.rules.iter().flat_map(|r| {
+            let backends = r.backends.iter().filter_map(|(_, t)| t.as_ref());
+            backends.chain(r.mirrors.iter().map(|(t, _, _)| t))
+        })
     }
 
     pub(crate) fn rule_count(&self) -> u32 {
@@ -791,6 +1022,7 @@ impl<'a> HttpRoutePlan<'a> {
         objects: &mut Objects,
         shared: &mut SharedDigests,
         egress: &mut Vec<EgressTarget>,
+        fetch_ports: &mut BTreeSet<u16>,
         problems: &mut Vec<String>,
     ) -> Vec<HttpRuleIr> {
         let mut out = Vec::with_capacity(self.rules.len());
@@ -811,6 +1043,27 @@ impl<'a> HttpRoutePlan<'a> {
                     })
                     .collect();
                 ir.action = HttpActionIr::Forward { backends };
+            }
+            fetch_ports.extend(&r.policy.fetch_ports);
+            if let Some(login) = &r.policy.login {
+                let added = shared.get(login, |l| objects.add(ObjectKind::GwOidcCredentials, &**l));
+                match (added, ir.features.as_mut().map(|f| &mut f.authentication)) {
+                    (Ok(digest), Some(Some(AuthenticationIr::Oidc(oidc)))) => {
+                        oidc.credentials = digest;
+                    }
+                    (Err(e), _) => problems.push(e.to_string()),
+                    _ => problems.push("a login without its settings".into()),
+                }
+            }
+            for (target, numerator, denominator) in &r.mirrors {
+                match target.build(objects, shared, egress) {
+                    Ok(target) => ir.features.get_or_insert_default().mirrors.push(MirrorIr {
+                        target,
+                        numerator: *numerator,
+                        denominator: *denominator,
+                    }),
+                    Err(e) => problems.push(e),
+                }
             }
             out.push(ir);
         }

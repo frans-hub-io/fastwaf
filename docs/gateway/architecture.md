@@ -62,7 +62,7 @@ plane refuses.
 - A proxy validates and builds a snapshot off the connection path and swaps it in atomically. A snapshot that fails
   is rejected; the last good one keeps serving.
 - A proxy is Ready only after it has applied a snapshot and bound every listener in it.
-- Certificate keys stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
+- Certificate keys and the client secrets and cookie keys of logins stay in memory. They are never cached on disk, listed, logged or counted; the proxy has a
   read-only root file system and no writable volume.
 - Backends are reached through their Service ClusterIP, so pod churn behind a Service needs no new snapshot. A backend
   Service must select its pods: Services without a selector, or with

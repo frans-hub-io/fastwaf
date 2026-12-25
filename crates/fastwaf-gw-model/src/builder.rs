@@ -120,8 +120,8 @@ impl SnapshotBuilder {
         self.objects.get(digest).map(|(k, b)| (*k, b))
     }
 
-    /// Overwrites with zeros the canonical bytes of every secret object (`GW_TLS_CERT`) that
-    /// this builder holds alone; bytes shared with a clone or a sealed snapshot are left to the
+    /// Overwrites with zeros the canonical bytes of every secret object (`GW_TLS_CERT`,
+    /// `GW_OIDC_CREDENTIALS`) that this builder holds alone; bytes shared with a clone or a sealed snapshot are left to the
     /// last holder. The builder keeps the objects, so call this only when it is about to be
     /// dropped.
     pub fn zero_secrets(&mut self) {

@@ -2,23 +2,24 @@
 
 use fastwaf_gw_model::http::{
     AppProtocolIr, HttpActionIr, HttpPathIr, HttpTargetIr, ParsingRelaxation, RefuseReason,
+    RuleFeaturesIr,
 };
 
 use super::*;
 use crate::model::{BackendTlsPolicyView, ProxyConfigView};
 use crate::waf::tests::TestWaf;
 
-const OLD: &str = "2026-01-01T00:00:00Z";
-const NEW: &str = "2026-02-01T00:00:00Z";
+pub(super) const OLD: &str = "2026-01-01T00:00:00Z";
+pub(super) const NEW: &str = "2026-02-01T00:00:00Z";
 
-fn http_world() -> (GwWorld, Arc<TestWaf>) {
+pub(super) fn http_world() -> (GwWorld, Arc<TestWaf>) {
     let mut w = world();
     let waf = Arc::new(TestWaf::default());
     w.waf = WafHandle(waf.clone());
     (w, waf)
 }
 
-fn web(w: &mut GwWorld) -> NsName {
+pub(super) fn web(w: &mut GwWorld) -> NsName {
     let g = gateway(
         "gw",
         1,
@@ -27,7 +28,13 @@ fn web(w: &mut GwWorld) -> NsName {
     add_gateway(w, g)
 }
 
-fn add_route(w: &mut GwWorld, kind: RouteKindIr, name: &str, created: &str, spec: Value) {
+pub(super) fn add_route(
+    w: &mut GwWorld,
+    kind: RouteKindIr,
+    name: &str,
+    created: &str,
+    spec: Value,
+) {
     let mut spec = spec;
     if spec.get("parentRefs").is_none() {
         spec["parentRefs"] = json!([{"name": "gw"}]);
@@ -35,11 +42,11 @@ fn add_route(w: &mut GwWorld, kind: RouteKindIr, name: &str, created: &str, spec
     w.routes.push(route(kind, NS, name, created, spec));
 }
 
-fn to(name: &str) -> Value {
+pub(super) fn to(name: &str) -> Value {
     json!([{"name": name, "port": 8080}])
 }
 
-fn ir<'a>(p: &'a GatewayPlan, name: &str) -> &'a HttpRouteIr {
+pub(super) fn ir<'a>(p: &'a GatewayPlan, name: &str) -> &'a HttpRouteIr {
     let topology = &p.snapshot.as_ref().unwrap().topology;
     topology
         .http_routes
@@ -215,8 +222,11 @@ fn unsupported_rules_are_reported_and_refused() {
     let (mut w, _) = http_world();
     let k = web(&mut w);
     let bad = [
-        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}}}]}),
-        json!({"filters": [{"type": "CORS", "cors": {}}]}),
+        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}, "percent": 101}}]}),
+        json!({"filters": [{"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "echo", "port": 8080}, "percent": 1, "fraction": {"numerator": 1}}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"maxAge": 0}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"allowOrigins": ["shop.example.com"]}}]}),
+        json!({"filters": [{"type": "CORS", "cors": {"allowPrivateNetwork": true}}]}),
         json!({"filters": [{"type": "ExtensionRef", "extensionRef": {"group": "x", "kind": "Y", "name": "z"}}]}),
         json!({"sessionPersistence": {"sessionName": "s"}}),
         json!({"somethingNew": true}),
@@ -265,6 +275,71 @@ fn unsupported_rules_are_reported_and_refused() {
         i32::try_from(bad.len()).unwrap(),
         "only accepted routes count"
     );
+    sealed_valid(&p);
+}
+
+#[test]
+fn cors_and_mirrors_reach_the_rule() {
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    let mirror = |v: Value| json!({"type": "RequestMirror", "requestMirror": v});
+    let rules = json!([{
+        "filters": [
+            {"type": "CORS", "cors": {"allowOrigins": ["https://*.example.com"], "allowMethods": ["GET", "PUT"], "allowCredentials": true}},
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}, "percent": 25})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080}, "fraction": {"numerator": 1, "denominator": 1000}})),
+            mirror(json!({"backendRef": {"name": "gone", "port": 80}})),
+            mirror(json!({"backendRef": {"name": "echo", "port": 8080, "namespace": "elsewhere"}})),
+        ],
+        "backendRefs": to("echo")
+    }]);
+    add_route(
+        &mut w,
+        RouteKindIr::Http,
+        "shop",
+        OLD,
+        json!({"hostnames": ["shop.example.com"], "rules": rules}),
+    );
+    let mirrored = json!([{"filters": [mirror(json!({"backendRef": {"name": "echo", "port": 8080}}))], "backendRefs": to("echo")}]);
+    add_route(
+        &mut w,
+        RouteKindIr::Grpc,
+        "calls",
+        OLD,
+        json!({"hostnames": ["grpc.example.com"], "rules": mirrored}),
+    );
+    let refused = json!([{"filters": [{"type": "CORS", "cors": {}}], "backendRefs": to("echo")}]);
+    add_route(
+        &mut w,
+        RouteKindIr::Grpc,
+        "cors",
+        OLD,
+        json!({"hostnames": ["cors.example.com"], "rules": refused}),
+    );
+    let p = plan_gateway(&w, &k, now());
+    assert!(accepted(&p, "calls").0 && !accepted(&p, "cors").0);
+    let rule = &ir(&p, "shop").rules[0];
+    assert!(matches!(rule.action, HttpActionIr::Forward { .. }));
+    let features: &RuleFeaturesIr = rule.features.as_deref().unwrap();
+    let cors = features.cors.as_ref().unwrap();
+    assert_eq!((cors.max_age, cors.allow_credentials), (5, true));
+    let shares: Vec<_> = features
+        .mirrors
+        .iter()
+        .map(|m| (m.numerator, m.denominator))
+        .collect();
+    assert_eq!(
+        shares,
+        [(1, 1), (25, 100), (1, 1000)],
+        "unusable ones are left out"
+    );
+    let resolved = cond(&parents(&p, "shop")[0].conditions, types::RESOLVED_REFS);
+    assert!(!resolved.status, "{resolved:?}");
+    assert_eq!(resolved.reason, reasons::BACKEND_NOT_FOUND);
+    assert!(resolved.message.contains("mirror") && resolved.message.contains("ReferenceGrant"));
+    let grpc = ir(&p, "calls").rules[0].features.as_deref().unwrap();
+    assert_eq!(grpc.mirrors.len(), 1);
     sealed_valid(&p);
 }
 
@@ -387,7 +462,7 @@ fn a_backend_with_a_tls_policy_is_reached_over_tls_or_not_at_all() {
         backend_policy("first", OLD, tls_spec("ca")),
     ];
     assert_eq!(
-        crate::refs::wanted(&w).1,
+        crate::refs::wanted(&w).cas,
         [NsName::new(NS, "ca")],
         "the CA of a backend is read"
     );
@@ -604,4 +679,80 @@ fn proxy_configs_stay_within_the_platform_maxima() {
             assert!(p.hold.is_some());
         }
     }
+}
+
+#[test]
+fn http3_and_caches_need_a_free_port_and_memory() {
+    let (mut w, _) = http_world();
+    let g = gateway(
+        "gw",
+        1,
+        json!([
+            {"name": "secure", "port": 443, "protocol": "HTTPS", "tls": {"certificateRefs": [{"name": "cert"}]}},
+            {"name": "web", "port": 80, "protocol": "HTTP"},
+            {"name": "udp", "port": 5000, "protocol": "UDP"}
+        ]),
+    );
+    let k = add_gateway(&mut w, g);
+    let policy = |name: &str, section: Option<&str>, http: Value| {
+        let mut t = json!({"kind": "Gateway", "name": k.name});
+        if let Some(s) = section {
+            t["sectionName"] = json!(s);
+        }
+        ListenerPolicyView::from_value(&json!({
+            "metadata": {"namespace": k.namespace, "name": name, "generation": 1},
+            "spec": {"targetRefs": [t], "http": http}
+        }))
+        .unwrap()
+    };
+    let ports = |p: &GatewayPlan| {
+        let p = p.provision.as_ref().unwrap();
+        let of = |v: &Value| {
+            let list = v.as_array().unwrap().iter();
+            list.filter(|p| p["protocol"] == "UDP").count()
+        };
+        [
+            of(&p.service["spec"]["ports"]),
+            of(&p.network_policy["spec"]["ingress"][0]["ports"]),
+            of(&p.deployment["spec"]["template"]["spec"]["containers"][0]["ports"]),
+        ]
+    };
+    let status = |w: &GwWorld, p: &GatewayPlan| {
+        plan_policy_statuses(w, [p], now())[0].2.conditions[0].clone()
+    };
+    w.listener_policies = vec![policy(
+        "fast",
+        None,
+        json!({"http3": {"maxConnections": 50}, "cache": {"maxBytes": 1000000}}),
+    )];
+    let p = plan_gateway(&w, &k, now());
+    let http = topo_listener(&p, "secure").http.clone().unwrap();
+    assert_eq!(http.http3.unwrap().max_connections, 50);
+    assert_eq!(http.cache.unwrap().max_bytes, 1_000_000);
+    assert_eq!(ports(&p), [2, 2, 2], "443 and 5000");
+    assert!(status(&w, &p).status);
+    sealed_valid(&p);
+
+    // Half of 70 % of 512 MiB is less than what this one asks for.
+    let limits = json!({"limits": {"memory": "512Mi"}});
+    w.dataplane.resources = Some(serde_json::from_value(limits).unwrap());
+    w.listener_policies = vec![policy(
+        "fast",
+        None,
+        json!({"http3": {}, "cache": {"maxBytes": 200000000}, "timeouts": {"requestMs": 9}}),
+    )];
+    let listeners = &mut w.gateways.get_mut(&k).unwrap().listeners;
+    let udp = listeners.iter_mut().find(|l| l.name == "udp").unwrap();
+    udp.port = 443;
+    let p = plan_gateway(&w, &k, now());
+    let http = topo_listener(&p, "secure").http.clone().unwrap();
+    assert!(http.http3.is_none() && http.cache.is_none());
+    assert_eq!(
+        http.timeouts.request_ms, 9,
+        "the rest of the policy applies"
+    );
+    let c = status(&w, &p);
+    assert!(c.message.contains("listener udp has UDP port 443"), "{c:?}");
+    assert!(c.message.contains("no response cache"), "{c:?}");
+    sealed_valid(&p);
 }

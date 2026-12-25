@@ -46,11 +46,13 @@ the maxima either; the chart refuses to render otherwise.
 | `socketBufferBytes` | `limits.socketBufferBytes` | `32768` |
 | `maxSilentConnectionsPerSource` | `limits.maxSilentConnectionsPerSource` | `1000000` |
 | `udpMaxUnconfirmedSessions` | `udp.maxUnconfirmedSessions` | `1000000` |
-| `http2MaxConcurrentStreams` | `http.http2.maxConcurrentStreams` | `1000` |
+| `http2MaxConcurrentStreams` | `http.http2.maxConcurrentStreams`, `http.http3.maxConcurrentStreams` | `1000` |
 | `http2StreamWindowBytes` | `http.http2.streamWindowBytes` | `16777216` |
 | `http2ConnectionWindowBytes` | `http.http2.connectionWindowBytes` | `16777216` |
 | `http2MaxFrameBytes` | `http.http2.maxFrameBytes` | `1048576` |
 | `httpHeaderBytes` | `http.headers.maxBytes` | `1048576` |
+| `httpCacheBytes` | `http.cache.maxBytes` | `1073741824` |
+| `http3MaxConnections` | `http.http3.maxConnections` | `100000` |
 
 The UDP reply ratio and allowance decide how many bytes a listener may send to an address it has only received a few
 bytes from, and the socket buffer size decides how much kernel memory a connection may hold outside the pod memory
@@ -122,6 +124,39 @@ These fields are alpha and may change. Timeouts are in milliseconds.
 | `headers.maxBytes` | integer | `32768` | 1024 to 1 048 576 | Bytes of all header fields. |
 | `headers.maxRequestLineBytes` | integer | `8192` | 256 to 65 536 | Bytes of the request line, or of the HTTP/2 path. |
 | `relaxations` | []string | `[]` | `ChunkExtensions`, `FoldedHeaders`, `RepeatedContentLength` | Strict HTTP/1.1 parsing rules given up for old clients. The request to the backend is always written anew without the relaxed form. A list on one listener replaces the list of the Gateway. The message of the policy lists what is relaxed. |
+| `webSocketOverHttp2` | boolean | `false` | | Offers WebSocket over HTTP/2 (RFC 8441) to clients. |
+
+## spec.http.cache
+
+Memory of each proxy for responses. Without it, the `cache` of a [`FastWafRoutePolicy`](routepolicy.md) has no effect.
+
+| Field | Type | Default | Constraints | Description |
+|---|---|---|---|---|
+| `enabled` | boolean | `true` | | `false` on a listener undoes the cache of the Gateway. |
+| `maxBytes` | integer | `67108864` | 1 to 1 073 741 824 | Memory for responses. |
+| `maxEntryBytes` | integer | `1048576` | at most `maxBytes` | The largest response that is stored. |
+| `maxTtlSeconds` | integer | `86400` | 1 to 2 592 000 | No response is served from the cache for longer. |
+
+The memory is taken from the budget of the proxy, which is 70 % of its memory limit. The caches of all listeners of a
+Gateway may use half of that budget together. A cache that does not fit is left out, and the message of the policy
+gives the numbers; its other fields apply. A change of the listener, its routes or any WAF policy of the Gateway empties
+the cache.
+
+## spec.http.http3
+
+`HTTPS` listeners only; on others these fields have no effect. See [HTTP/3](../http.md#http3).
+
+| Field | Type | Default | Constraints | Description |
+|---|---|---|---|---|
+| `enabled` | boolean | `true` | | `false` on a listener undoes the setting of the Gateway. |
+| `maxConnections` | integer | `1000` | 1 to 100 000 | Open HTTP/3 connections of the port per proxy; `limits.maxConnections` applies as well. Each one reserves about 900 KiB of the memory budget. |
+| `maxConcurrentStreams` | integer | `100` | 1 to 1000 | Open requests per connection. |
+| `advertisedPort` | integer | the port of the listener | 1 to 65 535 | The port in `Alt-Svc`, when clients reach the listener through another one. |
+| `advertisedSeconds` | integer | `86400` | 0 to 31 536 000 | How long clients may remember the offer. With 0 no `Alt-Svc` is sent. |
+
+When a `UDP` listener of the Gateway has the port, it keeps it: the HTTPS listener is served without HTTP/3, and the
+message of the policy names the UDP listener. On a port with several HTTPS listeners, `maxConnections` is the highest
+and `maxConcurrentStreams` the lowest value of those with HTTP/3.
 
 ## spec.http.clientAddress
 

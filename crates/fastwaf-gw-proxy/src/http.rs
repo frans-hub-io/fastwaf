@@ -25,15 +25,16 @@ use fastwaf_gw_model::apply::ObjectBytes;
 use fastwaf_gw_model::http::{
     AppProtocolIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr, HttpActionIr,
     HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr,
-    ParsingRelaxation, PathChangeIr, RedirectIr, SchemeIr, ValueMatchIr,
+    ParsingRelaxation, PathChangeIr, RedirectIr, RefuseReason, RuleFeaturesIr, SchemeIr,
+    ValueMatchIr,
 };
 use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, UpstreamIr};
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
-    Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
+    AltSvc, Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
     ClientAddressSource, ConnectFuture, Connector, Filter, FramingOptions, HeadLimits,
     HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, MatchSpec, MemoryBudget,
-    PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
+    Mirror, PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
     RuleTimeouts, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
 };
 use fastwaf_snapshot::{ConsoleTrust, EngineSnapshot, PeerExtra};
@@ -44,6 +45,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::backend_tls::client_config;
 use crate::budget::Budget;
 use crate::conn::{ConnInfo, lock};
+use crate::features::{self, Features, NextCaches};
+use crate::metrics::{Metrics, l1, l2};
 use crate::waf::{WafInspector, route_id};
 
 /// The most a rule buffers of a request body for the inspection. The policy's own limit, which
@@ -141,6 +144,7 @@ impl Served {
 /// What a connection keeps from its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConnectionSettings {
+    port: u16,
     http: HttpListenerIr,
     idle_ms: u32,
     drain_ms: u32,
@@ -160,6 +164,14 @@ pub struct HttpRuntime {
     core: OnceLock<Core>,
     served: Mutex<HashMap<Place, Served>>,
     tls: Mutex<HashMap<String, Arc<rustls::ClientConfig>>>,
+    features: Features,
+}
+
+/// What a snapshot uses of the state that is kept between snapshots.
+#[derive(Default)]
+struct Used {
+    tls: HashSet<String>,
+    features: features::Used,
 }
 
 impl std::fmt::Debug for HttpRuntime {
@@ -209,10 +221,12 @@ impl Planned {
 impl HttpRuntime {
     /// A runtime that has started nothing yet.
     pub fn new(options: WafOptions, budget: Arc<Budget>) -> Self {
+        let dial = Arc::<Dial>::default();
         HttpRuntime {
             options,
             budget,
-            dial: Arc::default(),
+            features: Features::new(Arc::clone(&dial) as Arc<dyn Connector>),
+            dial,
             core: OnceLock::new(),
             served: Mutex::default(),
             tls: Mutex::default(),
@@ -280,6 +294,25 @@ impl HttpRuntime {
             .map(|s| Arc::clone(&s.listener))
     }
 
+    /// Adds what the response caches did since the last call to the metrics.
+    pub fn count_caches(&self, snapshot: &GatewaySnapshot, metrics: &Metrics) {
+        for news in self.features.cache_news() {
+            let Some(l) = snapshot.listener(news.listener) else {
+                continue;
+            };
+            for (result, n) in news.results {
+                metrics
+                    .cache
+                    .get_or_create(&l2("listener", l.ir.name.clone(), "result", result))
+                    .inc_by(n);
+            }
+            metrics
+                .cache_bytes
+                .get_or_create(&l1("listener", l.ir.name.clone()))
+                .set(i64::try_from(news.bytes).unwrap_or(i64::MAX));
+        }
+    }
+
     /// The WAF metrics in the text format, without the end marker.
     pub fn encode_metrics(&self) -> String {
         let mut text = self
@@ -308,14 +341,19 @@ impl HttpRuntime {
     ) -> Result<(), Vec<SnapshotError>> {
         let has_http = snapshot.listeners.iter().any(|l| l.ir.protocol.is_http());
         if !has_http {
-            return self.swap(HashMap::new()).map_err(|e| vec![e]);
+            self.swap(HashMap::new()).map_err(|e| vec![e])?;
+            self.features.clear();
+            return Ok(());
         }
         let core = self.core().map_err(|e| vec![e])?;
         let waf = snapshot
             .waf
             .as_ref()
             .ok_or_else(|| vec![format_error("an HTTP listener without a WAF part")])?;
-        let mut used_tls = HashSet::new();
+        let caches = self
+            .features
+            .caches(snapshot, &PodMemory(Arc::clone(&self.budget)));
+        let mut used = Used::default();
         let mut places: HashMap<Place, (ConnectionSettings, Vec<Planned>)> = HashMap::new();
         let mut errors = Vec::new();
         for l in snapshot
@@ -323,7 +361,7 @@ impl HttpRuntime {
             .iter()
             .filter(|l| l.ir.protocol.is_http())
         {
-            match self.plan(snapshot, &l.ir, &mut used_tls) {
+            match self.plan(snapshot, &l.ir, &caches, &mut used) {
                 Ok((settings, planned)) => {
                     let place = if l.ir.protocol == L4Protocol::Http {
                         Place::Port(l.ir.port)
@@ -387,7 +425,8 @@ impl HttpRuntime {
             next.insert(place, (settings, scopes));
         }
         self.swap(next).map_err(|e| vec![e])?;
-        lock(&self.tls).retain(|key, _| used_tls.contains(key));
+        lock(&self.tls).retain(|key, _| used.tls.contains(key));
+        self.features.commit(snapshot, &used.features, caches);
         Ok(())
     }
 
@@ -435,10 +474,12 @@ impl HttpRuntime {
         &self,
         snapshot: &GatewaySnapshot,
         l: &ListenerIr,
-        used_tls: &mut HashSet<String>,
+        caches: &NextCaches,
+        used: &mut Used,
     ) -> Result<(ConnectionSettings, Planned), String> {
         let http = l.http.as_ref().ok_or("no HTTP settings")?;
         let settings = ConnectionSettings {
+            port: l.port,
             http: http.clone(),
             idle_ms: l.limits.idle_timeout_ms,
             drain_ms: snapshot.settings.drain.flush_ms,
@@ -452,7 +493,7 @@ impl HttpRuntime {
                 .rules
                 .iter()
                 .map(|rule| {
-                    self.rule(snapshot, http, rule, used_tls).map_err(|e| {
+                    self.rule(snapshot, http, rule, used).map_err(|e| {
                         format!("route {}/{} rule {}: {e}", r.namespace, r.name, rule.index)
                     })
                 })
@@ -467,7 +508,10 @@ impl HttpRuntime {
         }
         let planned = Planned {
             hostname: l.hostname.clone(),
-            options: Arc::new(listener_options(&settings)),
+            options: Arc::new(ListenerOptions {
+                cache: caches.of(l.id),
+                ..listener_options(&settings)
+            }),
             routes,
             proxied: http.client_address.proxy_protocol,
             mode: l.mode,
@@ -481,9 +525,23 @@ impl HttpRuntime {
         snapshot: &GatewaySnapshot,
         listener: &HttpListenerIr,
         rule: &HttpRuleIr,
-        used_tls: &mut HashSet<String>,
+        used: &mut Used,
     ) -> Result<RuleSpec, String> {
         let mut filters = Vec::new();
+        let mut action = &rule.action;
+        if let Some(f) = &rule.features {
+            match self.feature_filters(snapshot, f, used) {
+                Ok(list) => filters = list,
+                Err(e) => {
+                    // The controller checks the same; a rule must not run without what it asks
+                    // for, and its fault must not hold up the rest.
+                    tracing::warn!(rule = rule.index, "the rule answers 500: {e}");
+                    action = &HttpActionIr::Refuse {
+                        reason: RefuseReason::Policy,
+                    };
+                }
+            }
+        }
         if let Some(c) = &rule.request_headers {
             filters.push(Filter::RequestHeaders(header_changes(c)?));
         }
@@ -497,10 +555,10 @@ impl HttpRuntime {
             });
         }
         let mut backends = Vec::new();
-        match &rule.action {
+        match action {
             HttpActionIr::Forward { backends: refs } => {
                 for b in refs {
-                    backends.push(self.backend(snapshot, b, used_tls)?);
+                    backends.push(self.backend(snapshot, b, &mut used.tls)?);
                 }
             }
             HttpActionIr::Redirect { redirect } => {
@@ -545,8 +603,56 @@ impl HttpRuntime {
         b: &HttpBackendIr,
         used_tls: &mut HashSet<String>,
     ) -> Result<WeightedBackend, String> {
-        let target = match &b.target {
-            HttpTargetIr::Invalid => BackendTarget::Invalid,
+        Ok(WeightedBackend {
+            weight: b.weight,
+            target: self
+                .service(snapshot, &b.target, used_tls)?
+                .map_or(BackendTarget::Invalid, BackendTarget::Backend),
+            request_headers: HeaderChanges::default(),
+            response_headers: HeaderChanges::default(),
+        })
+    }
+
+    fn feature_filters(
+        &self,
+        snapshot: &GatewaySnapshot,
+        f: &RuleFeaturesIr,
+        used: &mut Used,
+    ) -> Result<Vec<Filter>, String> {
+        let mut out = Vec::new();
+        if let Some(a) = &f.authentication {
+            let filter = self
+                .features
+                .authentication(snapshot, a, &mut used.features)?;
+            out.push(filter);
+        }
+        out.extend(f.cors.as_ref().map(features::cors));
+        for m in &f.mirrors {
+            if let Some(backend) = self.service(snapshot, &m.target, &mut used.tls)? {
+                out.push(Filter::Mirror(Mirror {
+                    backend,
+                    numerator: m.numerator,
+                    denominator: m.denominator,
+                }));
+            }
+        }
+        out.extend(f.web_socket.as_ref().map(features::web_socket));
+        out.extend(f.compression.as_ref().map(features::compression));
+        if let Some(c) = &f.cache {
+            out.push(features::cache_rule(c)?);
+        }
+        Ok(out)
+    }
+
+    /// The backend a reference names; `None` when the controller could not resolve it.
+    fn service(
+        &self,
+        snapshot: &GatewaySnapshot,
+        target: &HttpTargetIr,
+        used_tls: &mut HashSet<String>,
+    ) -> Result<Option<Arc<Backend>>, String> {
+        Ok(match target {
+            HttpTargetIr::Invalid => None,
             HttpTargetIr::Service {
                 endpoints,
                 protocol,
@@ -564,14 +670,8 @@ impl HttpRuntime {
                     .as_ref()
                     .map(|t| self.backend_tls(snapshot, t, used_tls))
                     .transpose()?;
-                BackendTarget::Backend(Backend::new(protocol, tls, endpoints.addresses.clone()))
+                Some(Backend::new(protocol, tls, endpoints.addresses.clone()))
             }
-        };
-        Ok(WeightedBackend {
-            weight: b.weight,
-            target,
-            request_headers: HeaderChanges::default(),
-            response_headers: HeaderChanges::default(),
         })
     }
 
@@ -659,8 +759,17 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
             connection_window: http.http2.connection_window_bytes,
             max_frame_size: http.http2.max_frame_bytes,
             max_pending_resets: size(http.http2.max_pending_resets),
+            websocket: http.web_socket_over_http2,
             ..Http2Options::default()
         },
+        alt_svc: http
+            .http3
+            .as_ref()
+            .filter(|h| h.advertised_seconds > 0)
+            .map(|h| AltSvc {
+                port: h.advertised_port.unwrap_or(s.port),
+                max_age: Duration::from_secs(u64::from(h.advertised_seconds)),
+            }),
         client_addr: match &a.header {
             None => ClientAddrOptions::default(),
             Some(header) => ClientAddrOptions {
