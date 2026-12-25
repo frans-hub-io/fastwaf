@@ -11,6 +11,7 @@
 //! | `GW_POLICY` | per attached policy | - | [`GwPolicyIr`] (tagged `protocol: "mqtt"`) |
 //! | `GW_CLIENT_CA` | per CA bundle | - | [`ClientCaIr`], for client and for backend certificates |
 //! | `GW_TLS_CERT` | per certificate | - | [`TlsCertIr`], secret (GW-18) |
+//! | `GW_OIDC_CREDENTIALS` | per login | - | [`crate::http::OidcCredentialsIr`], secret (GW-18) |
 //!
 //! A gateway manifest may also carry a WAF part: the objects of a WAF snapshot (`SETTINGS`,
 //! `BINDINGS`, `POLICY`, `RULESET`, `API_MODEL`, `EXTENSION`), named by `GwSettingsIr.waf`.

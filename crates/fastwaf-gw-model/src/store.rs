@@ -57,6 +57,8 @@ pub struct GatewaySnapshot {
     pub http_endpoints: HashMap<Digest, Arc<EndpointsIr>>,
     /// Every backend CA bundle of `http_routes`, by digest.
     pub backend_cas: HashMap<Digest, Arc<rustls::RootCertStore>>,
+    /// The secrets of every OpenID Connect login of `http_routes`, by digest.
+    pub oidc_credentials: HashMap<Digest, Arc<crate::apply::OidcCredentials>>,
     /// The verified manifest of the WAF part; set whenever there is an HTTP or HTTPS listener.
     /// `fastwaf_snapshot::build_snapshot` takes it with the objects of this snapshot.
     pub waf: Option<Manifest>,

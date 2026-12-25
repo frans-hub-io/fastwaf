@@ -301,20 +301,20 @@ impl Proxy {
             if o.kind.is_secret() {
                 self.ctx
                     .keys
-                    .insert_object(o.digest, bytes.to_vec())
+                    .insert_object(o.kind, o.digest, bytes.to_vec())
                     .map_err(|e| vec![e])?;
             } else {
                 plain.insert(o.digest, Arc::clone(bytes));
             }
         }
-        let certs = self.ctx.keys.certs_for(manifest);
+        let secrets = self.ctx.keys.secrets_for(manifest);
         let store = Arc::clone(&self.ctx.store);
         let target = manifest.clone();
         let http = Arc::clone(&self.ctx.http);
         let built = tokio::task::spawn_blocking(move || {
             let mut all = Vec::new();
             let r = store.apply(|current| {
-                crate::sink::build(&target, &plain, &certs, current, Some(&http)).map_err(
+                crate::sink::build(&target, &plain, &secrets, current, Some(&http)).map_err(
                     |errors| {
                         let first = errors[0].clone();
                         all = errors;

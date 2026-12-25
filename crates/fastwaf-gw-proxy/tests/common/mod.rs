@@ -161,6 +161,20 @@ impl World {
             .unwrap()
     }
 
+    /// The secrets of a login with this client secret and one cookie key.
+    pub fn login_credentials(&mut self, client_secret: &str) -> Digest {
+        self.builder
+            .add(
+                ObjectKind::GwOidcCredentials,
+                &fastwaf_gw_model::http::OidcCredentialsIr {
+                    salt: "0".repeat(32),
+                    client_secret: client_secret.into(),
+                    cookie_keys: vec![format!("{}=", "A".repeat(43))],
+                },
+            )
+            .unwrap()
+    }
+
     pub fn client_ca(&mut self, name: &str) -> Digest {
         self.builder
             .add(

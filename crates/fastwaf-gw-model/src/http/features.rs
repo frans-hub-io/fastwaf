@@ -28,6 +28,10 @@ pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_CACHE_TTL_SECONDS: u32 = 2_592_000;
 /// Longest session of a login: 30 days.
 pub const MAX_SESSION_SECONDS: u32 = 2_592_000;
+/// Shortest key for the cookies of a login.
+pub const MIN_COOKIE_KEY_BYTES: usize = 32;
+/// Most keys for the cookies of a login.
+pub const MAX_COOKIE_KEYS: usize = 8;
 /// Largest `http3.maxConnections`.
 pub const MAX_HTTP3_CONNECTIONS: u32 = 100_000;
 
@@ -559,7 +563,7 @@ impl RuleFeaturesIr {
     }
 }
 
-/// The secrets of a login must be listed as a secret object that is not a certificate.
+/// The secrets of a login must be listed as such.
 pub(super) fn validate_credentials(
     manifest: &Manifest,
     what: &str,
@@ -568,10 +572,12 @@ pub(super) fn validate_credentials(
 ) {
     if let Some(AuthenticationIr::Oidc(oidc)) = &features.authentication {
         let kind = manifest.object(&oidc.credentials).map(|o| o.kind);
-        if !kind.is_some_and(|k| k.is_secret() && k != ObjectKind::GwTlsCert) {
+        if kind != Some(ObjectKind::GwOidcCredentials) {
             p.push(
                 codes::REFERENCE,
-                format!("{what}: the login's credentials are not a listed secret"),
+                format!(
+                    "{what}: the login's credentials are not a listed GW_OIDC_CREDENTIALS object"
+                ),
             );
         }
     }

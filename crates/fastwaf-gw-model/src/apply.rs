@@ -6,7 +6,8 @@
 //! Listener certificates (`GW_TLS_CERT`) never pass through here as bytes: the proxy's key
 //! store parses each one with [`parse_tls_cert`] as soon as it is reassembled (the reassembly
 //! buffer and the decoded key text are overwritten with zeros), and hands the parsed
-//! [`ListenerCert`]s to [`build_gateway_snapshot`] by digest (GW-18).
+//! [`ListenerCert`]s to [`build_gateway_snapshot`] by digest (GW-18). The secrets of OpenID
+//! Connect logins (`GW_OIDC_CREDENTIALS`) take the same way with [`parse_oidc_credentials`].
 //!
 //! TLS session resumption (GW-13): a Terminate listener whose client CA, `clientSans` and
 //! client auth are unchanged keeps the ticketer and the session cache of its previous
@@ -23,6 +24,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_snapshot::{Manifest, ObjectKind};
 use rustls::RootCertStore;
@@ -35,9 +38,11 @@ use rustls::server::{
 };
 use rustls::sign::CertifiedKey;
 use serde::de::DeserializeOwned;
+use zeroize::Zeroizing;
 
 use crate::client_chain::BoundedClientVerifier;
-use crate::http::{HttpActionIr, HttpTargetIr};
+use crate::http::{HttpActionIr, HttpTargetIr, OidcCredentialsIr};
+use crate::http::{MAX_COOKIE_KEYS, MIN_COOKIE_KEY_BYTES};
 use crate::ir::{
     ClientAuth, ClientCaIr, EndpointsIr, GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol,
     ListenerIr, ProtocolIr, TlsCertIr, TlsMode,
@@ -45,11 +50,27 @@ use crate::ir::{
 use crate::policy::{CompiledMqttPolicy, compile_mqtt_policy};
 use crate::store::{CompiledListener, CompiledRoute, GatewaySnapshot, host_score, normalize_host};
 
-/// Object bytes by digest (verified, uncompressed). Never holds `GW_TLS_CERT` objects.
+/// Object bytes by digest (verified, uncompressed). Never holds secret objects.
 pub type ObjectBytes = HashMap<Digest, Arc<[u8]>>;
 
-/// Parsed listener certificates by object digest.
-pub type CertMap = HashMap<Digest, Arc<ListenerCert>>;
+/// Parsed secret objects by object digest.
+#[derive(Clone, Debug, Default)]
+pub struct SecretMap {
+    /// Listener certificates.
+    pub certs: HashMap<Digest, Arc<ListenerCert>>,
+    /// Secrets of OpenID Connect logins.
+    pub oidc: HashMap<Digest, Arc<OidcCredentials>>,
+}
+
+impl SecretMap {
+    fn holds(&self, kind: ObjectKind, digest: &Digest) -> bool {
+        match kind {
+            ObjectKind::GwTlsCert => self.certs.contains_key(digest),
+            ObjectKind::GwOidcCredentials => self.oidc.contains_key(digest),
+            _ => false,
+        }
+    }
+}
 
 /// Server-side TLS session cache size per Terminate listener without client authentication.
 pub const SESSION_CACHE_ENTRIES: usize = 1024;
@@ -73,6 +94,25 @@ impl fmt::Debug for ListenerCert {
             .field("digest", &self.digest)
             .field("dns_names", &self.dns_names)
             .field("not_after", &self.not_after)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A parsed `GW_OIDC_CREDENTIALS`; overwritten with zeros when dropped. `Debug` shows only
+/// the digest.
+pub struct OidcCredentials {
+    /// Object digest.
+    pub digest: Digest,
+    /// Client secret.
+    pub client_secret: Zeroizing<String>,
+    /// Keys for the cookies, the newest first.
+    pub cookie_keys: Vec<Zeroizing<Vec<u8>>>,
+}
+
+impl fmt::Debug for OidcCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcCredentials")
+            .field("digest", &self.digest)
             .finish_non_exhaustive()
     }
 }
@@ -147,6 +187,45 @@ pub fn parse_tls_cert(digest: Digest, bytes: Vec<u8>) -> Result<ListenerCert, Sn
         key: Arc::new(key),
         dns_names,
         not_after,
+    })
+}
+
+/// Parses a reassembled `GW_OIDC_CREDENTIALS` object. `bytes` and the decoded text are
+/// overwritten with zeros before this returns. Error messages never quote the object.
+pub fn parse_oidc_credentials(
+    digest: Digest,
+    bytes: Vec<u8>,
+) -> Result<OidcCredentials, SnapshotError> {
+    let decoded = serde_json::from_slice::<OidcCredentialsIr>(&bytes);
+    zero(bytes);
+    let ir = decoded.map_err(|e| {
+        cert_error(
+            &digest,
+            format!("not a login credentials object (line {})", e.line()),
+        )
+    })?;
+    let client_secret = Zeroizing::new(ir.client_secret);
+    let texts: Vec<Zeroizing<String>> = ir.cookie_keys.into_iter().map(Zeroizing::new).collect();
+    let mut cookie_keys = Vec::with_capacity(texts.len());
+    for text in &texts {
+        let key = BASE64
+            .decode(text.as_bytes())
+            .map(Zeroizing::new)
+            .ok()
+            .filter(|k| k.len() >= MIN_COOKIE_KEY_BYTES)
+            .ok_or_else(|| cert_error(&digest, "a cookie key is not usable"))?;
+        cookie_keys.push(key);
+    }
+    if client_secret.is_empty() || !(1..=MAX_COOKIE_KEYS).contains(&cookie_keys.len()) {
+        return Err(cert_error(
+            &digest,
+            "the login credentials are not complete",
+        ));
+    }
+    Ok(OidcCredentials {
+        digest,
+        client_secret,
+        cookie_keys,
     })
 }
 
@@ -266,7 +345,7 @@ type ListenerTls = (
 fn compile_listener_tls(
     l: &ListenerIr,
     index: &Index<'_>,
-    certs: &CertMap,
+    secrets: &SecretMap,
     previous: Option<&CompiledListener>,
 ) -> Result<ListenerTls, SnapshotError> {
     let Some(tls) = &l.tls else {
@@ -278,7 +357,7 @@ fn compile_listener_tls(
     let what = format!("listener {} ({})", l.id.0, l.name);
     let mut chosen = Vec::with_capacity(tls.certificates.len());
     for d in &tls.certificates {
-        let cert = certs.get(d).ok_or_else(|| SnapshotError::Format {
+        let cert = secrets.certs.get(d).ok_or_else(|| SnapshotError::Format {
             message: format!("{what}: certificate {d} was not delivered"),
         })?;
         chosen.push(Arc::clone(cert));
@@ -355,14 +434,14 @@ fn reuse_policy(
 pub fn build_gateway_snapshot(
     manifest: &Manifest,
     objects: &ObjectBytes,
-    certs: &CertMap,
+    secrets: &SecretMap,
     current: Option<&GatewaySnapshot>,
 ) -> Result<GatewaySnapshot, Vec<SnapshotError>> {
     manifest.verify_gateway().map_err(|e| vec![e])?;
     let mut errors = Vec::new();
     for o in &manifest.objects {
         let present = if o.kind.is_secret() {
-            certs.contains_key(&o.digest)
+            secrets.holds(o.kind, &o.digest)
         } else {
             objects.contains_key(&o.digest)
         };
@@ -441,12 +520,17 @@ pub fn build_gateway_snapshot(
         .http_routes
         .iter()
         .flat_map(|r| &r.rules)
-        .filter_map(|r| match &r.action {
-            HttpActionIr::Forward { backends } => Some(backends),
-            _ => None,
-        })
-        .flatten()
-        .map(|b| &b.target);
+        .flat_map(|r| {
+            let backends = match &r.action {
+                HttpActionIr::Forward { backends } => backends.as_slice(),
+                _ => &[],
+            };
+            let mirrors = r.features.as_deref().map_or(&[][..], |f| &f.mirrors);
+            backends
+                .iter()
+                .map(|b| &b.target)
+                .chain(mirrors.iter().map(|m| &m.target))
+        });
     for target in targets {
         let HttpTargetIr::Service {
             endpoints: digest,
@@ -483,7 +567,7 @@ pub fn build_gateway_snapshot(
     let mut listeners = Vec::with_capacity(topology.listeners.len());
     for l in &topology.listeners {
         let previous = current.and_then(|c| c.listener(l.id));
-        match compile_listener_tls(l, &index, certs, previous) {
+        match compile_listener_tls(l, &index, secrets, previous) {
             Ok((tls, client_verifier)) => listeners.push(CompiledListener {
                 ir: l.clone(),
                 tls,
@@ -503,6 +587,47 @@ pub fn build_gateway_snapshot(
         http_routes: topology.http_routes,
         http_endpoints,
         backend_cas,
+        oidc_credentials: secrets.oidc.clone(),
         waf,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn credentials(secret: &str, keys: &[&[u8]]) -> Vec<u8> {
+        serde_json::to_vec(&OidcCredentialsIr {
+            salt: "00".repeat(16),
+            client_secret: secret.into(),
+            cookie_keys: keys.iter().map(|k| BASE64.encode(k)).collect(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn login_credentials_parse_and_never_show() {
+        let digest = Digest::sha256(b"x");
+        let c = parse_oidc_credentials(digest, credentials("s3cret-value", &[&[7; 32], &[8; 40]]))
+            .unwrap();
+        assert_eq!(c.client_secret.as_str(), "s3cret-value");
+        assert_eq!(c.cookie_keys.len(), 2);
+        assert_eq!(c.cookie_keys[1].len(), 40);
+        let shown = format!("{c:?}");
+        assert!(
+            !shown.contains("s3cret") && shown.contains("sha256:"),
+            "{shown}"
+        );
+
+        for bad in [
+            credentials("", &[&[7; 32]]),
+            credentials("s3cret-value", &[]),
+            credentials("s3cret-value", &[&[7; 31]]),
+            credentials("s3cret-value", &[&[7u8; 32][..]; MAX_COOKIE_KEYS + 1]),
+            br#"{"salt":"s3cret-value"}"#.to_vec(),
+        ] {
+            let e = parse_oidc_credentials(digest, bad).unwrap_err().to_string();
+            assert!(!e.contains("s3cret"), "{e}");
+        }
+    }
 }

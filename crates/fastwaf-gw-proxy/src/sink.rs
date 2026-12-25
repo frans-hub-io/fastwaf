@@ -11,7 +11,7 @@
 //! Differences:
 //!
 //! - manifests are gateway manifests ([`Manifest::from_gateway_bytes`], formats `[2]`);
-//! - `GW_TLS_CERT` objects go to the [`KeyStore`], never into the object cache; they are never
+//! - secret objects (`GW_TLS_CERT`, `GW_OIDC_CREDENTIALS`) go to the [`KeyStore`], never into the object cache; they are never
 //!   advertised in `HelloAck.cached` and a `Fetch` for one gets an unavailable chunk (GW-18);
 //! - the snapshot is built with [`build_gateway_snapshot`] in `spawn_blocking`;
 //! - after a swap the listener manager rebinds (never on the apply thread), and its bind
@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastwaf_core::{Digest, SnapshotError};
-use fastwaf_gw_model::apply::{CertMap, ObjectBytes, build_gateway_snapshot};
+use fastwaf_gw_model::apply::{ObjectBytes, SecretMap, build_gateway_snapshot};
 use fastwaf_gw_model::ir::GwSettingsIr;
 use fastwaf_gw_model::{GatewaySnapshot, GatewayStore};
 use fastwaf_snapshot::apply::{MAX_APPLY_ERRORS, apply_error, apply_error_code};
@@ -49,7 +49,8 @@ use fastwaf_snapshot::proto::{
     Applied, ApplyError, ControllerMessage, Current, DataPlaneMessage, HelloAck, Need, Offer, Pong,
 };
 use fastwaf_snapshot::{
-    Admission, MAX_EPOCH_STEP, MAX_OBJECTS, Manifest, SUPPORTED_GATEWAY_MANIFEST_FORMATS,
+    Admission, MAX_EPOCH_STEP, MAX_OBJECTS, Manifest, ObjectKind,
+    SUPPORTED_GATEWAY_MANIFEST_FORMATS,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -177,11 +178,11 @@ impl GatewaySinkConfig {
 pub(crate) fn build(
     manifest: &Manifest,
     objects: &ObjectBytes,
-    certs: &CertMap,
+    secrets: &SecretMap,
     current: Option<&GatewaySnapshot>,
     http: Option<&HttpRuntime>,
 ) -> Result<GatewaySnapshot, Vec<SnapshotError>> {
-    let snapshot = build_gateway_snapshot(manifest, objects, certs, current)?;
+    let snapshot = build_gateway_snapshot(manifest, objects, secrets, current)?;
     match http {
         Some(http) => http.install(&snapshot, objects)?,
         None if snapshot.waf.is_some() => {
@@ -487,7 +488,7 @@ impl SnapshotSink for GatewaySink {
 struct Pending {
     manifest: Manifest,
     objects: ObjectBytes,
-    secrets: HashSet<Digest>,
+    secrets: HashMap<Digest, ObjectKind>,
     pinned: HashSet<Digest>,
 }
 
@@ -634,9 +635,9 @@ impl Stream {
                 match self.reassembler.push(chunk) {
                     Ok(Push::Partial) => Flow::Continue,
                     Ok(Push::Complete(digest, bytes)) => {
-                        if pending.secrets.contains(&digest) {
+                        if let Some(kind) = pending.secrets.get(&digest).copied() {
                             bump(&self.shared.counters.secrets_received);
-                            if let Err(e) = self.shared.keys.insert_object(digest, bytes) {
+                            if let Err(e) = self.shared.keys.insert_object(kind, digest, bytes) {
                                 return self.fail(vec![apply_error(&e)]).await;
                             }
                         } else {
@@ -763,7 +764,7 @@ impl Stream {
             Pending {
                 manifest,
                 objects: HashMap::new(),
-                secrets: HashSet::new(),
+                secrets: HashMap::new(),
                 pinned: HashSet::new(),
             }
             .with_error(message)
@@ -804,13 +805,13 @@ impl Stream {
             Admission::Apply => {}
         }
         let mut objects = HashMap::new();
-        let mut secrets = HashSet::new();
+        let mut secrets = HashMap::new();
         let mut need = Vec::new();
         {
             let cache = lock(&self.shared.cache);
             for o in &manifest.objects {
                 if o.kind.is_secret() {
-                    secrets.insert(o.digest);
+                    secrets.insert(o.digest, o.kind);
                     if !self.shared.keys.contains(&o.digest) {
                         need.push(o.digest);
                         self.reassembler.expect(o.digest, Expect::Exact(o.size));
@@ -839,7 +840,7 @@ impl Stream {
             self.pending = Some(Pending {
                 manifest,
                 objects: HashMap::new(),
-                secrets: HashSet::new(),
+                secrets: HashMap::new(),
                 pinned: HashSet::new(),
             });
             return self.fail(vec![e]).await;
@@ -982,7 +983,7 @@ async fn apply_pending(
         shared.keys.discard_uncommitted();
         return Err(vec![e]);
     }
-    let certs = shared.keys.certs_for(&manifest);
+    let secrets = shared.keys.secrets_for(&manifest);
     let store = Arc::clone(&shared.store);
     let objects = pending.objects;
     let target = manifest.clone();
@@ -990,7 +991,7 @@ async fn apply_pending(
     let result = tokio::task::spawn_blocking(move || {
         let mut all = Vec::new();
         let outcome = store.apply(|current| {
-            build(&target, &objects, &certs, current, http.as_deref()).map_err(|errors| {
+            build(&target, &objects, &secrets, current, http.as_deref()).map_err(|errors| {
                 let first =
                     errors
                         .first()
