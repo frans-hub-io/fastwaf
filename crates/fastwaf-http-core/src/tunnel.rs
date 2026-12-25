@@ -8,7 +8,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, Wr
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::inspect::Ending;
+use crate::upstream::Upgraded;
+
 const BUFFER: usize = 8 * 1024;
+
+/// An accepted WebSocket, for the client's side of the connection to run.
+pub(crate) struct Tunnel {
+    pub(crate) backend: Upgraded,
+    pub(crate) ending: Ending,
+    pub(crate) idle: Duration,
+}
 
 async fn pump<A: AsyncRead, B: AsyncWrite>(
     mut from: ReadHalf<A>,

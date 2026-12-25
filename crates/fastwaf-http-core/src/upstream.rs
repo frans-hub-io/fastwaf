@@ -430,13 +430,15 @@ impl Upstream {
         backend: &Backend,
     ) -> Result<Answer, SendError> {
         let websocket = approved.head().websocket;
+        let attempts = selected.rule.connect_attempts;
+        let attempts = attempts.unwrap_or(self.options.connect_attempts).max(1);
         let state = Arc::clone(approved.body_state());
         let over = CancellationToken::new();
         let mut request = build(approved, selected, reference, backend, &over)?;
         let over = over.drop_guard();
         let mut kept = true;
         loop {
-            let error = match self.connection(backend, kept).await? {
+            let error = match self.connection(backend, attempts, kept).await? {
                 Lease::H1 {
                     active,
                     mut conn,
@@ -474,13 +476,18 @@ impl Upstream {
         }
     }
 
-    async fn connection(&self, backend: &Backend, kept: bool) -> Result<Lease, SendError> {
+    async fn connection(
+        &self,
+        backend: &Backend,
+        attempts: u32,
+        kept: bool,
+    ) -> Result<Lease, SendError> {
         let endpoints = backend.endpoints.load_full();
         if endpoints.is_empty() {
             return Err(SendError::NoEndpoints);
         }
         let start = backend.next.fetch_add(1, Ordering::Relaxed);
-        for attempt in 0..self.options.connect_attempts.max(1) as usize {
+        for attempt in 0..attempts as usize {
             let addr = endpoints[start.wrapping_add(attempt) % endpoints.len()];
             let opened =
                 tokio::time::timeout(self.options.connect_timeout, self.open(backend, addr, kept));

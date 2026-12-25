@@ -27,11 +27,14 @@ mod inspect;
 pub mod path;
 mod proxy;
 mod routes;
+mod scopes;
 mod tunnel;
 mod upstream;
 
-pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead};
-pub use client_addr::{ClientAddrOptions, is_trusted, read_proxy_header};
+pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, TlsScope};
+pub use client_addr::{
+    ClientAddrOptions, ClientAddressSource, ClientSource, is_trusted, read_proxy_header,
+};
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
 pub use headers::HeaderChanges;
@@ -45,6 +48,7 @@ pub use routes::{
     BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
     RouteSpec, RouteTable, RuleSpec, RuleTimeouts, StringMatch, WeightedBackend,
 };
+pub use scopes::{HostScope, ScopeError};
 pub use upstream::{
     Backend, BackendProtocol, BackendTls, ConnectFuture, Connector, Io, TcpConnector,
     UpstreamOptions,

@@ -83,6 +83,9 @@ pub enum Reject {
     /// The path cannot be normalised.
     #[error("malformed path")]
     Path,
+    /// The request line, or `:path` of HTTP/2, is over its limit.
+    #[error("request line too long")]
+    RequestLineTooLong,
     /// The head is over the byte or count limit.
     #[error("request head too large")]
     HeadTooLarge,
@@ -97,6 +100,7 @@ impl Reject {
         match self {
             Reject::Version => StatusCode::HTTP_VERSION_NOT_SUPPORTED,
             Reject::Expect => StatusCode::EXPECTATION_FAILED,
+            Reject::RequestLineTooLong => StatusCode::URI_TOO_LONG,
             Reject::HeadTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Reject::HeadTimeout => StatusCode::REQUEST_TIMEOUT,
             _ => StatusCode::BAD_REQUEST,
@@ -126,6 +130,7 @@ impl Reject {
             Reject::Connection => "connection",
             Reject::Target => "target",
             Reject::Path => "path",
+            Reject::RequestLineTooLong => "request_line_too_long",
             Reject::HeadTooLarge => "head_too_large",
             Reject::HeadTimeout => "head_timeout",
         }
@@ -163,6 +168,9 @@ pub struct HeadLimits {
     pub max_bytes: usize,
     /// Header lines.
     pub max_headers: usize,
+    /// Bytes of the request line without its line end, or of `:path` in HTTP/2. The default
+    /// leaves only `max_bytes`.
+    pub max_request_line_bytes: usize,
 }
 
 impl Default for HeadLimits {
@@ -170,6 +178,7 @@ impl Default for HeadLimits {
         HeadLimits {
             max_bytes: 32 * 1024,
             max_headers: 100,
+            max_request_line_bytes: usize::MAX,
         }
     }
 }
@@ -334,7 +343,7 @@ impl FramingFilter {
                         self.scanned = 0;
                         self.leading_line = true;
                     }
-                    if !self.read_block(input, self.options.allow_bare_lf)? {
+                    if !self.read_block(input, self.options.allow_bare_lf, true)? {
                         return Ok(Step::NeedMore);
                     }
                     let lines = std::mem::take(&mut self.lines);
@@ -399,7 +408,7 @@ impl FramingFilter {
                     self.state = State::ChunkSize;
                 }
                 State::Trailers => {
-                    if !self.read_block(input, false)? {
+                    if !self.read_block(input, false, false)? {
                         return Ok(Step::NeedMore);
                     }
                     let lines = std::mem::take(&mut self.lines);
@@ -425,13 +434,20 @@ impl FramingFilter {
     }
 
     /// Finds the lines of a head or trailer block; `true` once its empty line is there.
-    fn read_block(&mut self, input: &[u8], bare_lf: bool) -> Result<bool, Reject> {
+    fn read_block(&mut self, input: &[u8], bare_lf: bool, head: bool) -> Result<bool, Reject> {
         while let Some(&b) = input.get(self.scanned) {
             let at = self.scanned;
             if at >= self.limits.max_bytes {
                 return Err(Reject::HeadTooLarge);
             }
             self.scanned += 1;
+            if head
+                && self.lines.is_empty()
+                && at >= self.limits.max_request_line_bytes
+                && !matches!(b, b'\r' | b'\n')
+            {
+                return Err(Reject::RequestLineTooLong);
+            }
             match b {
                 b'\n' => {
                     let start = self.lines.last().map_or(0, |l| l.1);
@@ -952,6 +968,7 @@ mod tests {
         let limits = HeadLimits {
             max_bytes: 100,
             max_headers: 3,
+            ..HeadLimits::default()
         };
         let check = |text: String| {
             let mut f = FramingFilter::new(FramingOptions::default(), limits);
@@ -964,6 +981,26 @@ mod tests {
         assert_eq!(check(many.to_owned()), None);
         assert_eq!(check(format!("{many}\r\n")), None);
         assert_eq!(check(format!("{many}C: 1\r\n")), Some(Reject::HeadTooLarge));
+    }
+
+    #[test]
+    fn the_request_line_has_its_own_bound() {
+        let limits = HeadLimits {
+            max_request_line_bytes: 16,
+            ..HeadLimits::default()
+        };
+        let check = |text: &str| {
+            let mut f = FramingFilter::new(FramingOptions::default(), limits);
+            f.push(&mut BytesMut::from(text), &mut BytesMut::new())
+                .err()
+        };
+        let long = "GET /ab HTTP/1.1\r\nHost: a-long-enough-name\r\n\r\n";
+        assert_eq!(check(long), None);
+        assert_eq!(check("GET /abc HTTP/1.1"), Some(Reject::RequestLineTooLong));
+        assert_eq!(
+            Reject::RequestLineTooLong.status(),
+            StatusCode::URI_TOO_LONG
+        );
     }
 
     #[test]

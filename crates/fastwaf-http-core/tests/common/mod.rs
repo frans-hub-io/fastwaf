@@ -224,10 +224,12 @@ pub struct Running {
 
 pub fn rule(backend: Arc<Backend>, body: BodyMode) -> RuleSpec {
     RuleSpec {
+        index: None,
         matches: Vec::new(),
         filters: Vec::new(),
         backends: vec![WeightedBackend::new(backend)],
         timeouts: RuleTimeouts::default(),
+        connect_attempts: None,
         body,
     }
 }
@@ -286,6 +288,7 @@ impl Setup {
                         peer,
                         local_port: addr.port(),
                         tls: false,
+                        tls_scope: None,
                     };
                     proxy.serve(stream, conn, protocol, listener, drain).await
                 });

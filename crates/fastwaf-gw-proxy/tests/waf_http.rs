@@ -127,6 +127,7 @@ async fn env(route: &str, with_policy: bool) -> Env {
         created: 0,
         hostnames: Vec::new(),
         rules: vec![RuleSpec {
+            index: None,
             matches: Vec::new(),
             filters: Vec::new(),
             backends: vec![WeightedBackend::new(Backend::new(
@@ -135,6 +136,7 @@ async fn env(route: &str, with_policy: bool) -> Env {
                 vec![addr],
             ))],
             timeouts: RuleTimeouts::default(),
+            connect_attempts: None,
             body: BodyMode::Inspect {
                 max_bytes: 1024 * 1024,
             },

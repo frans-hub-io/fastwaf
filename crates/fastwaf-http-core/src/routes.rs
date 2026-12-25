@@ -24,7 +24,9 @@ use http::{HeaderMap, Method, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 
-use crate::canonical::{ConnectionInfo, MatchedRoute, RequestHead, join_target, parse_authority};
+use crate::canonical::{
+    ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
+};
 use crate::headers::HeaderChanges;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
@@ -183,6 +185,9 @@ pub enum BodyMode {
 /// A rule of a route.
 #[derive(Clone, Debug)]
 pub struct RuleSpec {
+    /// The number reported in [`MatchedRoute::rule`]; the position in [`RouteSpec::rules`] when
+    /// absent. Ties between rules always go by position.
+    pub index: Option<usize>,
     /// The matches, any of which is enough; none matches everything.
     pub matches: Vec<MatchSpec>,
     /// The filters.
@@ -191,6 +196,10 @@ pub struct RuleSpec {
     pub backends: Vec<WeightedBackend>,
     /// The timeouts.
     pub timeouts: RuleTimeouts,
+    /// Connection attempts per request, at least 1;
+    /// [`UpstreamOptions::connect_attempts`](crate::UpstreamOptions::connect_attempts) when
+    /// absent.
+    pub connect_attempts: Option<u32>,
     /// The treatment of the body.
     pub body: BodyMode,
 }
@@ -328,6 +337,7 @@ pub(crate) struct Rule {
     pub(crate) backends: Vec<WeightedBackend>,
     total_weight: u64,
     pub(crate) timeouts: RuleTimeouts,
+    pub(crate) connect_attempts: Option<u32>,
     pub(crate) body: BodyMode,
 }
 
@@ -336,6 +346,7 @@ pub(crate) struct Rule {
 pub(crate) struct Selected {
     pub(crate) rule: Arc<Rule>,
     prefix: Option<usize>,
+    context: Option<RouteContext>,
 }
 
 /// An immutable, compiled set of routes.
@@ -345,6 +356,18 @@ pub struct RouteTable {
     /// Suffixes with their leading dot, longest first.
     wildcard: Vec<(String, Vec<Arc<Entry>>)>,
     any: Vec<Arc<Entry>>,
+    context: Option<RouteContext>,
+}
+
+/// Whether a hostname is a wildcard, and its host in lower case without `*.`; `None` when it is
+/// not `host` or `*.host`.
+pub(crate) fn parse_hostname(name: &str) -> Option<(bool, String)> {
+    let (wild, plain) = match name.strip_prefix("*.") {
+        Some(rest) => (true, rest),
+        None => (false, name),
+    };
+    let (host, authority) = parse_authority(plain).ok()?;
+    (host == authority).then_some((wild, host))
 }
 
 fn regex(pattern: &str) -> Result<Regex, String> {
@@ -446,6 +469,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         backends: spec.backends.clone(),
         total_weight: spec.backends.iter().map(|b| u64::from(b.weight)).sum(),
         timeouts: spec.timeouts,
+        connect_attempts: spec.connect_attempts,
         body: spec.body,
     };
     for b in &spec.backends {
@@ -521,11 +545,18 @@ impl RouteTable {
         Ok(table)
     }
 
+    /// Ties `context` to the table. The inspector gets it in [`MatchedRoute::context`] of every
+    /// request that this table routed, so both always belong together.
+    pub fn with_context(mut self, context: RouteContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+
     fn add(&mut self, route: &RouteSpec) -> Result<(), String> {
         let id: Arc<str> = route.id.as_str().into();
         let mut entries = Vec::new();
         for (index, spec) in route.rules.iter().enumerate() {
-            let rule = Arc::new(compile_rule(&id, index, spec)?);
+            let rule = Arc::new(compile_rule(&id, spec.index.unwrap_or(index), spec)?);
             let all = [MatchSpec::default()];
             let matches = if spec.matches.is_empty() {
                 &all[..]
@@ -568,15 +599,8 @@ impl RouteTable {
             self.any.extend(entries.iter().cloned());
         }
         for name in &route.hostnames {
-            let (wild, plain) = match name.strip_prefix("*.") {
-                Some(rest) => (true, rest),
-                None => (false, name.as_str()),
-            };
-            let (host, authority) =
-                parse_authority(plain).map_err(|_| format!("invalid hostname {name:?}"))?;
-            if host != authority {
-                return Err(format!("invalid hostname {name:?}"));
-            }
+            let (wild, host) =
+                parse_hostname(name).ok_or_else(|| format!("invalid hostname {name:?}"))?;
             let list = if wild {
                 let suffix = format!(".{host}");
                 let at = match self.wildcard.iter().position(|w| w.0 == suffix) {
@@ -615,6 +639,7 @@ impl RouteTable {
                     PathMatcher::Prefix(p) => Some(p.len()),
                     _ => None,
                 },
+                context: self.context.clone(),
             })
     }
 
@@ -629,6 +654,7 @@ impl Selected {
         MatchedRoute {
             route: Arc::clone(&self.rule.route),
             rule: self.rule.index,
+            context: self.context.clone(),
         }
     }
 
@@ -773,6 +799,7 @@ mod tests {
             body_inspectable: false,
             websocket: false,
             client: "198.51.100.1".parse().unwrap(),
+            client_source: crate::ClientSource::Peer,
             peer: "198.51.100.1:1".parse().unwrap(),
             matched: None,
             te_trailers: false,
@@ -781,10 +808,12 @@ mod tests {
 
     fn rule(matches: Vec<MatchSpec>, filters: Vec<Filter>) -> RuleSpec {
         RuleSpec {
+            index: None,
             matches,
             filters,
             backends: Vec::new(),
             timeouts: RuleTimeouts::default(),
+            connect_attempts: None,
             body: BodyMode::Stream,
         }
     }
@@ -978,6 +1007,7 @@ mod tests {
             peer: "198.51.100.1:1".parse().unwrap(),
             local_port: 8080,
             tls: false,
+            tls_scope: None,
         };
         let location = |scheme: Option<&str>, port: Option<u16>, path: Option<PathModifier>| {
             let t = RouteTable::compile(&[route(
