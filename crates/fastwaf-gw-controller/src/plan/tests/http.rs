@@ -680,3 +680,79 @@ fn proxy_configs_stay_within_the_platform_maxima() {
         }
     }
 }
+
+#[test]
+fn http3_and_caches_need_a_free_port_and_memory() {
+    let (mut w, _) = http_world();
+    let g = gateway(
+        "gw",
+        1,
+        json!([
+            {"name": "secure", "port": 443, "protocol": "HTTPS", "tls": {"certificateRefs": [{"name": "cert"}]}},
+            {"name": "web", "port": 80, "protocol": "HTTP"},
+            {"name": "udp", "port": 5000, "protocol": "UDP"}
+        ]),
+    );
+    let k = add_gateway(&mut w, g);
+    let policy = |name: &str, section: Option<&str>, http: Value| {
+        let mut t = json!({"kind": "Gateway", "name": k.name});
+        if let Some(s) = section {
+            t["sectionName"] = json!(s);
+        }
+        ListenerPolicyView::from_value(&json!({
+            "metadata": {"namespace": k.namespace, "name": name, "generation": 1},
+            "spec": {"targetRefs": [t], "http": http}
+        }))
+        .unwrap()
+    };
+    let ports = |p: &GatewayPlan| {
+        let p = p.provision.as_ref().unwrap();
+        let of = |v: &Value| {
+            let list = v.as_array().unwrap().iter();
+            list.filter(|p| p["protocol"] == "UDP").count()
+        };
+        [
+            of(&p.service["spec"]["ports"]),
+            of(&p.network_policy["spec"]["ingress"][0]["ports"]),
+            of(&p.deployment["spec"]["template"]["spec"]["containers"][0]["ports"]),
+        ]
+    };
+    let status = |w: &GwWorld, p: &GatewayPlan| {
+        plan_policy_statuses(w, [p], now())[0].2.conditions[0].clone()
+    };
+    w.listener_policies = vec![policy(
+        "fast",
+        None,
+        json!({"http3": {"maxConnections": 50}, "cache": {"maxBytes": 1000000}}),
+    )];
+    let p = plan_gateway(&w, &k, now());
+    let http = topo_listener(&p, "secure").http.clone().unwrap();
+    assert_eq!(http.http3.unwrap().max_connections, 50);
+    assert_eq!(http.cache.unwrap().max_bytes, 1_000_000);
+    assert_eq!(ports(&p), [2, 2, 2], "443 and 5000");
+    assert!(status(&w, &p).status);
+    sealed_valid(&p);
+
+    // Half of 70 % of 512 MiB is less than what this one asks for.
+    let limits = json!({"limits": {"memory": "512Mi"}});
+    w.dataplane.resources = Some(serde_json::from_value(limits).unwrap());
+    w.listener_policies = vec![policy(
+        "fast",
+        None,
+        json!({"http3": {}, "cache": {"maxBytes": 200000000}, "timeouts": {"requestMs": 9}}),
+    )];
+    let listeners = &mut w.gateways.get_mut(&k).unwrap().listeners;
+    let udp = listeners.iter_mut().find(|l| l.name == "udp").unwrap();
+    udp.port = 443;
+    let p = plan_gateway(&w, &k, now());
+    let http = topo_listener(&p, "secure").http.clone().unwrap();
+    assert!(http.http3.is_none() && http.cache.is_none());
+    assert_eq!(
+        http.timeouts.request_ms, 9,
+        "the rest of the policy applies"
+    );
+    let c = status(&w, &p);
+    assert!(c.message.contains("listener udp has UDP port 443"), "{c:?}");
+    assert!(c.message.contains("no response cache"), "{c:?}");
+    sealed_valid(&p);
+}

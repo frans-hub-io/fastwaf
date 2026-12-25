@@ -1727,10 +1727,9 @@ fn apply_listener_policy(
     p: &ListenerPolicyView,
     protocol: Option<L4Protocol>,
 ) -> Result<ListenerSettings, String> {
-    let http = if protocol.is_some_and(L4Protocol::is_http) {
-        listener_http::apply(&base.http, maxima, &p.http)?
-    } else {
-        base.http.clone()
+    let http = match protocol.filter(|p| p.is_http()) {
+        Some(protocol) => listener_http::apply(&base.http, maxima, &p.http, protocol)?,
+        None => base.http.clone(),
     };
     let base = &base.limits;
     let spec: LimitsSpec = if p.limits.is_null() {
@@ -1915,6 +1914,7 @@ fn plan_listener_settings(
     let refusing = |i: usize| gateway_ok && listeners[i].refusing;
     let mut refusing_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     let mut gateway_level: Option<&ListenerPolicyView> = None;
+    let mut set_by: Vec<Vec<&ListenerPolicyView>> = vec![Vec::new(); listeners.len()];
     let mut listener_level: BTreeMap<usize, &ListenerPolicyView> = BTreeMap::new();
     for p in &policies {
         for t in p
@@ -1999,6 +1999,7 @@ fn plan_listener_settings(
                 Ok(list) => {
                     for (i, l) in list {
                         out[i] = l;
+                        set_by[i].push(p);
                     }
                     for i in (0..listeners.len()).filter(|i| refusing(*i)) {
                         let protocol = listeners[i].protocol;
@@ -2034,6 +2035,7 @@ fn plan_listener_settings(
         match apply_listener_policy(&out[i], udp_base, maxima, p, l.protocol) {
             Ok(settings) => {
                 out[i] = settings;
+                set_by[i].push(p);
                 notes.push(note(
                     k,
                     &p.meta.key,
@@ -2056,7 +2058,61 @@ fn plan_listener_settings(
             )),
         }
     }
+    let budget = cache_budget(world, gw);
+    let mut cached = 0;
+    for (i, l) in listeners.iter().enumerate() {
+        let http = &mut out[i].http;
+        let mut without = |field: &str, reason, why: String| {
+            let set = |p: &&&ListenerPolicyView| !p.http[field].is_null();
+            if let Some(p) = set_by[i].iter().rev().find(set) {
+                let message = format!("listener {}: {why}", l.spec.name);
+                notes.push(note(k, &p.meta.key, false, reason, message));
+            }
+        };
+        if http.http3.is_some()
+            && let Some(udp) = listeners.iter().find(|o| {
+                o.accepted.status
+                    && o.protocol == Some(L4Protocol::Udp)
+                    && o.spec.port == l.spec.port
+            })
+        {
+            http.http3 = None;
+            let why = format!(
+                "HTTP/3 is not served, because listener {} has UDP port {}",
+                udp.spec.name, udp.spec.port
+            );
+            without("http3", reasons::CONFLICTED, why);
+        }
+        let Some(bytes) = http.cache.as_ref().map(|c| c.max_bytes) else {
+            continue;
+        };
+        if !programmed(i) || !l.is_http() {
+            continue;
+        }
+        if cached + bytes > budget {
+            http.cache = None;
+            let why = format!(
+                "no response cache, because its {bytes} bytes and the {cached} bytes of the caches of other listeners exceed the {budget} bytes for caches in a proxy with this memory limit"
+            );
+            without("cache", reasons::INVALID, why);
+        } else {
+            cached += bytes;
+        }
+    }
     out
+}
+
+/// What the response caches of a proxy may use together: half of the memory it gives to
+/// connections and buffers, which is 70 % of its memory limit, or 1 GiB without a limit.
+fn cache_budget(world: &GwWorld, gw: &GatewayView) -> u64 {
+    let template = gateway_template(world, gw).unwrap_or_else(|_| world.dataplane.clone());
+    let limit = template
+        .resources
+        .as_ref()
+        .and_then(|r| crate::params::milli(&r.limits.as_ref()?.get("memory")?.0))
+        .and_then(|m| u64::try_from(m / 1000).ok());
+    let pod = world.dataplane.budget.pod_bytes;
+    pod.or(limit.map(|l| l / 100 * 70)).unwrap_or(1 << 30) / 2
 }
 
 /// The `status` of every FastWAF policy and override, from the notes of every Gateway plan.
@@ -2251,7 +2307,7 @@ struct Attachment {
 /// What an attached route sends its traffic to.
 enum RouteBackends<'a> {
     L4(Vec<ResolvedBackend<'a>>),
-    Http(HttpRoutePlan<'a>),
+    Http(Box<HttpRoutePlan<'a>>),
 }
 
 /// The HTTPRoutes and GRPCRoutes one listener serves so far: kind, name and hostnames.
@@ -2432,7 +2488,7 @@ pub fn plan_gateway(
         let rg = route.meta.generation;
         let (resolved, backends) = if route.kind.is_http() {
             let plan = plan_route(world, route, &mut backend_tls, &mut route_policies);
-            (plan.resolved.clone(), RouteBackends::Http(plan))
+            (plan.resolved.clone(), RouteBackends::Http(Box::new(plan)))
         } else {
             let (resolved, backends) = resolve_backends(world, route);
             (resolved, RouteBackends::L4(backends))
@@ -3080,10 +3136,19 @@ pub fn plan_gateway(
         };
         let serving: Vec<ServingPort> = listeners
             .iter()
-            .filter(|l| l.servable)
-            .map(|l| ServingPort {
-                port: u16::try_from(l.spec.port).unwrap_or(0),
-                protocol: l.transport(),
+            .zip(&settings_of)
+            .filter(|(l, _)| l.servable)
+            .flat_map(|(l, s)| {
+                let http3 = l.protocol == Some(L4Protocol::Https)
+                    && l.in_topology
+                    && s.http.http3.is_some();
+                [Some(l.transport()), http3.then_some("UDP")]
+                    .into_iter()
+                    .flatten()
+                    .map(|protocol| ServingPort {
+                        port: u16::try_from(l.spec.port).unwrap_or(0),
+                        protocol,
+                    })
             })
             .collect();
         let template = gateway_template(world, gw).unwrap_or_else(|_| world.dataplane.clone());

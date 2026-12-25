@@ -25,6 +25,10 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - `FastWafRoutePolicy`: authentication with JSON Web Tokens or an OpenID Connect login, compression, caching and WebSocket
   limits for the rules of an `HTTPRoute`, and JSON Web Tokens for a `GRPCRoute`. A rule whose policy cannot be applied
   answers 500. Chart value `gateway.tenancy.identityProviderCIDRs`.
+- `FastWafListenerPolicy.spec.http`: `http3` serves HTTP/3 on the UDP port of an HTTPS listener, `cache` gives a listener
+  a response cache, `webSocketOverHttp2` offers WebSocket over HTTP/2. Platform maxima `httpCacheBytes` and
+  `http3MaxConnections`, metrics `fastwaf_gw_cache_responses_total` and `fastwaf_gw_cache_bytes`.
+- A Gateway with HTTP listeners outside `controller.config.watchNamespaces` says so in its status.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
   a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
 - `FastWafApiSpec`: an OpenAPI document as text or gzip, with a status that says whether it parsed. Policies use it with

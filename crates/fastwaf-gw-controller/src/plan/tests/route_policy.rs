@@ -279,7 +279,10 @@ fn a_login_brings_its_secret_and_the_egress_it_needs() {
         json!({"authentication": oidc()}),
     );
     let secret = NsName::new(NS, "login");
-    assert_eq!(crate::refs::wanted(&w).logins, [secret.clone()]);
+    assert_eq!(
+        crate::refs::wanted(&w).logins,
+        std::slice::from_ref(&secret)
+    );
 
     w.unread_logins
         .insert(secret.clone(), "not read yet".into());

@@ -220,6 +220,25 @@ fn http_fields_have_the_bounds_of_the_model() {
         assert_eq!(bound(part, field, "minimum"), min, "{field}");
         assert_eq!(bound(part, field, "maximum"), max, "{field}");
     }
+    for (part, field, min, max) in [
+        ("cache", "maxBytes", 1, m::MAX_CACHE_BYTES),
+        ("cache", "maxTtlSeconds", 1, m::MAX_CACHE_TTL_SECONDS.into()),
+        (
+            "http3",
+            "maxConnections",
+            1,
+            m::MAX_HTTP3_CONNECTIONS.into(),
+        ),
+        (
+            "http3",
+            "maxConcurrentStreams",
+            1,
+            m::MAX_CONCURRENT_STREAMS.into(),
+        ),
+    ] {
+        assert_eq!(bound(part, field, "minimum"), min, "{field}");
+        assert_eq!(bound(part, field, "maximum"), max, "{field}");
+    }
     let client = &http["clientAddress"]["properties"];
     assert_eq!(client["trustedProxies"]["maxItems"], m::MAX_TRUSTED_PROXIES);
     assert_eq!(client["trustedHops"]["maximum"], m::MAX_TRUSTED_HOPS);

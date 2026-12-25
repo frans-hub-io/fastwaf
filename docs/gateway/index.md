@@ -18,7 +18,7 @@ It ships in the same image and chart as the WAF for other gateways and is off by
 | GatewayClass | `controllerName: fastwaf.franshub.io/gateway`; the chart creates one class, `fastwaf` by default |
 | Listeners | `HTTP`, `HTTPS`, `TLS` (Terminate and Passthrough), `TCP` and `UDP`. Several HTTP listeners share a port by hostname; HTTPS and TLS listeners share one by SNI. Every other protocol gets `Accepted=False` with reason `UnsupportedProtocol` |
 | Routes | `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute` and `UDPRoute` in `gateway.networking.k8s.io/v1`; Service backends, weights, cross-namespace backends with a `ReferenceGrant`. See [HTTP routes](http.md) |
-| HTTP | HTTP/1.1 with strict parsing, HTTP/2, gRPC and WebSocket; matches, redirects, rewrites, header changes, timeouts; TLS to backends with `BackendTLSPolicy`; a WAF policy for every route |
+| HTTP | HTTP/1.1 with strict parsing, HTTP/2, HTTP/3, gRPC and WebSocket; matches, redirects, rewrites, header changes, timeouts; TLS to backends with `BackendTLSPolicy`; a WAF policy for every route |
 | MQTT | 3.1.1 and 5 on TCP and TLS Terminate listeners: client id and username lists, topic rules for publish, subscribe, delivery and the Will, highest QoS, retain, publish rate limits, audit |
 | L4 protection | first-byte and handshake deadlines, connection caps per listener and per source (IPv6 per /64), per-source connection rate, CIDR allow and deny lists before the TLS handshake, UDP session caps and an anti-amplification ratio |
 | Operations | per-message policy, staged drain on rollouts, a memory budget with admission, temporary `Observe` and `Passthrough` overrides, Prometheus metrics, JSON audit events |

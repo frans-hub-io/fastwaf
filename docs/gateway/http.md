@@ -29,7 +29,8 @@ The policy status counts the gateway proxies of each Gateway, not the pods of th
 - `ApplyFailed` when a snapshot could not be published or applied.
 
 With `controller.config.watchNamespaces`, the WAF controller reads only those namespaces. A Gateway with HTTP or HTTPS
-listeners outside them is not published.
+listeners outside them is not published: it reports `Programmed=False` with reason `Pending`, and the message says that
+its namespace is not in `controller.config.watchNamespaces`.
 
 An installation that only has FastWAF's own Gateways needs no shared data plane: set `dataplane.enabled: false` in the
 chart. The controller then writes no configuration for other gateways.
@@ -51,6 +52,7 @@ chart. The controller then writes no configuration for other gateways.
 | Matches | path `Exact` and `PathPrefix`, method, headers and query parameters `Exact`; gRPC service, method and headers `Exact` |
 | Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestMirror`, and for `HTTPRoute` `RequestRedirect`, `URLRewrite` (host and path) and `CORS` |
 | With a [`FastWafRoutePolicy`](reference/routepolicy.md) | authentication, compression, caching, WebSocket limits |
+| With a [`FastWafListenerPolicy`](reference/listenerpolicy.md#spechttp) | HTTP/3, WebSocket over HTTP/2, a response cache |
 | Timeouts | `request` and `backendRequest` |
 | Retry | `retry.attempts`, for failed connections only |
 | Backends | Services with weights; `appProtocol` unset or `http` (HTTP/1.1, for gRPC HTTP/2), `kubernetes.io/h2c`, `kubernetes.io/ws`; `https` and `kubernetes.io/wss` only with a `BackendTLSPolicy` |
@@ -72,6 +74,23 @@ never narrower than written, and answers 500:
 
 Among the unsupported parts are regular expression matches, `ExternalAuth` and `ExtensionRef` filters, `CORS` on a
 `GRPCRoute`, filters on a single `backendRef`, `sessionPersistence`, `retry.codes` and `retry.backoff`.
+
+## HTTP/3
+
+`spec.http.http3` of a [`FastWafListenerPolicy`](reference/listenerpolicy.md#spechttphttp3) offers HTTP/3 on an `HTTPS`
+listener. The controller then opens the UDP port with the number of the listener in the Deployment, the Service and the
+NetworkPolicy of the Gateway, next to the TCP port, and responses over TCP carry `Alt-Svc`. A client that cannot use
+UDP stays on HTTP/2.
+
+- The certificates, the SNI and `Host` rules, client certificates, the CIDR lists and the WAF policies are those of
+  the listener.
+- Connections, the rate and handshakes count against the same limits as those of TCP, but apart from them.
+- When the memory budget of a proxy is spent, a new HTTP/3 connection is refused, and the client uses TCP.
+- Sessions are not resumed, and there is no early data (0-RTT).
+- A new certificate drains the HTTP/3 connections that were made with the old one.
+- `clientAddress.proxyProtocol` and HTTP/3 exclude each other.
+- A `LoadBalancer` Service then has TCP and UDP ports with one number. The load balancer has to support that, and it
+  has to send all packets of a connection to one proxy.
 
 ## TLS to backends
 

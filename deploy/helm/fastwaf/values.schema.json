@@ -1121,7 +1121,9 @@
                 "http2StreamWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
                 "http2ConnectionWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
                 "http2MaxFrameBytes": {"type": "integer", "minimum": 16384, "maximum": 1048576},
-                "httpHeaderBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
+                "httpHeaderBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+                "httpCacheBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
+                "http3MaxConnections": {"type": "integer", "minimum": 1, "maximum": 100000}
               }
             },
             "resources": {"$ref": "#/definitions/resources"},

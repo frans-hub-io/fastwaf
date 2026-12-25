@@ -1,6 +1,9 @@
 //! `spec.http` of a `FastWafListenerPolicy`: the HTTP settings of `HTTP` and `HTTPS` listeners.
 
-use fastwaf_gw_model::http::{ClientAddressHeader, HttpListenerIr, ParsingRelaxation};
+use fastwaf_gw_model::http::{
+    ClientAddressHeader, Http3Ir, HttpListenerIr, ListenerCacheIr, ParsingRelaxation,
+};
+use fastwaf_gw_model::ir::L4Protocol;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -18,6 +21,9 @@ struct HttpSpec {
     relaxations: Option<Vec<RelaxationSpec>>,
     #[serde(default)]
     client_address: ClientAddressSpec,
+    cache: Option<CacheSpec>,
+    web_socket_over_http2: Option<bool>,
+    http3: Option<Http3Spec>,
 }
 
 #[derive(Deserialize, Default)]
@@ -74,6 +80,59 @@ enum HeaderSpec {
     Custom,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CacheSpec {
+    enabled: Option<bool>,
+    max_bytes: Option<u64>,
+    max_entry_bytes: Option<u32>,
+    max_ttl_seconds: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Http3Spec {
+    enabled: Option<bool>,
+    max_connections: Option<u32>,
+    max_concurrent_streams: Option<u32>,
+    advertised_port: Option<u16>,
+    advertised_seconds: Option<u32>,
+}
+
+fn cache(base: Option<&ListenerCacheIr>, maxima: &LimitMaxima, s: &CacheSpec) -> ListenerCacheIr {
+    let mut out = base.cloned().unwrap_or_else(|| {
+        let mut c = ListenerCacheIr::default();
+        c.max_bytes = c.max_bytes.min(maxima.http_cache_bytes.into());
+        c
+    });
+    set(&mut out.max_bytes, s.max_bytes);
+    if s.max_entry_bytes.is_none() {
+        let whole = u32::try_from(out.max_bytes).unwrap_or(u32::MAX);
+        out.max_entry_bytes = out.max_entry_bytes.min(whole);
+    }
+    set(&mut out.max_entry_bytes, s.max_entry_bytes);
+    set(&mut out.max_ttl_seconds, s.max_ttl_seconds);
+    out
+}
+
+fn http3(base: Option<&Http3Ir>, maxima: &LimitMaxima, s: &Http3Spec) -> Http3Ir {
+    let mut out = base.cloned().unwrap_or_else(|| {
+        let mut h = Http3Ir::default();
+        h.max_connections = h.max_connections.min(maxima.http3_max_connections);
+        h.max_concurrent_streams = h
+            .max_concurrent_streams
+            .min(maxima.http2_max_concurrent_streams);
+        h
+    });
+    set(&mut out.max_connections, s.max_connections);
+    set(&mut out.max_concurrent_streams, s.max_concurrent_streams);
+    set(&mut out.advertised_seconds, s.advertised_seconds);
+    if s.advertised_port.is_some() {
+        out.advertised_port = s.advertised_port;
+    }
+    out
+}
+
 fn set<T: Copy>(field: &mut T, value: Option<T>) {
     if let Some(v) = value {
         *field = v;
@@ -103,11 +162,12 @@ pub(crate) fn defaults(maxima: &LimitMaxima) -> HttpListenerIr {
 }
 
 /// `base` with the fields `spec` sets. A result that is not valid or above the platform maxima
-/// is refused.
+/// is refused. Only `HTTPS` listeners have HTTP/3.
 pub(crate) fn apply(
     base: &HttpListenerIr,
     maxima: &LimitMaxima,
     spec: &Value,
+    protocol: L4Protocol,
 ) -> Result<HttpListenerIr, String> {
     if spec.is_null() {
         return Ok(base.clone());
@@ -184,6 +244,15 @@ pub(crate) fn apply(
             });
         }
     }
+    set(&mut out.web_socket_over_http2, spec.web_socket_over_http2);
+    if let Some(s) = &spec.cache {
+        let on = s.enabled.unwrap_or(true);
+        out.cache = on.then(|| cache(out.cache.as_ref(), maxima, s));
+    }
+    if let Some(s) = &spec.http3 {
+        let on = s.enabled.unwrap_or(true) && protocol == L4Protocol::Https;
+        out.http3 = on.then(|| http3(out.http3.as_ref(), maxima, s));
+    }
     let problems = out.problems();
     if !problems.is_empty() {
         return Err(format!(
@@ -233,6 +302,7 @@ mod tests {
                 },
                 "relaxations": ["FoldedHeaders", "ChunkExtensions"]
             }),
+            L4Protocol::Http,
         )
         .unwrap();
         assert_eq!(gateway.timeouts.request_ms, 60_000);
@@ -245,6 +315,7 @@ mod tests {
             &gateway,
             &maxima,
             &json!({"relaxations": [], "clientAddress": {"header": "Custom", "customHeader": "X-Client"}}),
+            L4Protocol::Http,
         )
         .unwrap();
         assert!(listener.client_address.proxy_protocol);
@@ -262,8 +333,15 @@ mod tests {
             json!({"clientAddress": {"trustedProxies": ["0.0.0.0/0"]}}),
             json!({"clientAddress": {"customHeader": "x-client"}}),
             json!({"timeouts": {"requestMs": 1, "backendRequestMs": 2}}),
+            json!({"cache": {"maxBytes": 0}}),
+            json!({"cache": {"maxBytes": 1000, "maxEntryBytes": 1001}}),
+            json!({"http3": {"maxConnections": 0}}),
+            json!({"http3": {}, "clientAddress": {"proxyProtocol": true, "trustedProxies": ["198.51.100.0/24"]}}),
         ] {
-            assert!(apply(&base, &maxima, &bad).is_err(), "{bad}");
+            assert!(
+                apply(&base, &maxima, &bad, L4Protocol::Https).is_err(),
+                "{bad}"
+            );
         }
         let low = LimitMaxima {
             http2_max_concurrent_streams: 50,
@@ -274,8 +352,54 @@ mod tests {
             &defaults(&low),
             &low,
             &json!({"http2": {"maxConcurrentStreams": 60}}),
+            L4Protocol::Http,
         )
         .unwrap_err();
         assert!(e.contains("above the platform maximum 50"), "{e}");
+    }
+
+    #[test]
+    fn optional_parts_are_merged_and_can_be_turned_off() {
+        let maxima = LimitMaxima {
+            http_cache_bytes: 500_000,
+            http3_max_connections: 200,
+            ..LimitMaxima::default()
+        };
+        let set =
+            |base: &HttpListenerIr, spec: Value, protocol| apply(base, &maxima, &spec, protocol);
+        let spec = json!({"cache": {"maxTtlSeconds": 60}, "http3": {}, "webSocketOverHttp2": true});
+        let gateway = set(&defaults(&maxima), spec.clone(), L4Protocol::Https).unwrap();
+        let c = gateway.cache.as_ref().unwrap();
+        assert_eq!(
+            (c.max_bytes, c.max_entry_bytes, c.max_ttl_seconds),
+            (500_000, 500_000, 60)
+        );
+        assert_eq!(gateway.http3.as_ref().unwrap().max_connections, 200);
+        assert!(gateway.web_socket_over_http2);
+        let clear = set(&defaults(&maxima), spec, L4Protocol::Http).unwrap();
+        assert!(clear.http3.is_none() && clear.cache.is_some());
+
+        let more = json!({"cache": {"maxBytes": 1000}, "http3": {"advertisedPort": 443}});
+        let listener = set(&gateway, more, L4Protocol::Https).unwrap();
+        let c = listener.cache.as_ref().unwrap();
+        assert_eq!((c.max_entry_bytes, c.max_ttl_seconds), (1000, 60));
+        assert_eq!(listener.http3.unwrap().advertised_port, Some(443));
+        let none = json!({"cache": {"enabled": false}, "http3": {"enabled": false}});
+        let off = set(&gateway, none, L4Protocol::Https).unwrap();
+        assert!(off.cache.is_none() && off.http3.is_none());
+
+        for (spec, field) in [
+            (
+                json!({"cache": {"maxBytes": 500_001}}),
+                "http.cache.maxBytes",
+            ),
+            (
+                json!({"http3": {"maxConnections": 201}}),
+                "http.http3.maxConnections",
+            ),
+        ] {
+            let e = set(&gateway, spec, L4Protocol::Https).unwrap_err();
+            assert!(e.contains(field) && e.contains("above the platform"), "{e}");
+        }
     }
 }

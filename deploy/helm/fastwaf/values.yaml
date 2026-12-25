@@ -438,6 +438,8 @@ gateway:
       http2ConnectionWindowBytes: 16777216
       http2MaxFrameBytes: 1048576
       httpHeaderBytes: 1048576
+      httpCacheBytes: 1073741824
+      http3MaxConnections: 100000
     resources:
       requests:
         cpu: 250m
