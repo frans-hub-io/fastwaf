@@ -31,7 +31,7 @@ use crate::routes::{Auth, BackendTarget, BodyMode, Picker, RouteTable, Selected,
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
 use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
-use crate::websocket::{self, Hook, Messages};
+use crate::websocket::{self, Hook, Messages, WebSocketOptions};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -483,10 +483,11 @@ impl Proxy {
             let session = ending.session();
             let timeout = options.timeouts.inspect;
             let hook = match wants(session, timeout, |i| i.websocket()).await {
-                Ok(on_failure) => on_failure.map(|on_failure| Hook {
+                Ok(wanted) => wanted.map(|wanted| Hook {
                     session: Arc::clone(session),
                     timeout,
-                    on_failure,
+                    on_failure: wanted.on_failure,
+                    max_message_bytes: wanted.max_message_bytes,
                 }),
                 Err(refused) => {
                     let (response, end) = shape.refused(refused);
@@ -497,8 +498,16 @@ impl Proxy {
             if hook.is_some() || rule.websocket.is_some() {
                 let extensions = header::SEC_WEBSOCKET_EXTENSIONS;
                 outgoing.headers.remove(extensions);
+                let sizes = rule.websocket.unwrap_or_else(|| {
+                    let wanted = hook.as_ref().map_or(0, |h| h.max_message_bytes);
+                    let d = WebSocketOptions::default();
+                    WebSocketOptions {
+                        max_frame_bytes: d.max_frame_bytes.max(wanted),
+                        max_message_bytes: d.max_message_bytes.max(wanted),
+                    }
+                });
                 messages = Some(Messages {
-                    options: rule.websocket.unwrap_or_default(),
+                    options: sizes,
                     hook,
                     budget: Arc::clone(&self.0.budget),
                 });

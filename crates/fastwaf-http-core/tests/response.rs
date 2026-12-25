@@ -12,7 +12,7 @@ use fastwaf_http_core::{
     Backend, BodyMode, ConnectionInfo, DenyResponse, HeadDecision, HeaderChanges, HookFuture,
     Inspection, Inspector, Listener, ListenerOptions, OnFailure, Protocol, Proxy, RequestEnd,
     RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
-    TcpConnector, Timeouts, UpstreamOptions,
+    ResponseTrailersDecision, TcpConnector, Timeouts, UpstreamOptions,
 };
 use fastwaf_http_core::{BodyDecision, BodyDelivery};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -22,13 +22,21 @@ use tokio_util::sync::CancellationToken;
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"1\"\r\nX-In: 1\r\n\r\nsecret";
 const GET: &str = "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
 const BUFFERED: ResponseDelivery = ResponseDelivery::Buffered { max_bytes: 100 };
-const STREAMED: ResponseDelivery = ResponseDelivery::Streamed { max_bytes: 100 };
+const STREAMED: ResponseDelivery = ResponseDelivery::Streamed {
+    max_bytes: 100,
+    rewrite: false,
+};
+const REWRITTEN: ResponseDelivery = ResponseDelivery::Streamed {
+    max_bytes: 100,
+    rewrite: true,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Pass,
     Continue,
     Replace,
+    Rewrite,
     Deny,
     Fail,
     Panic,
@@ -141,6 +149,11 @@ impl Inspection for Hook {
             trouble(step).await?;
             Ok(match step {
                 Step::Continue if !end => ResponseBodyDecision::Continue,
+                Step::Rewrite if !end => ResponseBodyDecision::Substitute(match &data[..] {
+                    b"sec" => Bytes::new(),
+                    _ => "changed".into(),
+                }),
+                Step::Rewrite => ResponseBodyDecision::Replace(mark(), "end".into()),
                 Step::Replace => ResponseBodyDecision::Replace(mark(), "gone".into()),
                 Step::Deny if data.windows(3).any(|w| w == b"cre") => {
                     ResponseBodyDecision::Deny(DenyResponse::new(StatusCode::BAD_GATEWAY))
@@ -151,9 +164,18 @@ impl Inspection for Hook {
         })
     }
 
-    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseBodyDecision> {
+    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseTrailersDecision> {
         self.note(format!("trailers {}", t.len()));
-        Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+        let rewrites = matches!(self.plan.body, Some((_, Step::Rewrite)));
+        Box::pin(async move {
+            Ok(match rewrites {
+                true => ResponseTrailersDecision::Pass {
+                    before: "last".into(),
+                    trailers: mark(),
+                },
+                false => ResponseTrailersDecision::default(),
+            })
+        })
     }
 
     fn finish(self: Box<Self>, end: RequestEnd) {
@@ -277,7 +299,7 @@ async fn trailers_and_long_bodies() {
     const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n3\r\nsec\r\n3\r\nret\r\n0\r\nX-T: 1\r\n\r\n";
     let (r, log) = run(plan(Step::Pass, Some((BUFFERED, Step::Pass))), CHUNKED).await;
     assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-    assert_eq!(log[1..3], ["body secret false", "trailers 1"]);
+    assert_eq!(log[1..3], ["body secret true", "trailers 1"]);
 
     let short = ResponseDelivery::Buffered { max_bytes: 2 };
     let (r, log) = run(plan(Step::Pass, Some((short, Step::Pass))), CHUNKED).await;
@@ -357,7 +379,10 @@ async fn a_streamed_part_waits_for_its_decision() {
 async fn streams_are_inspected_up_to_their_limit() {
     const CHUNKED: &str =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nsec\r\n3\r\nret\r\n0\r\n\r\n";
-    let short = ResponseDelivery::Streamed { max_bytes: 3 };
+    let short = ResponseDelivery::Streamed {
+        max_bytes: 3,
+        rewrite: false,
+    };
     let (r, log) = run(plan(Step::Pass, Some((short, Step::Continue))), CHUNKED).await;
     assert!(r.ends_with("0\r\n\r\n") && r.contains("ret"), "{r}");
     assert_eq!(log[1..], ["body sec false", "end Completed"]);
@@ -376,6 +401,34 @@ async fn streams_are_inspected_up_to_their_limit() {
         };
         assert_eq!(log.last().unwrap(), end);
     }
+}
+
+#[tokio::test]
+async fn streams_are_rewritten() {
+    let way = Some((REWRITTEN, Step::Rewrite));
+    let (r, log) = run(plan(Step::Pass, way), OK).await;
+    assert!(!r.contains("content-length"), "{r}");
+    assert!(r.ends_with("\r\n\r\n3\r\nend\r\n0\r\n\r\n"), "{r}");
+    assert_eq!(log[1..], ["body secret true", "end Completed"]);
+
+    const TRAILERS: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nsec\r\n3\r\nret\r\n0\r\nX-T: 1\r\n\r\n";
+    let (r, log) = run(plan(Step::Pass, way), TRAILERS).await;
+    assert!(r.contains("changed") && r.contains("last"), "{r}");
+    assert!(!r.contains("\nsec") && !r.contains("\nret"), "{r}");
+    assert_eq!(
+        log[1..4],
+        ["body sec false", "body ret false", "trailers 1"]
+    );
+
+    // Bytes the hook holds back would be lost, so it fails closed whatever it asks for.
+    let p = Plan {
+        failure: OnFailure::Open,
+        head: Step::Pass,
+        body: Some((REWRITTEN, Step::Fail)),
+    };
+    let (r, log) = run(p, OK).await;
+    assert!(!r.contains("secret"), "{r}");
+    assert_eq!(log.last().unwrap(), "end GatewayError");
 }
 
 #[tokio::test]

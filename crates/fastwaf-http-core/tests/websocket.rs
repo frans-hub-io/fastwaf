@@ -11,8 +11,9 @@ use common::{WAIT, manual_backend, read_until, rule, table};
 use fastwaf_http_core::{BodyDecision, BodyDelivery};
 use fastwaf_http_core::{
     BodyMode, ConnectionInfo, Filter, HeadDecision, HeaderChanges, HookFuture, Http2Options,
-    Inspection, Inspector, Listener, ListenerOptions, MessageDecision, OnFailure, Protocol, Proxy,
-    RequestEnd, RequestHead, TcpConnector, UpstreamOptions, WebSocketMessage, WebSocketOptions,
+    Inspection, Inspector, Listener, ListenerOptions, MessageDecision, MessageInspection,
+    OnFailure, Protocol, Proxy, RequestEnd, RequestHead, TcpConnector, UpstreamOptions,
+    WebSocketMessage, WebSocketOptions,
 };
 use http::{HeaderMap, Method, Request, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -51,8 +52,11 @@ impl Inspection for Hook {
         unreachable!()
     }
 
-    fn websocket(&self) -> Option<OnFailure> {
-        self.mode
+    fn websocket(&self) -> Option<MessageInspection> {
+        self.mode.map(|on_failure| MessageInspection {
+            on_failure,
+            max_message_bytes: 0,
+        })
     }
 
     fn websocket_message(&mut self, m: WebSocketMessage) -> HookFuture<'_, MessageDecision> {

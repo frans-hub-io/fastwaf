@@ -62,6 +62,10 @@ pub enum ResponseDelivery {
     Streamed {
         /// Parts that start behind this many bytes are not inspected.
         max_bytes: u64,
+        /// The hook may send other bytes than it got. The response then goes without its
+        /// length, and a failure of the hook always breaks it off, because the hook may hold
+        /// bytes back.
+        rewrite: bool,
     },
 }
 
@@ -77,21 +81,49 @@ pub enum ResponseDecision {
     Deny(DenyResponse),
 }
 
-/// The decision on a part of the body or on the trailers.
+/// The decision on a part of the body.
 #[derive(Clone, Debug)]
 pub enum ResponseBodyDecision {
     /// Send this part; the decision is still open. Counts as an error for a buffered body and
     /// for the last part of a streamed one.
     Continue,
+    /// Send this, which may be empty, in place of the part; the decision is still open. Only
+    /// for a streamed body with `rewrite`, and not for its last part.
+    Substitute(Bytes),
     /// Send everything without further inspection. Header changes take effect while the head
     /// is held back, that is for a buffered body.
     Pass(HeaderChanges),
     /// Send this in place of a buffered body, with these header changes. The trailers and the
     /// headers that describe the bytes of the old body (`ETag`, digests, ranges) are dropped.
-    /// Counts as an error when the body is streamed or was longer than the limit.
+    /// Counts as an error when the body was longer than the limit. Of a streamed body with
+    /// `rewrite` it replaces this part, and the rest follows without inspection; of one
+    /// without it is an error.
     Replace(HeaderChanges, Bytes),
     /// Send this in place of the response, or break off a response whose head was sent.
     Deny(DenyResponse),
+}
+
+/// The decision on the trailers.
+#[derive(Clone, Debug)]
+pub enum ResponseTrailersDecision {
+    /// Send the trailers.
+    Pass {
+        /// The end of a streamed body that the hook held back; an error without `rewrite`.
+        before: Bytes,
+        /// Changes to the trailers.
+        trailers: HeaderChanges,
+    },
+    /// As [`ResponseBodyDecision::Deny`].
+    Deny(DenyResponse),
+}
+
+impl Default for ResponseTrailersDecision {
+    fn default() -> Self {
+        ResponseTrailersDecision::Pass {
+            before: Bytes::new(),
+            trailers: HeaderChanges::default(),
+        }
+    }
 }
 
 /// A response on its way to the client.
@@ -142,13 +174,17 @@ impl Inspecting<'_> {
             None => Ok(reply),
             Some(_) if !has_body => self.buffered(reply, 0).await,
             Some(ResponseDelivery::Buffered { max_bytes }) => self.buffered(reply, max_bytes).await,
-            Some(ResponseDelivery::Streamed { max_bytes }) => {
+            Some(ResponseDelivery::Streamed { max_bytes, rewrite }) => {
+                if rewrite {
+                    reply.length = None;
+                }
                 let gate = Gate {
                     body: std::mem::replace(&mut reply.body, ReplyBody::full(Bytes::new())),
                     session: Arc::clone(self.session),
                     timeout: self.timeout,
                     on_failure: self.on_failure,
                     left: max_bytes,
+                    rewrite,
                     open: true,
                 };
                 reply.body = ReplyBody::layer(Gated::new(gate));
@@ -171,7 +207,7 @@ impl Inspecting<'_> {
         }
         let wanted = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let read = self.read(&mut reply.body, wanted).await?;
-        let kept = Kept {
+        let mut kept = Kept {
             first: Some(read.data.clone()).filter(|d| !d.is_empty()),
             second: read.unbuffered,
             trailers: read.trailers.clone(),
@@ -180,7 +216,11 @@ impl Inspecting<'_> {
         };
         if !read.no_memory {
             match self.judge(&read.data, read.ended, read.trailers).await {
-                Ok(Judged { changes, body }) => {
+                Ok(Judged {
+                    changes,
+                    body,
+                    trailers,
+                }) => {
                     for c in &changes {
                         c.apply(&mut reply.headers);
                     }
@@ -189,6 +229,7 @@ impl Inspecting<'_> {
                         reply.body = ReplyBody::full(body);
                         return Ok(reply);
                     }
+                    kept.trailers = trailers;
                 }
                 Err(refused) => self.survives(refused)?,
             }
@@ -208,13 +249,22 @@ impl Inspecting<'_> {
         trailers: Option<HeaderMap>,
     ) -> Result<Judged, Refused> {
         let mut out = Judged::default();
-        let end = ended && trailers.is_none();
         let data = data.clone();
-        let decision = ask(self.session, self.timeout, |i| i.response_body(data, end)).await?;
+        let decision = ask(self.session, self.timeout, |i| i.response_body(data, ended)).await?;
         out.settle(decision, ended)?;
-        if let Some(t) = trailers {
-            let decision = ask(self.session, self.timeout, |i| i.response_trailers(t)).await?;
-            out.settle(decision, ended)?;
+        if let Some(mut t) = trailers {
+            let asked = t.clone();
+            let decision = ask(self.session, self.timeout, |i| i.response_trailers(asked)).await?;
+            match decision {
+                ResponseTrailersDecision::Pass { before, trailers } if before.is_empty() => {
+                    checked(trailers)?.apply(&mut t);
+                }
+                ResponseTrailersDecision::Pass { .. } => {
+                    return Err(Refused::Hook(HookFailure::NotReplaceable));
+                }
+                ResponseTrailersDecision::Deny(r) => return Err(Refused::Deny(Box::new(r))),
+            }
+            out.trailers = Some(t);
         }
         Ok(out)
     }
@@ -298,6 +348,7 @@ struct Read {
 struct Judged {
     changes: Vec<HeaderChanges>,
     body: Option<Bytes>,
+    trailers: Option<HeaderMap>,
 }
 
 impl Judged {
@@ -308,7 +359,7 @@ impl Judged {
                 self.changes.push(checked(c)?);
                 self.body = Some(body);
             }
-            ResponseBodyDecision::Replace(..) => {
+            ResponseBodyDecision::Replace(..) | ResponseBodyDecision::Substitute(_) => {
                 return Err(Refused::Hook(HookFailure::NotReplaceable));
             }
             ResponseBodyDecision::Continue => {
@@ -371,6 +422,8 @@ struct Gate {
     on_failure: OnFailure,
     /// Bytes that are still to be inspected.
     left: u64,
+    /// The hook may change the bytes.
+    rewrite: bool,
     /// The hook has not decided on everything.
     open: bool,
 }
@@ -408,28 +461,70 @@ impl Gate {
             let data = part.data.clone().unwrap_or_default();
             self.left = self.left.saturating_sub(data.len() as u64);
             let asked = ask(&self.session, self.timeout, |i| i.response_body(data, end)).await;
-            self.settle(asked, end)?;
+            self.settle(asked, end, &mut part.data)?;
         }
         if let Some(t) = part.trailers.clone().filter(|_| self.open) {
             let asked = ask(&self.session, self.timeout, |i| i.response_trailers(t)).await;
-            self.settle(asked, true)?;
+            self.settle_trailers(asked, &mut part)?;
         }
         Ok(part)
+    }
+
+    /// A failure of the hook: the rest passes, or the response breaks off.
+    fn failed(&mut self) -> Result<(), BodyError> {
+        if self.rewrite || self.on_failure == OnFailure::Close {
+            return Err(BodyError::Hook);
+        }
+        self.open = false;
+        Ok(())
+    }
+
+    fn settle_trailers(
+        &mut self,
+        asked: Result<ResponseTrailersDecision, Refused>,
+        part: &mut Part,
+    ) -> Result<(), BodyError> {
+        let (before, changes) = match asked {
+            Ok(ResponseTrailersDecision::Pass { before, trailers })
+                if self.rewrite || before.is_empty() =>
+            {
+                (before, trailers)
+            }
+            Ok(ResponseTrailersDecision::Deny(_)) => return Err(BodyError::Refused),
+            Ok(_) | Err(_) => return self.failed(),
+        };
+        let Ok(changes) = checked(changes) else {
+            return self.failed();
+        };
+        if let Some(t) = &mut part.trailers {
+            changes.apply(t);
+        }
+        if !before.is_empty() {
+            part.data = Some(match part.data.take() {
+                Some(data) => [data, before].concat().into(),
+                None => before,
+            });
+        }
+        self.open = false;
+        Ok(())
     }
 
     fn settle(
         &mut self,
         asked: Result<ResponseBodyDecision, Refused>,
         last: bool,
+        data: &mut Option<Bytes>,
     ) -> Result<(), BodyError> {
         match asked {
             Ok(ResponseBodyDecision::Continue) if !last => return Ok(()),
+            Ok(ResponseBodyDecision::Substitute(with)) if self.rewrite && !last => {
+                *data = Some(with);
+                return Ok(());
+            }
+            Ok(ResponseBodyDecision::Replace(_, with)) if self.rewrite => *data = Some(with),
             Ok(ResponseBodyDecision::Pass(_)) => {}
             Ok(ResponseBodyDecision::Deny(_)) => return Err(BodyError::Refused),
-            Ok(_) | Err(_) if self.on_failure == OnFailure::Close => {
-                return Err(BodyError::Hook);
-            }
-            Ok(_) | Err(_) => {}
+            Ok(_) | Err(_) => return self.failed(),
         }
         self.open = false;
         Ok(())
@@ -453,7 +548,7 @@ struct Gated {
 impl Gated {
     fn new(gate: Gate) -> Self {
         Gated {
-            left: gate.body.size_hint().exact(),
+            left: gate.body.size_hint().exact().filter(|_| !gate.rewrite),
             state: GateState::Idle(Box::new(gate)),
             trailers: None,
         }
@@ -487,7 +582,7 @@ impl Layer for Gated {
                     if !part.last {
                         self.state = GateState::Idle(gate);
                     }
-                    if let Some(data) = part.data {
+                    if let Some(data) = part.data.filter(|d| !d.is_empty()) {
                         if let Some(left) = &mut self.left {
                             *left = left.saturating_sub(data.len() as u64);
                         }

@@ -71,6 +71,7 @@ pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
 pub use response::{
     OnFailure, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
+    ResponseTrailersDecision,
 };
 pub use routes::{
     BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
@@ -81,4 +82,4 @@ pub use upstream::{
     Backend, BackendProtocol, BackendTls, ConnectFuture, Connector, Io, TcpConnector,
     UpstreamOptions,
 };
-pub use websocket::{MessageDecision, WebSocketMessage, WebSocketOptions};
+pub use websocket::{MessageDecision, MessageInspection, WebSocketMessage, WebSocketOptions};

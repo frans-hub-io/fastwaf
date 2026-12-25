@@ -57,6 +57,17 @@ impl Default for WebSocketOptions {
     }
 }
 
+/// How the messages of a WebSocket are inspected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageInspection {
+    /// What a failure of the hook means.
+    pub on_failure: OnFailure,
+    /// The longest message the hook wants to see. Where the rule sets no
+    /// [`WebSocketOptions`], messages up to this size are accepted, and at least up to the
+    /// default.
+    pub max_message_bytes: usize,
+}
+
 /// A complete WebSocket message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebSocketMessage {
@@ -94,6 +105,7 @@ pub(crate) struct Hook {
     pub(crate) session: Arc<Session>,
     pub(crate) timeout: Duration,
     pub(crate) on_failure: OnFailure,
+    pub(crate) max_message_bytes: usize,
 }
 
 /// A key for a handshake with a backend.

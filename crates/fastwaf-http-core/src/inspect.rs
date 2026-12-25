@@ -21,10 +21,12 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 use crate::body::{BodyError, BodyState, ClientBody, ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::HeaderChanges;
-use crate::response::{OnFailure, ResponseBodyDecision, ResponseDecision, ResponseHead};
+use crate::response::{
+    OnFailure, ResponseBodyDecision, ResponseDecision, ResponseHead, ResponseTrailersDecision,
+};
 use crate::routes::BodyMode;
 use crate::upstream::Outgoing;
-use crate::websocket::{MessageDecision, WebSocketMessage};
+use crate::websocket::{MessageDecision, MessageInspection, WebSocketMessage};
 
 /// First size of a body buffer.
 const FIRST_BUFFER: usize = 8 * 1024;
@@ -152,22 +154,22 @@ pub trait Inspection: Send {
 
     /// Decides on a part of the response body, as asked for with
     /// [`ResponseDecision::InspectBody`]. `end` is set on the last part, which may be empty; a
-    /// buffered body over its limit comes without it.
+    /// buffered body over its limit comes without it. Trailers follow a complete buffered body,
+    /// and take the place of the last part of a streamed one.
     fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
         let _ = (data, end);
         Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
     }
 
     /// Decides on the trailers of the response, after its last body part.
-    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseBodyDecision> {
+    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseTrailersDecision> {
         let _ = t;
-        Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+        Box::pin(async { Ok(ResponseTrailersDecision::default()) })
     }
 
-    /// Whether the messages of an accepted WebSocket are inspected, and what a failure of that
-    /// means. Asked once, before the handshake goes to the backend; with `None`, the default,
+    /// Whether and how the messages of an accepted WebSocket are inspected. Asked once, before the handshake goes to the backend; with `None`, the default,
     /// [`Self::websocket_message`] is never called.
-    fn websocket(&self) -> Option<OnFailure> {
+    fn websocket(&self) -> Option<MessageInspection> {
         None
     }
 
@@ -363,11 +365,11 @@ pub(crate) async fn ask<T>(
 }
 
 /// What the hook says about itself. One that fails here fails closed.
-pub(crate) async fn wants(
+pub(crate) async fn wants<T: Send + 'static>(
     session: &Arc<Session>,
     timeout: Duration,
-    what: impl FnOnce(&dyn Inspection) -> Option<OnFailure>,
-) -> Result<Option<OnFailure>, Refused> {
+    what: impl FnOnce(&dyn Inspection) -> Option<T>,
+) -> Result<Option<T>, Refused> {
     ask(session, timeout, |i| {
         let wanted = what(i);
         Box::pin(async move { Ok(wanted) })
