@@ -24,6 +24,7 @@ use http::{HeaderMap, Method, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 
+use crate::cache::CacheRule;
 use crate::canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
 };
@@ -127,6 +128,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Uses the listener's [`ListenerCache`](crate::ListenerCache). At most one per rule.
+    Cache(CacheRule),
     /// Compresses responses. At most one per rule.
     Compress(Compression),
     /// Checks the frames of WebSockets and bounds their messages. At most one per rule.
@@ -354,6 +357,7 @@ pub(crate) struct Rule {
     pub(crate) mirrors: Vec<Mirror>,
     pub(crate) websocket: Option<WebSocketOptions>,
     pub(crate) compression: Option<Compression>,
+    pub(crate) cache: Option<CacheRule>,
     pub(crate) body: BodyMode,
 }
 
@@ -493,6 +497,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         mirrors: Vec::new(),
         websocket: None,
         compression: None,
+        cache: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -541,6 +546,11 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
                     return Err(format!("mirror {}/{}", m.numerator, m.denominator));
                 }
                 rule.mirrors.push(m.clone());
+            }
+            Filter::Cache(cache) => {
+                if rule.cache.replace(cache.clone()).is_some() {
+                    return Err("two cache filters".into());
+                }
             }
             Filter::Compress(compression) => {
                 compression.check()?;

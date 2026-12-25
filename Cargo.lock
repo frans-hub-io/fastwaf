@@ -1206,6 +1206,7 @@ dependencies = [
  "h2",
  "http",
  "http-body",
+ "httpdate",
  "hyper",
  "hyper-util",
  "ipnet",

@@ -13,7 +13,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::body::{BodyError, ClientBody, ReplyBody};
-use crate::canonical::{ConnectionInfo, RawRequest, address, canonicalize, is_grpc};
+use crate::cache::{self, ListenerCache, Lookup};
+use crate::canonical::{ConnectionInfo, RawRequest, RequestHead, address, canonicalize, is_grpc};
 use crate::client_addr::ClientAddrOptions;
 use crate::framing::{FramingOptions, HeadLimits, Reject};
 use crate::h2::{Http2Options, MIN_FRAME_SIZE};
@@ -24,7 +25,7 @@ use crate::inspect::{
 use crate::mirror::{self, MirrorStats, Mirrors};
 use crate::path::PathOptions;
 use crate::response::{Inspecting, Reply};
-use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
+use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable, Selected, WeightedBackend};
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
 use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
@@ -83,6 +84,8 @@ pub struct ListenerOptions {
     /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
     /// that counts as leaving, and the request is given up at once.
     pub allow_half_close: bool,
+    /// Stored responses, for rules with a [`Filter::Cache`](crate::Filter::Cache).
+    pub cache: Option<ListenerCache>,
 }
 
 /// A listener: its settings and its current routes.
@@ -415,6 +418,21 @@ impl Proxy {
                 });
             }
         }
+        let way = Way {
+            options,
+            selected: &selected,
+            reference,
+            head: &head,
+            shape,
+            stream_idle,
+        };
+        let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
+        let lookup = lookup.and_then(|(cache, rule)| {
+            Lookup::new(cache, rule, &selected, &head, &outgoing.headers)
+        });
+        if let Some(reply) = lookup.as_ref().and_then(|l| l.find(shape.head_only)) {
+            return way.deliver(self, reply, ending).await;
+        }
         if !rule.mirrors.is_empty() {
             mirror::start(&self.0, &selected, &mut outgoing);
         }
@@ -491,38 +509,24 @@ impl Proxy {
                 let (mut parts, body) = response.into_parts();
                 let length = crate::framing::content_length(&parts.headers, false);
                 let length = length.ok().flatten();
+                let delimited = length.is_some()
+                    || parts.version == Version::HTTP_2
+                    || parts.headers.contains_key(header::TRANSFER_ENCODING);
                 clean_response(&mut parts.headers);
-                let reply = Reply {
+                let mut reply = Reply {
                     status: parts.status,
                     headers: parts.headers,
                     length,
                     head_only: shape.head_only,
                     body: ReplyBody::backend(body, stream_idle, deadline),
                 };
-                let mut reply = match self.inspect_response(options, &ending, reply).await {
-                    Ok(reply) => reply,
-                    Err(refused) => {
-                        let (response, end) = shape.refused(refused);
-                        ending.set(end);
-                        return Outcome::Reply(finish(response, ending));
-                    }
-                };
-                selected.response_headers(Some(reference), &mut reply.headers);
-                if let Some(cors) = &rule.cors {
-                    cors.apply(&head.headers, &mut reply.headers);
+                if let Some(cache) = &options.cache {
+                    cache::invalidate(cache, &head, reply.status);
                 }
-                if let Some(compression) = &rule.compression {
-                    let budget = self.budget();
-                    compression.apply(&head.method, &head.headers, &mut reply, budget);
+                if let Some(lookup) = lookup {
+                    lookup.fill(&mut reply, delimited, &self.0.budget);
                 }
-                if let Some(length) = reply.length.filter(|_| shape.head_only) {
-                    reply.headers.insert(header::CONTENT_LENGTH, length.into());
-                }
-                reply.body.stall = Some(stream_idle);
-                let mut response = Response::new(reply.body.ending(Some(ending)));
-                *response.status_mut() = reply.status;
-                *response.headers_mut() = reply.headers;
-                Outcome::Reply(response)
+                way.deliver(self, reply, ending).await
             }
         }
     }
@@ -545,6 +549,49 @@ impl Proxy {
             budget: self.budget(),
         };
         inspecting.run(reply).await
+    }
+}
+
+/// What the way of a response back to the client depends on.
+struct Way<'a> {
+    options: &'a ListenerOptions,
+    selected: &'a Selected,
+    reference: &'a WeightedBackend,
+    head: &'a RequestHead,
+    shape: Shape,
+    stream_idle: Duration,
+}
+
+impl Way<'_> {
+    /// Inspects a response and applies the rule to it.
+    async fn deliver(&self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
+        let rule = &self.selected.rule;
+        let inspected = proxy.inspect_response(self.options, &ending, reply);
+        let mut reply = match inspected.await {
+            Ok(reply) => reply,
+            Err(refused) => {
+                let (response, end) = self.shape.refused(refused);
+                ending.set(end);
+                return Outcome::Reply(finish(response, ending));
+            }
+        };
+        let request = &self.head.headers;
+        let selected = self.selected;
+        selected.response_headers(Some(self.reference), &mut reply.headers);
+        if let Some(cors) = &rule.cors {
+            cors.apply(request, &mut reply.headers);
+        }
+        if let Some(compression) = &rule.compression {
+            compression.apply(&self.head.method, request, &mut reply, proxy.budget());
+        }
+        if let Some(length) = reply.length.filter(|_| self.shape.head_only) {
+            reply.headers.insert(header::CONTENT_LENGTH, length.into());
+        }
+        reply.body.stall = Some(self.stream_idle);
+        let mut response = Response::new(reply.body.ending(Some(ending)));
+        *response.status_mut() = reply.status;
+        *response.headers_mut() = reply.headers;
+        Outcome::Reply(response)
     }
 }
 

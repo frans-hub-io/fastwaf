@@ -19,6 +19,7 @@ getrandom.workspace = true
 h2.workspace = true
 http.workspace = true
 http-body.workspace = true
+httpdate.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 ipnet.workspace = true

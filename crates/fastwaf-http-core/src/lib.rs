@@ -18,6 +18,7 @@
 //! (`scripts/ci/check-http-imports.py`).
 
 mod body;
+mod cache;
 mod cache_control;
 mod canonical;
 mod client_addr;
@@ -38,6 +39,7 @@ mod tunnel;
 mod upstream;
 mod websocket;
 
+pub use cache::{CacheOptions, CacheRule, CacheStats, ListenerCache, ResponseCache};
 pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, TlsScope};
 pub use client_addr::{
     ClientAddrOptions, ClientAddressSource, ClientSource, is_trusted, read_proxy_header,
