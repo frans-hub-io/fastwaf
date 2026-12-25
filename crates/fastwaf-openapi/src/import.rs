@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use fastwaf_core::diag::codes;
 use fastwaf_core::{Diagnostic, Digest, ImportError, MediaRange, Mode};
+use fastwaf_ir::plugins::{ResponseEntryIr, ResponseModelIr};
 use fastwaf_ir::{
     ApiLimits, ApiSpec, FastwafExt, Method, OPERATION_EXTENSIONS, ObjectC, Operation, Param,
     ParamIn, PatternId, RequestBodyIr, Schema, SchemaId, SchemaNode, SecurityReq, SecuritySchemeIr,
@@ -93,6 +94,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) pattern_by_translation: HashMap<String, PatternId>,
     pub(crate) true_id: Option<SchemaId>,
     pub(crate) stats: ImportStats,
+    /// Set while the response side is imported: the documented responses by operation id.
+    pub(crate) responses: Option<BTreeMap<String, Vec<ResponseEntryIr>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -244,6 +247,34 @@ pub(crate) fn run(
     source_digest: Digest,
     opts: &ImportOptions,
 ) -> Result<Imported, ImportError> {
+    run_side(root, source_digest, opts, false).map(|(imported, _)| imported)
+}
+
+/// The response side: the same walk, with the documented responses instead of the parameters
+/// and request bodies, so operation ids are the ones [`run`] gives.
+pub(crate) fn run_responses(
+    root: &Value,
+    opts: &ImportOptions,
+) -> Result<(ResponseModelIr, Vec<Diagnostic>), ImportError> {
+    let (imported, operations) = run_side(root, Digest::sha256(b""), opts, true)?;
+    Ok((
+        ResponseModelIr {
+            schemas: imported.spec.schemas,
+            patterns: imported.spec.patterns,
+            operations,
+        },
+        imported.diagnostics,
+    ))
+}
+
+type Responses = BTreeMap<String, Vec<ResponseEntryIr>>;
+
+fn run_side(
+    root: &Value,
+    source_digest: Digest,
+    opts: &ImportOptions,
+    responses: bool,
+) -> Result<(Imported, Responses), ImportError> {
     let source = source_label(&opts.name);
     let version = detect_version(root)
         .map_err(|d| ImportError::from_diagnostic(d.with_source(source.clone())))?;
@@ -261,6 +292,7 @@ pub(crate) fn run(
         pattern_by_translation: HashMap::new(),
         true_id: None,
         stats: ImportStats::default(),
+        responses: responses.then(BTreeMap::new),
     };
     match build(&mut cx, source_digest) {
         Ok(spec) => {
@@ -268,6 +300,7 @@ pub(crate) fn run(
                 diags,
                 pattern_info,
                 mut stats,
+                responses,
                 ..
             } = cx;
             let (diagnostics, has_error, suppressed) = diags.finish();
@@ -275,12 +308,15 @@ pub(crate) fn run(
             if has_error {
                 return Err(ImportError { diagnostics });
             }
-            Ok(Imported {
-                spec,
-                pattern_info,
-                diagnostics,
-                stats,
-            })
+            Ok((
+                Imported {
+                    spec,
+                    pattern_info,
+                    diagnostics,
+                    stats,
+                },
+                responses.unwrap_or_default(),
+            ))
         }
         Err(Fatal) => {
             let (diagnostics, _, _) = cx.diags.finish();
@@ -1110,6 +1146,22 @@ fn operation(
         );
     }
 
+    if cx.responses.is_some() {
+        let found = responses(cx, input.op, input.op_ptr)?;
+        if let Some(all) = cx.responses.as_mut() {
+            all.insert(id.clone(), found);
+        }
+        return Ok(Operation {
+            id,
+            method: input.method,
+            template: input.template.to_owned(),
+            params: Vec::new(),
+            body: None,
+            security: Vec::new(),
+            ext: ext.into_ir(),
+        });
+    }
+
     let mut merged: BTreeMap<(String, String), RawParam<'_>> = BTreeMap::new();
     let path_list = input.path_params.as_ref().map(|(v, p)| (*v, p.clone()));
     let op_list = input
@@ -1611,10 +1663,21 @@ fn request_body(cx: &mut Ctx<'_>, raw: &Value, ptr: &str) -> Result<Option<Reque
             .warn(codes::SPEC_INVALID, &rb_ptr, "requestBody needs content");
         return Ok(None);
     };
-    let content_ptr = push(&rb_ptr, "content");
+    let out = media_content(cx, content, &push(&rb_ptr, "content"))?;
+    Ok(Some(RequestBodyIr {
+        required,
+        content: out,
+    }))
+}
+
+fn media_content(
+    cx: &mut Ctx<'_>,
+    content: &Map<String, Value>,
+    content_ptr: &str,
+) -> Result<Vec<(MediaRange, SchemaId)>, Fatal> {
     let mut out: Vec<(MediaRange, SchemaId)> = Vec::new();
     for (key, media) in sorted(content) {
-        let mptr = push(&content_ptr, key);
+        let mptr = push(content_ptr, key);
         let Ok(range) = MediaRange::parse(key) else {
             cx.diags
                 .warn(codes::SPEC_INVALID, &mptr, "invalid media range; skipped");
@@ -1631,8 +1694,81 @@ fn request_body(cx: &mut Ctx<'_>, raw: &Value, ptr: &str) -> Result<Option<Reque
         };
         out.push((range, schema));
     }
-    Ok(Some(RequestBodyIr {
-        required,
-        content: out,
-    }))
+    Ok(out)
+}
+
+/// The documented responses of an operation, by status in key order.
+fn responses(
+    cx: &mut Ctx<'_>,
+    op: &Map<String, Value>,
+    op_ptr: &str,
+) -> Result<Vec<ResponseEntryIr>, Fatal> {
+    let ptr = push(op_ptr, "responses");
+    let Some(map) = op.get("responses").and_then(Value::as_object) else {
+        cx.diags.warn(
+            codes::SPEC_INVALID,
+            &ptr,
+            "operation documents no responses",
+        );
+        return Ok(Vec::new());
+    };
+    let produces: Vec<MediaRange> = if cx.version == SpecVersion::Swagger20 {
+        op.get("produces")
+            .or_else(|| cx.root.get("produces"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| MediaRange::parse(v.as_str()?).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    for (key, raw) in sorted(map) {
+        if is_ext(key) {
+            continue;
+        }
+        let rptr = push(&ptr, key);
+        let status = key.to_ascii_uppercase();
+        let known = key == "default"
+            || (status.len() == 3
+                && matches!(status.as_bytes()[0], b'1'..=b'5')
+                && (status.ends_with("XX") || status.bytes().all(|b| b.is_ascii_digit())));
+        if !known {
+            cx.diags
+                .warn(codes::SPEC_INVALID, &rptr, "not a response status; skipped");
+            continue;
+        }
+        let Some((value, vptr)) = cx.deref(raw, &rptr) else {
+            continue;
+        };
+        let content = if cx.version == SpecVersion::Swagger20 {
+            match value.get("schema") {
+                Some(s) => {
+                    let id = cx.schema(s, &push(&vptr, "schema"), 0)?;
+                    let media = if produces.is_empty() {
+                        vec![json_media()]
+                    } else {
+                        produces.clone()
+                    };
+                    media.into_iter().map(|m| (m, id)).collect()
+                }
+                None => Vec::new(),
+            }
+        } else {
+            match value.get("content").and_then(Value::as_object) {
+                Some(c) => media_content(cx, c, &push(&vptr, "content"))?,
+                None => Vec::new(),
+            }
+        };
+        out.push(ResponseEntryIr {
+            status: if key == "default" {
+                key.clone()
+            } else {
+                status
+            },
+            content,
+        });
+    }
+    Ok(out)
 }

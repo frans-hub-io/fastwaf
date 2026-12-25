@@ -23,6 +23,7 @@
 pub mod api;
 pub mod canonical;
 pub mod objects;
+pub mod plugins;
 pub mod policy;
 pub mod rules;
 pub mod schema;

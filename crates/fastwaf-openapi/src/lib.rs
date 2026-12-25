@@ -19,8 +19,9 @@
 //!   that need backtracking (look-around, back-references) with `spec.patternRejected`;
 //! - never panics on input and returns budget violations as error diagnostics.
 //!
-//! Only the request side is imported: parameters, request bodies and security requirements.
-//! Responses, callbacks, links, webhooks and examples are ignored.
+//! [`import`] reads the request side only: parameters, request bodies and security
+//! requirements. [`import_responses`] reads the documented responses into a separate model.
+//! Callbacks, links, webhooks and examples are ignored.
 //!
 //! The free-text rule of §4.5 is applied by the engine. The importer supplies what it needs:
 //! [`Imported::pattern_info`] (anchoring and character set of every translated pattern,
@@ -34,6 +35,7 @@ mod pointer;
 mod schema;
 
 use fastwaf_core::{Diagnostic, Digest, ImportError};
+use fastwaf_ir::plugins::ResponseModelIr;
 use fastwaf_ir::{ApiSpec, SpecVersion};
 use serde_json::Value;
 
@@ -205,6 +207,23 @@ pub fn import_value(
     let mut imported = import::run(value, source_digest, options)?;
     imported.stats.document_nodes = nodes;
     Ok(imported)
+}
+
+/// Imports the documented responses of a document as a model of their own, for response
+/// validation. Operation ids are the ones [`import`] gives with the same options.
+pub fn import_responses(
+    input: &[u8],
+    options: &ImportOptions,
+) -> Result<(ResponseModelIr, Vec<Diagnostic>), ImportError> {
+    let source = source_label(&options.name);
+    let loaded = load_document(input, &options.limits).map_err(|d| {
+        ImportError::from_diagnostic(if d.source.is_none() {
+            d.with_source(source)
+        } else {
+            d
+        })
+    })?;
+    import::run_responses(&loaded.value, options)
 }
 
 /// The spec version of a parsed document: `swagger: "2.0"`, `openapi: 3.0.x` or
