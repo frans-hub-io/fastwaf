@@ -41,6 +41,10 @@ FastWAF verifies the signature, the validity period and, when they are set, the 
 the claim. A request without a valid token counts under `fallbackKey`: `clientIP` (default), `route` or
 `clientIPAndRoute`. FastWAF does not reject the request because of its token; your application still does that.
 
+Set `audiences` when your identity provider issues tokens for several applications with the same keys. Without it, a token
+for another application also counts towards the limit of its user, even when the application or a `FastWafRoutePolicy`
+refuses the request.
+
 Give the public keys in one of two forms:
 
 - `jwks.inline`: the key set as JSON;
