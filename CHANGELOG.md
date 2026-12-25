@@ -105,6 +105,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   of the controller. The last good policies are now stored with their documents and survive a restart.
 - A stored policy whose OpenAPI source names no document, as after an upgrade before `fastwaf migrate config-maps`, was
   accepted without that specification. It now reports `ResolvedRefs: False`, and the last good policy stays in force.
+- Shared rate limits (Enterprise) use a rotated password or CA certificate without a restart.
 
 ## [0.1.4] - 2026-12-19
 
