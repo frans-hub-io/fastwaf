@@ -100,11 +100,13 @@ use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, pa
 mod decoders;
 mod detail;
 mod limits;
+mod message;
 mod response;
 
 use limits::LimitFlow;
 
 pub use detail::DecisionTrace;
+pub use message::{MessageInspection, MessageVerdict};
 
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
@@ -623,6 +625,29 @@ fn eval_rules(
     let mut out = Findings::new();
     let r = set.evaluate(selection, fields, state, budget, &mut out);
     (out, r)
+}
+
+/// Findings of the policy's own virtual patches, without expired ones, and whether one of them
+/// blocks.
+fn patch_findings(policy: &CompiledPolicy, found: Findings) -> (Vec<Finding>, bool) {
+    let mut out = Vec::new();
+    let mut blocked = false;
+    let mut now = None;
+    for mut f in found.into_vec() {
+        let Some(p) = f.rule.as_deref().and_then(|id| policy.patches.patch(id)) else {
+            continue;
+        };
+        if let Some(exp) = p.expires
+            && *now.get_or_insert_with(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
+                >= exp
+        {
+            continue;
+        }
+        f.counted = false;
+        blocked |= p.stage == PatchStage::Block;
+        out.push(f);
+    }
+    (out, blocked)
 }
 
 /// One request's inspection state.
@@ -1374,24 +1399,8 @@ impl Transaction {
     /// Takes virtual patch findings: `block` stage patches set the hard reason, `count` stage
     /// patches are logged (not counted). Returns true when a patch blocks.
     fn take_patch_findings(&mut self, policy: &CompiledPolicy, found: Findings) -> bool {
-        let mut blocked = false;
-        let mut now = None;
-        for mut f in found.into_vec() {
-            let Some(p) = f.rule.as_deref().and_then(|id| policy.patches.patch(id)) else {
-                continue;
-            };
-            if let Some(exp) = p.expires
-                && *now.get_or_insert_with(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
-                    >= exp
-            {
-                continue;
-            }
-            f.counted = false;
-            if p.stage == PatchStage::Block {
-                blocked = true;
-            }
-            self.findings.push(f);
-        }
+        let (found, blocked) = patch_findings(policy, found);
+        self.findings.extend(found);
         if blocked {
             let status = policy.ir.block_response.status;
             self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");

@@ -311,7 +311,7 @@ pub struct GrpcIr {
     pub max_messages: u32,
     /// Most fields and elements in one message.
     pub max_fields: u32,
-    /// A method the descriptors do not have. Its messages cannot be scanned.
+    /// A method the descriptors do not have. Its messages are scanned as raw bytes.
     #[serde(default)]
     pub unknown_method: CheckAction,
     /// A field number the message type does not have.

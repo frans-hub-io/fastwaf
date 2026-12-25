@@ -380,12 +380,55 @@ impl fastwaf_core::ResponseSession for Words {
     }
 }
 
+impl fastwaf_core::MessageInspector for Words {
+    fn id(&self) -> &'static str {
+        "words"
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(
+        &self,
+        _cx: &fastwaf_core::PluginContext<'_>,
+    ) -> Result<Box<dyn fastwaf_core::CompiledMessageInspector>, fastwaf_core::CompileError> {
+        Ok(Box::new(Words))
+    }
+}
+
+impl fastwaf_core::CompiledMessageInspector for Words {
+    fn max_message_bytes(&self) -> u64 {
+        64
+    }
+    fn begin(
+        &self,
+        _handshake: &fastwaf_core::TxView<'_>,
+    ) -> Box<dyn fastwaf_core::MessageSession> {
+        Box::new(Words)
+    }
+}
+
+impl fastwaf_core::MessageSession for Words {
+    fn on_message(
+        &mut self,
+        message: &fastwaf_core::Message<'_>,
+        out: &mut fastwaf_core::Decoded,
+    ) -> Result<(), fastwaf_core::InspectError> {
+        assert_ne!(message.data, b"panic");
+        if message.data == b"forbidden" {
+            out.deny(fastwaf_core::Reason::ContentPolicy, "words.forbidden");
+        }
+        out.field("/message", message.data.to_vec());
+        Ok(())
+    }
+}
+
 /// A registry with [`Words`], and a snapshot whose `orders` policy uses it.
 pub(crate) fn words_snapshot(
     mode: fastwaf_ir::ResponseBodyMode,
 ) -> (PluginRegistry, EngineSnapshot) {
     let mut registry = PluginRegistry::new();
     registry.response_processors.push(Arc::new(Words));
+    registry.message_inspectors.push(Arc::new(Words));
     let (snapshot, _) = snapshot_plugins(
         UnmappedAction::FailClosed,
         FailureMode::FailClosed,

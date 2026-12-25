@@ -6,7 +6,7 @@ use fastwaf_ir::ResponseBodyMode;
 use super::*;
 use crate::testutil::words_snapshot;
 
-fn waf(mode: ResponseBodyMode) -> EmbeddedWaf {
+pub(super) fn waf(mode: ResponseBodyMode) -> EmbeddedWaf {
     let mut cfg = DataPlaneConfig::default();
     cfg.audit.stdout = false;
     let (registry, snapshot) = words_snapshot(mode);
@@ -23,7 +23,10 @@ fn list(headers: &[(&str, &str)]) -> HeaderList {
     list
 }
 
-async fn request(waf: &EmbeddedWaf, headers: &[(&str, &str)]) -> (Inspection, HeadChanges) {
+pub(super) async fn request(
+    waf: &EmbeddedWaf,
+    headers: &[(&str, &str)],
+) -> (Inspection, HeadChanges) {
     let route = BindingKey::Route {
         kind: RouteKind::HttpRoute,
         namespace: "demo".into(),

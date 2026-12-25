@@ -9,6 +9,9 @@
 //! (or, for a streamed body, forwards each part after [`BodyDecision::Continue`]). Every error
 //! ([`EmbeddedError`]) means no decision, and the request must be refused.
 //!
+//! After an upgrade to WebSocket the caller asks [`Inspection::messages`] and passes every
+//! complete message to the [`MessageStream`] before it forwards it.
+//!
 //! When [`HeadChanges::response`] is set the caller also passes the response:
 //! [`Inspection::response`], then the body as [`ResponseDecision::NeedBody`] asks, then the
 //! trailers, and applies what comes back. An error there means the response must not be sent,
@@ -32,7 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use crate::audit::AuditSink;
 use crate::client_ip::{ClientIpResolver, ClientIpStats};
 use crate::config::DataPlaneConfig;
-use crate::exchange::{Exchange, Facts};
+use crate::exchange::{Exchange, Facts, MessageStream};
 use crate::ext_proc::{ParsedHead, is_bodyless_websocket, note_resolution};
 use crate::limiter::EvalLimiter;
 use crate::mapping::{GlueFilter, lookup};
@@ -225,6 +228,9 @@ enum Command {
         at: Instant,
         reply: oneshot::Sender<BodyDecision>,
     },
+    Messages {
+        reply: oneshot::Sender<Option<MessageStream>>,
+    },
     Finish(StreamEnd),
 }
 
@@ -332,6 +338,14 @@ impl Inspection {
             answer,
         )
         .await
+    }
+
+    /// The message inspection of a connection that this request upgraded; asked for after the
+    /// backend answered `101`. `None`: forward the connection as bytes. The stream lives on
+    /// after [`Self::finish`].
+    pub async fn messages(&self) -> Result<Option<MessageStream>, EmbeddedError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Command::Messages { reply }, answer).await
     }
 
     async fn ask<T>(
@@ -743,6 +757,10 @@ async fn run(
         };
         let (step, reply, last) = match command {
             Command::Finish(end) => break end,
+            Command::Messages { reply } => {
+                let _ = reply.send(if decided { ex.messages() } else { None });
+                continue;
+            }
             command @ (Command::Response { .. }
             | Command::ResponseBody { .. }
             | Command::ResponseTrailers { .. }) => {
@@ -787,6 +805,8 @@ async fn run(
     ex.finish(end);
 }
 
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod response_tests;
 #[cfg(test)]
