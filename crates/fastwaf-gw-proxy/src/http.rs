@@ -19,8 +19,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use fastwaf_core::{PluginRegistry, SnapshotError};
-use fastwaf_dataplane::DataPlaneConfig;
 use fastwaf_dataplane::embedded::EmbeddedWaf;
+use fastwaf_dataplane::{DataPlaneConfig, PeerService};
 use fastwaf_gw_model::apply::ObjectBytes;
 use fastwaf_gw_model::http::{
     AppProtocolIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr, HttpActionIr,
@@ -36,7 +36,7 @@ use fastwaf_http_core::{
     PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
     RuleTimeouts, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
 };
-use fastwaf_snapshot::EngineSnapshot;
+use fastwaf_snapshot::{ConsoleTrust, EngineSnapshot, PeerExtra};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use prometheus_client::metrics::counter::Counter;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -87,12 +87,24 @@ fn unix_now() -> i64 {
 }
 
 /// The WAF of a proxy process: which plugins it has and how it is set up.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct WafOptions {
     /// Plugins; policies that need another one are refused with their snapshot.
     pub plugins: PluginRegistry,
+    /// Plugin services, served next to the snapshot sink.
+    pub services: Vec<Arc<dyn PeerService>>,
     /// Settings; the listen addresses and the snapshot source are not used.
     pub config: DataPlaneConfig,
+}
+
+impl std::fmt::Debug for WafOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WafOptions")
+            .field("plugins", &self.plugins)
+            .field("services", &self.services.len())
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 /// Where a core listener belongs.
@@ -211,9 +223,13 @@ impl HttpRuntime {
         if let Some(core) = self.core.get() {
             return Ok(core);
         }
-        let waf = EmbeddedWaf::new(self.options.plugins.clone(), self.options.config.clone())
-            .map_err(|e| format_error(format!("WAF: {e:#}")))?;
-        let waf = Arc::new(waf);
+        let options = &self.options;
+        let waf = EmbeddedWaf::with_services(
+            options.plugins.clone(),
+            options.services.clone(),
+            options.config.clone(),
+        );
+        let waf = Arc::new(waf.map_err(|e| format_error(format!("WAF: {e:#}")))?);
         let proxy = Proxy::new(
             Arc::new(WafInspector::new(Arc::clone(&waf))),
             Arc::new(PodMemory(Arc::clone(&self.budget))),
@@ -224,6 +240,23 @@ impl HttpRuntime {
             },
         );
         Ok(self.core.get_or_init(|| Core { waf, proxy }))
+    }
+
+    /// What the internal listener serves for the plugins. With services the WAF starts here.
+    pub fn listener_extras(
+        &self,
+        pod: &crate::PodIdentity,
+    ) -> Result<Vec<PeerExtra>, SnapshotError> {
+        if self.options.services.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pod = fastwaf_dataplane::PodIdentity::new(&pod.name, &pod.uid);
+        Ok(self.core()?.waf.listener_extras(&pod))
+    }
+
+    /// The console identity the internal listener accepts, when one is configured.
+    pub fn console(&self) -> Option<ConsoleTrust> {
+        self.options.config.tls.snapshot.console.trust()
     }
 
     /// The HTTP proxy, once a snapshot needed it.

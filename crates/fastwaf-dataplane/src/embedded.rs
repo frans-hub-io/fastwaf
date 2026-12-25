@@ -19,7 +19,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use fastwaf_core::names::{RESERVED_HEADER_PREFIX, TAGS_HEADER};
@@ -30,7 +30,7 @@ use fastwaf_core::{
 };
 use fastwaf_ir::BodyMode;
 use fastwaf_ir::plugins::ids::GRPC;
-use fastwaf_snapshot::{EngineSnapshot, EngineStore};
+use fastwaf_snapshot::{EngineSnapshot, EngineStore, PeerExtra};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::audit::AuditSink;
@@ -41,7 +41,9 @@ use crate::ext_proc::{ParsedHead, is_bodyless_websocket, note_resolution};
 use crate::limiter::EvalLimiter;
 use crate::mapping::{GlueFilter, lookup};
 use crate::metrics::{ActiveGuard, AdapterLabels, Metrics};
+use crate::peer::{PeerService, listener_extras};
 use crate::runtime::RuntimeApplier;
+use crate::sink::PodIdentity;
 use crate::source::SnapshotApplier;
 use crate::state::{Readiness, Shared};
 
@@ -376,16 +378,34 @@ pub struct EmbeddedWaf {
     shared: Arc<Shared>,
     applier: SnapshotApplier,
     runtime: Option<tokio::runtime::Runtime>,
+    services: Vec<Arc<dyn PeerService>>,
+    edition: &'static str,
+    process_start: SystemTime,
 }
 
 impl EmbeddedWaf {
     /// Builds the WAF without any listener or snapshot source. Snapshots are applied with
     /// [`Self::applier`]; until the first one every request is refused.
     pub fn new(registry: PluginRegistry, cfg: DataPlaneConfig) -> anyhow::Result<Self> {
+        Self::with_services(registry, Vec::new(), cfg)
+    }
+
+    /// [`Self::new`] with plugin services, which the proxy serves on its internal listener
+    /// ([`Self::listener_extras`]).
+    pub fn with_services(
+        registry: PluginRegistry,
+        services: Vec<Arc<dyn PeerService>>,
+        cfg: DataPlaneConfig,
+    ) -> anyhow::Result<Self> {
         cfg.validate()?;
+        let edition = crate::check_plugins(&registry, &services, &cfg)?;
         fastwaf_engine::ratelimit::set_max_keys_per_limit(cfg.rate_limits.max_keys_per_limit);
         fastwaf_engine::ratelimit::set_process_max_keys(cfg.rate_limits.max_keys);
-        let metrics = Arc::new(Metrics::new(crate::edition(&registry)));
+        let mut metrics = Metrics::new(edition);
+        for s in &services {
+            s.register_metrics(metrics.registry_mut());
+        }
+        let metrics = Arc::new(metrics);
         let store = Arc::new(EngineStore::new());
         let limiter = EvalLimiter::from_config(&cfg.evaluation);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -433,7 +453,24 @@ impl EmbeddedWaf {
             shared,
             applier,
             runtime: Some(runtime),
+            services,
+            edition,
+            process_start: SystemTime::now(),
         })
+    }
+
+    /// What the proxy's internal listener serves for the plugin services.
+    pub fn listener_extras(&self, pod: &PodIdentity) -> Vec<PeerExtra> {
+        listener_extras(
+            &self.services,
+            pod,
+            self.process_start,
+            self.edition,
+            self.applier.registry(),
+            &self.shared.store,
+            &self.shared.metrics,
+            &self.shared.cfg,
+        )
     }
 
     /// Applies snapshots.

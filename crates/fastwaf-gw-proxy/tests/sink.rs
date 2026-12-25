@@ -712,3 +712,45 @@ async fn superseded_objects_leave_the_object_cache() {
     );
     server.shutdown().await;
 }
+
+struct Events;
+
+impl fastwaf_dataplane::PeerService for Events {
+    fn id(&self) -> &'static str {
+        "events"
+    }
+    fn feature(&self) -> Option<fastwaf_core::Feature> {
+        None
+    }
+    fn methods(&self) -> &[(&'static str, fastwaf_dataplane::PeerIdentity)] {
+        &[(
+            "/test.Events/Watch",
+            fastwaf_dataplane::PeerIdentity::Console,
+        )]
+    }
+    fn routes(&self, _: &fastwaf_dataplane::PeerContext, _: &mut tonic::service::RoutesBuilder) {}
+}
+
+#[tokio::test]
+async fn plugin_services_are_served_with_their_configuration() {
+    let waf = |plugin: &str| fastwaf_gw_proxy::WafOptions {
+        services: vec![std::sync::Arc::new(Events)],
+        config: fastwaf_dataplane::DataPlaneConfig {
+            plugins: [(plugin.to_owned(), serde_json::json!({}))].into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let pod = fastwaf_gw_proxy::PodIdentity::default();
+    let start = |plugin| {
+        fastwaf_gw_proxy::Proxy::new(fastwaf_gw_proxy::ProxyOptions {
+            waf: waf(plugin),
+            ..Default::default()
+        })
+    };
+    let extras = start("events").ctx.http.listener_extras(&pod).unwrap();
+    assert_eq!(extras.len(), 1);
+    assert_eq!(extras[0].methods[0].0, "/test.Events/Watch");
+    let refused = start("other").ctx.http.listener_extras(&pod);
+    assert!(refused.unwrap_err().to_string().contains("plugins.other"));
+}

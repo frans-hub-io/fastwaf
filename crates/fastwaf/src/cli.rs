@@ -219,6 +219,25 @@ pub struct DataplaneArgs {
     pub log_format: Option<String>,
 }
 
+/// Reads a data-plane configuration file.
+pub(crate) fn read_dataplane_config(path: &Path) -> Result<DataPlaneConfig, ConfigError> {
+    let meta = std::fs::metadata(path).map_err(|e| ConfigError {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    if meta.len() > fastwaf_dataplane::config::MAX_CONFIG_BYTES as u64 {
+        return Err(ConfigError {
+            path: path.display().to_string(),
+            message: "configuration file larger than 1 MiB".into(),
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|e| ConfigError {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    DataPlaneConfig::from_yaml(&bytes)
+}
+
 /// Reads the configuration file and applies environment and flag overrides.
 pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, ConfigError> {
     let (path, explicit) = match &args.config {
@@ -226,21 +245,7 @@ pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, Co
         None => (PathBuf::from(DEFAULT_DATAPLANE_CONFIG), false),
     };
     let mut cfg = if explicit || Path::new(&path).exists() {
-        let meta = std::fs::metadata(&path).map_err(|e| ConfigError {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })?;
-        if meta.len() > fastwaf_dataplane::config::MAX_CONFIG_BYTES as u64 {
-            return Err(ConfigError {
-                path: path.display().to_string(),
-                message: "configuration file larger than 1 MiB".into(),
-            });
-        }
-        let bytes = std::fs::read(&path).map_err(|e| ConfigError {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })?;
-        DataPlaneConfig::from_yaml(&bytes)?
+        read_dataplane_config(&path)?
     } else {
         DataPlaneConfig::default()
     };

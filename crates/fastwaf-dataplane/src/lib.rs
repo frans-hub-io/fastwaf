@@ -91,6 +91,28 @@ fn edition(registry: &PluginRegistry) -> &'static str {
     }
 }
 
+/// Checks that every configured plugin exists, and tells the edition.
+fn check_plugins(
+    registry: &PluginRegistry,
+    extras: &[Arc<dyn PeerService>],
+    cfg: &DataPlaneConfig,
+) -> anyhow::Result<&'static str> {
+    let known: Vec<String> = registry
+        .plugin_ids()
+        .into_iter()
+        .map(|p| p.id)
+        .chain(extras.iter().map(|e| e.id().to_owned()))
+        .collect();
+    if let Some(unknown) = cfg.plugins.keys().find(|k| !known.contains(k)) {
+        anyhow::bail!("plugins.{unknown}: no registered plugin has this id");
+    }
+    Ok(if extras.iter().any(|e| e.feature().is_some()) {
+        "enterprise"
+    } else {
+        edition(registry)
+    })
+}
+
 impl DataPlane {
     /// Validates the configuration and binds the gRPC, HTTP and admin listeners and the
     /// snapshot source of `snapshot.source`: the sink (with the pod identity from `POD_NAME` and
@@ -121,20 +143,7 @@ impl DataPlane {
         cfg.validate()?;
         fastwaf_engine::ratelimit::set_max_keys_per_limit(cfg.rate_limits.max_keys_per_limit);
         fastwaf_engine::ratelimit::set_process_max_keys(cfg.rate_limits.max_keys);
-        let known: Vec<String> = registry
-            .plugin_ids()
-            .into_iter()
-            .map(|p| p.id)
-            .chain(extras.iter().map(|e| e.id().to_owned()))
-            .collect();
-        if let Some(unknown) = cfg.plugins.keys().find(|k| !known.contains(k)) {
-            anyhow::bail!("plugins.{unknown}: no registered plugin has this id");
-        }
-        let edition = if extras.iter().any(|e| e.feature().is_some()) {
-            "enterprise"
-        } else {
-            edition(&registry)
-        };
+        let edition = check_plugins(&registry, &extras, &cfg)?;
         let mut metrics = Metrics::new(edition);
         fastwaf_observe::register_metrics(metrics.registry_mut());
         for e in &extras {
@@ -171,35 +180,17 @@ impl DataPlane {
         let admin = TcpListener::bind(cfg.listen.admin).await?;
         let mut sources: Vec<Box<dyn SnapshotSource>> = Vec::new();
         let mut snapshot_addr = None;
-        let peer_extras = |pod: &PodIdentity| -> Vec<fastwaf_snapshot::PeerExtra> {
-            extras
-                .iter()
-                .map(|svc| {
-                    let ctx = PeerContext {
-                        pod: pod.clone(),
-                        process_start,
-                        version: env!("CARGO_PKG_VERSION"),
-                        edition,
-                        plugins: registry.plugin_ids(),
-                        snapshot: SnapshotView::new(Arc::clone(&store)),
-                        config: cfg.plugins.get(svc.id()).cloned(),
-                        audit_dropped: metrics
-                            .audit_dropped
-                            .get_or_create(&crate::metrics::ExporterLabels {
-                                exporter: svc.id().replace('-', "_"),
-                            })
-                            .clone(),
-                        drain_seconds: cfg.shutdown.drain_seconds,
-                    };
-                    let routes_svc = Arc::clone(svc);
-                    let trust_svc = Arc::clone(svc);
-                    fastwaf_snapshot::PeerExtra {
-                        methods: svc.methods().to_vec(),
-                        add_routes: Arc::new(move |b| routes_svc.routes(&ctx, b)),
-                        on_trust_change: Some(Arc::new(move |id| trust_svc.trust_changed(id))),
-                    }
-                })
-                .collect()
+        let peer_extras = |pod: &PodIdentity| {
+            peer::listener_extras(
+                &extras,
+                pod,
+                process_start,
+                edition,
+                &registry,
+                &store,
+                &metrics,
+                &cfg,
+            )
         };
         match (cfg.snapshot.source(), &cfg.snapshot.dir) {
             (SourceKind::Dir, Some(dir)) => {

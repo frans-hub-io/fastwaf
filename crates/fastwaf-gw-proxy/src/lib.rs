@@ -514,7 +514,8 @@ pub fn admin_router(proxy: Proxy, sink: Option<GatewaySink>) -> Router {
 
 /// Serves the gateway sink of `proxy` on `listener` with the snapshot mTLS files: the
 /// existing internal listener (`serve_peer`) with one extra method, `SYNC_PATH`, allowed for the
-/// controller identity. A change of the controller CA closes the open snapshot streams.
+/// controller identity, and the services of the WAF plugins. A change of the controller CA closes
+/// the open snapshot streams.
 pub async fn serve_snapshot_sink(
     proxy: &Proxy,
     pod: &PodIdentity,
@@ -554,14 +555,19 @@ pub async fn serve_gateway_sink(
             }
         })),
     };
-    let server = serve_peer(
-        None,
-        vec![extra],
-        listener,
-        PeerServerConfig::new(tls, controller_san),
-    )
-    .await
-    .context("snapshot sink")?;
+    let mut extras = vec![extra];
+    extras.extend(
+        proxy
+            .ctx
+            .http
+            .listener_extras(pod)
+            .map_err(anyhow::Error::from)?,
+    );
+    let mut config = PeerServerConfig::new(tls, controller_san);
+    config.console = proxy.ctx.http.console();
+    let server = serve_peer(None, extras, listener, config)
+        .await
+        .context("snapshot sink")?;
     Ok((sink, server))
 }
 

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use clap::{Args, Subcommand};
 use fastwaf_controller::{ControllerConfig, GatewayWaf};
 use fastwaf_dataplane::config::LogFormat;
@@ -154,6 +155,10 @@ pub struct GatewayProxyArgs {
     /// Pod uid.
     #[arg(long, env = "POD_UID", default_value = "")]
     pub pod_uid: String,
+    /// Data-plane configuration of the WAF: evaluation, audit and plugin settings. Listen
+    /// addresses and the snapshot source in it are not used.
+    #[arg(long, env = "FASTWAF_CONFIG")]
+    pub waf_config: Option<PathBuf>,
     /// Memory limit in bytes (default: the cgroup memory.max).
     #[arg(long)]
     pub memory_limit_bytes: Option<u64>,
@@ -284,7 +289,19 @@ pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
             )
         }
         GatewaySubcommand::Proxy(args) => {
-            let cfg = fastwaf_gw_proxy::GatewayProxyConfig {
+            let waf = match args.waf_config.as_deref() {
+                None => fastwaf_dataplane::DataPlaneConfig::default(),
+                Some(path) => match crate::cli::read_dataplane_config(path)
+                    .and_then(|c| c.validate().map(|()| c))
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("configuration error: {e}");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let mut cfg = fastwaf_gw_proxy::GatewayProxyConfig {
                 snapshot_listen: args.snapshot_listen,
                 snapshot_tls: args.tls.files(),
                 controller_san: args.controller_san,
@@ -296,7 +313,8 @@ pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
                 memory_limit_bytes: args.memory_limit_bytes,
                 waf: fastwaf_gw_proxy::WafOptions {
                     plugins: (wiring.registry)(),
-                    ..Default::default()
+                    services: Vec::new(),
+                    config: waf,
                 },
                 gateway: Some(fastwaf_gw_proxy::GatewayIdentity {
                     namespace: args.gateway_namespace,
@@ -308,7 +326,12 @@ pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
                 log_format(&args.log_format),
                 GATEWAY_PROXY_SERVICE,
                 "gateway proxy",
-                async move |token| fastwaf_gw_proxy::run(cfg, token).await,
+                async move |token| {
+                    let waf = &mut cfg.waf;
+                    waf.services = (wiring.dataplane_plugins)(&waf.config, &mut waf.plugins)
+                        .context("plugin configuration")?;
+                    fastwaf_gw_proxy::run(cfg, token).await
+                },
             )
         }
         GatewaySubcommand::Rbac(args) => {
