@@ -364,6 +364,13 @@ grep -q '^        - port: 9091$' "$s" || fail "the controller NetworkPolicy does
 grep -q '^    - port: gateway-admin$' "$s" || fail "the ServiceMonitor does not scrape the gateway controller"
 "$helm" "${render[@]}" "${gw_only[@]}" --set metrics.prometheusRule.enabled=true --show-only templates/monitoring.yaml > "$gm_out/alerts-only.yaml"
 "$python" "$root/scripts/chart-alerts-check.py" "$gm_out/alerts-only.yaml" --gateway-only || fail "alert rules without the data plane"
+gm_render plugins -f "$chart/ci/enterprise-values.yaml" -f "$chart/ci/console-values.yaml" "${gw_on[@]}"
+gm_render plugins-only -f "$chart/ci/enterprise-values.yaml" -f "$chart/ci/console-values.yaml" "${gw_only[@]}" \
+  --set tls.gateway.enabled=false --set dataplane.autoscaling.enabled=false \
+  --set controller.allowRoutePatch=false --set controller.config.traefik.routeAttachment=manual \
+  --set controller.config.gateways.envoyGateway=auto --set controller.config.gateways.kgateway=auto \
+  --set controller.config.gateways.istio=auto --set controller.config.gateways.traefik=auto
+"$python" "$root/scripts/chart-gateway-plugins-check.py" "$gm_out/plugins.yaml" "$gm_out/plugins-only.yaml" || fail "plugins of the gateway proxies"
 reject_gateway() {
   local why="$1" message="$2"
   shift 2
@@ -375,8 +382,6 @@ reject_gateway() {
 }
 reject_gateway "no data plane and no gateway" "dataplane.enabled=false needs gateway.enabled=true" --set dataplane.enabled=false
 reject_gateway "gateway TLS without the data plane" "tls.gateway.enabled needs dataplane.enabled=true" "${gw_only[@]}" --set tls.gateway.enabled=true
-reject_gateway "console without the data plane" "console.enabled needs dataplane.enabled=true" -f "$chart/ci/console-values.yaml" "${gw_only[@]}"
-reject_gateway "payload capture without the data plane" "payloadCapture.enabled needs dataplane.enabled=true" "${gw_only[@]}" --set edition=enterprise --set payloadCapture.enabled=true
 reject_gateway "route patching without the data plane" "controller.allowRoutePatch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.allowRoutePatch=true
 reject_gateway "a gateway integration without the data plane" "controller.config.gateways.istio=on needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.gateways.istio=on
 reject_gateway "Traefik patch mode without the data plane" "routeAttachment=patch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.traefik.routeAttachment=patch

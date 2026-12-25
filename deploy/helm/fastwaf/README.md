@@ -222,7 +222,8 @@ Secret, which does not exist before the first install: set `console.tls.dataPlan
 the Secret exists (the install notes say so); `certManager` keeps a
 chart-generated CA key pair in Secret `fastwaf-console-ca` behind a CA Issuer in the console namespace that issues
 the collector Certificate; `existing` takes your Secret and CA bundle. The console's ServiceAccount has no access to
-the controller CA or any TLS Secret in the release namespace.
+the controller CA or any TLS Secret in the release namespace. With `gateway.enabled` the console also collects from the
+proxies of FastWAF's own Gateways; the CA of their certificates is in the same ConfigMap as `gateway-ca.crt`.
 
 ## Internal mTLS (controller to data plane, port 9444)
 
@@ -472,8 +473,13 @@ Deployment, Service, ServiceAccount, autoscaler, PodDisruptionBudget, NetworkPol
 the controller loads its CA; with `tls.internal.mode: existingSecrets` both Secrets are still required.
 
 The chart refuses to render `dataplane.enabled: false` without `gateway.enabled`, or together with
-`tls.gateway.enabled`, `console.enabled`, `payloadCapture.enabled`, `controller.allowRoutePatch`,
-`controller.config.traefik.routeAttachment: patch` or a `controller.config.gateways.*` set to `on`.
+`tls.gateway.enabled`, `controller.allowRoutePatch`, `controller.config.traefik.routeAttachment: patch` or a
+`controller.config.gateways.*` set to `on`.
+
+The gateway proxies take the values of the data plane that concern inspection: `dataplane.config`,
+`dataplane.distributedRateLimits`, `siem.destinations`, `payloadCapture` and the console, with the Secrets and the egress
+rules they need. They are in ConfigMap `fastwaf-gateway-proxy-config`; a change replaces the proxies one after another.
+These values apply with `dataplane.enabled: false` too.
 
 The chart binds no role to `FastWafListenerOverride`. It ships the ClusterRole `fastwaf-gateway-override-editor`
 for the people who may switch a listener to `Observe` or `Passthrough`; bind it per namespace:
@@ -620,6 +626,7 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `console.tls.mode` | `auto` | console identity on 9444: `auto` (`certManager` when cert-manager is installed, else `helm`), `helm`, `certManager`, `existing` |
 | `console.tls.existingSecret` / `caBundle` | `""` | `existing` mode: the collector certificate Secret and the PEM of its dedicated CA |
 | `console.tls.dataPlaneCaBundle` | `""` | PEM of the CA that issues the data-plane serving certificate; empty = the CA of the certificate the chart generates (`tls.internal.mode: helm`), else read from the data-plane TLS Secret, which exists from the second `helm upgrade` on |
+| `console.tls.gatewayCaBundle` | `""` | PEM of the CA that signs the certificates of the gateway proxies; empty = the CA the chart generates, else read from `gateway.tls.existingSecrets.ca`, which exists from the second `helm upgrade` on |
 | `console.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `365` / `60` | |
 | `console.events.retentionDays` / `byteBudget` / `clientIp` | `30` / `""` / `full` | 7–90 days; bytes (empty = the store default); `full` or `truncated` |
 | `console.events.maskKey.existingSecret` | `""` | Secret with key `mask-key` (at least 32 random bytes; the console refuses a shorter one), so all replicas mask client addresses alike |

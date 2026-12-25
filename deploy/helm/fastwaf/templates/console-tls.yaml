@@ -7,7 +7,8 @@ templates of the controller and the data plane:
   only, for the data plane to trust the console identity (mounted by the data-plane template);
 - ConfigMap fastwaf-dataplane-ca in the console namespace with the public certificate of the CA
   that issues the data-plane serving certificate, when it is known at render time
-  (console.tls.dataPlaneCaBundle, or the data-plane TLS Secret on upgrade).
+  (console.tls.dataPlaneCaBundle, or the data-plane TLS Secret on upgrade), and of the CA of the
+  gateway proxies (console.tls.gatewayCaBundle, or the CA Secret).
 Modes (console.tls.mode): helm (chart-generated, kept with lookup, renewed inside renewBeforeDays;
 the previous CA stays in the bundle after a renewal), certManager (chart-generated CA key pair kept
 with lookup behind a CA Issuer in the console namespace, collector Certificate issued by it),
@@ -153,5 +154,9 @@ metadata:
 data:
   ca.crt: |
     {{- . | trim | nindent 4 }}
+  {{- with include "fastwaf.consoleGatewayCa" $ }}
+  gateway-ca.crt: |
+    {{- . | trim | nindent 4 }}
+  {{- end }}
 {{- end }}
 {{- end }}

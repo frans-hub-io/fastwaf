@@ -220,7 +220,7 @@ true
   "listen" (dict "admin" "0.0.0.0:9090")
   "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt"))
 -}}
-{{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" .Values.dataplane.distributedRateLimits.enabled) -}}
+{{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" (and .Values.dataplane.enabled .Values.dataplane.distributedRateLimits.enabled) "gatewayProxies" (and .Values.gateway.enabled .Values.dataplane.distributedRateLimits.enabled)) -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
 {{- if .Values.tls.gateway.enabled -}}
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
@@ -270,6 +270,89 @@ true
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.pluginVolumeMounts" -}}
+{{- with .Values.siem.destinations }}
+- name: entitlements
+  mountPath: /etc/fastwaf/entitlements
+  readOnly: true
+{{- range . }}
+{{- if .existingSecret }}
+- name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
+  mountPath: /etc/fastwaf/siem/{{ .name }}
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if include "fastwaf.consoleEnabled" . }}
+- name: console-ca
+  mountPath: /etc/fastwaf/console-ca
+  readOnly: true
+{{- end }}
+{{- if include "fastwaf.valkeySecrets" . }}
+- name: valkey
+  mountPath: /etc/fastwaf/valkey
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "fastwaf.pluginVolumes" -}}
+{{- with include "fastwaf.valkeySecrets" . }}
+- name: valkey
+  projected:
+    defaultMode: 0440
+    sources:
+      {{- . | trim | nindent 6 }}
+{{- end }}
+{{- with .Values.siem.destinations }}
+- name: entitlements
+  configMap:
+    name: fastwaf-entitlements
+    optional: true
+    items:
+      - key: summary.json
+        path: summary.json
+{{- range . }}
+{{- if .existingSecret }}
+- name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
+  secret:
+    secretName: {{ .existingSecret }}
+    defaultMode: 0440
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if include "fastwaf.consoleEnabled" . }}
+- name: console-ca
+  configMap:
+    name: fastwaf-console-ca
+    items:
+      - key: ca.crt
+        path: ca.crt
+{{- end }}
+{{- end -}}
+
+{{- define "fastwaf.gatewayProxyConfig" -}}
+{{- $cfg := include "fastwaf.dataplaneConfig" . | fromJson -}}
+{{- $_ := set $cfg.tls "gateway" (dict "enabled" false) -}}
+{{- toPrettyJson $cfg -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayProxyWaf" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $volumes := concat (list (dict "name" "config" "configMap" (dict "name" "fastwaf-gateway-proxy-config"))) (include "fastwaf.pluginVolumes" . | fromYamlArray) -}}
+{{- $mounts := concat (list (dict "name" "config" "mountPath" "/etc/fastwaf/config" "readOnly" true)) (include "fastwaf.pluginVolumeMounts" . | fromYamlArray) -}}
+{{- $waf := dict "configFile" "/etc/fastwaf/config/dataplane.yaml" "volumes" $volumes "volumeMounts" $mounts "podAnnotations" (dict "checksum/config" (include "fastwaf.gatewayProxyConfig" . | sha256sum)) -}}
+{{- if include "fastwaf.consoleEnabled" . -}}
+{{- $console := include "fastwaf.selectorLabels" (dict "root" . "component" "console") | fromYaml -}}
+{{- $_ := set $waf "callers" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.console.namespace)) "podSelector" (dict "matchLabels" $console))) -}}
+{{- end -}}
+{{- $egress := concat ($np.siemEgress | default list) ($np.valkeyEgress | default list) -}}
+{{- if $egress -}}
+{{- $dns := dict "to" (list $np.dnsSelector) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
+{{- $_ := set $waf "egress" (prepend $egress $dns) -}}
+{{- end -}}
+{{- toJson $waf -}}
 {{- end -}}
 
 {{- define "fastwaf.dataplaneConfig" -}}
@@ -459,12 +542,6 @@ seccompProfile:
 {{- if .Values.tls.gateway.enabled -}}
 {{- fail "tls.gateway.enabled needs dataplane.enabled=true: it is the TLS of the data-plane listeners" -}}
 {{- end -}}
-{{- if .Values.console.enabled -}}
-{{- fail "console.enabled needs dataplane.enabled=true: the console collects from the data plane" -}}
-{{- end -}}
-{{- if .Values.payloadCapture.enabled -}}
-{{- fail "payloadCapture.enabled needs dataplane.enabled=true: the data plane captures the payloads" -}}
-{{- end -}}
 {{- if .Values.controller.allowRoutePatch -}}
 {{- fail "controller.allowRoutePatch needs dataplane.enabled=true: patched routes send traffic to the data plane" -}}
 {{- end -}}
@@ -571,6 +648,8 @@ seccompProfile:
   value: {{ toJson .Values.networkPolicy.dnsSelector | quote }}
 - name: FASTWAF_GATEWAY_PROXY_RESOURCES
   value: {{ toJson $g.proxy.resources | quote }}
+- name: FASTWAF_GATEWAY_PROXY_WAF
+  value: {{ include "fastwaf.gatewayProxyWaf" . | quote }}
 - name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT
   value: fastwaf-gateway-proxy
 - name: FASTWAF_GATEWAY_PROXY_SCHEDULING
@@ -733,8 +812,56 @@ crt, key, caCrt (base64) and notAfter (string).
 {{- toJson (index $cache .name) -}}
 {{- end -}}
 
+{{- define "fastwaf.gatewayLeaf" -}}
+{{- /*
+The controller certificate and the CA of the proxy certificates that the chart generates, memoised
+per render like fastwaf.helmLeaf. Returns JSON with ctlCrt, ctlKey, ca, caKey (base64) and
+notAfter.
+*/ -}}
+{{- if not (hasKey .Values "fastwafGatewayLeaf") -}}
+{{- $ns := .Release.Namespace -}}
+{{- $ctlSan := printf "fastwaf-gateway-controller.%s.svc" $ns -}}
+{{- $h := .Values.gateway.tls.helm -}}
+{{- $now := now | unixEpoch | int64 -}}
+{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) -}}
+{{- $c := lookup "v1" "Secret" $ns "fastwaf-gateway-controller-tls" | default dict -}}
+{{- $a := lookup "v1" "Secret" $ns "fastwaf-gateway-mtls-ca" | default dict -}}
+{{- $cd := $c.data | default dict -}}
+{{- $ad := $a.data | default dict -}}
+{{- $ann := ($c.metadata | default dict).annotations | default dict -}}
+{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 -}}
+{{- $m := dict -}}
+{{- if and (index $cd "tls.crt") (index $cd "tls.key") (index $cd "ca.crt") (index $ad "tls.crt") (index $ad "tls.key") (eq (index $cd "ca.crt") (index $ad "tls.crt")) (gt $notAfter $renewAt) -}}
+{{- $m = dict "ctlCrt" (index $cd "tls.crt") "ctlKey" (index $cd "tls.key") "ca" (index $ad "tls.crt") "caKey" (index $ad "tls.key") "notAfter" (toString $notAfter) -}}
+{{- else -}}
+{{- $ca := genCAWithKey "fastwaf-gateway-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") -}}
+{{- $ctl := genSignedCertWithKey $ctlSan nil (list $ctlSan) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") -}}
+{{- $m = dict "ctlCrt" ($ctl.Cert | b64enc) "ctlKey" ($ctl.Key | b64enc) "ca" ($ca.Cert | b64enc) "caKey" ($ca.Key | b64enc) "notAfter" (toString (add $now (mul (int $h.certValidityDays) 86400))) -}}
+{{- end -}}
+{{- $_ := set .Values "fastwafGatewayLeaf" $m -}}
+{{- end -}}
+{{- toJson .Values.fastwafGatewayLeaf -}}
+{{- end -}}
+
+{{- define "fastwaf.consoleGatewayCa" -}}
+{{- if .Values.gateway.enabled -}}
+{{- if .Values.console.tls.gatewayCaBundle -}}
+{{- .Values.console.tls.gatewayCaBundle -}}
+{{- else if .Values.gateway.tls.existingSecrets.ca -}}
+{{- $s := lookup "v1" "Secret" .Release.Namespace .Values.gateway.tls.existingSecrets.ca | default dict -}}
+{{- with index ($s.data | default dict) "tls.crt" -}}
+{{- b64dec . -}}
+{{- end -}}
+{{- else -}}
+{{- b64dec (include "fastwaf.gatewayLeaf" . | fromJson).ca -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "fastwaf.consoleDataPlaneCa" -}}
-{{- if .Values.console.tls.dataPlaneCaBundle -}}
+{{- if not .Values.dataplane.enabled -}}
+{{- include "fastwaf.consoleGatewayCa" . -}}
+{{- else if .Values.console.tls.dataPlaneCaBundle -}}
 {{- .Values.console.tls.dataPlaneCaBundle -}}
 {{- else if eq (include "fastwaf.tlsMode" .) "helm" -}}
 {{- $m := include "fastwaf.helmLeaf" (dict "root" . "name" "fastwaf-dataplane-tls" "san" (include "fastwaf.dataplaneSan" .) "component" "dataplane") | fromJson -}}
@@ -828,6 +955,10 @@ crt, key, caCrt (base64) and notAfter (string).
   "events" $events
   "auth" $auth
 -}}
+{{- if include "fastwaf.consoleGatewayCa" . -}}
+{{- $proxies := dict "app.kubernetes.io/name" "fastwaf-gateway-proxy" "app.kubernetes.io/component" "gateway-proxy" -}}
+{{- $_ := set $forced.dataPlane "gatewayProxies" (dict "podSelector" $proxies "sanBase" (printf "fastwaf-gateway-proxy.%s.svc" .Release.Namespace) "caFile" "/etc/fastwaf/dataplane-ca/gateway-ca.crt") -}}
+{{- end -}}
 {{- if $c.signing.existingSecret -}}
 {{- $_ := set $forced "signing" (dict "keyFile" "/etc/fastwaf/signing/key.pem") -}}
 {{- end -}}

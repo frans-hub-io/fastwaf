@@ -9,23 +9,7 @@
 {{- if not $t.existingSecrets.controller }}
 {{- $ns := .Release.Namespace }}
 {{- $ctlSan := printf "fastwaf-gateway-controller.%s.svc" $ns }}
-{{- $h := $t.helm }}
-{{- $now := now | unixEpoch | int64 }}
-{{- $renewAt := add $now (mul (int $h.renewBeforeDays) 86400) }}
-{{- $c := lookup "v1" "Secret" $ns "fastwaf-gateway-controller-tls" | default dict }}
-{{- $a := lookup "v1" "Secret" $ns "fastwaf-gateway-mtls-ca" | default dict }}
-{{- $cd := $c.data | default dict }}
-{{- $ad := $a.data | default dict }}
-{{- $ann := ($c.metadata | default dict).annotations | default dict }}
-{{- $notAfter := index $ann "fastwaf.franshub.io/not-after" | default "0" | int64 }}
-{{- $m := dict }}
-{{- if and (index $cd "tls.crt") (index $cd "tls.key") (index $cd "ca.crt") (index $ad "tls.crt") (index $ad "tls.key") (eq (index $cd "ca.crt") (index $ad "tls.crt")) (gt $notAfter $renewAt) }}
-{{- $m = dict "ctlCrt" (index $cd "tls.crt") "ctlKey" (index $cd "tls.key") "ca" (index $ad "tls.crt") "caKey" (index $ad "tls.key") "notAfter" (toString $notAfter) }}
-{{- else }}
-{{- $ca := genCAWithKey "fastwaf-gateway-ca" (int $h.caValidityDays) (genPrivateKey "ecdsa") }}
-{{- $ctl := genSignedCertWithKey $ctlSan nil (list $ctlSan) (int $h.certValidityDays) $ca (genPrivateKey "ecdsa") }}
-{{- $m = dict "ctlCrt" ($ctl.Cert | b64enc) "ctlKey" ($ctl.Key | b64enc) "ca" ($ca.Cert | b64enc) "caKey" ($ca.Key | b64enc) "notAfter" (toString (add $now (mul (int $h.certValidityDays) 86400))) }}
-{{- end }}
+{{- $m := include "fastwaf.gatewayLeaf" . | fromJson }}
 apiVersion: v1
 kind: Secret
 type: kubernetes.io/tls

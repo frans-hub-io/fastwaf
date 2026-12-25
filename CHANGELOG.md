@@ -29,6 +29,9 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   a response cache, `webSocketOverHttp2` offers WebSocket over HTTP/2. Platform maxima `httpCacheBytes` and
   `http3MaxConnections`, metrics `fastwaf_gw_cache_responses_total` and `fastwaf_gw_cache_bytes`.
 - A Gateway with HTTP listeners outside `controller.config.watchNamespaces` says so in its status.
+- The proxies of FastWAF's own Gateways run the Enterprise plugins with the settings of the data plane: SIEM export,
+  shared rate limits, payload capture and the console. The console works with `dataplane.enabled: false`. Chart value
+  `console.tls.gatewayCaBundle`.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
   a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
 - `FastWafApiSpec`: an OpenAPI document as text or gzip, with a status that says whether it parsed. Policies use it with

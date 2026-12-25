@@ -3,7 +3,7 @@ Console identity on the internal listener (contract §15.6), kept apart from the
 data-plane NetworkPolicy templates: NetworkPolicies are additive, so this object only adds the
 console pods (namespace AND pod selector in one element) as callers of 9444.
 */ -}}
-{{- if and (include "fastwaf.consoleEnabled" .) .Values.networkPolicy.enabled }}
+{{- if and (include "fastwaf.consoleEnabled" .) .Values.dataplane.enabled .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

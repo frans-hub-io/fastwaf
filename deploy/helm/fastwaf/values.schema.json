@@ -1027,6 +1027,7 @@
             "existingSecret": {"$ref": "#/definitions/secretName"},
             "caBundle": {"type": "string"},
             "dataPlaneCaBundle": {"type": "string"},
+            "gatewayCaBundle": {"type": "string"},
             "helm": {
               "type": "object",
               "additionalProperties": false,

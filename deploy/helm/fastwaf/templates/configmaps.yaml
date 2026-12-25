@@ -21,3 +21,16 @@ data:
   dataplane.yaml: |
     {{- include "fastwaf.dataplaneConfig" . | nindent 4 }}
 {{- end }}
+{{- if .Values.gateway.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-gateway-proxy-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-proxy") | nindent 4 }}
+data:
+  dataplane.yaml: |
+    {{- include "fastwaf.gatewayProxyConfig" . | nindent 4 }}
+{{- end }}

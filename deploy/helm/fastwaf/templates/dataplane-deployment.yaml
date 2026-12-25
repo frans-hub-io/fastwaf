@@ -114,35 +114,12 @@ spec:
               mountPath: /etc/fastwaf/gateway-tls
               readOnly: true
             {{- end }}
-            {{- with .Values.siem.destinations }}
-            - name: entitlements
-              mountPath: /etc/fastwaf/entitlements
-              readOnly: true
-            {{- range . }}
-            {{- if .existingSecret }}
-            - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
-              mountPath: /etc/fastwaf/siem/{{ .name }}
-              readOnly: true
-            {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- if include "fastwaf.consoleEnabled" . }}
-            - name: console-ca
-              mountPath: /etc/fastwaf/console-ca
-              readOnly: true
-            {{- end }}
-            {{- if include "fastwaf.valkeySecrets" . }}
-            - name: valkey
-              mountPath: /etc/fastwaf/valkey
-              readOnly: true
+            {{- with include "fastwaf.pluginVolumeMounts" . | trim }}
+            {{- . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- with include "fastwaf.valkeySecrets" . }}
-        - name: valkey
-          projected:
-            defaultMode: 0440
-            sources:
-              {{- . | trim | nindent 14 }}
+        {{- with include "fastwaf.pluginVolumes" . | trim }}
+        {{- . | nindent 8 }}
         {{- end }}
         {{- if include "fastwaf.otelTls" . }}
         - name: otel-tls
@@ -169,31 +146,6 @@ spec:
           secret:
             secretName: {{ include "fastwaf.gatewayTlsSecret" . }}
             defaultMode: 0440
-        {{- end }}
-        {{- with .Values.siem.destinations }}
-        - name: entitlements
-          configMap:
-            name: fastwaf-entitlements
-            optional: true
-            items:
-              - key: summary.json
-                path: summary.json
-        {{- range . }}
-        {{- if .existingSecret }}
-        - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
-          secret:
-            secretName: {{ .existingSecret }}
-            defaultMode: 0440
-        {{- end }}
-        {{- end }}
-        {{- end }}
-        {{- if include "fastwaf.consoleEnabled" . }}
-        - name: console-ca
-          configMap:
-            name: fastwaf-console-ca
-            items:
-              - key: ca.crt
-                path: ca.crt
         {{- end }}
       topologySpreadConstraints:
         {{- include "fastwaf.topologySpread" (dict "root" . "component" "dataplane") | nindent 8 }}

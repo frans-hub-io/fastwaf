@@ -367,6 +367,7 @@ console:
     existingSecret: ""
     caBundle: ""
     dataPlaneCaBundle: ""
+    gatewayCaBundle: ""
     helm:
       caValidityDays: 3650
       certValidityDays: 365

@@ -57,6 +57,15 @@ spec:
           podSelector:
             matchLabels:
               {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 14 }}
+        {{- if .Values.gateway.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fastwaf-gateway-proxy
+              app.kubernetes.io/component: gateway-proxy
+        {{- end }}
       ports:
         - port: 9444
           protocol: TCP

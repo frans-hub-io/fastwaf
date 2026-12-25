@@ -43,6 +43,8 @@ networkPolicy:
 | `queueEvents` | `10000` | events a pod keeps waiting for this destination |
 | `batchEvents` | `100` | events per request |
 
+The shared data plane and the proxies of FastWAF's own Gateways export with the same settings.
+
 ## What is sent
 
 Time, FastWAF request id, action and enforcement, block status, reason, score and threshold, policy and its digest, route

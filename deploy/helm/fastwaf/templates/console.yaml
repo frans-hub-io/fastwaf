@@ -344,6 +344,10 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+              {{- if include "fastwaf.consoleGatewayCa" . }}
+              - key: gateway-ca.crt
+                path: gateway-ca.crt
+              {{- end }}
         {{- end }}
         - name: tmp
           emptyDir:

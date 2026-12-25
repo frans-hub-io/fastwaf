@@ -42,7 +42,8 @@ networkPolicy:
       ports: [{port: 6379, protocol: TCP}]
 ```
 
-Without these values `distributed: true` counts per pod and the policy status has a warning.
+The values apply to the shared data plane and to the proxies of FastWAF's own Gateways, also with
+`dataplane.enabled: false`. Without them `distributed: true` counts per pod and the policy status has a warning.
 
 ## When the server does not answer
 
