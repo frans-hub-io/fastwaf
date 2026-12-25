@@ -332,7 +332,7 @@ spec:
                     properties:
                       proxyProtocol:
                         type: boolean
-                        description: Read a PROXY protocol header (version 1 or 2) on connections from trustedProxies; other connections must not send one.
+                        description: Every connection starts with a PROXY protocol header (version 1 or 2). Only peers in trustedProxies may connect.
                       trustedProxies:
                         type: array
                         maxItems: 64
@@ -363,7 +363,7 @@ spec:
                         type: integer
                         minimum: 0
                         maximum: 16
-                        description: Addresses to skip from the right of the header before the client address is taken (default 0).
+                        description: Hops trusted by position, counting the peer as the first (default 0).
                     x-kubernetes-validations:
                     - rule: '(has(self.header) && self.header == ''Custom'') == has(self.customHeader)'
                       message: customHeader is required with header Custom and not allowed without it

@@ -10,8 +10,8 @@
 | Egress | API server, proxies on 9444 | only the pods behind each backend Service, on their target ports |
 | Job | watches Gateway API objects and the FastWAF gateway kinds, writes status and events, provisions the proxies, pushes snapshots | accepts connections, applies limits and policy, forwards to backends, serves metrics |
 
-Both run from the `fastwaf` image. The HTTP WAF controller and data plane are separate Deployments and are not
-involved.
+Both run from the `fastwaf` image. The controller and data plane of the WAF for other gateways are separate
+Deployments.
 
 ## One proxy Deployment per Gateway
 
@@ -43,8 +43,9 @@ The Gateway's `status.addresses` come from the Service: the `LoadBalancer` ingre
 ## Snapshots
 
 The controller compiles everything one Gateway needs into a snapshot: settings (budgets, drain, TLS and UDP
-defaults), the topology (listeners with their mode and limits, routes), one endpoints object per backend Service
-(its ClusterIP and port), the MQTT policies and the listener certificates. Snapshots are content-addressed and pushed
+defaults), the topology (listeners with their mode, limits and HTTP settings, routes), one endpoints object per backend Service
+(its ClusterIP and port), the MQTT policies, the listener certificates and, with HTTP listeners, the WAF settings, bindings
+and policies of the routes. Snapshots are content-addressed and pushed
 over mutual TLS on port 9444, the same delivery the HTTP WAF uses, with a separate manifest format that a WAF data
 plane refuses.
 
@@ -66,7 +67,7 @@ current snapshot.
 
 ## Identifiers
 
-Listener ids follow `(port, protocol)` and, for TLS listeners with a hostname, the hostname, so renaming a listener
+Listener ids follow `(port, protocol)` and, for HTTP, HTTPS and TLS listeners with a hostname, the hostname, so renaming a listener
 does not rebind its port. Route ids follow the route's age: when two TLS routes match a client hello equally, the
 older route wins, as Gateway API requires. A `TLSRoute` has one entry for its `Terminate` listeners and one for its
 `Passthrough` listeners, each with its own id, so adding a listener of one mode does not touch connections on the other.

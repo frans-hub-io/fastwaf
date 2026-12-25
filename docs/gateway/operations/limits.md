@@ -117,7 +117,7 @@ kernel buffers beside its proxy buffers, so a larger `socketBufferBytes` raises 
 without changing what the budget counts. The [memory guard](#memory-guard) sees them: it acts on the memory the
 container really uses. Only the platform can allow more than 32 KiB
 (`gateway.proxy.limitMaxima.socketBufferBytes`). On a TLS port shared by several listeners, an accepted socket gets the value of the port's first listener, as for the
-other [admission caps](../reference/listenerpolicy.md#several-tls-listeners-on-one-port).
+other [admission caps](../reference/listenerpolicy.md#several-listeners-on-one-port).
 
 ## Idle connections
 
@@ -243,5 +243,6 @@ allowed; a rollout then has one draining pod and one new pod, and no PodDisrupti
 
 Per-source limits and CIDR lists use the socket peer. With `serviceType: LoadBalancer` the controller sets
 `externalTrafficPolicy: Local`, so the load balancer keeps the client address; a load balancer that rewrites source
-addresses makes every client look like a few sources, so per-source caps would then limit the load balancer. The
-gateway does not read the PROXY protocol.
+addresses makes every client look like a few sources, so per-source caps would then limit the load balancer. HTTP
+and HTTPS listeners can take the client address from the PROXY protocol or a header of a trusted proxy, see
+[`spec.http.clientAddress`](../reference/listenerpolicy.md#spechttpclientaddress).

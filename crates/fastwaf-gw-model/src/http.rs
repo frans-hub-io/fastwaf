@@ -56,6 +56,10 @@ pub const MAX_TRUSTED_HOPS: u8 = 16;
 pub const MAX_CONNECT_RETRIES: u32 = 10;
 
 /// HTTP settings of an `HTTP` or `HTTPS` listener.
+///
+/// Listeners that share a port are told apart by SNI or `Host`, so what applies before that is
+/// known comes from the listener of the port with the lowest id: the PROXY protocol, and for
+/// `HTTP` also the limits and the timeout of the request head.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpListenerIr {
