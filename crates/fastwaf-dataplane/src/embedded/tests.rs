@@ -40,6 +40,7 @@ fn head(method: &str, path: &str, headers: &[(&str, &str)], end_of_stream: bool)
         client_ip: "203.0.113.5".parse().ok(),
         client_ip_source: Some(ClientIpSource::Peer),
         end_of_stream,
+        grpc: false,
     }
 }
 

@@ -106,7 +106,7 @@ impl Transaction {
             .filter_map(|d| d.begin_body(&tx, range.as_ref()))
             .collect();
         self.view = Some(view);
-        self.message_stream = policy.ir.body.mode == BodyMode::Streamed
+        self.message_stream = (self.parts || policy.ir.body.mode == BodyMode::Streamed)
             && self.decoders.iter().any(|d| d.unbounded_stream());
     }
 

@@ -242,6 +242,8 @@ pub struct Facts {
     pub span_parent: Option<fastwaf_observe::SpanParent>,
     /// The listener only observes: a policy that enforces is evaluated in monitor mode.
     pub observe: bool,
+    /// The adapter passes a stream of messages part by part whatever the policy says.
+    pub message_parts: bool,
 }
 
 fn printable_token(v: &[u8], max: usize) -> Option<String> {
@@ -307,6 +309,7 @@ impl Facts {
                 None
             },
             observe: false,
+            message_parts: false,
         }
     }
 }
@@ -423,6 +426,9 @@ impl Exchange {
                 tx.set_wall_ceiling(shared.limiter.wall_ceiling());
                 if facts.observe {
                     tx.observe_only();
+                }
+                if facts.message_parts {
+                    tx.pass_messages_in_parts();
                 }
                 if policy.as_ref().is_some_and(|p| {
                     !p.limiters.is_empty() || !p.guards.is_empty() || !p.limit_keyers.is_empty()

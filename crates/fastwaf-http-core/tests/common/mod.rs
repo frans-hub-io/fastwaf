@@ -35,6 +35,7 @@ pub enum Script {
     Buffered(u64),
     /// Asks for the body in parts and denies one with `attack` in it.
     Streamed,
+    Duplex,
     BodyFails,
     BodyPanics,
     BodyHangs,
@@ -125,6 +126,7 @@ impl Inspection for One {
                 | Script::BodyHangs
                 | Script::BodyUndecided => ask(BodyDelivery::Buffered { max_bytes: 1000 }),
                 Script::Streamed => ask(BodyDelivery::Streamed),
+                Script::Duplex => ask(BodyDelivery::Duplex),
                 _ => Ok(HeadDecision::Allow(HeaderChanges::default())),
             }
         })
@@ -143,7 +145,7 @@ impl Inspection for One {
             if data.windows(6).any(|w| w == b"attack") {
                 return Ok(BodyDecision::Deny(deny()));
             }
-            if self.script == Script::Streamed && !end {
+            if matches!(self.script, Script::Streamed | Script::Duplex) && !end {
                 return Ok(BodyDecision::Continue);
             }
             Ok(BodyDecision::Allow(set("x-tag")))

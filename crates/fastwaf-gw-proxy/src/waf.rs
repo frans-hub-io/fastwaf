@@ -24,7 +24,7 @@ use fastwaf_http_core::{
     RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
     ResponseTrailersDecision, WebSocketMessage,
 };
-use http::header::CONTENT_LENGTH;
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 use crate::http::RouteContext;
@@ -122,6 +122,20 @@ fn client_source(head: &RequestHead, proxied: bool) -> ClientIpSource {
     }
 }
 
+/// A gRPC call to a GRPCRoute. Any other body there is inspected as usual.
+fn is_grpc(head: &RequestHead) -> bool {
+    let route = head.matched.as_ref().map_or("", |m| &m.route);
+    let media = head.headers.get(CONTENT_TYPE).map(HeaderValue::as_bytes);
+    route.starts_with("GRPCRoute/")
+        && media.is_some_and(|v| {
+            let essence = v.split(|b| *b == b';').next().unwrap_or(v).trim_ascii();
+            essence.eq_ignore_ascii_case(b"application/grpc")
+                || essence
+                    .get(..17)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"application/grpc+"))
+        })
+}
+
 fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
     let mut headers = HeaderList::new();
     headers.push(&b"host"[..], head.authority.clone().into_bytes());
@@ -141,6 +155,7 @@ fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
         client_ip: Some(head.client),
         client_ip_source: Some(client_source(head, proxied)),
         end_of_stream: !head.body_inspectable,
+        grpc: is_grpc(head),
     }
 }
 
@@ -253,6 +268,9 @@ impl Inspection for WafInspection {
                     match delivery {
                         embedded::BodyDelivery::Buffered { max_bytes } => {
                             BodyDelivery::Buffered { max_bytes }
+                        }
+                        embedded::BodyDelivery::Streamed if is_grpc(&self.head) => {
+                            BodyDelivery::Duplex
                         }
                         embedded::BodyDelivery::Streamed => BodyDelivery::Streamed,
                     },

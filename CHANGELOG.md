@@ -17,6 +17,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
   listeners may share a port. A Gateway with HTTP listeners is published only together with the WAF policies of its
   routes, and a rule with an unsupported field answers 500 and is reported in the route's status.
+- FastWAF's own Gateway passes responses, WebSocket messages and gRPC messages to the policy extensions that inspect them.
+  gRPC calls stay full duplex, and a call that no extension decodes is forwarded after the inspection of its headers.
 - `FastWafListenerPolicy.spec.http`: timeouts, HTTP/2 and header limits, parsing relaxations and the source of the client
   address, with platform maxima in `gateway.proxy.limitMaxima`.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or

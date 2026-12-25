@@ -55,8 +55,12 @@ pub enum BodyDelivery {
         /// The most the hook inspects. The rule's own [`BodyMode::Inspect`] limit still holds.
         max_bytes: u64,
     },
-    /// Part by part. A part is forwarded after [`BodyDecision::Continue`].
+    /// Part by part. A part is forwarded after [`BodyDecision::Continue`]. The head goes to the
+    /// backend with the first part, so a denial of that part answers for the backend.
     Streamed,
+    /// As [`Self::Streamed`], but the head goes to the backend at once: the backend may be the
+    /// one that speaks first (gRPC).
+    Duplex,
 }
 
 /// The decision on the request head. A change of a header that only the proxy writes counts
@@ -456,13 +460,25 @@ impl Opened {
                 self.buffered(body, wanted, max_bytes, budget, &mut changes)
                     .await?
             }
-            (Some(BodyDelivery::Streamed), BodyMode::Inspect { .. }) => {
+            (
+                Some(d @ (BodyDelivery::Streamed | BodyDelivery::Duplex)),
+                BodyMode::Inspect { .. },
+            ) => {
                 let mut gate = Gate {
                     body,
                     session: self.session,
                     timeout: self.timeout,
                     decided: false,
                 };
+                if d == BodyDelivery::Duplex {
+                    let rest = Rest::Gated(Gated::new(gate));
+                    return Ok(Approved {
+                        head: self.head,
+                        changes,
+                        body: ForwardBody::new(None, rest, length),
+                        state,
+                    });
+                }
                 let part = gate.step().await?;
                 changes.extend(part.changes);
                 let rest = match (part.last, part.trailers) {
