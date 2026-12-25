@@ -9,7 +9,7 @@
 The console is a web UI and API for the cluster it runs in, and optionally an overview of
 [several clusters](#several-clusters): security events and request-id lookup, policies with their effective
 settings and where each value comes from, coverage of Gateways and routes, CVE packs and virtual patches, OpenAPI
-coverage, the license, and its own audit log. Users sign in with OIDC; roles come from an access file.
+coverage, the license, and its own audit log. Users sign in with OIDC; roles come from [`FastWafConsoleAccess` objects](#who-may-do-what).
 
 It is never in the request path. When the console is down, protection and the data plane's audit log are unchanged.
 
@@ -103,7 +103,6 @@ console to the same minor version together; the chart refuses a `console.image.t
         --from-literal=username=fastwaf_$role --from-literal=password="$(openssl rand -hex 24)"
     done
     kubectl -n fastwaf-console create secret generic fastwaf-console-oidc --from-literal=client-secret=...
-    kubectl -n fastwaf-console create configmap fastwaf-console-access --from-file=access.yaml
     ```
 
     Create the matching database and logins in your PostgreSQL first; the `owner` login owns the schema.
@@ -122,8 +121,6 @@ console to the same minor version together; the chart refuses a `console.image.t
         issuerUrl: https://idp.example.com/realms/example
         clientId: fastwaf-console
         existingSecret: fastwaf-console-oidc
-      access:
-        existingConfigMap: fastwaf-console-access
       database:
         external:
           host: db.example.com
@@ -185,6 +182,45 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted), so admission policies that forbid the
 `default` ServiceAccount admit it; rename it or use an existing one with `console.database.trial.serviceAccount`.
 
+## Who may do what
+
+Roles and their bindings are `FastWafConsoleAccess` objects in the console's namespace. The chart installs the CRD with
+the console. Nobody gets in without a binding, so apply the first one after the installation:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafConsoleAccess
+metadata:
+  name: platform
+  namespace: fastwaf-console
+spec:
+  bindings:
+    - subject: group:waf-admins
+      role: admin
+      global: true
+    - subject: group:shop-developers
+      role: viewer
+      scopes: [shop]
+  roles:
+    - name: event-exporter
+      description: Exports events for the data warehouse
+      permissions: [events:read, events:export]
+```
+
+- `subject` is `user:<name>`, `group:<name>` (as the identity provider sends them) or `token:<id>`.
+- A binding applies to the whole cluster (`global: true`) or to namespaces (`scopes`, or `["*"]` for every namespace).
+- Built-in roles: `support`, `viewer`, `security-engineer`, `platform-engineer`, `approver`, `auditor`, `admin`. They
+  cannot be redefined. The **Access** page lists their permissions.
+- Several objects are merged, so teams can keep their own. A custom role is defined in one object and usable in all.
+- A change takes effect within about 20 seconds, also for people who are signed in. A deleted binding ends their
+  access.
+- An entry that is not valid, such as a binding to an unknown role, grants nothing; the other entries apply. The
+  **Access** page, the console log and the metric `fastwaf_console_access_problems` name it. While the Kubernetes API
+  does not answer, the last known bindings stay.
+
+The console only reads these objects. Whoever may write them in this namespace decides who gets into the console, so
+grant that with Kubernetes RBAC as carefully as the `admin` role.
+
 ## Change approval
 
 A person proposes a policy change in the console, another person approves it, and someone with rights in the cluster
@@ -233,6 +269,31 @@ frozen, changes cannot be proposed or approved; a change that was approved befor
 that could write policies would be a way to switch the WAF off. The person or pipeline that applies a change already has
 the right to edit the policy, and the signature shows them that two people agreed on exactly this content. Grant
 `update` and `patch` on `fastwafpolicies` with RBAC only to those who apply approved changes.
+
+## Compliance evidence
+
+**Compliance evidence** (permission `evidence:read`, license feature `compliance.evidence`) reports on one cluster and a
+period of up to 400 days: coverage, policy modes, rule versions, decision totals, changes with their approvals. The
+facts are mapped to PCI DSS 4.0 requirement 6.4 and to the OWASP Top 10 (2021). Print it from the browser, or export it
+as signed JSON (needs the signing key of [change approval](#change-approval)) and check it anywhere:
+
+```sh
+fastwaf console evidence verify fastwaf-evidence.json --public-key console-signing.pub
+```
+
+How to read it:
+
+- Each cluster is recorded once an hour: the last report of the hour counts. *Observed in every hour* means that the
+  fact held in every hourly report of the period. An hour without a report, for example while the console was down, is
+  listed as a gap and counts against the period, never for it.
+- What happened between two hourly reports is not visible, except decisions, which are counted continuously.
+- Each PCI DSS element names what the report does not show, such as which applications are public-facing or whether
+  someone investigated an alert. Requirement 6.4.3 (payment page scripts) is outside what FastWAF does.
+- The OWASP table counts the rules in force per category. A category without rules says so.
+- Changes and approvals are recorded in the console of their own cluster. A report another console makes about that
+  cluster lists specifications that changed, without approvals.
+- The signature proves which console produced the report and that nobody changed it since. An assessor decides whether
+  a requirement is met.
 
 ## Several clusters
 

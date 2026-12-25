@@ -87,6 +87,14 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_license_expiry_timestamp_seconds` | gauge (Enterprise) | |
 | `fastwaf_license_dev_keys` | gauge, 1 when the build accepts development license keys (Enterprise; never in a release image) | |
 | `fastwaf_otlp_dropped_total` | counter, as in the data plane | signal, reason |
+| `fastwaf_siem_events_sent_total` | counter: events a SIEM accepted (Enterprise, data plane), see [SIEM export](../operations/siem-export.md) | destination |
+| `fastwaf_siem_events_dropped_total` | counter (Enterprise) | destination, reason (`queue_full`, `rejected`, `shutdown`) |
+| `fastwaf_siem_failures_total` | counter: failed delivery attempts (Enterprise) | destination |
+| `fastwaf_siem_queue_events` | gauge: events waiting (Enterprise) | destination |
+| `fastwaf_siem_last_success_timestamp_seconds` | gauge (Enterprise) | destination |
+| `fastwaf_console_access_problems` | gauge: entries of `FastWafConsoleAccess` objects that grant nothing (Enterprise) | |
+| `fastwaf_console_cluster_reports_total` | counter: reports a hub received from clusters (Enterprise) | result |
+| `fastwaf_console_hub_reports_total` | counter: reports a console sent to its hub (Enterprise) | result |
 
 The exact label sets above are the contract; the chart dashboard and alerts use them. See
 [Observability](../operations/observability.md).

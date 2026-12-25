@@ -534,9 +534,12 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
 | `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
+| `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
+| `siem.destinations` | `[]` | Enterprise: up to 8 SIEM destinations of the data plane; see [SIEM export](../../../docs/operations/siem-export.md) |
+| `siem.clusterName` | `""` | cluster name in exported events (default `console.clusterName`) |
 | `payloadCapture.enabled` | `false` | Enterprise: encrypted payload capture for policies that opt in (`payloadCapture.enabled` in the policy, feature `events.payloadCapture`); needs at least one key |
 | `payloadCapture.keys` | `[]` | up to 8 recipient public keys: `publicKey` (uncompressed P-256 point, base64), `label`, `namespaces` (policies of these namespaces may use the key; empty = all) |
 | `payloadCapture.activeKey` | `""` | key id used when a policy names no `keyId` (default: the first key) |
@@ -569,7 +572,6 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `console.config` | `{}` | merged into `console.yaml` (for example `links`, `audit`, `rollups`, `auth.session`); the keys the chart derives cannot be overridden |
 | `console.oidc.issuerUrl` / `clientId` / `existingSecret` | `""` | OIDC sign-in; the Secret holds key `client-secret` |
 | `console.staticTokens.existingSecret` | `""` | Secret with key `tokens` (static API tokens for automation) |
-| `console.access.existingConfigMap` | `""` | ConfigMap with key `access.yaml` (role bindings) |
 | `console.database.mode` | `external` | `external` (your PostgreSQL) or `trial` (one bundled PostgreSQL, labelled "trial database", not for production) |
 | `console.database.external.host` / `port` / `name` / `sslMode` / `caConfigMap` | `""` / `5432` / `fastwaf_console` / `verify-full` / `""` | `caConfigMap`: ConfigMap with key `ca.crt` for `verify-*` |
 | `console.database.external.existingSecrets.{collector,api,maintenance,owner}` | `""` | one Secret per login (keys `username`, `password`); `owner` is mounted only into the migration Job |
@@ -596,7 +598,6 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `console.signing.existingSecret` | `""` | Secret with key `key.pem` (Ed25519 private key, PKCS#8 PEM) that signs approved changes; empty: change approval is off |
 | `console.changes.approvalValidHours` | `24` | hours an approved change may be applied, 1 to 168 |
 | `console.git.mappings` | `[]` | repositories of the policies, for links |
-| `console.siem` | see `values.yaml` | accepted and shown read-only; no effect in this release |
 | `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
 | `console.networkPolicy.databaseEgress` / `extraEgress` | `[]` | egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer, hub console) |
 | `console.migration.backoffLimit` / `activeDeadlineSeconds` / `resources` | `3` / `600` / 100m/128Mi, 500m/256Mi | the migration Job |

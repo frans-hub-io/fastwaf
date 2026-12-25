@@ -32,7 +32,9 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
 | Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |
 | Console [change approval](operations/console.md#change-approval) by a second person | | yes |
-| SIEM export, compliance evidence | | yes (later release) |
+| [SIEM export](operations/siem-export.md): syslog over TLS, Splunk HEC, HTTPS webhook; ECS and OCSF | | yes |
+| Console [roles and bindings](operations/console.md#who-may-do-what) as Kubernetes objects | | yes |
+| [Compliance evidence](operations/console.md#compliance-evidence): PCI DSS 4.0 6.4, OWASP Top 10; print or signed JSON | | yes |
 | Long-term support branches, support with a service level | | yes |
 
 CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The

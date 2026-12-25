@@ -665,6 +665,7 @@
         "kubeApiPorts": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/port"}},
         "dnsSelector": {"$ref": "#/definitions/peer"},
         "otelEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
+        "siemEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "controllerExtraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
       }
     },
@@ -674,6 +675,36 @@
       "properties": {
         "existingSecret": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"},
         "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "siem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusterName": {"type": "string", "maxLength": 253},
+        "destinations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type", "endpoint"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+              "type": {"type": "string", "enum": ["syslog", "splunkHec", "webhook"]},
+              "endpoint": {"type": "string", "minLength": 3, "description": "host:port for syslog (TLS), an https URL otherwise."},
+              "format": {"type": "string", "enum": ["ecs", "ocsf"]},
+              "events": {"type": "string", "enum": ["blocks", "all"]},
+              "clientIp": {"type": "string", "enum": ["full", "truncated", "none"]},
+              "index": {"type": "string", "maxLength": 80},
+              "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the release namespace: token (splunkHec, webhook), ca.crt with customCa, tls.crt and tls.key with clientCertificate."},
+              "customCa": {"type": "boolean"},
+              "clientCertificate": {"type": "boolean"},
+              "queueEvents": {"type": "integer", "minimum": 1, "maximum": 100000},
+              "batchEvents": {"type": "integer", "minimum": 1, "maximum": 1000}
+            }
+          }
+        }
       }
     },
     "payloadCapture": {
@@ -843,11 +874,6 @@
           "additionalProperties": false,
           "properties": {"existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the console namespace with key tokens (name:role:sha256:<hex> per line)."}}
         },
-        "access": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {"existingConfigMap": {"$ref": "#/definitions/secretName", "description": "ConfigMap in the console namespace with key access.yaml."}}
-        },
         "database": {
           "type": "object",
           "additionalProperties": false,
@@ -1014,11 +1040,6 @@
             "intervalSeconds": {"type": "integer", "minimum": 60, "maximum": 3600},
             "events": {"type": "boolean"}
           }
-        },
-        "siem": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {"destinations": {"type": "array", "items": {"type": "object"}}}
         },
         "migration": {
           "type": "object",

@@ -167,11 +167,16 @@ networkPolicy:
       matchLabels:
         k8s-app: kube-dns
   otelEgress: []
+  siemEgress: []
   controllerExtraEgress: []
 
 license:
   existingSecret: ""
   key: license.json
+
+siem:
+  clusterName: ""
+  destinations: []
 
 payloadCapture:
   enabled: false
@@ -272,8 +277,6 @@ console:
     existingSecret: ""
   staticTokens:
     existingSecret: ""
-  access:
-    existingConfigMap: ""
   database:
     mode: external
     external:
@@ -364,8 +367,6 @@ console:
     caConfigMap: ""
     intervalSeconds: 300
     events: true
-  siem:
-    destinations: []
   migration:
     backoffLimit: 3
     activeDeadlineSeconds: 600

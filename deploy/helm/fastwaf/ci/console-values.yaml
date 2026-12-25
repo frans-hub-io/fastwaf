@@ -31,8 +31,6 @@ console:
     issuerUrl: https://idp.example.com/realms/example
     clientId: fastwaf-console
     existingSecret: fastwaf-console-oidc
-  access:
-    existingConfigMap: fastwaf-console-access
   database:
     mode: external
     external:

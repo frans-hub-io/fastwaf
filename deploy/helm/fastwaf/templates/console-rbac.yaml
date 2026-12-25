@@ -72,6 +72,9 @@ metadata:
   labels:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
 rules:
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafconsoleaccesses]
+    verbs: [get, list, watch]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [create]

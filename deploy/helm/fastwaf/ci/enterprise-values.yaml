@@ -8,6 +8,23 @@ image:
 license:
   existingSecret: fastwaf-license
   key: license.json
+siem:
+  clusterName: staging-eu
+  destinations:
+    - name: soc
+      type: syslog
+      endpoint: siem.example.com:6514
+      existingSecret: siem-client
+      customCa: true
+      clientCertificate: true
+    - name: splunk
+      type: splunkHec
+      endpoint: https://splunk.example.com:8088/services/collector/event
+      format: ocsf
+      events: all
+      clientIp: truncated
+      existingSecret: siem-splunk
+      queueEvents: 20000
 payloadCapture:
   enabled: true
   keys:
@@ -59,6 +76,13 @@ networkPolicy:
           app.kubernetes.io/component: proxy
   kubeApiCIDRs:
     - 198.51.100.10/32
+  siemEgress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.10/32
+      ports:
+        - port: 6514
+          protocol: TCP
   otelEgress:
     - to:
         - namespaceSelector:

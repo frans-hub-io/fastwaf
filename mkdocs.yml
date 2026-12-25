@@ -159,6 +159,7 @@ nav:
       - Gateway hardening: operations/gateway-hardening.md
       - Security notes for operators: operations/security.md
       - Console (Enterprise): operations/console.md
+      - SIEM export (Enterprise): operations/siem-export.md
       - MCP server for AI agents: operations/mcp.md
   - Benchmarks:
       - False positives on browser traffic: benchmarks/false-positives.md

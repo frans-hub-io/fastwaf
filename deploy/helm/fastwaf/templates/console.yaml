@@ -186,11 +186,6 @@ spec:
               mountPath: /etc/fastwaf/oidc
               readOnly: true
             {{- end }}
-            {{- if $c.access.existingConfigMap }}
-            - name: access
-              mountPath: /etc/fastwaf/access
-              readOnly: true
-            {{- end }}
             {{- if $c.staticTokens.existingSecret }}
             - name: tokens
               mountPath: /etc/fastwaf/tokens
@@ -288,14 +283,6 @@ spec:
             items:
               - key: client-secret
                 path: client-secret
-        {{- end }}
-        {{- if $c.access.existingConfigMap }}
-        - name: access
-          configMap:
-            name: {{ $c.access.existingConfigMap }}
-            items:
-              - key: access.yaml
-                path: access.yaml
         {{- end }}
         {{- if $c.staticTokens.existingSecret }}
         - name: tokens

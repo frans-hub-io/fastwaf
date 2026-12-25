@@ -15,12 +15,18 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Console (Enterprise): change approval. A policy change is proposed with its difference, risk and effect on routes,
   approved by someone other than its author, and exported as a signed file that `fastwaf console change apply` writes
   with the rights of whoever runs it. The console itself still cannot write to the cluster.
+- Console (Enterprise, `compliance.evidence`): a compliance report per cluster and period, mapped to PCI DSS 4.0
+  requirement 6.4 and the OWASP Top 10, to print or export as signed JSON.
+- SIEM export (Enterprise, `export.siem`): the data plane sends decisions to syslog over TLS, Splunk HEC and HTTPS
+  webhooks as ECS or OCSF (`siem.destinations`), through bounded queues that never hold up a request.
 
 ### Changed
 
 - Chart: `console.hub.clusters` and `console.networkPolicy.federationFrom`, which had no effect, are replaced by
   `console.hub.staleAfterMinutes` and `console.federation`; `console.approvals` and `console.writeNamespaces` by
-  `console.signing` and `console.changes`.
+  `console.signing` and `console.changes`; `console.siem` by `siem`.
+- Console (Enterprise): roles and bindings are `FastWafConsoleAccess` objects in the console's namespace instead of the
+  `access.yaml` ConfigMap (`console.access.existingConfigMap` is gone). Changes apply without a restart.
 
 ## [0.1.4] - 2026-12-19
 
