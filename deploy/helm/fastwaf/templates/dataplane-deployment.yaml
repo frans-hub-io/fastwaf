@@ -131,7 +131,19 @@ spec:
               mountPath: /etc/fastwaf/console-ca
               readOnly: true
             {{- end }}
+            {{- if include "fastwaf.valkeySecrets" . }}
+            - name: valkey
+              mountPath: /etc/fastwaf/valkey
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- with include "fastwaf.valkeySecrets" . }}
+        - name: valkey
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- . | trim | nindent 14 }}
+        {{- end }}
         {{- if include "fastwaf.otelTls" . }}
         - name: otel-tls
           secret:

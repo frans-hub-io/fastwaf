@@ -1,5 +1,6 @@
 //! `FastWafRuleSet` (`fastwaf.franshub.io/v1alpha1`): rules in the native format, either
-//! custom signatures (`signatures.ruleSetRefs`) or a CVE rule pack (`virtualPatchRefs`).
+//! custom signatures (`signatures.ruleSetRefs`) or a CVE rule pack (`virtualPatchRefs`), or
+//! address lists by category (`ipReputation.ruleSetRefs`).
 //!
 //! The object is turned into the native document (`rules.fastwaf.franshub.io/v1`, kinds
 //! `RuleSet` and `VirtualPatchPack`) and loaded by `fastwaf-rules` with the same limits and
@@ -47,11 +48,14 @@ pub const LABEL_DEFAULT_PACK: &str = "fastwaf.franshub.io/default-pack";
 )]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)", "message": "type virtualPatches requires version and product; product is only used with it"}
+    {"rule": "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)", "message": "type virtualPatches requires version and product; product is only used with it"},
+    {"rule": "self.type == 'ipReputation' ? (has(self.addresses) && !has(self.rules)) : (has(self.rules) && !has(self.addresses))", "message": "type ipReputation requires addresses, the other types require rules"},
+    {"rule": "self.type != 'ipReputation' || self.stage == 'block'", "message": "stage count is not used with type ipReputation; the policy chooses the action"}
 ]))]
 pub struct FastWafRuleSetSpec {
-    /// `signatures` (scored rules, `signatures.ruleSetRefs`) or `virtualPatches` (a CVE rule
-    /// pack, `virtualPatchRefs`: one match blocks).
+    /// `signatures` (scored rules, `signatures.ruleSetRefs`), `virtualPatches` (a CVE rule
+    /// pack, `virtualPatchRefs`: one match blocks) or `ipReputation` (address lists,
+    /// `ipReputation.ruleSetRefs`).
     pub r#type: RuleSetType,
     /// `block` (default) or `count`: matches are reported and never change the decision.
     #[serde(default)]
@@ -66,8 +70,26 @@ pub struct FastWafRuleSetSpec {
     pub product: Option<String>,
     /// Rules in the native format. In a CVE rule pack every id starts with the object's name
     /// and a dash, and `advisories` and `reviewBy` are required.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "rules_schema")]
     pub rules: Vec<Value>,
+    /// `ipReputation`: IPv4 and IPv6 addresses and networks per category.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "addresses_schema")]
+    pub addresses: BTreeMap<String, Vec<String>>,
+}
+
+fn addresses_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 64,
+        "additionalProperties": {
+            "type": "array",
+            "maxItems": 100_000,
+            "items": {"type": "string", "minLength": 2, "maxLength": 43}
+        }
+    })
 }
 
 fn rules_schema(_: &mut SchemaGenerator) -> Schema {
@@ -96,14 +118,17 @@ pub enum RuleSetType {
     Signatures,
     /// A CVE rule pack.
     VirtualPatches,
+    /// Address lists.
+    IpReputation,
 }
 
 impl RuleSetType {
-    /// `signatures` or `virtualPatches`.
+    /// CRD spelling.
     pub fn as_str(self) -> &'static str {
         match self {
             RuleSetType::Signatures => "signatures",
             RuleSetType::VirtualPatches => "virtualPatches",
+            RuleSetType::IpReputation => "ipReputation",
         }
     }
 }
@@ -122,7 +147,7 @@ pub struct FastWafRuleSetStatus {
     /// sha256 of the native document made from the object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    /// Rules loaded.
+    /// Rules loaded, or address ranges of type `ipReputation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<i64>,
 }
@@ -133,7 +158,7 @@ pub fn shown(ns: &str, name: &str) -> String {
 }
 
 impl FastWafRuleSet {
-    /// The native document (`RuleSet` or `VirtualPatchPack`). With `stage: count` every pack
+    /// The native document (`RuleSet`, `VirtualPatchPack` or `IpReputation`). With `stage: count` every pack
     /// rule gets `stage: count`.
     pub fn native(&self) -> Value {
         let name = self.metadata.name.clone().unwrap_or_default();
@@ -155,6 +180,14 @@ impl FastWafRuleSet {
                     }
                 }
                 fastwaf_rules::pack::PACK_KIND
+            }
+            RuleSetType::IpReputation => {
+                return json!({
+                    "apiVersion": fastwaf_rules::loader::API_VERSION,
+                    "kind": crate::reputation::KIND,
+                    "metadata": meta,
+                    "addresses": self.spec.addresses,
+                });
             }
         };
         json!({
@@ -231,6 +264,7 @@ impl FastWafRuleSet {
                     .then(|| text("/metadata/product"))
                     .flatten(),
                 rules,
+                addresses: BTreeMap::new(),
             },
         ))
     }
@@ -275,15 +309,20 @@ pub fn builtin_packs(settings: &BTreeMap<String, PackSettings>) -> Vec<FastWafRu
 /// The status for the outcome of a check (`Err`: reason and message).
 pub fn status(
     r: Result<(Digest, usize), (&'static str, String)>,
+    kind: RuleSetType,
     generation: i64,
     old: &[Condition],
 ) -> FastWafRuleSetStatus {
+    let what = match kind {
+        RuleSetType::IpReputation => "address ranges",
+        _ => "rules",
+    };
     let (condition, digest, rules) = match r {
         Ok((digest, n)) => (
             accepted(
                 true,
                 "Accepted",
-                &format!("{n} rules loaded"),
+                &format!("{n} {what} loaded"),
                 generation,
                 old,
             ),

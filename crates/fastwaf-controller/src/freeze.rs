@@ -9,7 +9,8 @@
 //! | an `openapi.sources[]` item with any Enterprise field (`url`, `git`, `oci`, `refreshInterval`, `signature`) | `spec.defaults.openapi.sources[<name>]` |
 //! | `openapi.violationActions` | `spec.defaults.openapi.violationActions` |
 //! | a `rateLimits[]` item with an identity key or `distributed: true` | `spec.defaults.rateLimits[<name>]` |
-//! | `responseInspection` | `spec.defaults.responseInspection` |
+//! | `responseInspection.validation`, `responseInspection.dlp`, each with the delivery settings of the block | `spec.defaults.responseInspection.dlp` |
+//! | `protocols.graphql`, `.grpc`, `.websocket`, `.ai`, `ipReputation`, `ddosProtection` | `spec.defaults.protocols.graphql` |
 //! | `payloadCapture` | `spec.defaults.payloadCapture` |
 //! | a field owned by a policy extension (outside the fields above) | `spec.defaults.<pointer as dotted path>` |
 //!
@@ -39,8 +40,8 @@ use serde_json::Value;
 
 use crate::crd::FastWafPolicySpec;
 use crate::entitlements::{
-    EnterpriseField, EntitlementState, LicenseStatus, enterprise_fields_with, pointer_path,
-    strip_enterprise_with,
+    EnterpriseField, EntitlementState, LicenseStatus, enterprise_fields_with, inspection_fields,
+    pointer_path, strip_enterprise_with,
 };
 use crate::plugin::PolicyExtension;
 
@@ -135,11 +136,16 @@ struct StoredForm {
     entries: Vec<SubsetEntry>,
 }
 
-const CRD_POINTERS: [&str; 5] = [
+const RESPONSE_INSPECTION: &str = "/responseInspection";
+
+const CRD_POINTERS: [&str; 8] = [
     "/openapi/sources",
     "/openapi/violationActions",
     "/rateLimits",
-    "/responseInspection",
+    RESPONSE_INSPECTION,
+    "/protocols",
+    "/ipReputation",
+    "/ddosProtection",
     "/payloadCapture",
 ];
 
@@ -209,22 +215,14 @@ impl EnterpriseSubset {
                     });
                 }
             }
-            if let Some(ri) = &s.response_inspection {
-                let dlp = ri.get("dlp").is_some();
-                let mut features = BTreeSet::new();
-                if ri.get("validation").is_some() || !dlp {
-                    features.insert(Feature::ResponseValidation);
-                }
-                if dlp {
-                    features.insert(Feature::ResponseDlp);
-                }
+            for (path, feature, value) in inspection_fields(s) {
                 out.push(SubsetEntry {
                     section,
-                    pointer: "/responseInspection".into(),
+                    pointer: format!("/{}", path.replace('.', "/")),
                     item: None,
                     index: 0,
-                    features,
-                    value: ri.clone(),
+                    features: BTreeSet::from([feature]),
+                    value,
                 });
             }
             if let Some(pc) = &s.payload_capture {
@@ -561,6 +559,20 @@ fn apply_entries(
     });
     for e in ordered {
         let sec = section_mut(&mut v, e.section);
+        if e.pointer.starts_with(RESPONSE_INSPECTION) {
+            if let (Some(Value::Object(slot)), Value::Object(own)) = (
+                slot_mut(sec, RESPONSE_INSPECTION).map(|s| {
+                    if !s.is_object() {
+                        *s = Value::Object(serde_json::Map::new());
+                    }
+                    s
+                }),
+                &e.value,
+            ) {
+                slot.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            continue;
+        }
         let Some(slot) = slot_mut(sec, &e.pointer) else {
             continue;
         };

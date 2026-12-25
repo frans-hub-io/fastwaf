@@ -1590,7 +1590,12 @@ impl Ctl {
                 None => {
                     let old = o.status.as_ref().map(|s| s.conditions.as_slice());
                     let r = self.resolver.check_rule_set(o).await;
-                    to_json(&ruleset::status(r, generation, old.unwrap_or_default()))
+                    to_json(&ruleset::status(
+                        r,
+                        o.spec.r#type,
+                        generation,
+                        old.unwrap_or_default(),
+                    ))
                 }
             };
             if to_json(&o.status) != status || known.is_none() {
@@ -2782,6 +2787,7 @@ pub async fn run_controller_with(
         resolver: {
             let mut r = Resolver::new(plugins.clone(), builtin, limits);
             r.set_wake(Arc::clone(&notify));
+            r.set_distributed_rate_limits(cfg.data_plane.distributed_rate_limits);
             r.set_payload_keys(cfg.payload_capture.validate().unwrap_or_default());
             r
         },

@@ -4,12 +4,14 @@ pub mod apispec;
 pub mod crd;
 pub mod entitlements;
 pub mod freeze;
+pub mod inspection;
 pub mod installation;
 pub mod last_good;
 pub mod lower;
 pub mod merge;
 pub mod packs;
 pub mod payload;
+pub mod reputation;
 pub mod ruleset;
 
 /// Current time (chrono without its `clock` feature).

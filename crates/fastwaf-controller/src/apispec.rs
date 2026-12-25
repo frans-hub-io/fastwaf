@@ -1,10 +1,12 @@
-//! `FastWafApiSpec` (`fastwaf.franshub.io/v1alpha1`): one OpenAPI document, referenced by
-//! `openapi.sources[].apiSpecRef` of a `FastWafPolicy`.
+//! `FastWafApiSpec` (`fastwaf.franshub.io/v1alpha1`): one API description. An OpenAPI document
+//! is referenced by `openapi.sources[].apiSpecRef` of a `FastWafPolicy`, a protobuf descriptor
+//! set by `protocols.grpc.descriptorSetRef`, a GraphQL schema by `protocols.graphql.schemaRef`.
 //!
 //! The document is stored as text (`document`) or as base64 of a gzip stream (`gzip`). The
-//! decompressed size is limited by the controller's `sources.maxSpecBytes`; the importer stops
-//! reading at that limit. The status says whether the document parsed.
+//! decompressed size is limited by the controller's `sources.maxSpecBytes`; the reader stops
+//! at that limit. The status says whether the document parsed.
 
+use std::io::Read as _;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -37,6 +39,7 @@ pub const MAX_GZIP_CHARS: usize = 1_400_000;
     category = "fastwaf",
     namespaced,
     status = "FastWafApiSpecStatus",
+    printcolumn = r#"{"name":"Type","type":"string","jsonPath":".spec.type"}"#,
     printcolumn = r#"{"name":"Accepted","type":"string","jsonPath":".status.conditions[?(@.type==\"Accepted\")].status"}"#,
     printcolumn = r#"{"name":"OpenAPI","type":"string","jsonPath":".status.openapiVersion"}"#,
     printcolumn = r#"{"name":"Operations","type":"integer","jsonPath":".status.operations"}"#,
@@ -44,15 +47,22 @@ pub const MAX_GZIP_CHARS: usize = 1_400_000;
 )]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "has(self.document) != has(self.gzip)", "message": "exactly one of document, gzip is required"}
+    {"rule": "has(self.document) != has(self.gzip)", "message": "exactly one of document, gzip is required"},
+    {"rule": "self.type != 'protobufDescriptorSet' || has(self.gzip)", "message": "type protobufDescriptorSet requires gzip"}
 ]))]
 pub struct FastWafApiSpecSpec {
-    /// The OpenAPI document (3.0, 3.1 or Swagger 2.0) as YAML or JSON text.
+    /// `openapi` (default), `protobufDescriptorSet` (a serialized `FileDescriptorSet` with its
+    /// imports, always in `gzip`) or `graphqlSchema` (a schema in the GraphQL schema
+    /// language).
+    #[serde(default)]
+    pub r#type: ApiSpecType,
+    /// The OpenAPI document (3.0, 3.1 or Swagger 2.0) as YAML or JSON text, or the GraphQL
+    /// schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 1048576))]
     pub document: Option<String>,
-    /// The OpenAPI document compressed with gzip and encoded as base64, for documents that do
-    /// not fit as text. The decompressed size is limited by the controller's
+    /// The document compressed with gzip and encoded as base64, for descriptor sets and for
+    /// documents that do not fit as text. The decompressed size is limited by the controller's
     /// `sources.maxSpecBytes` (default 8 MiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 1400000))]
@@ -60,11 +70,35 @@ pub struct FastWafApiSpecSpec {
     pub gzip: Option<String>,
 }
 
+/// What an API description holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ApiSpecType {
+    /// An OpenAPI document.
+    #[default]
+    Openapi,
+    /// A protobuf `FileDescriptorSet`.
+    ProtobufDescriptorSet,
+    /// A GraphQL schema.
+    GraphqlSchema,
+}
+
+impl ApiSpecType {
+    /// CRD spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApiSpecType::Openapi => "openapi",
+            ApiSpecType::ProtobufDescriptorSet => "protobufDescriptorSet",
+            ApiSpecType::GraphqlSchema => "graphqlSchema",
+        }
+    }
+}
+
 /// `FastWafApiSpec` status.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FastWafApiSpecStatus {
-    /// `Accepted`: `True` when the document parsed as an OpenAPI document.
+    /// `Accepted`: `True` when the document parsed as its type.
     #[serde(default)]
     #[schemars(length(max = 8))]
     pub conditions: Vec<Condition>,
@@ -139,6 +173,62 @@ pub fn document(o: &FastWafApiSpec, max_bytes: u64) -> Result<FetchedDocument, S
     })
 }
 
+/// The bytes of a document that is not OpenAPI, decompressed within `max_bytes`.
+pub fn content(doc: &FetchedDocument, max_bytes: u64) -> Result<Bytes, String> {
+    if doc.bytes.get(..2) != Some(&[0x1f, 0x8b]) {
+        return Ok(doc.bytes.clone());
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&doc.bytes[..])
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|_| "the gzip stream is damaged".to_owned())?;
+    if out.len() as u64 > max_bytes {
+        return Err(format!("larger than {max_bytes} bytes decompressed"));
+    }
+    Ok(Bytes::from(out))
+}
+
+/// The text of a GraphQL schema.
+pub fn graphql_schema(doc: &FetchedDocument, max_bytes: u64) -> Result<String, String> {
+    let text = String::from_utf8(content(doc, max_bytes)?.to_vec())
+        .map_err(|_| "the schema is not UTF-8 text".to_owned())?;
+    if text.trim().is_empty() {
+        return Err("the schema is empty".to_owned());
+    }
+    Ok(text)
+}
+
+/// A serialized `FileDescriptorSet`, checked for its outer form: one or more `file` entries
+/// and nothing else.
+pub fn descriptor_set(doc: &FetchedDocument, max_bytes: u64) -> Result<Bytes, String> {
+    const NOT: &str = "not a serialized FileDescriptorSet";
+    let bytes = content(doc, max_bytes)?;
+    let mut rest = &bytes[..];
+    while let Some((tag, tail)) = rest.split_first() {
+        if *tag != 0x0a {
+            return Err(NOT.to_owned());
+        }
+        let (mut len, mut used) = (0u64, 0usize);
+        loop {
+            let b = *tail.get(used).filter(|_| used < 5).ok_or(NOT)?;
+            len |= u64::from(b & 0x7f) << (7 * used);
+            used += 1;
+            if b < 0x80 {
+                break;
+            }
+        }
+        rest = usize::try_from(len)
+            .ok()
+            .and_then(|n| tail[used..].get(n..))
+            .ok_or(NOT)?;
+    }
+    if bytes.is_empty() {
+        return Err("the descriptor set is empty".to_owned());
+    }
+    Ok(bytes)
+}
+
 /// What identifies the content of an object with a status subresource: uid and generation
 /// (status writes change neither).
 pub fn version_of(m: &kube::api::ObjectMeta) -> String {
@@ -149,14 +239,39 @@ pub fn version_of(m: &kube::api::ObjectMeta) -> String {
     )
 }
 
-/// The status for the outcome of an import (`Err`: reason and message).
+/// What a document that was checked on its own holds.
+#[derive(Clone, Debug)]
+pub enum Checked {
+    /// An imported OpenAPI document.
+    Openapi(Arc<Imported>),
+    /// A descriptor set or a GraphQL schema of this many bytes. The policy that uses it checks
+    /// its content.
+    Other(ApiSpecType, usize),
+}
+
+/// The status for the outcome of a check (`Err`: reason and message).
 pub fn status(
-    r: Result<(Digest, Arc<Imported>), (&'static str, String)>,
+    r: Result<(Digest, Checked), (&'static str, String)>,
     generation: i64,
     old: &[Condition],
 ) -> FastWafApiSpecStatus {
     match r {
-        Ok((digest, i)) => {
+        Ok((digest, Checked::Other(kind, bytes))) => FastWafApiSpecStatus {
+            conditions: vec![accepted(
+                true,
+                "Accepted",
+                &format!(
+                    "{} of {bytes} bytes read; policies that use it check its content",
+                    kind.as_str()
+                ),
+                generation,
+                old,
+            )],
+            observed_generation: Some(generation),
+            digest: Some(digest.to_string()),
+            ..FastWafApiSpecStatus::default()
+        },
+        Ok((digest, Checked::Openapi(i))) => {
             let n = i.spec.operations.len();
             FastWafApiSpecStatus {
                 conditions: vec![accepted(
@@ -208,6 +323,7 @@ mod tests {
             FastWafApiSpecSpec {
                 document: document.map(str::to_owned),
                 gzip,
+                ..FastWafApiSpecSpec::default()
             },
         );
         o.metadata.namespace = Some("shop".into());
@@ -232,5 +348,31 @@ mod tests {
             assert!(e.to_string().contains("FastWafApiSpec shop/orders"), "{e}");
         }
         assert!(document(&spec(Some("0123456789"), None), 4).is_err());
+    }
+    #[test]
+    fn descriptor_sets_and_schemas_are_read() {
+        let raw = |b: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(b).unwrap();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(e.finish().unwrap());
+            document(&spec(None, Some(b64)), 1024).unwrap()
+        };
+        let one = [0x0a, 3, 0x0a, 1, b'a'];
+        assert_eq!(&descriptor_set(&raw(&one), 1024).unwrap()[..], &one);
+        for bad in [
+            &b""[..],
+            b"syntax",
+            &[0x0a, 9, 1],
+            &[0x0a, 0xff],
+            &[0x12, 0],
+        ] {
+            assert!(descriptor_set(&raw(bad), 1024).is_err(), "{bad:?}");
+        }
+        assert!(descriptor_set(&raw(&one), 4).is_err());
+        let sdl = "type Query { a: Int }";
+        let text = document(&spec(Some(sdl), None), 1024).unwrap();
+        assert_eq!(graphql_schema(&text, 1024).unwrap(), sdl);
+        assert_eq!(graphql_schema(&raw(sdl.as_bytes()), 1024).unwrap(), sdl);
+        assert!(graphql_schema(&raw(&[0xff]), 1024).is_err());
     }
 }

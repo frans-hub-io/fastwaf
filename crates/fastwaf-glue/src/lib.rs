@@ -232,10 +232,10 @@ pub(crate) fn validate(input: &GlueInput) -> Result<(), GlueError> {
     if s.message_timeout.is_zero() {
         return Err(GlueError::Invalid("message timeout is zero".into()));
     }
-    if s.max_body_bytes == 0 || units::buffer_for(s.max_body_bytes) > i32::MAX as u64 {
+    if s.max_body_bytes == 0 || units::buffer_for(s.max_buffered_bytes()) > i32::MAX as u64 {
         return Err(GlueError::Invalid(format!(
             "max body bytes {} out of range",
-            s.max_body_bytes
+            s.max_buffered_bytes()
         )));
     }
     for target in &t.targets {

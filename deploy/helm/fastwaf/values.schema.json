@@ -5,6 +5,15 @@
   "additionalProperties": false,
   "required": ["edition", "image", "controller", "dataplane", "tls", "networkPolicy", "license", "metrics", "otel", "crds"],
   "definitions": {
+    "secretKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", "maxLength": 253},
+        "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$", "maxLength": 253}
+      },
+      "dependencies": {"name": ["key"], "key": ["name"]}
+    },
     "quantity": {
       "anyOf": [
         {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"},
@@ -418,6 +427,20 @@
         "replicas": {"type": "integer", "minimum": 1},
         "resources": {"$ref": "#/definitions/resources"},
         "config": {"$ref": "#/definitions/dataplaneConfig"},
+        "distributedRateLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "url": {"type": "string", "pattern": "^(rediss?://[^@#\\s]+)?$"},
+            "username": {"type": "string"},
+            "passwordSecret": {"$ref": "#/definitions/secretKey"},
+            "caSecret": {"$ref": "#/definitions/secretKey"},
+            "keySecret": {"$ref": "#/definitions/secretKey"},
+            "keyPrefix": {"type": "string", "maxLength": 64},
+            "timeoutMillis": {"type": "integer", "minimum": 1, "maximum": 1000}
+          }
+        },
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
@@ -669,6 +692,7 @@
         "otelEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "siemEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "feedEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
+        "valkeyEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "controllerExtraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
       }
     },

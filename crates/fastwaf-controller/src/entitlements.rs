@@ -329,6 +329,56 @@ pub fn pointer_path(ptr: &str) -> String {
         .collect()
 }
 
+/// The Enterprise blocks of the inspection plugins that `s` sets: path in the settings, feature
+/// and value. The delivery settings of `responseInspection` belong to each of its blocks, so
+/// the value of a block carries them.
+pub(crate) fn inspection_fields(
+    s: &PolicySettings,
+) -> Vec<(&'static str, Feature, serde_json::Value)> {
+    fn json<T: serde::Serialize>(v: &T) -> serde_json::Value {
+        serde_json::to_value(v).unwrap_or_default()
+    }
+    let mut out = Vec::new();
+    if let Some(ri) = &s.response_inspection {
+        if ri.validation.is_some() || ri.dlp.is_none() {
+            let mut own = ri.clone();
+            own.dlp = None;
+            let path = if ri.validation.is_some() {
+                "responseInspection.validation"
+            } else {
+                "responseInspection"
+            };
+            out.push((path, Feature::ResponseValidation, json(&own)));
+        }
+        if ri.dlp.is_some() {
+            let mut own = ri.clone();
+            own.validation = None;
+            out.push(("responseInspection.dlp", Feature::ResponseDlp, json(&own)));
+        }
+    }
+    if let Some(p) = &s.protocols {
+        if let Some(v) = &p.graphql {
+            out.push(("protocols.graphql", Feature::GraphqlSchema, json(v)));
+        }
+        if let Some(v) = &p.grpc {
+            out.push(("protocols.grpc", Feature::GrpcSchema, json(v)));
+        }
+        if let Some(v) = &p.websocket {
+            out.push(("protocols.websocket", Feature::WebsocketMessages, json(v)));
+        }
+        if let Some(v) = &p.ai {
+            out.push(("protocols.ai", Feature::AiTraffic, json(v)));
+        }
+    }
+    if let Some(v) = &s.ip_reputation {
+        out.push(("ipReputation", Feature::FeedsIpReputation, json(v)));
+    }
+    if let Some(v) = &s.ddos_protection {
+        out.push(("ddosProtection", Feature::DdosAdaptive, json(v)));
+    }
+    out
+}
+
 fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField>) {
     let mut push = |path: String, feature: Feature| out.push(EnterpriseField { path, feature });
     if let Some(openapi) = &s.openapi {
@@ -368,21 +418,8 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
             Feature::EventsPayloadCapture,
         );
     }
-    if let Some(ri) = &s.response_inspection {
-        let dlp = ri.get("dlp").is_some();
-        let validation = ri.get("validation").is_some() || !dlp;
-        if validation {
-            push(
-                format!("{base}.responseInspection"),
-                Feature::ResponseValidation,
-            );
-        }
-        if dlp {
-            push(
-                format!("{base}.responseInspection.dlp"),
-                Feature::ResponseDlp,
-            );
-        }
+    for (path, feature, _) in inspection_fields(s) {
+        push(format!("{base}.{path}"), feature);
     }
 }
 
@@ -461,6 +498,9 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
             }
         }
         s.response_inspection = None;
+        s.protocols = None;
+        s.ip_reputation = None;
+        s.ddos_protection = None;
         s.payload_capture = None;
     }
     out

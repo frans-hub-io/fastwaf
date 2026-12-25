@@ -32,16 +32,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
-use fastwaf_core::{BoxFut, Digest, Feature, GatewayKind, PolicyKey, RouteKind};
+use fastwaf_core::{BoxFut, Digest, Feature, GatewayKind, PluginRegistry, PolicyKey, RouteKind};
 use fastwaf_glue::GlueGenerator;
+use fastwaf_ir::plugins::ids;
 use fastwaf_snapshot::Manifest;
 use kube::core::DynamicObject;
 use serde_json::{Value, json};
 
 use crate::analyze::{Analysis, analyze};
-use crate::apispec::{self, FastWafApiSpec, FastWafApiSpecSpec};
+use crate::apispec::{self, ApiSpecType, FastWafApiSpec, FastWafApiSpecSpec};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
-use crate::config::{ControllerConfig, RouteAttachment, Switch};
+use crate::config::{ControllerConfig, DistributedRateLimits, RouteAttachment, Switch};
 use crate::crd::{
     FastWafPolicy, FastWafPolicyStatus, FileSourceSpec, OpenApiSourceSpec, OpenApiSpec,
     PolicySettings,
@@ -153,6 +154,10 @@ pub struct OfflineInput {
     /// CVE rule packs installed in the controller namespace for every policy, besides the
     /// labelled `FastWafRuleSet` objects of that namespace in `documents`.
     pub installed_packs: Vec<FastWafRuleSet>,
+    /// Data-plane plugins of this build; policies are compiled with them.
+    pub plugins: PluginRegistry,
+    /// Enterprise features to treat as licensed (offline tools read no license).
+    pub granted: BTreeSet<Feature>,
 }
 
 impl OfflineInput {
@@ -169,6 +174,8 @@ impl OfflineInput {
             probe_routes: false,
             builtin: None,
             installed_packs: Vec::new(),
+            plugins: PluginRegistry::new(),
+            granted: BTreeSet::new(),
         }
     }
 }
@@ -436,6 +443,7 @@ fn check_names(v: &Value, group: &str, kind: &str) -> Result<(), String> {
                     ("/openapi/sources", Some("apiSpecRef")),
                     ("/signatures/ruleSetRefs", None),
                     ("/virtualPatchRefs", None),
+                    ("/ipReputation/ruleSetRefs", None),
                 ] {
                     let refs = spec
                         .and_then(|s| s.get(block))
@@ -454,6 +462,18 @@ fn check_names(v: &Value, group: &str, kind: &str) -> Result<(), String> {
                         field(target, "name", false, format!("{at}.name"))?;
                         field(target, "namespace", true, format!("{at}.namespace"))?;
                     }
+                }
+                for path in [
+                    "/protocols/graphql/schemaRef",
+                    "/protocols/grpc/descriptorSetRef",
+                ] {
+                    let target = spec
+                        .and_then(|s| s.get(block))
+                        .and_then(|b| b.pointer(path));
+                    let Some(target) = target else { continue };
+                    let at = format!("spec.{block}{}", path.replace('/', "."));
+                    field(target, "name", false, format!("{at}.name"))?;
+                    field(target, "namespace", true, format!("{at}.namespace"))?;
                 }
             }
         }
@@ -556,10 +576,11 @@ fn api_specs(
                     }
                     FastWafApiSpecSpec {
                         document: Some(text.to_owned()),
-                        gzip: None,
+                        ..FastWafApiSpecSpec::default()
                     }
                 }
                 Err(_) => FastWafApiSpecSpec {
+                    r#type: ApiSpecType::Openapi,
                     document: None,
                     gzip: Some(base64::engine::general_purpose::STANDARD.encode(&file.bytes)),
                 },
@@ -1194,6 +1215,7 @@ pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
         ],
         glue: fastwaf_glue::community_generators(),
         extensions: Vec::new(),
+        inspection: input.plugins.clone(),
     };
     let builtin = match input.builtin.clone() {
         Some(b) => b,
@@ -1207,6 +1229,18 @@ pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
         ..SourceLimits::default()
     };
     let mut resolver = Resolver::new(plugins.clone(), builtin, limits);
+    let distributed = cfg.data_plane.distributed_rate_limits.shared_data_plane;
+    let store = input.plugins.limiter_backend(ids::VALKEY).is_some();
+    if distributed && !store {
+        notes.push(
+            "distributed rate limits count in this process: offline tools have no shared store"
+                .to_owned(),
+        );
+    }
+    resolver.set_distributed_rate_limits(DistributedRateLimits {
+        shared_data_plane: distributed && store,
+        gateway_proxies: false,
+    });
     resolver.set_payload_keys(
         cfg.payload_capture
             .validate()
@@ -1249,7 +1283,10 @@ pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
             .await;
     }
     let now = crate::now();
-    let ent = EntitlementState::community();
+    let ent = EntitlementState {
+        granted: input.granted.clone(),
+        ..EntitlementState::community()
+    };
     let mut resolutions = BTreeMap::new();
     for p in &world.policies {
         let r = resolver.resolve_policy(p, &ent, None, &env, now).await;

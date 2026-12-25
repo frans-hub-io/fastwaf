@@ -1125,7 +1125,7 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
     let mut code = ExitCode::SUCCESS;
     if !args.no_check && !t.policies.is_empty() {
         let docs: Vec<Value> = t.policies.iter().map(policy_document).collect();
-        let input = fastwaf_controller::offline::OfflineInput::new(docs);
+        let input = crate::tooling::new_input(docs);
         match crate::tooling::run_offline(input) {
             Ok(r) => {
                 for (k, list) in r.failures() {

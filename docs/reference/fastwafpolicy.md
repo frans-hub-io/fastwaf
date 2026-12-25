@@ -91,6 +91,21 @@ Validation rules (CEL, evaluated by the API server):
 | `bodyLimits` | `!has(self.allowedContentTypes) \|\| self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `bodyLimits.decompression` | `!has(self.maxBytes) \|\| (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))` | maxBytes must be a positive integer or quantity |
 
+### ddosProtection
+
+Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `ddosProtection` | object |  |  |  |  |
+| `ddosProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `ddosProtection.latencyPercent` | integer (int64) |  |  | min 101; max 100000 | Response time in percent of the baseline that counts as distress (default 300). |
+| `ddosProtection.learningSeconds` | integer (int64) |  |  | min 10; max 86400 | Seconds of normal traffic before the baseline is used (default 600). |
+| `ddosProtection.minRequestsPerSecond` | integer (int64) |  |  | min 1; max 1000000000 | A route is judged only above this many requests per second (default 50). |
+| `ddosProtection.mode` | string |  |  | one of: `monitor`, `enforce` | Mode of `ddosProtection`. |
+| `ddosProtection.ratePercent` | integer (int64) |  |  | min 101; max 100000 | Rate in percent of the baseline that counts as an attack (default 300: three times). |
+| `ddosProtection.retryAfterSeconds` | integer (int64) |  |  | min 1; max 3600 | `Retry-After` of a shed request in seconds (default 10). |
+
 ### exclusions
 
 Rule exclusions.
@@ -120,6 +135,22 @@ Failure mode.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `failureMode` | string |  |  | one of: `failClosed`, `failOpen` |  |
+
+### ipReputation
+
+Actions for client addresses on reputation lists (Enterprise `feeds.ipReputation`).
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `ipReputation` | object |  |  |  |  |
+| `ipReputation.categories` | map[string]object |  |  | minProperties 1; maxProperties 64 | Action per category; categories without an entry are ignored. |
+| `ipReputation.categories.<key>.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `ipReputation.categories.<key>.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `ipReputation.categories.<key>.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `ipReputation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `ipReputation.ruleSetRefs` | []object |  |  | minItems 1; maxItems 8 | Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule feed installs. Another namespace needs a ReferenceGrant. |
+| `ipReputation.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `ipReputation.ruleSetRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 
 ### limits
 
@@ -258,6 +289,78 @@ installation's public key; only the holder of the private key can read it.
 | `payloadCapture.maxSnippets` | integer (int64) |  |  | min 1; max 4 | Most snippets per event, 1–4 (default 2). |
 | `payloadCapture.neverFields` | []string |  |  | maxItems 32 | Extra field-name patterns never captured (regular expressions, case-insensitive; on top of the built-in list). Lists of all levels are joined. |
 
+### protocols
+
+GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `protocols` | object |  |  |  |  |
+| `protocols.ai` | object |  |  |  | Model Context Protocol servers and LLM APIs (feature `ai.traffic`). |
+| `protocols.ai.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.ai.llm` | object |  |  |  | LLM APIs with a JSON body in the common chat, messages or completion form. |
+| `protocols.ai.llm.maxBodyBytes` | int or string |  |  |  | Longest request body (default 4Mi). |
+| `protocols.ai.llm.maxMessages` | integer (int64) |  |  | min 1; max 1000000 | Most messages in one request (default 1000). |
+| `protocols.ai.llm.maxOutputTokens` | integer (int64) |  |  | min 0; max 1000000000 | Most output tokens a request may ask for; 0 is no limit (default). |
+| `protocols.ai.llm.maxPromptChars` | integer (int64) |  |  | min 1; max 100000000 | Most characters of prompt text (default 1000000). |
+| `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
+| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`). |
+| `protocols.ai.mcp` | object |  |  |  | Model Context Protocol servers. |
+| `protocols.ai.mcp.maxArgumentBytes` | int or string |  |  |  | Longest `arguments` of a tool call (default 256Ki). |
+| `protocols.ai.mcp.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most messages in a batch (default 20). |
+| `protocols.ai.mcp.maxBodyBytes` | int or string |  |  |  | Longest request body (default 1Mi). |
+| `protocols.ai.mcp.methods` | []string |  |  | minItems 1; maxItems 256 | Allowed methods; an entry that ends with `*` is a prefix (default every method). |
+| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`). |
+| `protocols.ai.mcp.tools` | []string |  |  | minItems 1; maxItems 256 | Tools a `tools/call` may name; same form (default every tool). |
+| `protocols.ai.promptInjection` | object |  |  |  | Signals of prompt injection in tool arguments and prompts. |
+| `protocols.ai.promptInjection.action` | string |  |  | one of: `ignore`, `count`, `score` | What a prompt-injection signal does. |
+| `protocols.ai.promptInjection.score` | integer (int64) |  |  | min 1; max 1000 | Score of a finding. |
+| `protocols.graphql` | object |  |  |  | GraphQL endpoints (feature `graphql.schema`). |
+| `protocols.graphql.defaultListSize` | integer (int64) |  |  | min 1; max 100000 | Items assumed for a list field without a `first`, `last` or `limit` argument (default 10). |
+| `protocols.graphql.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.graphql.fieldCosts` | map[string]integer (int64) |  |  | maxProperties 256 | Cost of single fields as `Type.field`, or `field` without a schema (default 1 each). |
+| `protocols.graphql.introspection` | boolean |  |  |  | Allow `__schema` and `__type` (default false). |
+| `protocols.graphql.maxAliases` | integer (int64) |  |  | min 0; max 100000 | Most aliased fields with fragments expanded (default 30). |
+| `protocols.graphql.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most operations in one batch (default 10). |
+| `protocols.graphql.maxCost` | integer (int64) |  |  | min 1; max 1000000000 | Highest total cost (default 10000). |
+| `protocols.graphql.maxDepth` | integer (int64) |  |  | min 1; max 1000 | Deepest field nesting with fragments expanded (default 15). |
+| `protocols.graphql.maxTokens` | integer (int64) |  |  | min 1; max 1000000 | Most tokens in one document (default 10000). |
+| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql` are inspected on every path. |
+| `protocols.graphql.persistedQueries` | boolean |  |  |  | Allow requests that name a stored query by its hash without its text (default false). |
+| `protocols.graphql.schemaRef` | object |  |  |  | `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and list sizes come only from `first`, `last` and `limit` arguments. |
+| `protocols.graphql.schemaRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `protocols.graphql.schemaRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `protocols.graphql.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.grpc` | object |  |  |  | gRPC, gRPC-Web and Connect messages (feature `grpc.schema`). |
+| `protocols.grpc.descriptorSetRef` | object |  |  |  | `FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy. |
+| `protocols.grpc.descriptorSetRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `protocols.grpc.descriptorSetRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `protocols.grpc.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.grpc.maxDepth` | integer (int64) |  |  | min 1; max 100 | Deepest message nesting (default 32). |
+| `protocols.grpc.maxFields` | integer (int64) |  |  | min 1; max 10000000 | Most fields and elements in one message (default 100000). |
+| `protocols.grpc.maxMessageBytes` | int or string |  |  |  | Longest message, as sent and decompressed (default 4Mi). |
+| `protocols.grpc.maxMessages` | integer (int64) |  |  | min 0; max 1000000000 | Most messages in one request; 0 is no limit (default). |
+| `protocols.grpc.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.grpc.unknownMethod` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.websocket` | object |  |  |  | Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own gateway passes them. |
+| `protocols.websocket.binary` | boolean |  |  |  | Allow binary messages from the client (default true). |
+| `protocols.websocket.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.websocket.maxMessageBytes` | int or string |  |  |  | Longest message, decompressed (default 1Mi). |
+| `protocols.websocket.maxMessagesPerSecond` | integer (int64) |  |  | min 0; max 1000000 | Most messages per second from one client connection; 0 is no limit (default). |
+| `protocols.websocket.requireJson` | boolean |  |  |  | Refuse text messages of the client that are not JSON (default false). |
+| `protocols.websocket.toClient` | boolean |  |  |  | Inspect messages of the backend too (default false). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `protocols.ai.llm` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
+| `protocols.ai.mcp` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
+| `protocols.ai.mcp` | `!has(self.maxArgumentBytes) \|\| (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))` | maxArgumentBytes must be between 1 and 16Mi |
+| `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `protocols.grpc` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
+| `protocols.websocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
+
 ### rateLimits
 
 Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
@@ -266,8 +369,25 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 |---|---|---|---|---|---|
 | `rateLimits` | []object |  |  | maxItems 16 |  |
 | `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
-| `rateLimits[].distributed` | boolean |  |  |  | Distributed counting (Enterprise). |
-| `rateLimits[].identity` | string |  |  | minLength 1; maxLength 256 | JWT claim or API key header for identity keys (Enterprise). |
+| `rateLimits[].distributed` | boolean |  |  |  | Count over all data-plane pods in the shared store of the installation (Enterprise `ratelimit.distributed`). While the store does not answer, each pod counts on its own. |
+| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise `ratelimit.identityKeys`). |
+| `rateLimits[].identity.apiKey` | object |  |  |  | Key `apiKey`: where the key is. |
+| `rateLimits[].identity.apiKey.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header that carries the key. |
+| `rateLimits[].identity.apiKey.query` | string |  |  | minLength 1; maxLength 128 | Query parameter that carries the key. |
+| `rateLimits[].identity.fallbackKey` | string |  |  | one of: `clientIP`, `route`, `clientIPAndRoute` | Key of requests without an identity. |
+| `rateLimits[].identity.jwt` | object |  |  |  | Key `jwtClaim`: a claim of a verified token. |
+| `rateLimits[].identity.jwt.audiences` | []string |  |  | minItems 1; maxItems 16 | Accepted `aud` values (default any). |
+| `rateLimits[].identity.jwt.claim` | string |  |  | minLength 1; maxLength 256 | Claim that identifies the caller, a string or an integer (default `sub`). |
+| `rateLimits[].identity.jwt.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the token, with or without `Bearer` (default `authorization`). |
+| `rateLimits[].identity.jwt.issuers` | []string |  |  | minItems 1; maxItems 16 | Accepted `iss` values (default any). |
+| `rateLimits[].identity.jwt.jwks` | object | yes |  |  | Public keys that verify the token. |
+| `rateLimits[].identity.jwt.jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
+| `rateLimits[].identity.jwt.jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
+| `rateLimits[].identity.jwt.jwks.url` | object |  |  |  | Address of the key set. The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
+| `rateLimits[].identity.jwt.jwks.url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
+| `rateLimits[].identity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
+| `rateLimits[].identity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `rateLimits[].identity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
 | `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
@@ -277,16 +397,62 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `rateLimits[]` | `(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))` | key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim |
+| `rateLimits[]` | `(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))` | key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey |
+| `rateLimits[].identity` | `has(self.jwt) != has(self.apiKey)` | exactly one of jwt, apiKey is required |
+| `rateLimits[].identity.apiKey` | `has(self.header) != has(self.query)` | exactly one of header, query is required |
+| `rateLimits[].identity.jwt.jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
+| `rateLimits[].identity.jwt.jwks` | `!has(self.refreshInterval) \|\| has(self.url)` | refreshInterval is only used with url |
+| `rateLimits[].identity.jwt.jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
+| `rateLimits[].identity.jwt.jwks.url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `rateLimits[].identity.jwt.jwks.url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `rateLimits[].key` | `self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']` | unknown key |
 | `rateLimits[].period` | `duration(self) >= duration('1ms')` | period must be at least 1ms |
 
 ### responseInspection
 
-Response inspection (Enterprise, 0.2).
+Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+prevention, error details.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `responseInspection` | object |  |  |  |  |
+| `responseInspection.bodyMode` | string |  |  | one of: `buffered`, `streamed` | Delivery of response bodies. |
+| `responseInspection.contentTypes` | []string |  |  | minItems 1; maxItems 32 | Media ranges whose bodies are inspected; replaces the built-in list of text types (text, JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole. |
+| `responseInspection.dlp` | object |  |  |  | Data that must not leave, and error details of the application (feature `response.dlp`). |
+| `responseInspection.dlp.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `responseInspection.dlp.leaks` | object |  |  |  | Stack traces and database errors. |
+| `responseInspection.dlp.leaks.action` | string |  |  | one of: `log`, `replace`, `block` | What a response with error details does. |
+| `responseInspection.dlp.leaks.anyStatus` | boolean |  |  |  | Look at every response, not only at those with a status of 400 and above (default false). |
+| `responseInspection.dlp.leaks.databaseErrors` | boolean |  |  |  | Look for database error messages (default true). |
+| `responseInspection.dlp.leaks.stackTraces` | boolean |  |  |  | Look for stack traces (default true). |
+| `responseInspection.dlp.rules` | []object |  |  | maxItems 64 | Data patterns, in order; where several match the same place, the first one acts. |
+| `responseInspection.dlp.rules[].action` | string |  |  | one of: `log`, `mask`, `block` | What a data match does. |
+| `responseInspection.dlp.rules[].detect` | string |  |  | one of: `cardNumber`, `secrets`, `signedTokens` | Built-in data detector. |
+| `responseInspection.dlp.rules[].keepLast` | integer (int64) |  |  | min 0; max 4 | `mask`: characters left readable at the end, 0–4 (default 0). |
+| `responseInspection.dlp.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key); findings carry `dlp.<name>`. |
+| `responseInspection.dlp.rules[].pattern` | object |  |  |  | Your own pattern. |
+| `responseInspection.dlp.rules[].pattern.maxLength` | integer (int64) |  |  | min 1; max 4096 | Longest match in bytes, 1–4096 (default 256). |
+| `responseInspection.dlp.rules[].pattern.regex` | string | yes |  | minLength 1; maxLength 1024 | Regular expression in linear syntax; it must not match the empty string. |
+| `responseInspection.maxBodyBytes` | int or string |  |  |  | `buffered`: the longest body that is held back, as sent and after decompression, 1Ki–16Mi (default 1Mi). |
+| `responseInspection.maxRatio` | integer (int64) |  |  | min 1; max 100000 | Largest ratio of decompressed to compressed size (default 100). |
+| `responseInspection.oversizeAction` | string |  |  | one of: `block`, `allowUninspected` | Oversize action. |
+| `responseInspection.validation` | object |  |  |  | Check responses against the policy's OpenAPI documents (feature `response.validation`). |
+| `responseInspection.validation.body` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.contentType` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `responseInspection.validation.undocumentedStatus` | string |  |  | one of: `log`, `block` | What a failed check does. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `responseInspection` | `has(self.bodyMode)` | bodyMode is required: buffered or streamed |
+| `responseInspection` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
+| `responseInspection` | `!has(self.contentTypes) \|\| self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | contentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
+| `responseInspection.dlp.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | dlp rules must be unique by name |
+| `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |
+| `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| (has(self.action) && self.action == 'mask')` | keepLast is only used with action mask |
 
 ### shadow
 

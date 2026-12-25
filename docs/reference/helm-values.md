@@ -41,6 +41,12 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `dataplane.replicas` | `2` | used only with `dataplane.autoscaling.enabled: false`; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas (from `minReplicas` when autoscaling is on) |
 | `dataplane.resources` | 500m/512Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies; a pod with the CRS at PL1 and varied real traffic settles at about 300 MiB resident (see docs/operations/sizing.md) |
 | `dataplane.config` | `{}` | data-plane configuration: `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `rateLimits.{maxKeysPerLimit,maxKeys}`, `logFormat` |
+| `dataplane.distributedRateLimits.enabled` | `false` | Enterprise: rate limits with `distributed: true` count over all pods in a Valkey or Redis server |
+| `dataplane.distributedRateLimits.url` | `""` | `redis://` or `rediss://` URL without credentials |
+| `dataplane.distributedRateLimits.username` | `""` | ACL user name |
+| `dataplane.distributedRateLimits.passwordSecret`, `.caSecret`, `.keySecret` | `{}` | `name` and `key` of Secrets in the release namespace: password, CA certificates (PEM), and at least 32 random bytes that hide addresses and identities in counter names (`keySecret` is required) |
+| `dataplane.distributedRateLimits.keyPrefix` | `fastwaf:rl` | prefix of the counter names |
+| `dataplane.distributedRateLimits.timeoutMillis` | `20` | how long a request waits for the server before the pod counts on its own (1 to 1000) |
 | `dataplane.autoscaling.enabled` | `true` | the autoscaler owns the replica count; `false` uses `dataplane.replicas` |
 | `dataplane.autoscaling.mode` | `cpu` | `cpu`: HorizontalPodAutoscaler on CPU (needs only metrics-server). `keda`: KEDA `ScaledObject` on the data plane's saturation signals from Prometheus. `prometheusAdapter`: HorizontalPodAutoscaler on `Pods` metrics served by Prometheus Adapter. The latency modes are recommended; see [Sizing](../operations/sizing.md#autoscaling) |
 | `dataplane.autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
@@ -89,6 +95,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
 | `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
 | `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
+| `networkPolicy.valkeyEgress` | `[]` | egress rules (`to`, `ports`) from the data plane to the server of `dataplane.distributedRateLimits`; required with it while `networkPolicy.enabled` |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
@@ -392,7 +399,7 @@ Data plane:
 - ingress on 9444 only from the controller pods;
 - ingress on 9090 (metrics, health) from `networkPolicy.metricsFrom`; kubelet probes are not
   subject to NetworkPolicy in common CNIs;
-- no egress; with `networkPolicy.otelEgress` set, those rules plus DNS.
+- no egress; with `networkPolicy.otelEgress` or `networkPolicy.valkeyEgress` set, those rules plus DNS.
 
 Controller:
 

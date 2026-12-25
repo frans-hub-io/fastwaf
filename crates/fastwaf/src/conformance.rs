@@ -27,7 +27,7 @@ use std::sync::Arc;
 use clap::Args;
 use fastwaf_core::{
     CompileError, CompiledLimiter, Feature, LimitCheck, LimitKey, LimitOutcome, LimiterBackend,
-    PluginRegistry, RateLimitIr,
+    RateLimitIr,
 };
 use fastwaf_ir::{
     Additional, ApiModel, ApiSpec, Format, JsonLiteral, Method, Operation, ParamIn, Schema,
@@ -934,7 +934,7 @@ pub fn run_conformance(args: &ConformanceArgs) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    let mut registry = PluginRegistry::new();
+    let mut registry = crate::tooling::plugins();
     registry.limiter_backends.push(Arc::new(OneRequestLimits));
     let snapshot = match engine_snapshot_with(&result, &registry) {
         Ok(s) => s,

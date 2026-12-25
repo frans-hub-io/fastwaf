@@ -23,12 +23,13 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
 | Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | | yes |
-| Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
-| GraphQL with a schema, gRPC with descriptors | | yes (later release) |
-| Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
+| Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | | yes |
+| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages | | yes |
+| [Shared rate limits](guides/shared-rate-limits.md) over all pods, [limits per JWT claim or API key](guides/rate-limit-identity.md) | | yes |
 | [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
 | Response service level for new CVE rules | | yes (later release) |
-| Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
+| [IP reputation](guides/ip-reputation.md) with your own address lists or a feed | | yes |
+| [Adaptive layer-7 DDoS protection](guides/ddos-protection.md), [MCP and LLM traffic](guides/ai-traffic.md) inspection | | yes |
 | Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
 | Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |
@@ -42,8 +43,7 @@ CVE rule content is not held back from Community: every CVE rule is released in 
 Enterprise feed adds delivery (automatic, staged and pinned), not different rules. See
 [how new rules arrive](operations/releases.md#how-new-cve-rules-arrive).
 
-"Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise
-image implements only the items without that note. Check the release notes for what your version contains. What neither edition inspects in 0.1 is on
+"Later release" means planned: the license can already grant these features. What neither edition inspects is on
 [What FastWAF does not inspect](concepts/limits.md).
 
 ## Images

@@ -76,5 +76,7 @@ header-matching features, and use FastWAF for the rest of the handshake.
 
 ## Server-Sent Events and long-lived responses
 
-Response phases are off unless an effective policy needs response processing (Enterprise, later release), so
-streaming responses are not buffered or delayed by FastWAF.
+Response phases are off unless an effective policy needs response processing ([`responseInspection` or
+`ddosProtection`](../guides/response-inspection.md), Enterprise), so streaming responses are not buffered or delayed by
+FastWAF. For server-sent events use `responseInspection.bodyMode: streamed`: FastWAF then passes each part on after its
+inspection.
