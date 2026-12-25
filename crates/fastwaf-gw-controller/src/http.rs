@@ -596,14 +596,11 @@ fn retries(rule: &Value, faults: &mut Faults) -> Option<u32> {
     let Some(n) = given(v, "attempts") else {
         return Some(1);
     };
-    let n = n
-        .as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| *n <= MAX_CONNECT_RETRIES);
-    if n.is_none() {
-        faults.add(format!("retry.attempts must be 0..={MAX_CONNECT_RETRIES}"));
-    }
-    n
+    let Some(n) = n.as_u64() else {
+        faults.add("retry.attempts must be a whole number, 0 or more");
+        return None;
+    };
+    Some(u32::try_from(n).map_or(MAX_CONNECT_RETRIES, |n| n.min(MAX_CONNECT_RETRIES)))
 }
 
 /// A backend that can be used.
@@ -938,6 +935,12 @@ fn app_protocol(kind: RouteKindIr, name: Option<&str>, tls: bool) -> Result<AppP
     } else {
         AppProtocolIr::Http1
     };
+    let service_name = name.map(str::to_ascii_lowercase);
+    let service_name = service_name.as_deref();
+    let name = match service_name {
+        Some("http" | "https") => service_name,
+        _ => name,
+    };
     match name {
         None | Some("" | "http") => Ok(own),
         Some("kubernetes.io/h2c" | "grpc") => Ok(AppProtocolIr::H2c),
@@ -1099,13 +1102,11 @@ impl Target<'_> {
             addresses: self.addresses.clone(),
         };
         let tls = match &self.tls {
-            Some(t) => Some(BackendTlsIr {
-                ca: shared
+            Some(t) => Some(
+                t.ir(shared
                     .get(&t.ca, |ca| objects.add(ObjectKind::GwClientCa, ca))
-                    .map_err(|e| e.to_string())?,
-                hostname: t.hostname.clone(),
-                sans: t.sans.clone(),
-            }),
+                    .map_err(|e| e.to_string())?),
+            ),
             None => None,
         };
         Ok(HttpTargetIr::Service {
@@ -1121,10 +1122,41 @@ impl Target<'_> {
 /// TLS to a backend, from a usable `BackendTLSPolicy`.
 #[derive(Debug)]
 pub(crate) struct BackendTls {
-    policy: NsName,
-    ca: Arc<ClientCaIr>,
+    pub(crate) policy: NsName,
+    pub(crate) ca: Arc<ClientCaIr>,
     hostname: String,
     sans: Vec<SanIr>,
+}
+
+impl BackendTls {
+    /// The IR, with the digest of `ca`.
+    pub(crate) fn ir(&self, ca: fastwaf_core::Digest) -> BackendTlsIr {
+        BackendTlsIr {
+            ca,
+            hostname: self.hostname.clone(),
+            sans: self.sans.clone(),
+        }
+    }
+}
+
+/// Whether the proxies of `gw` make connections of their own to the backends of `route`: not
+/// for UDP, and not where every listener of the route passes TLS through.
+pub(crate) fn connects_itself(gw: &GatewayView, route: &RouteView) -> bool {
+    let protocol = match route.kind {
+        RouteKindIr::Http | RouteKindIr::Grpc => return true,
+        RouteKindIr::Udp => return false,
+        RouteKindIr::Tcp => "TCP",
+        RouteKindIr::Tls => "TLS",
+    };
+    let refs = route.parent_refs.iter();
+    refs.filter(|p| p.is_gateway(&gw.meta.key)).any(|p| {
+        gw.listeners.iter().any(|l| {
+            l.protocol == protocol
+                && l.tls.as_ref().is_none_or(|t| t.mode != "Passthrough")
+                && p.section_name.as_ref().is_none_or(|s| *s == l.name)
+                && p.port.is_none_or(|port| port == l.port)
+        })
+    })
 }
 
 /// One policy as this Gateway sees it.
@@ -1200,8 +1232,8 @@ pub(crate) fn backend_cas(world: &GwWorld, gw: &GatewayView) -> (Vec<NsName>, BT
     let mut routes: Vec<&RouteView> = world
         .routes
         .iter()
-        .filter(|r| r.kind.is_http())
         .filter(|r| r.parent_refs.iter().any(|p| p.is_gateway(&gw.meta.key)))
+        .filter(|r| connects_itself(gw, r))
         .filter(|r| {
             gw.listeners
                 .iter()
@@ -1254,7 +1286,7 @@ impl<'a> BackendTlsPlans<'a> {
 
     /// The TLS settings of a Service port; `None` without a policy, an error when its policy
     /// cannot be used.
-    fn get(
+    pub(crate) fn get(
         &mut self,
         world: &GwWorld,
         service: &NsName,
@@ -1403,7 +1435,7 @@ impl<'a> BackendTlsPlans<'a> {
                 types::ACCEPTED,
                 false,
                 reason,
-                format!("{why}; requests to the Service get a 500"),
+                format!("{why}; nothing is sent to the Service, and HTTP requests get a 500"),
                 g,
             ),
             None => Condition::new(
@@ -1514,7 +1546,25 @@ mod tests {
         );
         assert_eq!(http(Some("https"), false), None, "never cleartext");
         assert_eq!(http(Some("https"), true), Some(Http1));
+        assert_eq!(http(Some("HTTPS"), false), None, "never cleartext");
+        assert_eq!(http(Some("HTTPS"), true), Some(Http1));
+        assert_eq!(http(Some("HTTP"), false), Some(Http1));
         assert_eq!(grpc(Some("kubernetes.io/ws"), false), None);
         assert_eq!(http(Some("mqtt"), false), None);
+    }
+    #[test]
+    fn retry_attempts_are_capped() {
+        let read = |attempts: Value| {
+            let mut faults = Faults::default();
+            let n = retries(
+                &serde_json::json!({"retry": {"attempts": attempts}}),
+                &mut faults,
+            );
+            (n, faults.messages.is_empty())
+        };
+        assert_eq!(read(2.into()), (Some(2), true));
+        assert_eq!(read(100.into()), (Some(MAX_CONNECT_RETRIES), true));
+        assert_eq!(read(u64::MAX.into()), (Some(MAX_CONNECT_RETRIES), true));
+        assert_eq!(read((-1).into()), (None, false));
     }
 }

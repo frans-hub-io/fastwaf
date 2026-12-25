@@ -359,6 +359,7 @@ mod tests {
                     backends: vec![BackendIr {
                         endpoints: d.endpoints,
                         weight: 1,
+                        tls: None,
                     }],
                     protocol: Some(ProtocolIr::Mqtt {
                         policy: d.policy,
@@ -375,6 +376,7 @@ mod tests {
                     backends: vec![BackendIr {
                         endpoints: d.endpoints,
                         weight: 1,
+                        tls: None,
                     }],
                     protocol: Some(ProtocolIr::Mqtt {
                         policy: d.policy,
@@ -391,6 +393,7 @@ mod tests {
                     backends: vec![BackendIr {
                         endpoints: d.endpoints,
                         weight: 1,
+                        tls: None,
                     }],
                     protocol: None,
                 },

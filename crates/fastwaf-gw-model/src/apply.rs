@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -48,7 +48,9 @@ use crate::ir::{
     ListenerIr, ProtocolIr, TlsCertIr, TlsMode,
 };
 use crate::policy::{CompiledMqttPolicy, compile_mqtt_policy};
-use crate::store::{CompiledListener, CompiledRoute, GatewaySnapshot, host_score, normalize_host};
+use crate::store::{
+    BackendTls, CompiledListener, CompiledRoute, GatewaySnapshot, host_score, normalize_host,
+};
 
 /// Object bytes by digest (verified, uncompressed). Never holds secret objects.
 pub type ObjectBytes = HashMap<Digest, Arc<[u8]>>;
@@ -317,6 +319,19 @@ fn tls_identity_unchanged(old: &ListenerIr, new: &ListenerIr) -> bool {
     }
 }
 
+fn backend_ca(
+    index: &Index<'_>,
+    known: &mut HashMap<Digest, Arc<rustls::RootCertStore>>,
+    ca: &Digest,
+) -> Result<Arc<rustls::RootCertStore>, SnapshotError> {
+    if let Some(roots) = known.get(ca) {
+        return Ok(Arc::clone(roots));
+    }
+    let roots = Arc::new(ca_roots(index, ca, "backend CA bundle")?);
+    known.insert(*ca, Arc::clone(&roots));
+    Ok(roots)
+}
+
 fn ca_roots(index: &Index<'_>, ca: &Digest, what: &str) -> Result<RootCertStore, SnapshotError> {
     let ir: ClientCaIr = index.decode(ca, ObjectKind::GwClientCa)?;
     let mut roots = RootCertStore::empty();
@@ -465,9 +480,11 @@ pub fn build_gateway_snapshot(
     crate::ir::validate(manifest, &settings, &topology).map_err(|e| vec![e])?;
 
     let mut endpoints: HashMap<Digest, Arc<EndpointsIr>> = HashMap::new();
+    let mut backend_cas: HashMap<Digest, Arc<rustls::RootCertStore>> = HashMap::new();
     let mut routes = Vec::with_capacity(topology.routes.len());
     for r in &topology.routes {
         let mut backends = Vec::with_capacity(r.backends.len());
+        let mut backend_tls = Vec::with_capacity(r.backends.len());
         for b in &r.backends {
             let e = match endpoints.get(&b.endpoints) {
                 Some(e) => Arc::clone(e),
@@ -483,7 +500,22 @@ pub fn build_gateway_snapshot(
                     }
                 },
             };
+            let tls = match &b.tls {
+                None => None,
+                Some(ir) => match backend_ca(&index, &mut backend_cas, &ir.ca) {
+                    Ok(roots) => Some(BackendTls {
+                        ir: ir.clone(),
+                        roots,
+                        config: OnceLock::new(),
+                    }),
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                },
+            };
             backends.push((e, b.weight));
+            backend_tls.push(tls);
         }
         let policy = match &r.protocol {
             None => None,
@@ -510,11 +542,11 @@ pub fn build_gateway_snapshot(
         routes.push(CompiledRoute {
             ir: r.clone(),
             backends,
+            backend_tls,
             policy,
         });
     }
 
-    let mut backend_cas = HashMap::new();
     let mut http_endpoints = HashMap::new();
     let targets = topology
         .http_routes
@@ -549,14 +581,9 @@ pub fn build_gateway_snapshot(
             }
         }
         if let Some(ca) = tls.as_ref().map(|t| t.ca)
-            && !backend_cas.contains_key(&ca)
+            && let Err(e) = backend_ca(&index, &mut backend_cas, &ca)
         {
-            match ca_roots(&index, &ca, "backend CA bundle") {
-                Ok(roots) => {
-                    backend_cas.insert(ca, Arc::new(roots));
-                }
-                Err(e) => errors.push(e),
-            }
+            errors.push(e);
         }
     }
     let waf = crate::waf::waf_manifest(manifest, &settings).unwrap_or_else(|e| {

@@ -61,7 +61,7 @@ reason `AppProtocol`.
 | A certificate or client CA cannot be read | the version read before stays in use, see [Certificates](operations/certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read) |
 | The WAF policies of a Gateway's HTTP routes are missing or older than the routes | nothing new is published for the Gateway; the proxies keep their snapshot, see [HTTP routes](http.md#every-route-has-a-waf-policy) |
 | A rule of an HTTP route uses something the gateway does not serve | the rule answers 500; it is not served without that part |
-| A `BackendTLSPolicy` cannot be used | its backends answer 500; they are not reached in cleartext |
+| A `BackendTLSPolicy` cannot be used | its backends answer 500, and connections of a `TCPRoute` or `TLSRoute` are closed; they are not reached in cleartext |
 | A [`FastWafRoutePolicy`](reference/routepolicy.md) cannot be applied | its rules answer 500; they are never served without the authentication it asks for |
 | A `FastWafProxyConfig` is missing or not valid | the data planes behind it do not change |
 | A backend Service is missing or not permitted | its share of the weight is refused at accept (`backend_invalid`), on HTTP routes with a 500; the route reports `ResolvedRefs=False` |

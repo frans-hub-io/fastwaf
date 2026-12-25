@@ -887,3 +887,51 @@ fn client_certificate_names_are_read_from_the_leaf() {
     assert_eq!(c.dns, ["device1.example.com"]);
     assert!(c.uris.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backend_with_tls_is_verified_and_never_reached_without_it() {
+    let (proxy, _) = start_proxy();
+    let tls = tls_backend("a", b"TLS!").await;
+    let plain = backend(Some(b"PLAIN")).await;
+    let port = free_port();
+    let mut w = World::new();
+    let good = w.endpoints("good", tls);
+    let bare = w.endpoints("bare", plain.addr);
+    let ca = w.client_ca("ca");
+    let cert = w.cert("wild");
+    w.listener(1, "tls", port, L4Protocol::Tls);
+    w.terminate(1, vec![cert]);
+    for (id, endpoints, host, name) in [
+        (1, good, "good.example.com", "a.example.com"),
+        (2, good, "wrong.example.com", "b.example.com"),
+        (3, bare, "bare.example.com", "a.example.com"),
+    ] {
+        w.route(id, RouteKindIr::Tls, &[1], &[(endpoints, 1)], &[host])
+            .backends[0]
+            .tls = Some(fastwaf_gw_model::http::BackendTlsIr {
+            ca,
+            hostname: name.into(),
+            sans: Vec::new(),
+        });
+    }
+    w.apply(&proxy).await;
+    let cfg = client_config(None);
+
+    let mut s = tls_connect(port, "good.example.com", Arc::clone(&cfg))
+        .await
+        .unwrap();
+    assert_eq!(read_tag(&mut s, 4).await.unwrap(), b"TLS!");
+    assert!(echo_roundtrip(&mut s, &[7; 100_000]).await);
+    for host in ["wrong.example.com", "bare.example.com"] {
+        let mut s = tls_connect(port, host, Arc::clone(&cfg)).await.unwrap();
+        let _ = s.write_all(b"secret").await;
+        assert!(
+            read_tag(&mut s, 1).await.is_none_or(|t| t.is_empty()),
+            "{host}"
+        );
+    }
+    eventually("upstream_tls label", Duration::from_secs(5), || {
+        proxy.ctx.metrics.closed_value("tls", "upstream_tls") == 2
+    })
+    .await;
+}

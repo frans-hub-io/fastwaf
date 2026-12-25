@@ -32,9 +32,9 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 
 | Metric | Type | Labels |
 |---|---|---|
-| `fastwaf_gw_connections_total` | counter | listener, result (`accepted`, `denied`, `limited`, `listener_full`, `source_full`, `admission`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`) |
+| `fastwaf_gw_connections_total` | counter | listener, result (`accepted`, `denied`, `limited`, `listener_full`, `source_full`, `admission`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `upstream_tls`) |
 | `fastwaf_gw_connections_open` | gauge | listener; [finished connections](../operations/limits.md#finished-connections) with unsent data included |
-| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `evicted_idle`, `memory`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `tls`, `sni`, `client_san`, `client_cert`, `client_cert_expired`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
+| `fastwaf_gw_sessions_closed_total` | counter | listener, reason (`client`, `upstream`, `idle`, `stalled`, `budget`, `drain`, `evicted`, `evicted_idle`, `memory`, `error`, `no_route`, `no_backend`, `backend_invalid`, `upstream_unavailable`, `upstream_tls`, `tls`, `sni`, `client_san`, `client_cert`, `client_cert_expired`, `protocol`, `timeout`, `server`, `denied`, `denied_no_nack`, `revoked`, `upstream_error`); see [Close reasons](#close-reasons) |
 | `fastwaf_gw_admission_refused_total` | counter | listener; connections and UDP sessions refused because the pod memory budget was spent and nothing could make room |
 | `fastwaf_gw_tls_handshakes_total` | counter | listener, result (`ok`, `plaintext`, `no_client_cert`, `unknown_ca`, `expired`, `bad_client_cert`, `cert_chain_too_large`, `cert_names_too_many`, `san_mismatch`, `peer_alert`, `timeout`, `limited`, `bad_hello`, `protocol`, `io`) |
 | `fastwaf_gw_bytes_total` | counter | listener, direction |
@@ -76,6 +76,7 @@ that need an explanation:
 | `denied` | an open connection was closed because a changed `allowCidrs` or `denyCidrs` now refuses its source; UDP sessions of such a source are removed at the next datagram or within 250 ms. Connections refused at accept count in `fastwaf_gw_connections_total{result="denied"}` instead |
 | `client_cert` | the client certificate no longer verifies after a change of the client CA, or the chain of a resumed TLS session no longer does |
 | `client_cert_expired` | the client certificate expired while the connection was open, or the client resumed a TLS session with a certificate that has expired since |
+| `upstream_tls` | the TLS handshake with a backend that has a `BackendTLSPolicy` failed, for example because its certificate does not match the policy |
 | `upstream_error` | a UDP session ended after its upstream socket kept reporting errors (connection refused, reset, host or network unreachable) without a backend reply, or reported another error. The client's next datagram opens a new session |
 | `timeout` | an MQTT client did not deliver a packet it owed within its deadline. A client that connects and sends nothing closes as `timeout` at the 5-second CONNECT deadline, and the broker is never dialled for it |
 | `drain` | the staged drain closed the connection. The `drain_close` audit event names the cause in `reason`: a rollout or removal, or `override_end` |

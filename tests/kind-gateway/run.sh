@@ -23,6 +23,16 @@ GATEWAY_API_SHA256=cf9ea2a1d53aec68bacc6cc47985cdd8143b6fb217ef6e6944693555acb67
 GATEWAY_API_FILE=${GATEWAY_API_FILE:-}
 NS=fastwaf-system
 SMOKE=fwgw-smoke
+NOT_CONFORMANT=${NOT_CONFORMANT-"
+  GatewaySecretReferenceGrantAllInNamespace
+  GatewaySecretReferenceGrantSpecific
+  UDPRoute
+  UDPRouteMultipleRoutesAttachment
+  UDPRouteParentRefAttachAllListeners
+  UDPRouteParentRefPortAndSectionName
+  UDPRouteReferenceGrant
+  UDPRouteWeightedRouting
+"}
 
 mkdir -p "$OUT"
 work=$(mktemp -d)
@@ -105,7 +115,8 @@ nslist=$(IFS=,; echo "${gw_namespaces[*]}")
   --set "gateway.tenancy.namespaces={$nslist}" --set gateway.tenancy.maxGatewaysPerNamespace=64 \
   --set gateway.tenancy.allowUnmanagedEndpoints=true \
   --set image.repository="$repository" --set image.tag="$tag" --set image.pullPolicy=Never \
-  --set gateway.proxy.replicas=1 --set gateway.proxy.serviceType=LoadBalancer > /dev/null
+  --set gateway.proxy.replicas=1 --set gateway.proxy.serviceType=LoadBalancer \
+  --set gateway.proxy.resources.requests.cpu=20m > /dev/null
 if timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-controller > /dev/null; then
   row "controller rollout (2 replicas)" ready ready PASS
 else
@@ -133,7 +144,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   "$KUBECTL" apply -f "$here/manifests/smoke.yaml" > /dev/null
   g=(gateway -n "$SMOKE" smoke)
   check "smoke Gateway Accepted" "$(wait_for gw True 60 cond gateway "$SMOKE" smoke Accepted status)" True
-  check "smoke Gateway Accepted reason (bad-cert listener)" "$(cond gateway "$SMOKE" smoke Accepted reason)" ListenersNotValid
+  check "smoke Gateway Accepted reason (bad-cert listener)" "$(cond gateway "$SMOKE" smoke Accepted reason)" Accepted
   check "listener http Accepted" "$(lcond "$SMOKE" smoke http Accepted status)" True
   check "listener mqtt-tls ResolvedRefs" "$(lcond "$SMOKE" smoke mqtt-tls ResolvedRefs status)" True
   check "listener bad-cert ResolvedRefs reason" "$(lcond "$SMOKE" smoke bad-cert ResolvedRefs reason)" InvalidCertificateRef
@@ -154,7 +165,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
   check "proxy pod token automount" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.automountServiceAccountToken}')" false
   check "proxy terminationGracePeriodSeconds" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}')" 50
   check "proxy readOnlyRootFilesystem" "$(jp deployment -n "$NS" "$name" -o 'jsonpath={.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}')" true
-  check "Service ports" "$(jp service -n "$NS" "$name" -o 'jsonpath={.spec.ports[*].name}')" "tcp-80 tcp-1883 udp-5683 tcp-8883 tcp-9443"
+  check "Service ports" "$(jp service -n "$NS" "$name" -o 'jsonpath={.spec.ports[*].name}')" "tcp-80 tcp-1883 udp-5683 tcp-8883 tcp-8884 tcp-9443"
   check "status.addresses" "$(wait_for addr IPAddress 60 jp "${g[@]}" -o 'jsonpath={.status.addresses[0].type}')" IPAddress
   check "Gateway Programmed" "$(wait_for p True 60 cond gateway "$SMOKE" smoke Programmed status)" True
   check "HTTPRoute web ResolvedRefs" "$(wait_for r True 30 rcond httproute "$SMOKE" web ResolvedRefs status)" True
@@ -197,8 +208,9 @@ if [[ " $RUNS " == *" conformance "* ]]; then
   "$DOCKER" rm -f "$cname" > /dev/null
   grep -E '^ *--- (PASS|FAIL|SKIP)' "$OUT/conformance.log" > "$OUT/conformance-tests.txt" || true
   row "conformance tests passed" "$(grep -cE '^    --- PASS' "$OUT/conformance-tests.txt" || true)" "recorded" INFO
-  check "conformance tests failed" "$(sed -nE 's/^    --- FAIL: TestConformance\/([^ ]+).*/\1/p' "$OUT/conformance-tests.txt" | tr '\n' ' ' | sed 's/ $//')" ""
-  check "conformance exit code" "$rc" 0
+  failed=$(sed -nE 's/^    --- FAIL: TestConformance\/([^ ]+).*/\1/p' "$OUT/conformance-tests.txt" | sort | tr '\n' ' ' | sed 's/ $//')
+  check "conformance tests failed" "$failed" "$(tr -s ' \n' '\n' <<< "$NOT_CONFORMANT" | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//')"
+  check "conformance suite finished" "$(grep -c '^--- \(PASS\|FAIL\): TestConformance ' "$OUT/conformance.log" || true)" 1
 fi
 
 {

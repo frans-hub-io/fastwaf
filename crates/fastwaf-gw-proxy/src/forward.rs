@@ -20,19 +20,28 @@
 //! upstream, then freed.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use fastwaf_gw_model::CompiledRoute;
 use fastwaf_gw_model::ir::{EndpointsIr, NsNameIr, UpstreamIr};
+use fastwaf_gw_model::store::BackendTls;
 use prometheus_client::metrics::counter::Counter;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::backend_tls::client_config;
 use crate::budget::{Budget, Reservation};
 use crate::conn::{CapacityShare, ConnInfo};
 use crate::drain::SplitMix;
+use crate::memguard::Socket;
+use crate::tls::TLS_CONN_RESERVE;
 
 /// Initial buffer per direction (inside the connection reserve).
 pub const SMALL_BUF: usize = 4 * 1024;
@@ -356,6 +365,10 @@ pub enum DialError {
     Invalid,
     /// Every attempt failed.
     Unavailable,
+    /// Every attempt failed, the last one in the TLS handshake with the backend.
+    Tls,
+    /// The memory for TLS to the backend could not be reserved.
+    Budget,
 }
 
 impl DialError {
@@ -365,6 +378,8 @@ impl DialError {
             DialError::NoBackend => "no_backend",
             DialError::Invalid => "backend_invalid",
             DialError::Unavailable => "upstream_unavailable",
+            DialError::Tls => "upstream_tls",
+            DialError::Budget => "budget",
         }
     }
 }
@@ -390,7 +405,67 @@ pub(crate) async fn connect(addr: SocketAddr, socket_buffer: u32) -> std::io::Re
     sock.connect(addr).await
 }
 
-/// Connects to a backend of `route`. The first pick is weighted over every backend, so an
+/// A connection to a backend.
+pub enum Upstream {
+    /// The bytes as they are.
+    Plain(Socket),
+    /// Over TLS, with the reservation for its buffers.
+    Tls(Box<TlsStream<Socket>>, Reservation),
+}
+
+impl AsyncRead for Upstream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Upstream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Upstream::Tls(s, _) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Upstream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Upstream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Upstream::Tls(s, _) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Upstream::Plain(s) => Pin::new(s).poll_flush(cx),
+            Upstream::Tls(s, _) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Upstream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Upstream::Tls(s, _) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// The TLS client for a backend and the name to connect with; the configuration is made once
+/// per snapshot.
+fn tls_client(tls: &BackendTls) -> Result<(TlsConnector, ServerName<'static>), String> {
+    let made = tls
+        .config
+        .get_or_init(|| client_config(Arc::clone(&tls.roots), &tls.ir.sans));
+    let config = made.as_ref().map_err(Clone::clone)?;
+    let name = ServerName::try_from(tls.ir.hostname.clone()).map_err(|e| e.to_string())?;
+    Ok((TlsConnector::from(Arc::clone(config)), name))
+}
+
+/// Connects to a backend of `route`, over TLS when it has a `BackendTLSPolicy`; a failed
+/// handshake counts as a failed connect. The first pick is weighted over every backend, so an
 /// unresolved one rejects its share (no retry). A connect failure tries another backend with
 /// an address by weight, at most `retries` more times within `retryBudgetMs` (GW-20). The
 /// socket's kernel buffers are capped at `socket_buffer` before it connects.
@@ -398,8 +473,10 @@ pub async fn dial(
     route: &CompiledRoute,
     up: &UpstreamIr,
     socket_buffer: u32,
+    conn: &Arc<ConnInfo>,
+    budget: &Arc<Budget>,
     rng: &mut SplitMix,
-) -> Result<(TcpStream, (NsNameIr, u16)), DialError> {
+) -> Result<(Upstream, (NsNameIr, u16)), DialError> {
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(u64::from(up.retry_budget_ms));
     let connect_timeout = Duration::from_millis(u64::from(up.connect_timeout_ms));
@@ -409,6 +486,7 @@ pub async fn dial(
         FirstPick::None => return Err(DialError::NoBackend),
     };
     let mut tried = Vec::new();
+    let mut failed = DialError::Unavailable;
     for _ in 0..=up.retries {
         let Some((idx, addr, service, port)) = next.take().or_else(|| {
             pick(route, &tried, rng).or_else(|| {
@@ -422,15 +500,38 @@ pub async fn dial(
         if left.is_zero() {
             break;
         }
-        match tokio::time::timeout(connect_timeout.min(left), connect(addr, socket_buffer)).await {
-            Ok(Ok(s)) => {
-                let _ = s.set_nodelay(true);
-                return Ok((s, (service.clone(), port)));
+        let until = tokio::time::Instant::now() + connect_timeout.min(left);
+        let Ok(Ok(s)) = tokio::time::timeout_at(until, connect(addr, socket_buffer)).await else {
+            failed = DialError::Unavailable;
+            tried.push(idx);
+            continue;
+        };
+        let _ = s.set_nodelay(true);
+        let s = Socket::new(s, conn);
+        let Some(tls) = route.backend_tls.get(idx).and_then(Option::as_ref) else {
+            return Ok((Upstream::Plain(s), (service.clone(), port)));
+        };
+        let Some(reserved) = budget.try_reserve(TLS_CONN_RESERVE) else {
+            return Err(DialError::Budget);
+        };
+        let error = match tls_client(tls) {
+            Err(e) => e,
+            Ok((client, name)) => {
+                match tokio::time::timeout_at(until, client.connect(name, s)).await {
+                    Ok(Ok(s)) => {
+                        let s = Upstream::Tls(Box::new(s), reserved);
+                        return Ok((s, (service.clone(), port)));
+                    }
+                    Ok(Err(e)) => e.to_string(),
+                    Err(_) => "timeout".to_owned(),
+                }
             }
-            _ => tried.push(idx),
-        }
+        };
+        tracing::debug!(route = %route.ir.name, service = %service.name, %error, "TLS to the backend failed");
+        failed = DialError::Tls;
+        tried.push(idx);
     }
-    Err(DialError::Unavailable)
+    Err(failed)
 }
 
 #[cfg(test)]

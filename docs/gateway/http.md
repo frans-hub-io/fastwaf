@@ -54,7 +54,7 @@ chart. The controller then writes no configuration for other gateways.
 | With a [`FastWafRoutePolicy`](reference/routepolicy.md) | authentication, compression, caching, WebSocket limits |
 | With a [`FastWafListenerPolicy`](reference/listenerpolicy.md#spechttp) | HTTP/3, WebSocket over HTTP/2, a response cache |
 | Timeouts | `request` and `backendRequest` |
-| Retry | `retry.attempts`, for failed connections only |
+| Retry | `retry.attempts`, for failed connections only; more than 10 count as 10 |
 | Backends | Services with weights; `appProtocol` unset or `http` (HTTP/1.1, for gRPC HTTP/2), `kubernetes.io/h2c`, `kubernetes.io/ws`; `https` and `kubernetes.io/wss` only with a `BackendTLSPolicy` |
 
 ## What is not served
@@ -101,5 +101,8 @@ the certificate against the policy's CA, `hostname` and `subjectAltNames`.
   `wellKnownCACertificates` is not supported (`Accepted=False`, reason `Invalid`).
 - Of two policies for the same target, the older wins; the other reports `Conflicted`.
 - A Service with a policy that cannot be used answers 500. It is never reached in cleartext.
+- The policy also applies to a `TCPRoute`, and to a `TLSRoute` on a `Terminate` listener: the proxy ends the client's TLS
+  and opens a new TLS connection to the backend. When that fails, the client's connection is closed. On a `Passthrough`
+  listener the client's TLS reaches the backend, and the policy does not apply.
 
 The policy reports its conditions in `status.ancestors[]`, one entry per Gateway whose routes use it.

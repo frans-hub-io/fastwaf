@@ -1589,11 +1589,11 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
                 |l| l.ir.limits.socket_buffer(&snap.settings.budget),
             );
             let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
-            let (stream, service) = dial(route, &up, buffer, &mut rng)
+            let (stream, service) = dial(route, &up, buffer, conn, &ctx.budget, &mut rng)
                 .await
                 .map_err(|e| e.label())?;
             conn.set_route(route_id, Some(service));
-            Ok::<_, &'static str>(Socket::new(stream, conn))
+            Ok::<_, &'static str>(stream)
         };
         return match a.client {
             Client::Plain(s, _) => {
@@ -1626,11 +1626,19 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
     }
     let dialed = {
         let mut rng = crate::drain::SplitMix::new(ctx.rng().next_u64());
-        dial(route, &upstream_settings, socket_buffer, &mut rng).await
+        dial(
+            route,
+            &upstream_settings,
+            socket_buffer,
+            conn,
+            &ctx.budget,
+            &mut rng,
+        )
+        .await
     };
     drop(snap);
     let (mut upstream, service) = match dialed {
-        Ok((s, service)) => (Socket::new(s, conn), service),
+        Ok(dialed) => dialed,
         Err(e) => return e.label(),
     };
     conn.set_route(route_id, Some(service));

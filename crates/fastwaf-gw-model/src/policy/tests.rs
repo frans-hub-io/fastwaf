@@ -578,6 +578,7 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
             policy: (ir.id == RouteId(1)).then(|| Arc::clone(&compiled)),
             ir,
             backends: vec![],
+            backend_tls: vec![],
         })
         .collect();
     GatewaySnapshot {

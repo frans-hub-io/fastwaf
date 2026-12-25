@@ -1111,7 +1111,17 @@ fn validate_target(
     if kind == RouteKindIr::Grpc && *protocol != AppProtocolIr::H2c {
         p.push(codes::ROUTE, format!("{what}: gRPC over {protocol:?}"));
     }
-    let Some(tls) = tls else { return };
+    if let Some(tls) = tls {
+        validate_backend_tls(manifest, what, tls, p);
+    }
+}
+
+pub(crate) fn validate_backend_tls(
+    manifest: &Manifest,
+    what: &str,
+    tls: &BackendTlsIr,
+    p: &mut Problems,
+) {
     p.reference(
         manifest,
         &tls.ca,

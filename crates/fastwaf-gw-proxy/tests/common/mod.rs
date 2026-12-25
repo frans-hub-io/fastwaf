@@ -285,6 +285,7 @@ impl World {
                 .map(|(d, w)| BackendIr {
                     endpoints: *d,
                     weight: *w,
+                    tls: None,
                 })
                 .collect(),
             protocol: None,

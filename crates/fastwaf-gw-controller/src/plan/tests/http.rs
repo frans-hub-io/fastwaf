@@ -756,3 +756,58 @@ fn http3_and_caches_need_a_free_port_and_memory() {
     assert!(c.message.contains("no response cache"), "{c:?}");
     sealed_valid(&p);
 }
+
+#[test]
+fn a_tls_route_reaches_its_backend_over_tls_where_the_listener_ends_tls() {
+    let mut w = world();
+    let k = add_gateway(&mut w, gateway("gw", 1, mixed_listeners(true, true)));
+    with_ca(&mut w, "ca", &test_ca("ca.crt"));
+    let on = |sections: &[&str]| {
+        let refs: Vec<Value> = sections
+            .iter()
+            .map(|s| json!({"name": "gw", "sectionName": s}))
+            .collect();
+        route(
+            RouteKindIr::Tls,
+            NS,
+            "mixed",
+            OLD,
+            json!({"parentRefs": refs, "hostnames": ["pass.example.com"], "rules": backends("broker", 1883)}),
+        )
+    };
+    let spec = |ca: &str| {
+        let mut s = tls_spec(ca);
+        s["targetRefs"][0]["name"] = json!("broker");
+        s
+    };
+    w.routes = vec![on(&["tls", "pass"])];
+    w.backend_tls = vec![backend_policy("p", OLD, spec("ca"))];
+    assert_eq!(crate::refs::wanted(&w).cas, [NsName::new(NS, "ca")]);
+    let p = plan_gateway(&w, &k, now());
+    let tls = route_on(&p, "tls", "mixed").backends[0].tls.clone();
+    assert_eq!(tls.unwrap().hostname, "echo.example.com");
+    assert_eq!(route_on(&p, "pass", "mixed").backends[0].tls, None);
+    assert!(cond(&p.backend_tls[0].1, types::ACCEPTED).status);
+    sealed_valid(&p);
+
+    let addresses = |p: &GatewayPlan, listener: &str| {
+        let digest = route_on(p, listener, "mixed").backends[0].endpoints;
+        let (_, bytes) = p.snapshot.as_ref().unwrap().object(&digest).unwrap();
+        let e: EndpointsIr = serde_json::from_slice(bytes).unwrap();
+        e.addresses.len()
+    };
+    w.backend_tls = vec![backend_policy("p", OLD, spec("gone"))];
+    let p = plan_gateway(&w, &k, now());
+    assert_eq!(addresses(&p, "tls"), 0, "never without TLS");
+    assert!(addresses(&p, "pass") > 0);
+    assert!(!cond(&parents(&p, "mixed")[0].conditions, types::RESOLVED_REFS).status);
+    sealed_valid(&p);
+
+    w.routes = vec![on(&["pass"])];
+    let p = plan_gateway(&w, &k, now());
+    assert!(
+        p.backend_tls.is_empty(),
+        "the client's TLS reaches the backend"
+    );
+    assert!(cond(&parents(&p, "mixed")[0].conditions, types::RESOLVED_REFS).status);
+}

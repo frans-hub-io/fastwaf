@@ -1,4 +1,4 @@
-//! TLS to HTTP backends: the trust anchors and the names of a `BackendTLSPolicy`.
+//! TLS to backends: the trust anchors and the names of a `BackendTLSPolicy`.
 
 use std::sync::Arc;
 

@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use crate::DataPlaneTemplate;
 use crate::certs::{ListenerCert, LoginSecret};
 use crate::endpoints::HeadlessEndpoints;
-use crate::http::{BackendTlsPlans, HttpRoutePlan, plan_route};
+use crate::http::{BackendTls, BackendTlsPlans, HttpRoutePlan, connects_itself, plan_route};
 use crate::listener_http;
 use crate::model::{
     BackendRef, BackendTlsPolicyView, BrokerPolicyView, ClassView, FromNamespaces,
@@ -1323,6 +1323,8 @@ struct ResolvedBackend<'a> {
     name: String,
     port: i64,
     weight: u32,
+    /// Its `BackendTLSPolicy`; `Some(None)` when that cannot be used.
+    tls: Option<Option<Arc<BackendTls>>>,
 }
 
 /// The Service a `backendRef` of a route of `kind` in namespace `ns` names, or why the reference
@@ -1400,20 +1402,39 @@ pub(crate) fn resolve_backend<'a>(
 fn resolve_backends<'a>(
     world: &'a GwWorld,
     route: &RouteView,
+    mut tls: Option<&mut BackendTlsPlans<'a>>,
 ) -> (Condition, Vec<ResolvedBackend<'a>>) {
     let g = route.meta.generation;
     let mut problems: Vec<Problem> = Vec::new();
     let out = route
         .backends
         .iter()
-        .map(|b| ResolvedBackend {
-            service: resolve_backend(world, route.kind, &route.meta.key.namespace, b)
+        .map(|b| {
+            let port = b.port.unwrap_or(0);
+            let service = resolve_backend(world, route.kind, &route.meta.key.namespace, b)
                 .map_err(|p| problems.push(p))
-                .ok(),
-            namespace: b.namespace.clone(),
-            name: b.name.clone(),
-            port: b.port.unwrap_or(0),
-            weight: b.weight,
+                .ok();
+            let tls = match (service, tls.as_mut()) {
+                (Some(svc), Some(plans)) => {
+                    let mut ports = svc.ports.iter();
+                    let named = ports.find(|p| p.port == port && p.protocol == "TCP");
+                    plans.get(world, &svc.key, named.and_then(|p| p.name.as_deref()))
+                }
+                _ => None,
+            };
+            ResolvedBackend {
+                service,
+                namespace: b.namespace.clone(),
+                name: b.name.clone(),
+                port,
+                weight: b.weight,
+                tls: tls.map(|t| {
+                    t.map_err(|(reason, why)| {
+                        problems.push((reason, format!("{}/{}: {why}", b.namespace, b.name)));
+                    })
+                    .ok()
+                }),
+            }
         })
         .collect();
     let cond = match problems.first() {
@@ -2526,7 +2547,8 @@ pub fn plan_gateway(
             let plan = plan_route(world, route, &mut backend_tls, &mut route_policies);
             (plan.resolved.clone(), RouteBackends::Http(Box::new(plan)))
         } else {
-            let (resolved, backends) = resolve_backends(world, route);
+            let tls = connects_itself(gw, route).then_some(&mut backend_tls);
+            let (resolved, backends) = resolve_backends(world, route, tls);
             (resolved, RouteBackends::L4(backends))
         };
         let mut parents = Vec::new();
@@ -2899,6 +2921,7 @@ pub fn plan_gateway(
                 raw
             });
             let mut backend_irs = Vec::new();
+            let mut sealed_irs = Vec::new();
             for b in backends {
                 let addresses = b
                     .service
@@ -2910,7 +2933,7 @@ pub fn plan_gateway(
                         port: b.port,
                     });
                 }
-                let ep = EndpointsIr {
+                let mut ep = EndpointsIr {
                     service: NsNameIr {
                         namespace: b.namespace.clone(),
                         name: b.name.clone(),
@@ -2918,12 +2941,36 @@ pub fn plan_gateway(
                     port: u16::try_from(b.port).unwrap_or(0),
                     addresses,
                 };
-                match builder.add(ObjectKind::GwEndpoints, &ep) {
-                    Ok(d) => backend_irs.push(BackendIr {
-                        endpoints: d,
-                        weight: b.weight.min(fastwaf_gw_model::ir::MAX_WEIGHT),
+                let weight = b.weight.min(fastwaf_gw_model::ir::MAX_WEIGHT);
+                if !sealed.is_empty() {
+                    match builder.add(ObjectKind::GwEndpoints, &ep) {
+                        Ok(endpoints) => sealed_irs.push(BackendIr {
+                            endpoints,
+                            weight,
+                            tls: None,
+                        }),
+                        Err(e) => problems.push(e.to_string()),
+                    }
+                }
+                if inspected.is_empty() {
+                    continue;
+                }
+                if b.tls.as_ref().is_some_and(Option::is_none) {
+                    ep.addresses.clear();
+                }
+                let tls = match b.tls.iter().flatten().next() {
+                    None => Ok(None),
+                    Some(t) => builder
+                        .add(ObjectKind::GwClientCa, &*t.ca)
+                        .map(|ca| Some(t.ir(ca))),
+                };
+                match (builder.add(ObjectKind::GwEndpoints, &ep), tls) {
+                    (Ok(endpoints), Ok(tls)) => backend_irs.push(BackendIr {
+                        endpoints,
+                        weight,
+                        tls,
                     }),
-                    Err(e) => problems.push(e.to_string()),
+                    (Err(e), _) | (_, Err(e)) => problems.push(e.to_string()),
                 }
             }
             let mut protocol = None;
@@ -3057,7 +3104,10 @@ pub fn plan_gateway(
                     }
                 }
             }
-            for (id, on, protocol) in [(raw, &inspected, protocol), (sealed_id, &sealed, None)] {
+            for (id, on, protocol, backends) in [
+                (raw, &inspected, protocol, backend_irs),
+                (sealed_id, &sealed, None, sealed_irs),
+            ] {
                 if on.is_empty() {
                     continue;
                 }
@@ -3075,7 +3125,7 @@ pub fn plan_gateway(
                     name: route.meta.key.name.clone(),
                     listeners: ids,
                     hostnames: hostnames.into_iter().cloned().collect(),
-                    backends: backend_irs.clone(),
+                    backends,
                     protocol,
                 });
             }
@@ -3475,7 +3525,11 @@ impl<'w> RouteBudget<'w> {
         let t = self.tenancy;
         let ns = &route.meta.key.namespace;
         let (refs, objects, what) = match backends {
-            RouteBackends::L4(b) => (b.len(), b.len(), "backendRefs"),
+            RouteBackends::L4(b) => {
+                let policies = b.iter().filter_map(|b| b.tls.as_ref()?.as_ref());
+                let cas: BTreeSet<&NsName> = policies.map(|t| &t.policy).collect();
+                (b.len(), b.len() + cas.len(), "backendRefs")
+            }
             RouteBackends::Http(p) => (p.service_ports(), p.objects(), "different backends"),
         };
         if refs > usize::try_from(t.max_backend_refs_per_route).unwrap_or(usize::MAX) {

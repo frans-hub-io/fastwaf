@@ -200,6 +200,7 @@ impl Metrics {
             "no_backend",
             "backend_invalid",
             "upstream_unavailable",
+            "upstream_tls",
             "tls",
             "sni",
             "client_san",

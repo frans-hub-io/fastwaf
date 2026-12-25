@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_snapshot::{Admission, Manifest};
 
-use crate::http::HttpRouteIr;
+use crate::http::{BackendTlsIr, HttpRouteIr};
 use crate::ids::{ListenerId, RouteId};
 use crate::ir::{EndpointsIr, GwSettingsIr, L4Protocol, ListenerIr, RouteIr};
 use crate::policy::CompiledMqttPolicy;
@@ -29,6 +29,17 @@ pub struct CompiledListener {
     pub client_verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
 }
 
+/// TLS to a backend of an L4 route.
+#[derive(Debug)]
+pub struct BackendTls {
+    /// The IR.
+    pub ir: BackendTlsIr,
+    /// Trust anchors.
+    pub roots: Arc<rustls::RootCertStore>,
+    /// The client configuration, made by the proxy at the first connection.
+    pub config: OnceLock<Result<Arc<rustls::ClientConfig>, String>>,
+}
+
 /// One compiled route.
 #[derive(Debug)]
 pub struct CompiledRoute {
@@ -36,6 +47,8 @@ pub struct CompiledRoute {
     pub ir: RouteIr,
     /// Backends with their weights, in IR order.
     pub backends: Vec<(Arc<EndpointsIr>, u32)>,
+    /// TLS to each of `backends`, in the same order.
+    pub backend_tls: Vec<Option<BackendTls>>,
     /// The compiled policy when the route inspects MQTT.
     pub policy: Option<Arc<CompiledMqttPolicy>>,
 }

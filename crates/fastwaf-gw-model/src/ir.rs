@@ -33,7 +33,7 @@ use fastwaf_snapshot::{Manifest, ObjectKind};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
-use crate::http::{HttpListenerIr, HttpRouteIr};
+use crate::http::{BackendTlsIr, HttpListenerIr, HttpRouteIr};
 use crate::ids::{ListenerId, RouteId};
 use crate::store::normalize_host;
 
@@ -665,6 +665,9 @@ pub struct BackendIr {
     pub endpoints: Digest,
     /// Weight; 0 never receives traffic.
     pub weight: u32,
+    /// TLS to the backend, from its `BackendTLSPolicy`; `None` forwards the bytes as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<BackendTlsIr>,
 }
 
 /// Protocol inspection of a route.
@@ -1239,6 +1242,13 @@ pub fn validate(
                     codes::ROUTE,
                     format!("{what} backend {i}: weight {} above {MAX_WEIGHT}", b.weight),
                 );
+            }
+            if let Some(tls) = &b.tls {
+                let what = format!("{what} backend {i}");
+                if r.kind == RouteKindIr::Udp {
+                    p.push(codes::ROUTE, format!("{what}: TLS on a UDP route"));
+                }
+                crate::http::validate_backend_tls(manifest, &what, tls, &mut p);
             }
         }
         match &r.protocol {
