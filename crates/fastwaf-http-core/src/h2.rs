@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::body::{ClientBody, IdleTimer, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{HeadLimits, Reject, content_length, expects_continue, tokens};
+use crate::headers::head_size;
 use crate::inspect::Reservation;
 use crate::proxy::{Listener, Outcome, Proxy};
 
@@ -201,15 +202,9 @@ fn check(request: &Request<RecvStream>, limits: &HeadLimits) -> Result<(), Rejec
 /// What a stream takes from the memory budget: its head, as received and in canonical form,
 /// and the response bytes that wait for the client.
 fn stream_reserve(request: &Request<RecvStream>, send_buffer: usize) -> u64 {
-    /// An entry of the header map, without its text.
-    const FIELD: usize = 128;
-    let fields = request.headers().iter();
-    let fields = fields.map(|(n, v)| n.as_str().len() + v.len() + FIELD);
-    let target = request
-        .uri()
-        .path_and_query()
-        .map_or(0, |p| p.as_str().len());
-    (2 * (fields.sum::<usize>() + target) + send_buffer) as u64
+    let target = request.uri().path_and_query();
+    let target = target.map_or(0, |p| p.as_str().len());
+    (2 * head_size(request.headers(), target) + send_buffer) as u64
 }
 
 async fn stream(

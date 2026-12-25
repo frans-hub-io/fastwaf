@@ -29,6 +29,7 @@ use crate::canonical::{
 };
 use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
+use crate::mirror::Mirror;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
 
@@ -124,6 +125,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Sends copies of requests to another backend. May be repeated.
+    Mirror(Mirror),
     /// Answers preflights and writes the CORS headers of responses. At most one per rule.
     Cors(Cors),
 }
@@ -342,6 +345,7 @@ pub(crate) struct Rule {
     pub(crate) timeouts: RuleTimeouts,
     pub(crate) connect_attempts: Option<u32>,
     pub(crate) cors: Option<CorsRule>,
+    pub(crate) mirrors: Vec<Mirror>,
     pub(crate) body: BodyMode,
 }
 
@@ -478,6 +482,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         connect_attempts: spec.connect_attempts,
         body: spec.body,
         cors: None,
+        mirrors: Vec::new(),
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -520,6 +525,12 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
             Filter::Rewrite { hostname, path } => {
                 rule.rewrite_host = host(hostname)?;
                 rule.rewrite_path = check_modifier(path.as_ref(), &spec.matches)?;
+            }
+            Filter::Mirror(m) => {
+                if m.denominator == 0 || m.numerator > m.denominator {
+                    return Err(format!("mirror {}/{}", m.numerator, m.denominator));
+                }
+                rule.mirrors.push(m.clone());
             }
             Filter::Cors(cors) => {
                 if rule.cors.replace(CorsRule::compile(cors)?).is_some() {
@@ -740,11 +751,17 @@ impl Selected {
         Some((r.status, headers))
     }
 
-    pub(crate) fn request_headers(&self, backend: &WeightedBackend, headers: &mut HeaderMap) {
+    pub(crate) fn request_headers(
+        &self,
+        backend: Option<&WeightedBackend>,
+        headers: &mut HeaderMap,
+    ) {
         for c in &self.rule.request_headers {
             c.apply(headers);
         }
-        backend.request_headers.apply(headers);
+        if let Some(b) = backend {
+            b.request_headers.apply(headers);
+        }
     }
 
     pub(crate) fn response_headers(

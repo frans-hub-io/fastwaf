@@ -19,6 +19,7 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 use crate::framing::{Reject, forbidden_trailer};
 use crate::h1::Shared;
 use crate::inspect::{Ending, Gated, Refused, RequestEnd};
+use crate::mirror::Tap;
 use crate::upstream::BackendBody;
 
 /// Why a body ended early.
@@ -288,6 +289,7 @@ pub(crate) struct ForwardBody {
     first: Option<Bytes>,
     rest: Rest,
     remaining: Option<u64>,
+    tap: Option<Box<Tap>>,
 }
 
 impl ForwardBody {
@@ -296,11 +298,32 @@ impl ForwardBody {
             first,
             rest,
             remaining: length,
+            tap: None,
         }
     }
 
     pub(crate) fn empty() -> Self {
         ForwardBody::new(None, Rest::End, Some(0))
+    }
+
+    /// The number of bytes, when it is known.
+    pub(crate) fn length(&self) -> Option<u64> {
+        self.remaining
+    }
+
+    /// The body and its trailers when all of it was read already.
+    pub(crate) fn whole(&self) -> Option<(Bytes, Option<&HeaderMap>)> {
+        let trailers = match &self.rest {
+            Rest::End => None,
+            Rest::Trailers(t) => Some(t),
+            Rest::Open(_) | Rest::Gated(_) => return None,
+        };
+        Some((self.first.clone().unwrap_or_default(), trailers))
+    }
+
+    /// Copies everything that is read from now on to `tap`.
+    pub(crate) fn tap(&mut self, tap: Tap) {
+        self.tap = Some(Box::new(tap));
     }
 
     /// Ends a body that is still being read when `over` resolves.
@@ -337,6 +360,21 @@ impl Body for ForwardBody {
         };
         if let (Some(Ok(f)), Some(left)) = (&frame, &mut me.remaining) {
             *left = left.saturating_sub(f.data_ref().map_or(0, |d| d.len() as u64));
+        }
+        if let Some(tap) = &mut me.tap {
+            let failed = match &frame {
+                Some(Ok(f)) => {
+                    tap.see(f);
+                    false
+                }
+                Some(Err(_)) => true,
+                None => false,
+            };
+            if failed {
+                me.tap = None;
+            } else if frame.is_none() || me.is_end_stream() {
+                me.tap.take().into_iter().for_each(|t| t.complete());
+            }
         }
         Poll::Ready(frame)
     }

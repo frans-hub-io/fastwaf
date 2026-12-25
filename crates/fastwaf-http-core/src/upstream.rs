@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use http::header::{self, HeaderValue};
+use http::header::{self, HeaderMap, HeaderValue};
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
@@ -27,8 +27,9 @@ use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::body::{BodyError, BodyState, ForwardBody};
+use crate::canonical::RequestHead;
 use crate::headers::strip_hop_by_hop;
-use crate::inspect::Approved;
+use crate::mirror::MirrorOptions;
 use crate::routes::{Selected, WeightedBackend};
 
 const H1_BUFFER: usize = 64 * 1024;
@@ -155,6 +156,8 @@ pub struct UpstreamOptions {
     pub http2_streams: usize,
     /// How long an unused connection is kept.
     pub idle_timeout: Duration,
+    /// Limits of mirrored requests.
+    pub mirror: MirrorOptions,
 }
 
 impl Default for UpstreamOptions {
@@ -166,6 +169,7 @@ impl Default for UpstreamOptions {
             max_idle_http1: 16,
             http2_streams: 100,
             idle_timeout: Duration::from_secs(30),
+            mirror: MirrorOptions::default(),
         }
     }
 }
@@ -397,6 +401,14 @@ pub(crate) enum Answer {
     Upgraded(Response<()>, Upgraded),
 }
 
+/// A request that may be sent.
+pub(crate) struct Outgoing {
+    pub(crate) head: Arc<RequestHead>,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: ForwardBody,
+    pub(crate) state: Arc<BodyState>,
+}
+
 pub(crate) struct Upstream {
     options: UpstreamOptions,
     connector: Arc<dyn Connector>,
@@ -424,17 +436,17 @@ impl Upstream {
     /// could not be opened, or a kept one that closed before it took the request, is replaced.
     pub(crate) async fn send(
         &self,
-        approved: Approved,
+        request: Outgoing,
         selected: &Selected,
-        reference: &WeightedBackend,
+        reference: Option<&WeightedBackend>,
         backend: &Backend,
     ) -> Result<Answer, SendError> {
-        let websocket = approved.head().websocket;
+        let websocket = request.head.websocket;
         let attempts = selected.rule.connect_attempts;
         let attempts = attempts.unwrap_or(self.options.connect_attempts).max(1);
-        let state = Arc::clone(approved.body_state());
+        let state = Arc::clone(&request.state);
         let over = CancellationToken::new();
-        let mut request = build(approved, selected, reference, backend, &over)?;
+        let mut request = build(request, selected, reference, backend, &over)?;
         let over = over.drop_guard();
         let mut kept = true;
         loop {
@@ -658,18 +670,22 @@ async fn answer(
     })))
 }
 
-/// Builds the backend request from the approved one. hyper writes the framing header from
+/// Builds the backend request. hyper writes the framing header from
 /// the size of the body; only an empty body gets its `Content-Length: 0` here.
 fn build(
-    approved: Approved,
+    request: Outgoing,
     selected: &Selected,
-    reference: &WeightedBackend,
+    reference: Option<&WeightedBackend>,
     backend: &Backend,
     over: &CancellationToken,
 ) -> Result<Request<ForwardBody>, SendError> {
-    let head = approved.head();
-    let (authority, target) = selected.backend_target(head);
-    let mut headers = approved.headers();
+    let Outgoing {
+        head,
+        mut headers,
+        mut body,
+        state: _,
+    } = request;
+    let (authority, target) = selected.backend_target(&head);
     selected.request_headers(reference, &mut headers);
     // Nothing above can add these; a second pass keeps that true if it ever changes.
     strip_hop_by_hop(&mut headers).map_err(|_| SendError::Backend)?;
@@ -699,7 +715,6 @@ fn build(
     }
     let declared_empty = head.content_length == Some(0)
         || matches!(method, Method::POST | Method::PUT | Method::PATCH);
-    let mut body = approved.into_body();
     body.end_with(over.clone().cancelled_owned());
     if declared_empty && body.is_end_stream() {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));

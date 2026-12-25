@@ -244,7 +244,7 @@ impl Inspecting<'_> {
             };
             match frame.map_err(Refused::Backend)?.into_data() {
                 Ok(chunk) => {
-                    if let Err(refused) = buffer.push(&chunk) {
+                    if let Err(refused) = buffer.push(&chunk, self.budget) {
                         self.survives(refused)?;
                         read.no_memory = true;
                         read.unbuffered = Some(chunk);

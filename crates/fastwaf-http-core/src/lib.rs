@@ -26,6 +26,7 @@ mod h1;
 mod h2;
 mod headers;
 mod inspect;
+mod mirror;
 pub mod path;
 mod proxy;
 mod response;
@@ -46,6 +47,7 @@ pub use inspect::{
     BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HookError, HookFuture, Inspection,
     Inspector, MemoryBudget, RequestEnd, Reservation,
 };
+pub use mirror::{Mirror, MirrorOptions, MirrorStats};
 pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
 pub use response::{

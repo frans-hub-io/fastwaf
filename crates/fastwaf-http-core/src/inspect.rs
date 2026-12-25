@@ -1,7 +1,7 @@
 //! The inspection hook, and the proof that it allowed a request.
 //!
-//! The backend side only takes an [`Approved`] request, and only this module can make one,
-//! after an explicit decision to allow. An error, a panic or a timeout of the hook refuses the
+//! Only an [`Approved`] request goes to a backend, and only this module can make one, after an
+//! explicit decision to allow. An error, a panic or a timeout of the hook refuses the
 //! request. When the hook asks for the body part by part, a part goes to the backend after its
 //! own decision, and the end of the body only after the final one.
 
@@ -23,6 +23,7 @@ use crate::canonical::RequestHead;
 use crate::headers::HeaderChanges;
 use crate::response::{ResponseBodyDecision, ResponseDecision, ResponseFailure, ResponseHead};
 use crate::routes::BodyMode;
+use crate::upstream::Outgoing;
 
 /// First size of a body buffer.
 const FIRST_BUFFER: usize = 8 * 1024;
@@ -302,25 +303,18 @@ pub(crate) struct Approved {
 }
 
 impl Approved {
-    pub(crate) fn head(&self) -> &Arc<RequestHead> {
-        &self.head
-    }
-
-    /// The inspected headers with the changes of the inspection.
-    pub(crate) fn headers(&self) -> HeaderMap {
+    /// The request with the changes of the inspection.
+    pub(crate) fn into_outgoing(self) -> Outgoing {
         let mut headers = self.head.headers.clone();
         for c in &self.changes {
             c.apply(&mut headers);
         }
-        headers
-    }
-
-    pub(crate) fn body_state(&self) -> &Arc<BodyState> {
-        &self.state
-    }
-
-    pub(crate) fn into_body(self) -> ForwardBody {
-        self.body
+        Outgoing {
+            head: self.head,
+            headers,
+            body: self.body,
+            state: self.state,
+        }
     }
 }
 
@@ -529,30 +523,38 @@ impl AsRef<[u8]> for Held {
     }
 }
 
+impl Default for Buffer {
+    /// A buffer that holds nothing and no reservation.
+    fn default() -> Self {
+        Buffer {
+            held: Held {
+                data: Vec::new(),
+                _reserved: Box::new(()),
+            },
+            expected: 0,
+        }
+    }
+}
+
 /// A growing buffer whose capacity is reserved from the budget.
-pub(crate) struct Buffer<'a> {
+pub(crate) struct Buffer {
     held: Held,
     /// Growth beyond what is needed stops here.
     expected: usize,
-    budget: &'a dyn MemoryBudget,
 }
 
 fn reserve(budget: &dyn MemoryBudget, bytes: usize) -> Result<Reservation, Refused> {
     budget.try_reserve(bytes as u64).ok_or(Refused::NoMemory)
 }
 
-impl<'a> Buffer<'a> {
-    pub(crate) fn new(expected: usize, budget: &'a dyn MemoryBudget) -> Result<Self, Refused> {
+impl Buffer {
+    pub(crate) fn new(expected: usize, budget: &dyn MemoryBudget) -> Result<Self, Refused> {
         let first = expected.min(FIRST_BUFFER);
         let held = Held {
             _reserved: reserve(budget, first)?,
             data: Vec::with_capacity(first),
         };
-        Ok(Buffer {
-            held,
-            expected,
-            budget,
-        })
+        Ok(Buffer { held, expected })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -560,14 +562,14 @@ impl<'a> Buffer<'a> {
     }
 
     /// Appends `chunk`; on an error the buffer keeps what it had.
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Refused> {
+    pub(crate) fn push(&mut self, chunk: &[u8], budget: &dyn MemoryBudget) -> Result<(), Refused> {
         let need = self.len() + chunk.len();
         let now = self.held.data.capacity();
         if need > now {
             let capacity = need.max((now * 2).min(self.expected));
             // The old buffer lives until its bytes are copied, so both are reserved.
             let mut bigger = Held {
-                _reserved: reserve(self.budget, capacity)?,
+                _reserved: reserve(budget, capacity)?,
                 data: Vec::with_capacity(capacity),
             };
             bigger.data.extend_from_slice(&self.held.data);
@@ -617,7 +619,7 @@ async fn buffer(
         if buffer.len() + chunk.len() > max {
             return Err(Refused::TooLarge);
         }
-        buffer.push(&chunk)?;
+        buffer.push(&chunk, budget)?;
         if buffer.len() > wanted && !body.state().is_complete() {
             more = true;
             break;

@@ -22,6 +22,7 @@ use crate::inspect::{
     DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
     wants_response,
 };
+use crate::mirror::{self, MirrorStats, Mirrors};
 use crate::path::PathOptions;
 use crate::response::{Inspecting, Reply};
 use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
@@ -159,11 +160,12 @@ pub struct ConnectionSummary {
     pub reject: Option<Reject>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     inspector: Arc<dyn Inspector>,
-    budget: Arc<dyn MemoryBudget>,
-    upstream: Upstream,
-    picker: Picker,
+    pub(crate) budget: Arc<dyn MemoryBudget>,
+    pub(crate) upstream: Upstream,
+    pub(crate) picker: Picker,
+    pub(crate) mirrors: Mirrors,
 }
 
 /// The HTTP reverse proxy: backends, inspection and memory budget for any number of
@@ -187,9 +189,15 @@ impl Proxy {
         Proxy(Arc::new(Inner {
             inspector,
             budget,
+            mirrors: Mirrors::new(upstream.mirror),
             upstream: Upstream::new(upstream, connector),
             picker: Picker::new(),
         }))
+    }
+
+    /// Counts of mirrored requests, for metrics.
+    pub fn mirror_stats(&self) -> MirrorStats {
+        self.0.mirrors.stats()
     }
 
     /// Serves one accepted connection, after TLS, until it is closed.
@@ -380,10 +388,12 @@ impl Proxy {
                 }
             }
         };
-        let sent = self
-            .0
-            .upstream
-            .send(approved, &selected, reference, backend);
+        let mut outgoing = approved.into_outgoing();
+        if !rule.mirrors.is_empty() {
+            mirror::start(&self.0, &selected, &mut outgoing);
+        }
+        let upstream = &self.0.upstream;
+        let sent = upstream.send(outgoing, &selected, Some(reference), backend);
         let sent = async {
             tokio::select! {
                 answer = sent => Some(answer),
