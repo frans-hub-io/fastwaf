@@ -189,6 +189,14 @@ impl fmt::Debug for Claims {
 }
 
 impl Claims {
+    pub(crate) fn new(claims: Map<String, Value>) -> Self {
+        Claims(claims)
+    }
+
+    pub(crate) fn as_map(&self) -> &Map<String, Value> {
+        &self.0
+    }
+
     /// A claim by name. A name that is not there is read as a path: `realm.roles` is `roles`
     /// inside of `realm`.
     pub fn get(&self, name: &str) -> Option<&Value> {

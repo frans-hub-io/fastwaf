@@ -33,6 +33,7 @@ use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
 use crate::jwt::JwtRule;
 use crate::mirror::Mirror;
+use crate::oidc::OidcLogin;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
 use crate::websocket::WebSocketOptions;
@@ -131,6 +132,8 @@ pub enum Filter {
     },
     /// Demands or reads a JSON Web Token. At most one filter for authentication per rule.
     Jwt(JwtRule),
+    /// Demands a login at an identity provider. Excludes [`Filter::Jwt`].
+    Oidc(Arc<OidcLogin>),
     /// Uses the listener's [`ListenerCache`](crate::ListenerCache). At most one per rule.
     Cache(CacheRule),
     /// Compresses responses. At most one per rule.
@@ -347,6 +350,7 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
 #[derive(Debug)]
 pub(crate) enum Auth {
     Jwt(JwtRule),
+    Oidc(Arc<OidcLogin>),
 }
 
 #[derive(Debug)]
@@ -561,6 +565,11 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
             Filter::Jwt(jwt) => {
                 jwt.check()?;
                 if rule.auth.replace(Auth::Jwt(jwt.clone())).is_some() {
+                    return Err("two filters for authentication".into());
+                }
+            }
+            Filter::Oidc(login) => {
+                if rule.auth.replace(Auth::Oidc(Arc::clone(login))).is_some() {
                     return Err("two filters for authentication".into());
                 }
             }

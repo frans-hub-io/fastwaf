@@ -343,14 +343,27 @@ impl Proxy {
         let deadline = timeouts.request.or(options.timeouts.request);
         let deadline = deadline.and_then(|t| started.checked_add(t));
         let mut body_mode = rule.body;
-        if let Some(Auth::Jwt(jwt)) = rule.auth.as_ref().filter(|_| !answered) {
-            let found = by(deadline, jwt.authenticate(&head.headers)).await;
-            let Some(found) = found else {
-                return Outcome::Reply(shape.timeout());
+        let mut visit = None;
+        if let Some(auth) = rule.auth.as_ref().filter(|_| !answered) {
+            let (found, claim_headers) = match auth {
+                Auth::Jwt(jwt) => {
+                    let found = by(deadline, jwt.authenticate(&head.headers)).await;
+                    let Some(found) = found else {
+                        return Outcome::Reply(shape.timeout());
+                    };
+                    (found, &jwt.claim_headers[..])
+                }
+                Auth::Oidc(login) => {
+                    let (next, found) = login.visit(&head);
+                    visit = Some((login, next));
+                    (found, login.claim_headers())
+                }
             };
-            jwt::write_claims(&jwt.claim_headers, found.claims(), &mut head.headers);
-            if matches!(found, Authentication::Failed(_)) {
-                // The body of a request that is refused anyway is not worth reading.
+            jwt::write_claims(claim_headers, found.claims(), &mut head.headers);
+            if found.claims().is_none()
+                && (visit.is_some() || matches!(found, Authentication::Failed(_)))
+            {
+                // The backend will not get this request, so its body is not worth reading.
                 body_mode = BodyMode::Stream;
                 head.body_inspectable = false;
             }
@@ -382,8 +395,24 @@ impl Proxy {
             }
         };
 
-        if let Authentication::Failed(error) = head.authentication {
-            let mut response = shape.respond(jwt::refusal(error), None);
+        let mut admitted = None;
+        let refusal = match (visit, &head.authentication) {
+            (Some((login, visit)), _) => match by(deadline, login.proceed(visit, &head)).await {
+                Some(Ok(a)) => {
+                    admitted = Some((login, a));
+                    None
+                }
+                Some(Err(answer)) => Some(*answer),
+                None => {
+                    ending.set(RequestEnd::Timeout);
+                    return Outcome::Reply(finish(shape.timeout(), ending));
+                }
+            },
+            (None, Authentication::Failed(error)) => Some(jwt::refusal(*error)),
+            (None, _) => None,
+        };
+        if let Some(refusal) = refusal {
+            let mut response = shape.respond(refusal, None);
             if let Some(cors) = &rule.cors {
                 cors.apply(&head.headers, response.headers_mut());
             }
@@ -416,6 +445,11 @@ impl Proxy {
         let mut outgoing = approved.into_outgoing();
         if let Some(Auth::Jwt(jwt)) = &rule.auth {
             jwt.hide_token(&mut outgoing.headers);
+        }
+        let mut cookies = Vec::new();
+        if let Some((login, admitted)) = admitted {
+            login.admit(&admitted, &mut outgoing.headers);
+            cookies = admitted.cookies;
         }
         let mut messages = None;
         if head.websocket {
@@ -450,6 +484,7 @@ impl Proxy {
             head: &head,
             shape,
             stream_idle,
+            cookies,
         };
         let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
         let lookup = lookup.and_then(|(cache, rule)| {
@@ -522,6 +557,7 @@ impl Proxy {
                     }
                 }
                 selected.response_headers(Some(reference), response.headers_mut());
+                way.add_cookies(response.headers_mut());
                 let tunnel = Tunnel {
                     backend: upgraded,
                     ending,
@@ -585,9 +621,23 @@ struct Way<'a> {
     head: &'a RequestHead,
     shape: Shape,
     stream_idle: Duration,
+    /// Cookies of the proxy itself.
+    cookies: Vec<HeaderValue>,
 }
 
 impl Way<'_> {
+    /// Adds the proxy's cookies. No cache may keep a response with them.
+    fn add_cookies(&self, headers: &mut HeaderMap) {
+        if self.cookies.is_empty() {
+            return;
+        }
+        let no_store = HeaderValue::from_static("no-store");
+        headers.insert(header::CACHE_CONTROL, no_store);
+        for cookie in &self.cookies {
+            headers.append(header::SET_COOKIE, cookie.clone());
+        }
+    }
+
     /// Inspects a response and applies the rule to it.
     async fn deliver(&self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
         let rule = &self.selected.rule;
@@ -612,6 +662,7 @@ impl Way<'_> {
         if let Some(length) = reply.length.filter(|_| self.shape.head_only) {
             reply.headers.insert(header::CONTENT_LENGTH, length.into());
         }
+        self.add_cookies(&mut reply.headers);
         reply.body.stall = Some(self.stream_idle);
         let mut response = Response::new(reply.body.ending(Some(ending)));
         *response.status_mut() = reply.status;

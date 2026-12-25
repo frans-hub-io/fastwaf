@@ -32,6 +32,7 @@ mod headers;
 mod inspect;
 mod jwt;
 mod mirror;
+mod oidc;
 pub mod path;
 mod proxy;
 mod response;
@@ -61,6 +62,7 @@ pub use jwt::{
     JwtVerifier, RemoteKeys, TokenSource,
 };
 pub use mirror::{Mirror, MirrorOptions, MirrorStats};
+pub use oidc::{OidcConfig, OidcEndpoints, OidcLogin};
 pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
 pub use response::{
