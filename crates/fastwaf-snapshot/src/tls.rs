@@ -23,8 +23,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use fastwaf_core::Digest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpStream};
@@ -173,14 +174,17 @@ impl TlsMaterial {
     }
 }
 
-type Fingerprint = [Option<(SystemTime, u64)>; 3];
+/// The content of a polled TLS file, by which one version is told from the next: file times can
+/// be too coarse, and a new certificate often has the length of the old one. `None` when it
+/// cannot be read.
+pub fn file_digest(path: &Path) -> Option<Digest> {
+    std::fs::read(path).ok().map(|b| Digest::sha256(&b))
+}
+
+type Fingerprint = [Option<Digest>; 3];
 
 fn fingerprint(files: &TlsFiles) -> Fingerprint {
-    files.paths().map(|p| {
-        std::fs::metadata(p)
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())))
-    })
+    files.paths().map(file_digest)
 }
 
 /// Installs rustls' `aws-lc-rs` provider as the process default if none is installed.
@@ -518,12 +522,7 @@ type CaWatch = (watch::Receiver<Arc<Vec<u8>>>, JoinHandle<()>);
 
 /// Loads and polls a CA file; the receiver always holds the latest PEM that parses.
 fn watch_ca(path: PathBuf, interval: Duration) -> Result<CaWatch, TlsError> {
-    let stamp = |p: &Path| {
-        std::fs::metadata(p)
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())))
-    };
-    let mut seen = stamp(&path);
+    let mut seen = file_digest(&path);
     let first = read(&path)?;
     check_certs(&path, &first)?;
     let (tx, rx) = watch::channel(Arc::new(first));
@@ -533,7 +532,7 @@ fn watch_ca(path: PathBuf, interval: Duration) -> Result<CaWatch, TlsError> {
                 () = tx.closed() => return,
                 () = tokio::time::sleep(interval) => {}
             }
-            let now = stamp(&path);
+            let now = file_digest(&path);
             if now == seen {
                 continue;
             }
