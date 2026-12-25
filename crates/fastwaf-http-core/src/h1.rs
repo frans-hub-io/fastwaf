@@ -354,7 +354,7 @@ where
         times: Times {
             head: options.timeouts.head,
             idle: options.timeouts.idle,
-            write: options.timeouts.stream_idle,
+            write: options.timeouts.write_stall(),
         },
         wait: IdleTimer::default(),
         in_head: false,

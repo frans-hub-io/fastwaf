@@ -48,12 +48,21 @@ pub struct Timeouts {
     pub stream_idle: Duration,
     /// Without progress inside a request body; `stream_idle` when absent.
     pub body_idle: Option<Duration>,
+    /// While the client takes nothing of a response that waits for it; `stream_idle` when
+    /// absent.
+    pub write_stall: Option<Duration>,
     /// For each answer of the inspection.
     pub inspect: Duration,
     /// For the whole request, when the rule sets none.
     pub request: Option<Duration>,
     /// For requests in progress after the drain started.
     pub drain: Duration,
+}
+
+impl Timeouts {
+    pub(crate) fn write_stall(&self) -> Duration {
+        self.write_stall.unwrap_or(self.stream_idle)
+    }
 }
 
 impl Default for Timeouts {
@@ -63,6 +72,7 @@ impl Default for Timeouts {
             idle: Duration::from_secs(60),
             stream_idle: Duration::from_secs(300),
             body_idle: None,
+            write_stall: None,
             inspect: Duration::from_secs(5),
             request: None,
             drain: Duration::from_secs(30),
@@ -542,7 +552,7 @@ impl Proxy {
             reference,
             head: &head,
             shape,
-            stream_idle,
+            write_stall: options.timeouts.write_stall(),
             cookies,
         };
         let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
@@ -679,7 +689,7 @@ struct Way<'a> {
     reference: &'a WeightedBackend,
     head: &'a RequestHead,
     shape: Shape,
-    stream_idle: Duration,
+    write_stall: Duration,
     /// Cookies of the proxy itself.
     cookies: Vec<HeaderValue>,
 }
@@ -722,7 +732,7 @@ impl Way<'_> {
             reply.headers.insert(header::CONTENT_LENGTH, length.into());
         }
         self.add_cookies(&mut reply.headers);
-        reply.body.stall = Some(self.stream_idle);
+        reply.body.stall = Some(self.write_stall);
         let mut response = Response::new(reply.body.ending(Some(ending)));
         *response.status_mut() = reply.status;
         *response.headers_mut() = reply.headers;

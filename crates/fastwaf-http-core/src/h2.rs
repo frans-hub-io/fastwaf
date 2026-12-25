@@ -276,7 +276,8 @@ async fn stream(
     if end {
         return StreamEnd::Answered;
     }
-    let stall = body.stall.unwrap_or(listener.options.timeouts.stream_idle);
+    let stall = body.stall;
+    let stall = stall.unwrap_or_else(|| listener.options.timeouts.write_stall());
     send_body(send, body, stall).await
 }
 

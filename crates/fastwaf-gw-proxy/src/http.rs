@@ -147,6 +147,7 @@ struct ConnectionSettings {
     port: u16,
     http: HttpListenerIr,
     idle_ms: u32,
+    write_stall_ms: u32,
     drain_ms: u32,
 }
 
@@ -482,6 +483,7 @@ impl HttpRuntime {
             port: l.port,
             http: http.clone(),
             idle_ms: l.limits.idle_timeout_ms,
+            write_stall_ms: l.limits.write_stall_ms,
             drain_ms: snapshot.settings.drain.flush_ms,
         };
         let mut routes = Vec::new();
@@ -760,6 +762,7 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
             idle: ms(http.timeouts.keep_alive_ms),
             stream_idle: ms(s.idle_ms.max(1)),
             body_idle: Some(ms(http.timeouts.body_idle_ms)),
+            write_stall: Some(ms(s.write_stall_ms.max(1))),
             request: None,
             drain: ms(s.drain_ms),
             ..Timeouts::default()

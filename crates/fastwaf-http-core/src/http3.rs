@@ -568,7 +568,7 @@ impl Serving {
         let (mut send, recv) = stream.split();
         let Some(_held) = held else {
             let response = self.proxy.overloaded(request.headers());
-            return match answer(&mut send, response, true, timeouts.stream_idle).await {
+            return match answer(&mut send, response, true, timeouts.write_stall()).await {
                 Ok(()) => StreamEnd::Answered,
                 Err(_) => StreamEnd::Reset,
             };
@@ -592,7 +592,8 @@ impl Serving {
                 response = &mut exchange => break response,
             }
         };
-        let stall = response.body().stall.unwrap_or(timeouts.stream_idle);
+        let stall = response.body().stall;
+        let stall = stall.unwrap_or_else(|| timeouts.write_stall());
         let sending = answer(&mut send, response, head_only, stall);
         let sent = tokio::select! {
             biased;
@@ -611,7 +612,7 @@ impl Serving {
             }
         }
         // The connection must not be closed while parts of the response are on their way.
-        match tokio::time::timeout(stall, &mut ticket.delivery).await {
+        match tokio::time::timeout(timeouts.stream_idle, &mut ticket.delivery).await {
             Ok(Delivery::Complete) => StreamEnd::Answered,
             _ => StreamEnd::Reset,
         }

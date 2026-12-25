@@ -344,6 +344,71 @@ async fn a_reset_flood_ends_the_connection() {
 }
 
 #[tokio::test]
+async fn a_closed_window_does_not_hold_memory() {
+    let (backend, _) = h1_backend(OK).await;
+    let p = Setup {
+        options: ListenerOptions {
+            timeouts: Timeouts {
+                write_stall: Some(Duration::from_millis(500)),
+                ..Timeouts::default()
+            },
+            ..ListenerOptions::default()
+        },
+        ..Setup::default()
+    }
+    .start(backend)
+    .await;
+    let used = || p.budget.used.load(Ordering::SeqCst);
+    let io = TcpStream::connect(p.addr).await.unwrap();
+    let (c, conn) = h2::client::Builder::new()
+        .initial_window_size(0)
+        .handshake::<_, Bytes>(io)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut c = c.ready().await.unwrap();
+    let mut held = Vec::new();
+    for _ in 0..60 {
+        let mut request = Request::get("http://a.example/");
+        for n in 0..90 {
+            request = request.header(format!("x-{n}"), "");
+        }
+        let request = request.body(()).unwrap();
+        held.push(c.send_request(request, true).unwrap().0);
+        c = c.ready().await.unwrap();
+    }
+    let mut stalled = 0;
+    for response in held {
+        let response = tokio::time::timeout(WAIT, response).await.unwrap().unwrap();
+        if response.status() == StatusCode::OK {
+            let ended = tokio::time::timeout(WAIT, body_of(response.into_body())).await;
+            let error = ended.unwrap().unwrap_err();
+            assert_eq!(error.reason(), Some(Reason::CANCEL));
+            stalled += 1;
+        } else {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    assert!(stalled > 0, "no response waited for the window");
+    for _ in 0..300 {
+        if used() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(used(), 0);
+
+    let mut request = Request::get("http://a.example/");
+    for _ in 0..3000 {
+        request = request.header("cookie", "");
+    }
+    let (response, _) = c.send_request(request.body(()).unwrap(), true).unwrap();
+    let refused = tokio::time::timeout(WAIT, response).await.unwrap();
+    assert!(refused.is_err() || refused.unwrap().status().is_client_error());
+    assert_eq!(p.budget.used.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn drain_sends_goaway_and_finishes_streams() {
     let (backend, _) = h2_backend(None).await;
     let p = stream_rule().start(backend).await;
