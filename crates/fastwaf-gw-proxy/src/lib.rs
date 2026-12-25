@@ -30,6 +30,7 @@ pub mod certid;
 pub mod conn;
 pub mod drain;
 pub mod evict;
+mod features;
 pub mod forward;
 pub mod hello;
 pub mod http;

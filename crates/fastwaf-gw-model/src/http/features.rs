@@ -429,6 +429,8 @@ fn claim_headers(list: &[ClaimHeaderIr], out: &mut Vec<String>) {
         if c.claim.is_empty()
             || !is_lower_token(&c.header)
             || is_reserved_header(&c.header)
+            || matches!(c.header.as_str(), "authorization" | "cookie")
+            || c.header.starts_with("x-forwarded-")
             || !seen.insert(&c.header)
         {
             out.push(format!("claimHeaders: header {:?}", c.header));
@@ -491,7 +493,11 @@ impl OidcIr {
                 out.push(format!("oidc: {url:?} is not an https URL"));
             }
         }
-        if self.client_id.is_empty() || self.algorithms.is_empty() || !is_token(&self.cookie_name) {
+        if self.client_id.is_empty()
+            || self.algorithms.is_empty()
+            || !is_token(&self.cookie_name)
+            || self.cookie_name.len() > 64
+        {
             out.push("oidc needs clientId, algorithms and cookieName".to_owned());
         }
         let scope = |s: &String| !s.is_empty() && is_header_value(s) && !s.contains(' ');
