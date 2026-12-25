@@ -372,9 +372,7 @@ impl Exchange {
                 {
                     tx.set_capture(usize::from(pc.max_bytes).min(cap.max_bytes()));
                 }
-                tx.set_wall_ceiling(Duration::from_millis(
-                    shared.cfg.evaluation.wall_ceiling_millis,
-                ));
+                tx.set_wall_ceiling(shared.limiter.wall_ceiling());
                 if policy.as_ref().is_some_and(|p| !p.limiters.is_empty())
                     && let Some(key) = binding_ref(r).reference
                 {

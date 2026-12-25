@@ -34,6 +34,7 @@ pub mod metrics;
 pub mod payload;
 pub mod peer;
 pub mod rate_metrics;
+pub mod runtime;
 pub mod saturation;
 pub mod sink;
 pub mod source;
@@ -261,6 +262,8 @@ impl DataPlane {
             readiness: Readiness::default(),
             payload,
         });
+        let applier =
+            applier.with_runtime(Arc::new(runtime::RuntimeApplier::new(Arc::clone(&shared))));
         shared
             .metrics
             .eval_slots
@@ -595,5 +598,49 @@ mod lifecycle_tests {
                 .is_err(),
             "unreadable snapshot TLS files fail start-up"
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_settings_apply_without_a_restart() {
+        let mut cfg = local();
+        cfg.evaluation.queue_timeout_millis = 70;
+        let dp = DataPlane::bind_as(
+            PluginRegistry::new(),
+            cfg,
+            Some(PodIdentity::new("dp-0", "uid-0")),
+        )
+        .await
+        .expect("bind");
+        let apply = |sequence: u64, runtime: Option<fastwaf_ir::RuntimeSettingsIr>| {
+            let (mut snap, _) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+            snap.manifest.sequence = sequence;
+            Arc::make_mut(&mut snap.settings).runtime = runtime;
+            dp.applier().apply(|_| Ok(snap)).expect("apply");
+        };
+        let shared = &dp.shared;
+        apply(
+            1,
+            Some(fastwaf_ir::RuntimeSettingsIr {
+                queue_timeout_millis: Some(900),
+                wall_ceiling_millis: Some(800),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(shared.limiter.queue_timeout(), Duration::from_millis(900));
+        assert_eq!(shared.limiter.wall_ceiling(), Duration::from_millis(800));
+        apply(
+            2,
+            Some(fastwaf_ir::RuntimeSettingsIr {
+                queue_timeout_millis: Some(0),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            shared.limiter.queue_timeout(),
+            Duration::from_millis(900),
+            "refused settings leave those in force"
+        );
+        apply(3, None);
+        assert_eq!(shared.limiter.queue_timeout(), Duration::from_millis(70));
     }
 }

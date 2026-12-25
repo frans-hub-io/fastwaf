@@ -10,7 +10,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fastwaf_core::names::labels;
@@ -59,7 +59,10 @@ pub struct EvalLimiter {
     sem: Arc<Semaphore>,
     slots: usize,
     max_queued: usize,
-    queue_timeout: Duration,
+    /// Milliseconds.
+    queue_timeout: AtomicU64,
+    /// Milliseconds.
+    wall_ceiling: AtomicU64,
     queued: AtomicUsize,
 }
 
@@ -75,6 +78,10 @@ impl Drop for QueuedGuard<'_> {
     }
 }
 
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 impl EvalLimiter {
     /// A limiter with `slots` (at least 1) concurrent segments.
     pub fn new(slots: usize, max_queued: usize, queue_timeout: Duration) -> Self {
@@ -83,7 +90,8 @@ impl EvalLimiter {
             sem: Arc::new(Semaphore::new(slots)),
             slots,
             max_queued,
-            queue_timeout,
+            queue_timeout: AtomicU64::new(millis(queue_timeout)),
+            wall_ceiling: AtomicU64::new(EvaluationConfig::default().wall_ceiling_millis),
             queued: AtomicUsize::new(0),
         }
     }
@@ -95,11 +103,31 @@ impl EvalLimiter {
         } else {
             cfg.max_concurrent
         };
-        Self::new(
+        let limiter = Self::new(
             slots,
             cfg.max_queued,
             Duration::from_millis(cfg.queue_timeout_millis),
-        )
+        );
+        limiter.set_times(cfg.queue_timeout_millis, cfg.wall_ceiling_millis);
+        limiter
+    }
+
+    /// Replaces the queue timeout and the wall-clock ceiling (milliseconds).
+    pub fn set_times(&self, queue_timeout_millis: u64, wall_ceiling_millis: u64) {
+        self.queue_timeout
+            .store(queue_timeout_millis, Ordering::Relaxed);
+        self.wall_ceiling
+            .store(wall_ceiling_millis, Ordering::Relaxed);
+    }
+
+    /// Longest wait for a slot.
+    pub fn queue_timeout(&self) -> Duration {
+        Duration::from_millis(self.queue_timeout.load(Ordering::Relaxed))
+    }
+
+    /// Wall-clock ceiling of one request's evaluation.
+    pub fn wall_ceiling(&self) -> Duration {
+        Duration::from_millis(self.wall_ceiling.load(Ordering::Relaxed))
     }
 
     /// Concurrent segments allowed.
@@ -136,7 +164,7 @@ impl EvalLimiter {
             gauge: &metrics.eval_queued,
         };
         let started = Instant::now();
-        let until = deadline.min(started + self.queue_timeout);
+        let until = deadline.min(started + self.queue_timeout());
         let r = tokio::time::timeout_at(
             tokio::time::Instant::from_std(until),
             Arc::clone(&self.sem).acquire_owned(),

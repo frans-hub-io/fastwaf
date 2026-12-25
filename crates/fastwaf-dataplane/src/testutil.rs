@@ -169,6 +169,7 @@ pub(crate) fn snapshot_tuned(
         baseline_policy: baseline,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     })
     .expect("settings");
     let snap = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");

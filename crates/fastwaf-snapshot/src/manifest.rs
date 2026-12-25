@@ -351,7 +351,7 @@ pub(crate) mod tests {
     }
 
     /// Canonical bytes of `sample(7, 1532)`: a change here changes what every WAF pod
-    /// verifies (GW-24).
+    /// verifies.
     const GOLDEN_FORMAT_1: &str = concat!(
         r#"{"bindings":"sha256:1f7378b5c19e6bafe2eaeb0c3404de571bac942248db6119b20dfe74d0581b4c","#,
         r#""controller":"0.1.0","createdAt":"2026-12-12T10:00:00Z","#,

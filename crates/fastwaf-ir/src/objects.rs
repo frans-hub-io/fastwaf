@@ -2,6 +2,8 @@
 //! `BINDINGS` and `EXTENSION`. `POLICY`, `RULESET` and `API_MODEL` are [`crate::PolicyIr`],
 //! [`crate::RuleSet`] and [`crate::ApiModel`].
 
+use std::collections::BTreeMap;
+
 use fastwaf_core::{Digest, GatewayKind, RouteKind};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +34,147 @@ pub struct SettingsIr {
     pub allow_sample_permille: u16,
     /// Test mode.
     pub test_mode: TestModeIr,
+    /// Data-plane settings of the `FastWafInstallation`; each one replaces the value of the
+    /// data plane's configuration file. Absent: the file applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeSettingsIr>,
+}
+
+/// Data-plane settings that apply with a snapshot, without a restart. A setting that is not
+/// set keeps the value of the data plane's configuration file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSettingsIr {
+    /// `clientIp` rule of gateway kinds without their own rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip_default: Option<ClientIpRuleIr>,
+    /// `clientIp` rules per gateway kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub client_ip_gateways: BTreeMap<GatewayKind, ClientIpRuleIr>,
+    /// `evaluation.queueTimeoutMillis`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_timeout_millis: Option<u64>,
+    /// `evaluation.wallCeilingMillis`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_ceiling_millis: Option<u64>,
+    /// `audit.stdout`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_stdout: Option<bool>,
+    /// `audit.payloadEnvelopes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_payload_envelopes: Option<bool>,
+}
+
+/// One client-address rule (`clientIp` in the data-plane configuration and in a
+/// `FastWafInstallation`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ClientIpRuleIr {
+    /// CIDRs (or single addresses) of the proxies in front of the gateway.
+    pub trusted_proxies: Vec<String>,
+    /// Hops trusted by position, counting the gateway's peer as the first (Envoy
+    /// `xff_num_trusted_hops`).
+    pub trusted_hops: u8,
+    /// Header that carries the chain or the client address.
+    pub header: ForwardHeaderIr,
+    /// Header name with `header: custom` (lowercase), e.g. `cf-connecting-ip`.
+    pub custom_header: String,
+    /// The gateway listener receives PROXY protocol (labels the peer source only).
+    pub proxy_protocol: bool,
+}
+
+/// `clientIp.header`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForwardHeaderIr {
+    /// `X-Forwarded-For` (comma-separated chain).
+    #[default]
+    XForwardedFor,
+    /// `Forwarded` (RFC 7239), the `for=` parameters.
+    Forwarded,
+    /// `X-Real-IP` (one address).
+    XRealIp,
+    /// `customHeader` (one address).
+    Custom,
+}
+
+/// Largest `clientIp.trustedProxies` list.
+pub const MAX_TRUSTED_PROXIES: usize = 64;
+/// Largest `clientIp.trustedHops`.
+pub const MAX_TRUSTED_HOPS: u8 = 16;
+
+impl ClientIpRuleIr {
+    /// Checks the rule; the error is `(field path below the rule, message)`.
+    pub fn validate(&self) -> Result<(), (String, String)> {
+        let bad = |field: &str, m: &str| Err((field.to_owned(), m.to_owned()));
+        if self.trusted_proxies.len() > MAX_TRUSTED_PROXIES {
+            return bad(
+                "trustedProxies",
+                &format!("at most {MAX_TRUSTED_PROXIES} entries"),
+            );
+        }
+        for (i, c) in self.trusted_proxies.iter().enumerate() {
+            let field = format!("trustedProxies[{i}]");
+            match parse_cidr(c) {
+                None => return bad(&field, "not a CIDR or an IP address"),
+                Some(net) if net.prefix_len() == 0 => {
+                    return bad(&field, "would trust every client");
+                }
+                Some(_) => {}
+            }
+        }
+        if self.trusted_hops > MAX_TRUSTED_HOPS {
+            return bad("trustedHops", &format!("must be 0 to {MAX_TRUSTED_HOPS}"));
+        }
+        let custom = self.custom_header.as_str();
+        match self.header {
+            ForwardHeaderIr::Custom => {
+                let token = !custom.is_empty()
+                    && custom.len() <= 64
+                    && custom
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !token {
+                    return bad(
+                        "customHeader",
+                        "with header: custom, a lowercase header name of letters, digits and '-'",
+                    );
+                }
+                if matches!(
+                    custom,
+                    "x-forwarded-for"
+                        | "forwarded"
+                        | "host"
+                        | "x-forwarded-host"
+                        | "x-forwarded-uri"
+                ) {
+                    return bad("customHeader", "not a single-address header");
+                }
+            }
+            _ if !custom.is_empty() => {
+                return bad("customHeader", "only used with header: custom");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The parsed `trustedProxies` (validated).
+    pub fn trusted_networks(&self) -> Vec<ipnet::IpNet> {
+        self.trusted_proxies
+            .iter()
+            .filter_map(|c| parse_cidr(c))
+            .collect()
+    }
+}
+
+/// Parses a CIDR or a single address (as a host network).
+pub fn parse_cidr(s: &str) -> Option<ipnet::IpNet> {
+    let s = s.trim();
+    s.parse::<ipnet::IpNet>()
+        .ok()
+        .or_else(|| s.parse::<std::net::IpAddr>().ok().map(ipnet::IpNet::from))
+        .map(|n| n.trunc())
 }
 
 /// Test mode (FW-R83).
