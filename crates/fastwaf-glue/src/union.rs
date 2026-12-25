@@ -14,7 +14,7 @@ impl GlueSettings {
     /// | `fail_open` | open only if every rule is open |
     /// | `message_timeout` | longest |
     /// | `body_mode` | `BufferedPartial` if any rule buffers (inspect before forwarding), else `Streamed` |
-    /// | `max_body_bytes` | largest |
+    /// | `max_body_bytes`, `max_response_body_bytes` | largest |
     /// | `request_body`, `response_headers`, `response_body` | any |
     /// | `shadow` | only if every rule is shadow (otherwise inline monitor where shadow rules are) |
     ///
@@ -32,6 +32,8 @@ impl GlueSettings {
                 acc.body_mode = BodyMode::BufferedPartial;
             }
             acc.max_body_bytes = acc.max_body_bytes.max(s.max_body_bytes);
+            acc.max_response_body_bytes =
+                acc.max_response_body_bytes.max(s.max_response_body_bytes);
             acc.request_body |= s.request_body;
             acc.response_headers |= s.response_headers;
             acc.response_body |= s.response_body;
@@ -57,6 +59,7 @@ mod tests {
             request_body: false,
             response_headers: false,
             response_body: false,
+            max_response_body_bytes: 0,
             shadow: true,
         };
         let b = GlueSettings {
@@ -67,6 +70,7 @@ mod tests {
             request_body: true,
             response_headers: true,
             response_body: false,
+            max_response_body_bytes: 0,
             shadow: false,
         };
         let u = GlueSettings::strictest_union([&a, &b]).unwrap();

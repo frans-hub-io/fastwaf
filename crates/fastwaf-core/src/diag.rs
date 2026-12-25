@@ -163,6 +163,9 @@ pub mod codes {
     /// not use it, `distributed` counting without the Enterprise limiter); the limit itself
     /// applies, counted per data-plane pod.
     pub const POLICY_RATE_LIMIT_IGNORED: &str = "policy.rateLimitIgnored";
+    /// An Enterprise block of a policy is set and inspects nothing: a setting it needs is
+    /// missing from the merged policy (`protocols.grpc` without a descriptor set).
+    pub const POLICY_FEATURE_INACTIVE: &str = "policy.featureInactive";
     /// An operation's `x-fastwaf-rate-limit` names a rate limit the policy does not define; the
     /// operation has no limit of its own.
     pub const POLICY_RATE_LIMIT_UNKNOWN: &str = "policy.rateLimitUnknown";

@@ -1,0 +1,658 @@
+//! Fields of the Enterprise inspection plugins: `responseInspection`, `rateLimits[].identity`,
+//! `protocols`, `ipReputation` and `ddosProtection`. [`crate::inspection`] turns the merged
+//! settings into plugin objects.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{ObjectRef, OversizeActionSpec, Quantity, UrlSourceSpec};
+
+/// What a failed check does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckActionSpec {
+    /// Record a finding.
+    Log,
+    /// Refuse the request, response or message.
+    Block,
+}
+
+/// `responseInspection` (Enterprise).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.bodyMode)", "message": "bodyMode is required: buffered or streamed"},
+    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1Ki and 16Mi"},
+    {"rule": "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))", "message": "contentTypes entries must be type/subtype, type/*, type/*+suffix or */*"}
+]))]
+pub struct ResponseInspectionSpec {
+    /// Required. `buffered`: the response is held back until its whole body is inspected, so it
+    /// can still be replaced. `streamed`: every part is sent on after its inspection; once the
+    /// first part is sent, a refusal can only break the response off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_mode: Option<ResponseBodyModeSpec>,
+    /// `buffered`: the longest body that is held back, as sent and after decompression,
+    /// 1Ki–16Mi (default 1Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<Quantity>,
+    /// `buffered`: a longer body is refused (`block`, default) or sent on without inspection
+    /// (`allowUninspected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oversize_action: Option<OversizeActionSpec>,
+    /// Media ranges whose bodies are inspected; replaces the built-in list of text types (text,
+    /// JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 3, max = 255)))]
+    pub content_types: Option<Vec<String>>,
+    /// Largest ratio of decompressed to compressed size (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub max_ratio: Option<i64>,
+    /// Check responses against the policy's OpenAPI documents (feature `response.validation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<ResponseValidationSpec>,
+    /// Data that must not leave, and error details of the application (feature
+    /// `response.dlp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlp: Option<DlpSpec>,
+}
+
+/// Delivery of response bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ResponseBodyModeSpec {
+    /// Held back until inspected.
+    Buffered,
+    /// Sent on part by part.
+    Streamed,
+}
+
+/// `responseInspection.validation`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseValidationSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// A status the operation does not document: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undocumented_status: Option<CheckActionSpec>,
+    /// A media type the documented response does not list: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<CheckActionSpec>,
+    /// A JSON body that does not match its schema: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<CheckActionSpec>,
+}
+
+/// `responseInspection.dlp`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DlpSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Data patterns, in order; where several match the same place, the first one acts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 64))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "dlp rules must be unique by name"}]))]
+    pub rules: Option<Vec<DlpRuleSpec>>,
+    /// Stack traces and database errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaks: Option<LeaksSpec>,
+}
+
+/// `responseInspection.dlp.rules[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.detect) != has(self.pattern)", "message": "exactly one of detect, pattern is required"},
+    {"rule": "!has(self.keepLast) || (has(self.action) && self.action == 'mask')", "message": "keepLast is only used with action mask"}
+]))]
+pub struct DlpRuleSpec {
+    /// Name (merge key); findings carry `dlp.<name>`.
+    #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
+    pub name: String,
+    /// Built-in detector: `cardNumber`, `secrets` (private keys and access keys of common
+    /// providers) or `signedTokens` (JSON web tokens).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect: Option<DlpDetectSpec>,
+    /// Your own pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<DlpPatternSpec>,
+    /// `log` (default), `mask` (overwrite the match with `*`) or `block` (refuse the response).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<DlpActionSpec>,
+    /// `mask`: characters left readable at the end, 0–4 (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 4))]
+    pub keep_last: Option<i64>,
+}
+
+/// Built-in data detector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DlpDetectSpec {
+    /// Payment card numbers with a valid check digit.
+    CardNumber,
+    /// Private keys and access keys.
+    Secrets,
+    /// Signed JSON web tokens.
+    SignedTokens,
+}
+
+/// `responseInspection.dlp.rules[].pattern`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DlpPatternSpec {
+    /// Regular expression in linear syntax; it must not match the empty string.
+    #[schemars(length(min = 1, max = 1024))]
+    pub regex: String,
+    /// Longest match in bytes, 1–4096 (default 256).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4096))]
+    pub max_length: Option<i64>,
+}
+
+/// What a data match does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DlpActionSpec {
+    /// Record a finding.
+    Log,
+    /// Overwrite the match.
+    Mask,
+    /// Refuse the response.
+    Block,
+}
+
+/// `responseInspection.dlp.leaks`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaksSpec {
+    /// Look for stack traces (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_traces: Option<bool>,
+    /// Look for database error messages (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_errors: Option<bool>,
+    /// Look at every response, not only at those with a status of 400 and above (default
+    /// false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_status: Option<bool>,
+    /// `log` (default), `replace` (a generic body, the status stays) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<LeakActionSpec>,
+}
+
+/// What a response with error details does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LeakActionSpec {
+    /// Record a finding.
+    Log,
+    /// Replace the body.
+    Replace,
+    /// Refuse the response.
+    Block,
+}
+
+/// `rateLimits[].identity` (Enterprise `ratelimit.identityKeys`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.jwt) != has(self.apiKey)", "message": "exactly one of jwt, apiKey is required"}
+]))]
+pub struct RateLimitIdentitySpec {
+    /// Key `jwtClaim`: a claim of a verified token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwt: Option<JwtClaimSpec>,
+    /// Key `apiKey`: where the key is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<ApiKeySpec>,
+    /// What counts a request without a verified identity: `clientIP` (default), `route` or
+    /// `clientIPAndRoute`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_key: Option<FallbackKeySpec>,
+}
+
+/// Key of requests without an identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum FallbackKeySpec {
+    /// The resolved client address.
+    #[serde(rename = "clientIP")]
+    ClientIp,
+    /// The route.
+    #[serde(rename = "route")]
+    Route,
+    /// Both.
+    #[serde(rename = "clientIPAndRoute")]
+    ClientIpAndRoute,
+}
+
+/// `rateLimits[].identity.jwt`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JwtClaimSpec {
+    /// Claim that identifies the caller, a string or an integer (default `sub`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub claim: Option<String>,
+    /// Header with the token, with or without `Bearer` (default `authorization`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub header: Option<String>,
+    /// Accepted `iss` values (default any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(inner(length(min = 1, max = 512)))]
+    pub issuers: Option<Vec<String>>,
+    /// Accepted `aud` values (default any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(inner(length(min = 1, max = 512)))]
+    pub audiences: Option<Vec<String>>,
+    /// Public keys that verify the token.
+    pub jwks: JwksSpec,
+}
+
+/// A JSON Web Key Set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.inline) != has(self.url)", "message": "exactly one of inline, url is required"},
+    {"rule": "!has(self.refreshInterval) || has(self.url)", "message": "refreshInterval is only used with url"}
+]))]
+pub struct JwksSpec {
+    /// The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16384))]
+    pub inline: Option<String>,
+    /// Address of the key set. The controller fetches it with the settings of remote
+    /// specification sources and keeps the last good set when a fetch fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<UrlSourceSpec>,
+    /// How often the address is read (default 5m, at least the controller's
+    /// `sources.remote.minRefreshSeconds`, at most 24h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) <= duration('24h')", "message": "refreshInterval must be at most 24h"}]))]
+    pub refresh_interval: Option<String>,
+}
+
+/// `rateLimits[].identity.apiKey`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.header) != has(self.query)", "message": "exactly one of header, query is required"}
+]))]
+pub struct ApiKeySpec {
+    /// Header that carries the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub header: Option<String>,
+    /// Query parameter that carries the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub query: Option<String>,
+}
+
+/// `protocols` (Enterprise): inspection of protocols inside HTTP.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolsSpec {
+    /// GraphQL endpoints (feature `graphql.schema`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphql: Option<GraphQlSpec>,
+    /// gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcSpec>,
+    /// Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+    /// gateway passes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websocket: Option<WebSocketSpec>,
+    /// Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiTrafficSpec>,
+}
+
+/// `protocols.graphql`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphQlSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+    /// are inspected on every path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    pub paths: Option<Vec<String>>,
+    /// `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and
+    /// list sizes come only from `first`, `last` and `limit` arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_ref: Option<ObjectRef>,
+    /// Deepest field nesting with fragments expanded (default 15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub max_depth: Option<i64>,
+    /// Highest total cost (default 10000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000000))]
+    pub max_cost: Option<i64>,
+    /// Most aliased fields with fragments expanded (default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 100000))]
+    pub max_aliases: Option<i64>,
+    /// Most operations in one batch (default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub max_batch: Option<i64>,
+    /// Most tokens in one document (default 10000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000))]
+    pub max_tokens: Option<i64>,
+    /// Items assumed for a list field without a `first`, `last` or `limit` argument (default
+    /// 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub default_list_size: Option<i64>,
+    /// Cost of single fields as `Type.field`, or `field` without a schema (default 1 each).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("maxProperties" = 256))]
+    pub field_costs: Option<BTreeMap<String, i64>>,
+    /// Allow `__schema` and `__type` (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introspection: Option<bool>,
+    /// Allow requests that name a stored query by its hash without its text (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persisted_queries: Option<bool>,
+    /// A field the schema does not have: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_field: Option<CheckActionSpec>,
+}
+
+/// `protocols.grpc`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxMessageBytes must be between 1 and 16Mi"}
+]))]
+pub struct GrpcSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor_set_ref: Option<ObjectRef>,
+    /// Deepest message nesting (default 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
+    pub max_depth: Option<i64>,
+    /// Longest message, as sent and decompressed (default 4Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_message_bytes: Option<Quantity>,
+    /// Most messages in one request; 0 is no limit (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000000000))]
+    pub max_messages: Option<i64>,
+    /// Most fields and elements in one message (default 100000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10000000))]
+    pub max_fields: Option<i64>,
+    /// A method the descriptors do not have: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_method: Option<CheckActionSpec>,
+    /// A field number the message type does not have: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_field: Option<CheckActionSpec>,
+}
+
+/// `protocols.websocket`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxMessageBytes must be between 1 and 16Mi"}
+]))]
+pub struct WebSocketSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Longest message, decompressed (default 1Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_message_bytes: Option<Quantity>,
+    /// Most messages per second from one client connection; 0 is no limit (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000000))]
+    pub max_messages_per_second: Option<i64>,
+    /// Allow binary messages from the client (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<bool>,
+    /// Inspect messages of the backend too (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_client: Option<bool>,
+    /// Refuse text messages of the client that are not JSON (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_json: Option<bool>,
+}
+
+/// `protocols.ai`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTrafficSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Model Context Protocol servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpSpec>,
+    /// LLM APIs with a JSON body in the common chat, messages or completion form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmSpec>,
+    /// Signals of prompt injection in tool arguments and prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_injection: Option<PromptInjectionSpec>,
+}
+
+/// `protocols.ai.mcp`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1 and 16Mi"},
+    {"rule": "!has(self.maxArgumentBytes) || (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxArgumentBytes must be between 1 and 16Mi"}
+]))]
+pub struct McpSpec {
+    /// Paths of the endpoints (default `/mcp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    pub paths: Option<Vec<String>>,
+    /// Allowed methods; an entry that ends with `*` is a prefix (default every method).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    #[schemars(inner(length(min = 1, max = 256)))]
+    pub methods: Option<Vec<String>>,
+    /// Tools a `tools/call` may name; same form (default every tool).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    #[schemars(inner(length(min = 1, max = 256)))]
+    pub tools: Option<Vec<String>>,
+    /// Longest request body (default 1Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<Quantity>,
+    /// Most messages in a batch (default 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub max_batch: Option<i64>,
+    /// Longest `arguments` of a tool call (default 256Ki).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_argument_bytes: Option<Quantity>,
+}
+
+/// `protocols.ai.llm`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1 and 16Mi"}
+]))]
+pub struct LlmSpec {
+    /// Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+    /// `/v1/completions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    pub paths: Option<Vec<String>>,
+    /// Allowed models; an entry that ends with `*` is a prefix (default every model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    #[schemars(inner(length(min = 1, max = 256)))]
+    pub models: Option<Vec<String>>,
+    /// Longest request body (default 4Mi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<Quantity>,
+    /// Most messages in one request (default 1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000))]
+    pub max_messages: Option<i64>,
+    /// Most characters of prompt text (default 1000000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000000))]
+    pub max_prompt_chars: Option<i64>,
+    /// Most output tokens a request may ask for; 0 is no limit (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1000000000))]
+    pub max_output_tokens: Option<i64>,
+}
+
+/// `protocols.ai.promptInjection`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(has(self.action) && self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct PromptInjectionSpec {
+    /// `ignore`, `count` (default: a finding without a score) or `score`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<PromptInjectionActionSpec>,
+    /// Score of a finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
+/// What a prompt-injection signal does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptInjectionActionSpec {
+    /// Not looked for.
+    Ignore,
+    /// A finding without a score.
+    Count,
+    /// A finding with a score.
+    Score,
+}
+
+/// `ipReputation` (Enterprise `feeds.ipReputation`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IpReputationSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule
+    /// feed installs. Another namespace needs a ReferenceGrant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))", "message": "ruleSetRefs must be unique"}]))]
+    pub rule_set_refs: Option<Vec<ObjectRef>>,
+    /// Action per category; categories without an entry are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("minProperties" = 1, "maxProperties" = 64))]
+    pub categories: Option<BTreeMap<String, ReputationActionSpec>>,
+}
+
+/// `ipReputation.categories.<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct ReputationActionSpec {
+    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    pub action: ReputationActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
+/// What happens to a request from a listed address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReputationActionKind {
+    /// Record a finding.
+    #[default]
+    Log,
+    /// Record a finding and tag the request.
+    Tag,
+    /// Add to the anomaly score.
+    Score,
+    /// Refuse the request.
+    Block,
+}
+
+/// `ddosProtection` (Enterprise `ddos.adaptive`): protection of a route against a rate far
+/// above its learned baseline while the backend shows distress. Each data-plane pod learns on
+/// its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DdosProtectionSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `monitor` (default: only record what would be shed) or `enforce`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DdosModeSpec>,
+    /// A route is judged only above this many requests per second (default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000000000))]
+    pub min_requests_per_second: Option<i64>,
+    /// Rate in percent of the baseline that counts as an attack (default 300: three times).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 101, max = 100000))]
+    pub rate_percent: Option<i64>,
+    /// Response time in percent of the baseline that counts as distress (default 300).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 101, max = 100000))]
+    pub latency_percent: Option<i64>,
+    /// Seconds of normal traffic before the baseline is used (default 600).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 10, max = 86400))]
+    pub learning_seconds: Option<i64>,
+    /// `Retry-After` of a shed request in seconds (default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    pub retry_after_seconds: Option<i64>,
+}
+
+/// Mode of `ddosProtection`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DdosModeSpec {
+    /// Only findings.
+    Monitor,
+    /// Shed traffic.
+    Enforce,
+}

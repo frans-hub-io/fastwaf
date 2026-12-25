@@ -1983,7 +1983,9 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                orders_remote(json!({"responseInspection": {"noop": {"level": 1}}})),
+                orders_remote(
+                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 1}}),
+                ),
             )
             .await;
             wait_condition(
@@ -2107,8 +2109,10 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                orders_remote(json!({"responseInspection": {"noop": {"level": 2}},
-                                     "bodyLimits": {"maxBodyBytes": "4Mi"}})),
+                orders_remote(
+                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 2},
+                                     "bodyLimits": {"maxBodyBytes": "4Mi"}}),
+                ),
             )
             .await;
             let (_, _, generation, msg) = wait_condition(

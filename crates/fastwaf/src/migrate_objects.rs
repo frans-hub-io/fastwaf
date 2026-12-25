@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
-use fastwaf_controller::apispec::{self, FastWafApiSpec, FastWafApiSpecSpec, MAX_GZIP_CHARS};
+use fastwaf_controller::apispec::{
+    self, ApiSpecType, FastWafApiSpec, FastWafApiSpecSpec, MAX_GZIP_CHARS,
+};
 use fastwaf_controller::crd::{GROUP, KIND};
 use fastwaf_controller::offline::read_documents;
 use fastwaf_controller::ruleset::{self, FastWafRuleSet, RuleSetType};
@@ -214,10 +216,12 @@ impl Converter {
         let name = object_name(&map.1, key, keys);
         let spec = match self.content(map, key)? {
             Content::Text(t) => FastWafApiSpecSpec {
+                r#type: ApiSpecType::Openapi,
                 document: Some(t),
                 gzip: None,
             },
             Content::Gzip(b64) if b64.len() <= MAX_GZIP_CHARS => FastWafApiSpecSpec {
+                r#type: ApiSpecType::Openapi,
                 document: None,
                 gzip: Some(b64),
             },

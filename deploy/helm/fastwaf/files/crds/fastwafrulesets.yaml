@@ -39,6 +39,18 @@ spec:
           spec:
             description: "`FastWafRuleSet` spec."
             properties:
+              addresses:
+                additionalProperties:
+                  items:
+                    maxLength: 43
+                    minLength: 2
+                    type: string
+                  maxItems: 100000
+                  type: array
+                description: "`ipReputation`: IPv4 and IPv6 addresses and networks per category."
+                maxProperties: 64
+                minProperties: 1
+                type: object
               product:
                 description: Protected product (`virtualPatches` only).
                 maxLength: 128
@@ -79,11 +91,13 @@ spec:
                 type: string
               type:
                 description: |-
-                  `signatures` (scored rules, `signatures.ruleSetRefs`) or `virtualPatches` (a CVE rule
-                  pack, `virtualPatchRefs`: one match blocks).
+                  `signatures` (scored rules, `signatures.ruleSetRefs`), `virtualPatches` (a CVE rule
+                  pack, `virtualPatchRefs`: one match blocks) or `ipReputation` (address lists,
+                  `ipReputation.ruleSetRefs`).
                 enum:
                 - signatures
                 - virtualPatches
+                - ipReputation
                 type: string
               version:
                 description: Version, shown in statuses and audit events.
@@ -92,12 +106,15 @@ spec:
                 nullable: true
                 type: string
             required:
-            - rules
             - type
             type: object
             x-kubernetes-validations:
             - message: type virtualPatches requires version and product; product is only used with it
               rule: "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)"
+            - message: type ipReputation requires addresses, the other types require rules
+              rule: "self.type == 'ipReputation' ? (has(self.addresses) && !has(self.rules)) : (has(self.rules) && !has(self.addresses))"
+            - message: stage count is not used with type ipReputation; the policy chooses the action
+              rule: self.type != 'ipReputation' || self.stage == 'block'
           status:
             description: "`FastWafRuleSet` status."
             nullable: true
@@ -147,7 +164,7 @@ spec:
                 nullable: true
                 type: integer
               rules:
-                description: Rules loaded.
+                description: Rules loaded, or address ranges of type `ipReputation`.
                 format: int64
                 nullable: true
                 type: integer

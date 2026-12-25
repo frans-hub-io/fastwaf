@@ -30,7 +30,9 @@ use crate::crd::{
     FailureModeSpec, ModeSpec, ParentReference, PolicySettings, StaticActionSpec, StaticMatchSpec,
     StaticRuleSpec,
 };
+use crate::entitlements::inspection_fields;
 use crate::failopen::{Bound, FailOpenExtension};
+use crate::inspection;
 use crate::merge::{Layer, merge_chain};
 use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World, kind_str};
 
@@ -409,6 +411,8 @@ struct GatewayContribution {
     blame: PolicyKey,
     /// The most specific route-level contributor that sets `bodyLimits.maxBodyBytes`.
     tenant_body: Option<PolicyKey>,
+    /// The most specific route-level contributor that sets `responseInspection`.
+    tenant_response: Option<PolicyKey>,
     /// Gateway-facing settings.
     settings: GlueSettings,
 }
@@ -416,16 +420,46 @@ struct GatewayContribution {
 /// True when the serving generation of `key` sets `bodyLimits.maxBodyBytes` in `defaults` or
 /// `overrides`.
 fn sets_max_body(resolutions: &BTreeMap<PolicyKey, PolicyResolution>, key: &PolicyKey) -> bool {
-    let Some(rp) = resolutions.get(key).and_then(|r| r.serving.as_ref()) else {
-        return false;
+    any_layer(resolutions, key, |s| {
+        s.body_limits
+            .as_ref()
+            .is_some_and(|b| b.max_body_bytes.is_some())
+    })
+}
+
+/// The most specific route-level policies of `eff` that set `bodyLimits.maxBodyBytes` and
+/// `responseInspection`.
+fn tenant_buffers(
+    resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+    eff: &Effective,
+) -> (Option<PolicyKey>, Option<PolicyKey>) {
+    let tenant = |sets: &dyn Fn(&PolicyKey) -> bool| {
+        eff.chain
+            .iter()
+            .rev()
+            .find(|(l, k)| !is_owner_level(*l) && sets(k))
+            .map(|(_, k)| k.clone())
     };
-    [&rp.spec.defaults, &rp.spec.overrides]
-        .into_iter()
-        .flatten()
-        .any(|s| {
-            s.body_limits
-                .as_ref()
-                .is_some_and(|b| b.max_body_bytes.is_some())
+    (
+        tenant(&|k| sets_max_body(resolutions, k)),
+        tenant(&|k| any_layer(resolutions, k, |s| s.response_inspection.is_some())),
+    )
+}
+
+/// True when `is` holds for the `defaults` or `overrides` of the serving generation of `key`.
+fn any_layer(
+    resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+    key: &PolicyKey,
+    is: impl Fn(&PolicySettings) -> bool,
+) -> bool {
+    resolutions
+        .get(key)
+        .and_then(|r| r.serving.as_ref())
+        .is_some_and(|rp| {
+            [&rp.spec.defaults, &rp.spec.overrides]
+                .into_iter()
+                .flatten()
+                .any(is)
         })
 }
 
@@ -656,6 +690,32 @@ impl Planner<'_, '_> {
         }
     }
 
+    /// Reports the fields of `p` that an effective policy uses and the gateway cannot serve.
+    fn note_unsupported(
+        &mut self,
+        p: &PolicyKey,
+        kind: GatewayKind,
+        anc: &ParentReference,
+        eff: &Effective,
+    ) {
+        for (field, why) in inspection::unsupported(&eff.plugins, kind) {
+            let own = any_layer(self.input.resolutions, p, |s| {
+                inspection_fields(s).iter().any(|(path, ..)| *path == field)
+            });
+            if own {
+                self.issue(
+                    p,
+                    anc.clone(),
+                    "FieldUnsupported",
+                    format!(
+                        "{field} has no effect on Gateways of {}: {why}; the other settings apply",
+                        kind.as_str()
+                    ),
+                );
+            }
+        }
+    }
+
     /// Records an effective policy computed at `anchor` for every policy of its chain.
     fn contribute(&mut self, anchor: &Anchor, chain: &[(Level, PolicyKey)], eff: &Effective) {
         let kind = anchor.gateway.as_ref().and_then(|g| self.kind_of(g));
@@ -663,7 +723,7 @@ impl Planner<'_, '_> {
             if !eff.chain.iter().any(|(_, k)| k == p) {
                 continue;
             }
-            let anc = match (&anchor.gateway, level) {
+            let anc: ParentReference = match (&anchor.gateway, level) {
                 (Some(g), Level::Listener) => gateway_ref(g, anchor.listener.as_deref()),
                 (Some(g), _) => gateway_ref(g, None),
                 (None, _) => match &anchor.route {
@@ -675,10 +735,11 @@ impl Planner<'_, '_> {
                 .contributions
                 .entry(p.clone())
                 .or_default()
-                .entry(anc)
+                .entry(anc.clone())
                 .or_default()
                 .insert(eff.digest);
             if let Some(k) = kind {
+                self.note_unsupported(p, k, &anc, eff);
                 self.settings
                     .entry((p.clone(), k))
                     .or_default()
@@ -696,21 +757,14 @@ impl Planner<'_, '_> {
         if let Some(g) = &anchor.gateway
             && let Some((_, p)) = eff.chain.last()
         {
-            let tenant_body = eff
-                .chain
-                .iter()
-                .rev()
-                .find(|(l, k)| {
-                    matches!(l, Level::Route | Level::RouteRule)
-                        && sets_max_body(self.input.resolutions, k)
-                })
-                .map(|(_, k)| k.clone());
+            let (tenant_body, tenant_response) = tenant_buffers(self.input.resolutions, eff);
             self.per_gateway
                 .entry(g.clone())
                 .or_default()
                 .push(GatewayContribution {
                     blame: p.clone(),
                     tenant_body,
+                    tenant_response,
                     settings: eff.glue.clone(),
                 });
         }
@@ -852,12 +906,7 @@ impl Planner<'_, '_> {
         let Some((_, blame)) = eff.chain.last() else {
             return;
         };
-        let tenant_body = eff
-            .chain
-            .iter()
-            .rev()
-            .find(|(l, k)| !is_owner_level(*l) && sets_max_body(self.input.resolutions, k))
-            .map(|(_, k)| k.clone());
+        let (tenant_body, tenant_response) = tenant_buffers(self.input.resolutions, eff);
         for g in gateways {
             self.per_gateway
                 .entry(g.clone())
@@ -865,6 +914,7 @@ impl Planner<'_, '_> {
                 .push(GatewayContribution {
                     blame: blame.clone(),
                     tenant_body: tenant_body.clone(),
+                    tenant_response: tenant_response.clone(),
                     settings: eff.glue.clone(),
                 });
         }
@@ -1218,12 +1268,15 @@ pub async fn plan_gateway(input: &PlanInput<'_>, resolver: &mut Resolver) -> Pla
             .ancestors
             .insert(p.key.clone(), ancestors_of(input.analysis, &p.key));
     }
+    pl.resolver.for_gateway_proxies(true);
     let routes = bind_routes(&mut pl).await;
+    pl.resolver.for_gateway_proxies(false);
     finish(pl, routes, Vec::new())
 }
 
 /// Computes the desired state.
 pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
+    resolver.for_gateway_proxies(false);
     let mut pl = Planner::new(input, resolver);
     let a = input.analysis;
     for p in &input.world.policies {
@@ -1655,6 +1708,22 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             } else {
                 buffered.push(s.max_body_bytes);
             }
+            if let Some(tenant) = &c.tenant_response
+                && s.max_response_body_bytes > ceiling
+            {
+                pl.issue(
+                    tenant,
+                    gateway_ref(g, None),
+                    "BufferLimitTooSmall",
+                    format!(
+                        "responseInspection.maxBodyBytes {} is above the ceiling {} for route-level policies on Gateway {}/{} ({}); the Gateway buffer is not raised above it for this policy",
+                        s.max_response_body_bytes, ceiling, g.0, g.1, ceiling_source
+                    ),
+                );
+                buffered.push(ceiling);
+            } else {
+                buffered.push(s.max_response_body_bytes);
+            }
         }
         let max_body = buffered.into_iter().max().unwrap_or(1024 * 1024);
         let user_listener = input.user.listener.get(g).cloned();
@@ -1675,14 +1744,14 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                     let limit = user_listener.as_ref().and_then(|u| u.buffer_limit_bytes);
                     for c in &contributions {
                         let s = &c.settings;
-                        if limit.is_none_or(|l| s.max_body_bytes > l) {
+                        if limit.is_none_or(|l| s.max_buffered_bytes() > l) {
                             pl.issue(
                                 &c.blame,
                                 gateway_ref(g, None),
                                 "BufferLimitTooSmall",
                                 format!(
                                     "the user-owned listener policy on Gateway {}/{} buffers less than maxBodyBytes {}",
-                                    g.0, g.1, s.max_body_bytes
+                                    g.0, g.1, s.max_buffered_bytes()
                                 ),
                             );
                         }

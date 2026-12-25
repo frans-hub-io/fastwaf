@@ -96,7 +96,8 @@ pub(crate) async fn run(
     gateway: Option<Arc<GatewayWaf>>,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    let plugins = (wiring.controller_plugins)(&cfg);
+    let mut plugins = (wiring.controller_plugins)(&cfg);
+    plugins.inspection = (wiring.registry)();
     let licensing = (wiring.licensing)(&cfg);
     let options = ControllerOptions {
         serve_admin: true,

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use fastwaf_core::{BoxFut, Diagnostic, Digest, Feature, PolicyKey};
+use fastwaf_core::{BoxFut, Diagnostic, Digest, Feature, PluginRegistry, PolicyKey};
 use fastwaf_glue::GlueGenerator;
 use fastwaf_ir::{ApiModel, ExtensionIr};
 use kube::core::DynamicObject;
@@ -342,6 +342,9 @@ pub struct ControllerPlugins {
     pub glue: Vec<Arc<dyn GlueGenerator>>,
     /// Policy extensions.
     pub extensions: Vec<Arc<dyn PolicyExtension>>,
+    /// The data-plane plugins of this build. Policies are compiled with them before they are
+    /// published, and a policy whose plugin is not here is refused.
+    pub inspection: PluginRegistry,
 }
 
 impl ControllerPlugins {
@@ -366,6 +369,7 @@ impl ControllerPlugins {
             sources: crate::sources::community_sources_with(file),
             glue: fastwaf_glue::community_generators(),
             extensions: Vec::new(),
+            inspection: PluginRegistry::new(),
         }
     }
 

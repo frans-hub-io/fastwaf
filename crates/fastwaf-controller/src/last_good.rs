@@ -30,7 +30,7 @@ use kube::Api;
 use kube::api::{ListParams, ObjectMeta, PostParams};
 use serde::{Deserialize, Serialize};
 
-use crate::crd::{FastWafPolicySpec, ObjectRef, OpenApiSourceSpec, PatchStageSpec};
+use crate::crd::{FastWafPolicySpec, JwksSpec, ObjectRef, OpenApiSourceSpec, PatchStageSpec};
 use crate::installation::FastWafInstallationSpec;
 use crate::plugin::FetchedDocument;
 
@@ -66,6 +66,14 @@ pub enum HeldRef {
     },
     /// `virtualPatchRefs[]` entry.
     Pack(ObjectRef),
+    /// `protocols.grpc.descriptorSetRef`.
+    DescriptorSet(ObjectRef),
+    /// `protocols.graphql.schemaRef`.
+    GraphqlSchema(ObjectRef),
+    /// `ipReputation.ruleSetRefs[]` entry.
+    Addresses(ObjectRef),
+    /// `rateLimits[].identity.jwt.jwks` with a `url`.
+    KeySet(Box<JwksSpec>),
 }
 
 /// A document a resolved policy holds.

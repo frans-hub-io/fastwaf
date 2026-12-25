@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::cluster::{self, ClusterOptions};
 use super::{ToolError, ToolResult};
 use crate::tooling::{
-    HttpRequest, default_route, engine_snapshot, evaluate_detailed, parse_gateway_kind,
+    HttpRequest, default_route, engine_snapshot, evaluate_detailed, new_input, parse_gateway_kind,
     parse_route, resolve_route, route_text,
 };
 
@@ -311,7 +311,7 @@ impl Tools {
         let gk = gateway_kind(kind)?;
         let mut world = match manifests {
             Some(text) => World {
-                input: OfflineInput::new(yaml_docs(text, "the YAML")?),
+                input: new_input(yaml_docs(text, "the YAML")?),
                 source: "manifests",
                 notes: Vec::new(),
                 controller_merge_code: None,
@@ -319,7 +319,7 @@ impl Tools {
             None => {
                 let client = self.client().await?;
                 let w = cluster::read_world(&client, &self.opts).await?;
-                let mut input = OfflineInput::new(w.documents);
+                let mut input = new_input(w.documents);
                 if let Some(c) = w.config {
                     input.config = c;
                 }
@@ -846,7 +846,7 @@ async fn validate_policy(a: ValidateArgs) -> ToolResult {
         schema.insert(policy_name(p, "default"), super::schema::check_policy(p));
     }
     let schema_ok = schema.values().all(|r| r.errors.is_empty());
-    let mut input = OfflineInput::new(docs.clone());
+    let mut input = new_input(docs.clone());
     input.specs = specs;
     input.gateway_kind = gk;
     input.builtin = Some(crs()?);

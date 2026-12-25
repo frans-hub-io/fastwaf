@@ -203,7 +203,7 @@ impl GlueGenerator for TraefikGlue {
         if s.response_headers || s.response_body {
             out.warnings.push(Diagnostic::warning(
                 codes::RESPONSE_UNSUPPORTED,
-                "response processing: Traefik ForwardAuth is request-only",
+                "Traefik ForwardAuth is request-only: responses are not inspected",
             ));
         }
         if !s.request_body {

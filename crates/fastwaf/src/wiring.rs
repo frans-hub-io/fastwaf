@@ -15,7 +15,7 @@ use std::sync::Arc;
 use fastwaf_controller::{
     CommunityEntitlements, ControllerConfig, ControllerPlugins, Entitlements, LicenseStateStore,
 };
-use fastwaf_core::PluginRegistry;
+use fastwaf_core::{Feature, PluginRegistry};
 
 use crate::check_config::CheckConfigRole;
 use crate::cli::ExtraCommand;
@@ -52,8 +52,13 @@ pub struct Licensing {
 pub struct Wiring {
     /// Edition name: printed by `fastwaf version`, used as the metrics `edition` label.
     pub edition: &'static str,
-    /// Data-plane plugins.
+    /// Data-plane plugins that need no configuration. The controller compiles policies with
+    /// them, and the data plane, the proxies of FastWAF's own gateway and the offline
+    /// subcommands run them.
     pub registry: RegistryFn,
+    /// Enterprise features the offline subcommands (`compile`, `test`, `glue`, `conformance`)
+    /// treat as licensed; they read no license (Community: none).
+    pub offline_features: Vec<Feature>,
     /// Data-plane plugins configured from `plugins.<id>`, with their internal-listener services
     /// (Community: none).
     pub dataplane_plugins: DataPlanePluginsFn,
@@ -76,6 +81,7 @@ impl Wiring {
         Wiring {
             edition: crate::EDITION,
             registry: Arc::new(crate::community_registry),
+            offline_features: Vec::new(),
             dataplane_plugins: Arc::new(|_, _| Ok(Vec::new())),
             controller_plugins: Arc::new(|cfg: &ControllerConfig| {
                 ControllerPlugins::community_for(&cfg.sources)

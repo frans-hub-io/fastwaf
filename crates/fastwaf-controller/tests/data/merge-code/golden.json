@@ -1,7 +1,7 @@
 {
   "corpusDigest": "sha256:1b8f732302e1f796d79d18f8d6a3f8d7f87a0045746455797b1d8e463b2fd55c",
   "digest": "sha256:e7b028619631b84dfd35a26e4485339bb823d658eea53d9956c48db0f880d8e1",
-  "mergeCodeVersion": "3",
+  "mergeCodeVersion": "4",
   "output": {
     "bindings": {
       "glue": [

@@ -226,7 +226,7 @@ pub fn gateway_envoy_filter(
         listener_patches.push(json!({
             "applyTo": "LISTENER",
             "match": listener_match(e.port, false),
-            "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer_for(e.settings.max_body_bytes)}},
+            "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer_for(e.settings.max_buffered_bytes())}},
         }));
         out.binding_keys.push(BindingKey::Glue {
             namespace: namespace.to_owned(),
@@ -286,7 +286,7 @@ impl GlueGenerator for IstioGlue {
             by_gateway.entry(t.name.as_str()).or_default().push(t);
         }
         let single = by_gateway.len() == 1;
-        let buffer = buffer_for(input.settings.max_body_bytes);
+        let buffer = buffer_for(input.settings.max_buffered_bytes());
         let mut out = GlueOutput::default();
         for (gateway, targets) in by_gateway {
             let name = if single {

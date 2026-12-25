@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
-use fastwaf_core::{Digest, GatewayKind, Mode, PluginRegistry, PolicyKey, RouteKind, Severity};
+use fastwaf_core::{Digest, GatewayKind, Mode, PolicyKey, RouteKind, Severity};
 use fastwaf_dataplane::SnapshotBuilder;
 use fastwaf_ir::{
     ApiModel, BindingTableIr, CaseVariantKeys, FailureMode, ForwardSource, GlueBindingIr, Level,
@@ -433,7 +433,7 @@ pub fn build_snapshot(
     )
     .unwrap_or(u64::MAX);
     builder
-        .build(0, sequence, &PluginRegistry::new())
+        .build(0, sequence, &crate::tooling::plugins())
         .map_err(|e| anyhow::anyhow!("snapshot does not compile: {e}"))?;
     let manifest = builder
         .write_dir(out, 0, sequence)

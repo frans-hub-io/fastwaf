@@ -536,6 +536,7 @@ fn clap_exit(e: &clap::Error) -> ExitCode {
 }
 
 fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
+    crate::tooling::use_wiring(wiring);
     match cli.command {
         Command::Dataplane(args) => run_dataplane(&args, wiring),
         Command::Controller(args) => crate::controller_cmd::run_controller_wired(&args, wiring),

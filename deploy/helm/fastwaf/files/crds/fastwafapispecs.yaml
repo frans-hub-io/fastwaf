@@ -16,6 +16,9 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Accepted")].status
       name: Accepted
       type: string
@@ -37,32 +40,47 @@ spec:
             description: "`FastWafApiSpec` spec."
             properties:
               document:
-                description: The OpenAPI document (3.0, 3.1 or Swagger 2.0) as YAML or JSON text.
+                description: |-
+                  The OpenAPI document (3.0, 3.1 or Swagger 2.0) as YAML or JSON text, or the GraphQL
+                  schema.
                 maxLength: 1048576
                 minLength: 1
                 nullable: true
                 type: string
               gzip:
                 description: |-
-                  The OpenAPI document compressed with gzip and encoded as base64, for documents that do
-                  not fit as text. The decompressed size is limited by the controller's
+                  The document compressed with gzip and encoded as base64, for descriptor sets and for
+                  documents that do not fit as text. The decompressed size is limited by the controller's
                   `sources.maxSpecBytes` (default 8 MiB).
                 maxLength: 1400000
                 minLength: 1
                 nullable: true
                 pattern: ^[A-Za-z0-9+/\s]+={0,2}\s*$
                 type: string
+              type:
+                default: openapi
+                description: |-
+                  `openapi` (default), `protobufDescriptorSet` (a serialized `FileDescriptorSet` with its
+                  imports, always in `gzip`) or `graphqlSchema` (a schema in the GraphQL schema
+                  language).
+                enum:
+                - openapi
+                - protobufDescriptorSet
+                - graphqlSchema
+                type: string
             type: object
             x-kubernetes-validations:
             - message: exactly one of document, gzip is required
               rule: has(self.document) != has(self.gzip)
+            - message: type protobufDescriptorSet requires gzip
+              rule: self.type != 'protobufDescriptorSet' || has(self.gzip)
           status:
             description: "`FastWafApiSpec` status."
             nullable: true
             properties:
               conditions:
                 default: []
-                description: "`Accepted`: `True` when the document parsed as an OpenAPI document."
+                description: "`Accepted`: `True` when the document parsed as its type."
                 items:
                   description: "`metav1.Condition`."
                   properties:

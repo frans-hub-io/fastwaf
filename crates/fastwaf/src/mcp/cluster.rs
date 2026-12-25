@@ -160,11 +160,16 @@ pub fn referenced_objects(policy: &Value) -> BTreeSet<(&'static str, String, Str
             ("openapi/sources", "/apiSpecRef", apispec::KIND),
             ("signatures/ruleSetRefs", "", ruleset::KIND),
             ("virtualPatchRefs", "", ruleset::KIND),
+            ("ipReputation/ruleSetRefs", "", ruleset::KIND),
+            ("protocols/graphql/schemaRef", "", apispec::KIND),
+            ("protocols/grpc/descriptorSetRef", "", apispec::KIND),
         ] {
-            let items = policy
-                .pointer(&format!("/spec/{block}/{path}"))
-                .and_then(Value::as_array);
-            for r in items.into_iter().flatten().filter_map(|i| i.pointer(field)) {
+            let items = match policy.pointer(&format!("/spec/{block}/{path}")) {
+                Some(Value::Array(list)) => list.as_slice(),
+                Some(one) => std::slice::from_ref(one),
+                None => &[],
+            };
+            for r in items.iter().filter_map(|i| i.pointer(field)) {
                 if let Some(name) = r.get("name").and_then(Value::as_str) {
                     let ns = r.get("namespace").and_then(Value::as_str).unwrap_or(own);
                     out.insert((kind, ns.to_owned(), name.to_owned()));
@@ -326,6 +331,8 @@ mod tests {
             "defaults": {
                 "openapi": {"sources": [{"name": "o", "apiSpecRef": {"name": "orders"}}, {"name": "i", "inline": "x"}]},
                 "signatures": {"ruleSetRefs": [{"name": "rules", "namespace": "sec"}]},
+                "protocols": {"graphql": {"schemaRef": {"name": "schema"}}},
+                "ipReputation": {"ruleSetRefs": [{"name": "lists"}]},
             },
             "overrides": {"virtualPatchRefs": [{"name": "strapi", "namespace": "sec"}]},
         }});
@@ -334,8 +341,10 @@ mod tests {
             referenced_objects(&p).into_iter().collect::<Vec<_>>(),
             [
                 own(apispec::KIND, "shop", "orders"),
+                own(apispec::KIND, "shop", "schema"),
                 own(ruleset::KIND, "sec", "rules"),
                 own(ruleset::KIND, "sec", "strapi"),
+                own(ruleset::KIND, "shop", "lists"),
             ]
         );
         assert_eq!(fastwaf_resource(ruleset::KIND).plural, "fastwafrulesets");

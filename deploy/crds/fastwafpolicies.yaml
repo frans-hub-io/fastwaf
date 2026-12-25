@@ -160,6 +160,57 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  ddosProtection:
+                    description: Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      latencyPercent:
+                        description: Response time in percent of the baseline that counts as distress (default 300).
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 101.0
+                        nullable: true
+                        type: integer
+                      learningSeconds:
+                        description: Seconds of normal traffic before the baseline is used (default 600).
+                        format: int64
+                        maximum: 86400.0
+                        minimum: 10.0
+                        nullable: true
+                        type: integer
+                      minRequestsPerSecond:
+                        description: A route is judged only above this many requests per second (default 50).
+                        format: int64
+                        maximum: 1000000000.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      mode:
+                        description: Mode of `ddosProtection`.
+                        enum:
+                        - monitor
+                        - enforce
+                        nullable: true
+                        type: string
+                      ratePercent:
+                        description: "Rate in percent of the baseline that counts as an attack (default 300: three times)."
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 101.0
+                        nullable: true
+                        type: integer
+                      retryAfterSeconds:
+                        description: "`Retry-After` of a shed request in seconds (default 10)."
+                        format: int64
+                        maximum: 3600.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                    type: object
                   exclusions:
                     description: Rule exclusions.
                     items:
@@ -245,6 +296,86 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  ipReputation:
+                    description: >-
+                      Actions for client addresses on reputation lists (Enterprise
+                      `feeds.ipReputation`).
+                    nullable: true
+                    properties:
+                      categories:
+                        additionalProperties:
+                          description: "`ipReputation.categories.<name>`."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          type: object
+                          x-kubernetes-validations:
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        description: Action per category; categories without an entry are ignored.
+                        maxProperties: 64
+                        minProperties: 1
+                        nullable: true
+                        type: object
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      ruleSetRefs:
+                        description: |-
+                          Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule
+                          feed installs. Another namespace needs a ReferenceGrant.
+                        items:
+                          description: |-
+                            A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                            needs a ReferenceGrant there.
+                          properties:
+                            name:
+                              description: Object name.
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                            namespace:
+                              description: Namespace; default the policy's namespace.
+                              maxLength: 63
+                              minLength: 1
+                              nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        maxItems: 8
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: ruleSetRefs must be unique
+                          rule: "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))"
+                    type: object
                   limits:
                     description: Header, argument, JSON and multipart limits.
                     nullable: true
@@ -776,6 +907,378 @@ spec:
                         nullable: true
                         type: array
                     type: object
+                  protocols:
+                    description: GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+                    nullable: true
+                    properties:
+                      ai:
+                        description: Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+                        nullable: true
+                        properties:
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          llm:
+                            description: LLM APIs with a JSON body in the common chat, messages or completion form.
+                            nullable: true
+                            properties:
+                              maxBodyBytes:
+                                description: Longest request body (default 4Mi).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              maxMessages:
+                                description: Most messages in one request (default 1000).
+                                format: int64
+                                maximum: 1000000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              maxOutputTokens:
+                                description: Most output tokens a request may ask for; 0 is no limit (default).
+                                format: int64
+                                maximum: 1000000000.0
+                                minimum: 0.0
+                                nullable: true
+                                type: integer
+                              maxPromptChars:
+                                description: Most characters of prompt text (default 1000000).
+                                format: int64
+                                maximum: 100000000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              models:
+                                description: Allowed models; an entry that ends with `*` is a prefix (default every model).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              paths:
+                                description: |-
+                                  Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+                                  `/v1/completions`).
+                                items:
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: ^/
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                nullable: true
+                                type: array
+                            type: object
+                            x-kubernetes-validations:
+                            - message: maxBodyBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                          mcp:
+                            description: Model Context Protocol servers.
+                            nullable: true
+                            properties:
+                              maxArgumentBytes:
+                                description: Longest `arguments` of a tool call (default 256Ki).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              maxBatch:
+                                description: Most messages in a batch (default 20).
+                                format: int64
+                                maximum: 1000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              maxBodyBytes:
+                                description: Longest request body (default 1Mi).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              methods:
+                                description: Allowed methods; an entry that ends with `*` is a prefix (default every method).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              paths:
+                                description: Paths of the endpoints (default `/mcp`).
+                                items:
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: ^/
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              tools:
+                                description: Tools a `tools/call` may name; same form (default every tool).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                            type: object
+                            x-kubernetes-validations:
+                            - message: maxBodyBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                            - message: maxArgumentBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxArgumentBytes) || (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))"
+                          promptInjection:
+                            description: Signals of prompt injection in tool arguments and prompts.
+                            nullable: true
+                            properties:
+                              action:
+                                description: What a prompt-injection signal does.
+                                enum:
+                                - ignore
+                                - count
+                                - score
+                                nullable: true
+                                type: string
+                              score:
+                                description: Score of a finding.
+                                format: int64
+                                maximum: 1000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                            type: object
+                            x-kubernetes-validations:
+                            - message: action score requires score, and score requires action score
+                              rule: (has(self.action) && self.action == 'score') == has(self.score)
+                        type: object
+                      graphql:
+                        description: GraphQL endpoints (feature `graphql.schema`).
+                        nullable: true
+                        properties:
+                          defaultListSize:
+                            description: |-
+                              Items assumed for a list field without a `first`, `last` or `limit` argument (default
+                              10).
+                            format: int64
+                            maximum: 100000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          fieldCosts:
+                            additionalProperties:
+                              format: int64
+                              type: integer
+                            description: >-
+                              Cost of single fields as `Type.field`, or `field` without a schema (default 1
+                              each).
+                            maxProperties: 256
+                            nullable: true
+                            type: object
+                          introspection:
+                            description: Allow `__schema` and `__type` (default false).
+                            nullable: true
+                            type: boolean
+                          maxAliases:
+                            description: Most aliased fields with fragments expanded (default 30).
+                            format: int64
+                            maximum: 100000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          maxBatch:
+                            description: Most operations in one batch (default 10).
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxCost:
+                            description: Highest total cost (default 10000).
+                            format: int64
+                            maximum: 1000000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxDepth:
+                            description: Deepest field nesting with fragments expanded (default 15).
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxTokens:
+                            description: Most tokens in one document (default 10000).
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          paths:
+                            description: |-
+                              Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+                              are inspected on every path.
+                            items:
+                              maxLength: 1024
+                              minLength: 1
+                              pattern: ^/
+                              type: string
+                            maxItems: 32
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          persistedQueries:
+                            description: >-
+                              Allow requests that name a stored query by its hash without its text (default
+                              false).
+                            nullable: true
+                            type: boolean
+                          schemaRef:
+                            description: |-
+                              `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and
+                              list sizes come only from `first`, `last` and `limit` arguments.
+                            nullable: true
+                            properties:
+                              name:
+                                description: Object name.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              namespace:
+                                description: Namespace; default the policy's namespace.
+                                maxLength: 63
+                                minLength: 1
+                                nullable: true
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          unknownField:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
+                      grpc:
+                        description: gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+                        nullable: true
+                        properties:
+                          descriptorSetRef:
+                            description: "`FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy."
+                            nullable: true
+                            properties:
+                              name:
+                                description: Object name.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              namespace:
+                                description: Namespace; default the policy's namespace.
+                                maxLength: 63
+                                minLength: 1
+                                nullable: true
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          maxDepth:
+                            description: Deepest message nesting (default 32).
+                            format: int64
+                            maximum: 100.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxFields:
+                            description: Most fields and elements in one message (default 100000).
+                            format: int64
+                            maximum: 10000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxMessageBytes:
+                            description: Longest message, as sent and decompressed (default 4Mi).
+                            nullable: true
+                            x-kubernetes-int-or-string: true
+                          maxMessages:
+                            description: Most messages in one request; 0 is no limit (default).
+                            format: int64
+                            maximum: 1000000000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          unknownField:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          unknownMethod:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: maxMessageBytes must be between 1 and 16Mi
+                          rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
+                      websocket:
+                        description: |-
+                          Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+                          gateway passes them.
+                        nullable: true
+                        properties:
+                          binary:
+                            description: Allow binary messages from the client (default true).
+                            nullable: true
+                            type: boolean
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          maxMessageBytes:
+                            description: Longest message, decompressed (default 1Mi).
+                            nullable: true
+                            x-kubernetes-int-or-string: true
+                          maxMessagesPerSecond:
+                            description: Most messages per second from one client connection; 0 is no limit (default).
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          requireJson:
+                            description: Refuse text messages of the client that are not JSON (default false).
+                            nullable: true
+                            type: boolean
+                          toClient:
+                            description: Inspect messages of the backend too (default false).
+                            nullable: true
+                            type: boolean
+                        type: object
+                        x-kubernetes-validations:
+                        - message: maxMessageBytes must be between 1 and 16Mi
+                          rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
+                    type: object
                   rateLimits:
                     description: >-
                       Local rate limits, checked before route matching and signatures (429 with
@@ -793,15 +1296,159 @@ spec:
                           nullable: true
                           type: integer
                         distributed:
-                          description: Distributed counting (Enterprise).
+                          description: |-
+                            Count over all data-plane pods in the shared store of the installation (Enterprise
+                            `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
                           nullable: true
                           type: boolean
                         identity:
-                          description: JWT claim or API key header for identity keys (Enterprise).
-                          maxLength: 256
-                          minLength: 1
+                          description: |-
+                            Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
+                            `ratelimit.identityKeys`).
                           nullable: true
-                          type: string
+                          properties:
+                            apiKey:
+                              description: "Key `apiKey`: where the key is."
+                              nullable: true
+                              properties:
+                                header:
+                                  description: Header that carries the key.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                query:
+                                  description: Query parameter that carries the key.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of header, query is required
+                                rule: has(self.header) != has(self.query)
+                            fallbackKey:
+                              description: Key of requests without an identity.
+                              enum:
+                              - clientIP
+                              - route
+                              - clientIPAndRoute
+                              nullable: true
+                              type: string
+                            jwt:
+                              description: "Key `jwtClaim`: a claim of a verified token."
+                              nullable: true
+                              properties:
+                                audiences:
+                                  description: Accepted `aud` values (default any).
+                                  items:
+                                    maxLength: 512
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  nullable: true
+                                  type: array
+                                claim:
+                                  description: Claim that identifies the caller, a string or an integer (default `sub`).
+                                  maxLength: 256
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                header:
+                                  description: Header with the token, with or without `Bearer` (default `authorization`).
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                issuers:
+                                  description: Accepted `iss` values (default any).
+                                  items:
+                                    maxLength: 512
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  nullable: true
+                                  type: array
+                                jwks:
+                                  description: Public keys that verify the token.
+                                  properties:
+                                    inline:
+                                      description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                      maxLength: 16384
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                    refreshInterval:
+                                      description: |-
+                                        How often the address is read (default 5m, at least the controller's
+                                        `sources.remote.minRefreshSeconds`, at most 24h).
+                                      nullable: true
+                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: refreshInterval must be at most 24h
+                                        rule: duration(self) <= duration('24h')
+                                    url:
+                                      description: |-
+                                        Address of the key set. The controller fetches it with the settings of remote
+                                        specification sources and keeps the last good set when a fetch fails.
+                                      nullable: true
+                                      properties:
+                                        caCertificates:
+                                          description: |-
+                                            CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                            `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                          maxLength: 65536
+                                          minLength: 1
+                                          nullable: true
+                                          type: string
+                                          x-kubernetes-validations:
+                                          - message: caCertificates must hold PEM certificates only
+                                            rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                        secretRef:
+                                          description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                          nullable: true
+                                          properties:
+                                            name:
+                                              description: Secret name.
+                                              maxLength: 253
+                                              minLength: 1
+                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                              type: string
+                                          required:
+                                          - name
+                                          type: object
+                                        url:
+                                          description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                          maxLength: 2048
+                                          minLength: 1
+                                          pattern: ^https?://[^\s]+$
+                                          type: string
+                                      required:
+                                      - url
+                                      type: object
+                                      x-kubernetes-validations:
+                                      - message: >-
+                                          caCertificates cannot be combined with secretRef; put the CA certificates into
+                                          key ca.crt of the Secret
+                                        rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: exactly one of inline, url is required
+                                    rule: has(self.inline) != has(self.url)
+                                  - message: refreshInterval is only used with url
+                                    rule: "!has(self.refreshInterval) || has(self.url)"
+                              required:
+                              - jwks
+                              type: object
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of jwt, apiKey is required
+                            rule: has(self.jwt) != has(self.apiKey)
                         key:
                           description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
                           maxLength: 32
@@ -834,13 +1481,204 @@ spec:
                       - name
                       - requests
                       type: object
+                      x-kubernetes-validations:
+                      - message: key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim
+                        rule: (self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))
+                      - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
+                        rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16
                     nullable: true
                     type: array
                   responseInspection:
-                    description: Response inspection (Enterprise, 0.2).
+                    description: |-
+                      Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+                      prevention, error details.
+                    nullable: true
+                    properties:
+                      bodyMode:
+                        description: Delivery of response bodies.
+                        enum:
+                        - buffered
+                        - streamed
+                        nullable: true
+                        type: string
+                      contentTypes:
+                        description: |-
+                          Media ranges whose bodies are inspected; replaces the built-in list of text types (text,
+                          JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole.
+                        items:
+                          maxLength: 255
+                          minLength: 3
+                          type: string
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      dlp:
+                        description: |-
+                          Data that must not leave, and error details of the application (feature
+                          `response.dlp`).
+                        nullable: true
+                        properties:
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          leaks:
+                            description: Stack traces and database errors.
+                            nullable: true
+                            properties:
+                              action:
+                                description: What a response with error details does.
+                                enum:
+                                - log
+                                - replace
+                                - block
+                                nullable: true
+                                type: string
+                              anyStatus:
+                                description: |-
+                                  Look at every response, not only at those with a status of 400 and above (default
+                                  false).
+                                nullable: true
+                                type: boolean
+                              databaseErrors:
+                                description: Look for database error messages (default true).
+                                nullable: true
+                                type: boolean
+                              stackTraces:
+                                description: Look for stack traces (default true).
+                                nullable: true
+                                type: boolean
+                            type: object
+                          rules:
+                            description: Data patterns, in order; where several match the same place, the first one acts.
+                            items:
+                              description: "`responseInspection.dlp.rules[]`."
+                              properties:
+                                action:
+                                  description: What a data match does.
+                                  enum:
+                                  - log
+                                  - mask
+                                  - block
+                                  nullable: true
+                                  type: string
+                                detect:
+                                  description: Built-in data detector.
+                                  enum:
+                                  - cardNumber
+                                  - secrets
+                                  - signedTokens
+                                  nullable: true
+                                  type: string
+                                keepLast:
+                                  description: "`mask`: characters left readable at the end, 0–4 (default 0)."
+                                  format: int64
+                                  maximum: 4.0
+                                  minimum: 0.0
+                                  nullable: true
+                                  type: integer
+                                name:
+                                  description: Name (merge key); findings carry `dlp.<name>`.
+                                  maxLength: 63
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                  type: string
+                                pattern:
+                                  description: Your own pattern.
+                                  nullable: true
+                                  properties:
+                                    maxLength:
+                                      description: Longest match in bytes, 1–4096 (default 256).
+                                      format: int64
+                                      maximum: 4096.0
+                                      minimum: 1.0
+                                      nullable: true
+                                      type: integer
+                                    regex:
+                                      description: Regular expression in linear syntax; it must not match the empty string.
+                                      maxLength: 1024
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - regex
+                                  type: object
+                              required:
+                              - name
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of detect, pattern is required
+                                rule: has(self.detect) != has(self.pattern)
+                              - message: keepLast is only used with action mask
+                                rule: "!has(self.keepLast) || (has(self.action) && self.action == 'mask')"
+                            maxItems: 64
+                            nullable: true
+                            type: array
+                            x-kubernetes-validations:
+                            - message: dlp rules must be unique by name
+                              rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        type: object
+                      maxBodyBytes:
+                        description: |-
+                          `buffered`: the longest body that is held back, as sent and after decompression,
+                          1Ki–16Mi (default 1Mi).
+                        nullable: true
+                        x-kubernetes-int-or-string: true
+                      maxRatio:
+                        description: Largest ratio of decompressed to compressed size (default 100).
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      oversizeAction:
+                        description: Oversize action.
+                        enum:
+                        - block
+                        - allowUninspected
+                        nullable: true
+                        type: string
+                      validation:
+                        description: >-
+                          Check responses against the policy's OpenAPI documents (feature
+                          `response.validation`).
+                        nullable: true
+                        properties:
+                          body:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          contentType:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          undocumentedStatus:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
+                    x-kubernetes-validations:
+                    - message: "bodyMode is required: buffered or streamed"
+                      rule: has(self.bodyMode)
+                    - message: maxBodyBytes must be between 1Ki and 16Mi
+                      rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                    - message: contentTypes entries must be type/subtype, type/*, type/*+suffix or */*
+                      rule: "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   shadow:
                     description: "Shadow processing (only with `mode: monitor`)."
                     nullable: true
@@ -1396,6 +2234,57 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  ddosProtection:
+                    description: Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      latencyPercent:
+                        description: Response time in percent of the baseline that counts as distress (default 300).
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 101.0
+                        nullable: true
+                        type: integer
+                      learningSeconds:
+                        description: Seconds of normal traffic before the baseline is used (default 600).
+                        format: int64
+                        maximum: 86400.0
+                        minimum: 10.0
+                        nullable: true
+                        type: integer
+                      minRequestsPerSecond:
+                        description: A route is judged only above this many requests per second (default 50).
+                        format: int64
+                        maximum: 1000000000.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      mode:
+                        description: Mode of `ddosProtection`.
+                        enum:
+                        - monitor
+                        - enforce
+                        nullable: true
+                        type: string
+                      ratePercent:
+                        description: "Rate in percent of the baseline that counts as an attack (default 300: three times)."
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 101.0
+                        nullable: true
+                        type: integer
+                      retryAfterSeconds:
+                        description: "`Retry-After` of a shed request in seconds (default 10)."
+                        format: int64
+                        maximum: 3600.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                    type: object
                   exclusions:
                     description: Rule exclusions.
                     items:
@@ -1481,6 +2370,86 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  ipReputation:
+                    description: >-
+                      Actions for client addresses on reputation lists (Enterprise
+                      `feeds.ipReputation`).
+                    nullable: true
+                    properties:
+                      categories:
+                        additionalProperties:
+                          description: "`ipReputation.categories.<name>`."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          type: object
+                          x-kubernetes-validations:
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        description: Action per category; categories without an entry are ignored.
+                        maxProperties: 64
+                        minProperties: 1
+                        nullable: true
+                        type: object
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      ruleSetRefs:
+                        description: |-
+                          Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule
+                          feed installs. Another namespace needs a ReferenceGrant.
+                        items:
+                          description: |-
+                            A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                            needs a ReferenceGrant there.
+                          properties:
+                            name:
+                              description: Object name.
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                            namespace:
+                              description: Namespace; default the policy's namespace.
+                              maxLength: 63
+                              minLength: 1
+                              nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        maxItems: 8
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: ruleSetRefs must be unique
+                          rule: "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))"
+                    type: object
                   limits:
                     description: Header, argument, JSON and multipart limits.
                     nullable: true
@@ -2012,6 +2981,378 @@ spec:
                         nullable: true
                         type: array
                     type: object
+                  protocols:
+                    description: GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+                    nullable: true
+                    properties:
+                      ai:
+                        description: Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+                        nullable: true
+                        properties:
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          llm:
+                            description: LLM APIs with a JSON body in the common chat, messages or completion form.
+                            nullable: true
+                            properties:
+                              maxBodyBytes:
+                                description: Longest request body (default 4Mi).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              maxMessages:
+                                description: Most messages in one request (default 1000).
+                                format: int64
+                                maximum: 1000000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              maxOutputTokens:
+                                description: Most output tokens a request may ask for; 0 is no limit (default).
+                                format: int64
+                                maximum: 1000000000.0
+                                minimum: 0.0
+                                nullable: true
+                                type: integer
+                              maxPromptChars:
+                                description: Most characters of prompt text (default 1000000).
+                                format: int64
+                                maximum: 100000000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              models:
+                                description: Allowed models; an entry that ends with `*` is a prefix (default every model).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              paths:
+                                description: |-
+                                  Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+                                  `/v1/completions`).
+                                items:
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: ^/
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                nullable: true
+                                type: array
+                            type: object
+                            x-kubernetes-validations:
+                            - message: maxBodyBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                          mcp:
+                            description: Model Context Protocol servers.
+                            nullable: true
+                            properties:
+                              maxArgumentBytes:
+                                description: Longest `arguments` of a tool call (default 256Ki).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              maxBatch:
+                                description: Most messages in a batch (default 20).
+                                format: int64
+                                maximum: 1000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                              maxBodyBytes:
+                                description: Longest request body (default 1Mi).
+                                nullable: true
+                                x-kubernetes-int-or-string: true
+                              methods:
+                                description: Allowed methods; an entry that ends with `*` is a prefix (default every method).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              paths:
+                                description: Paths of the endpoints (default `/mcp`).
+                                items:
+                                  maxLength: 1024
+                                  minLength: 1
+                                  pattern: ^/
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                nullable: true
+                                type: array
+                              tools:
+                                description: Tools a `tools/call` may name; same form (default every tool).
+                                items:
+                                  maxLength: 256
+                                  minLength: 1
+                                  type: string
+                                maxItems: 256
+                                minItems: 1
+                                nullable: true
+                                type: array
+                            type: object
+                            x-kubernetes-validations:
+                            - message: maxBodyBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                            - message: maxArgumentBytes must be between 1 and 16Mi
+                              rule: "!has(self.maxArgumentBytes) || (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))"
+                          promptInjection:
+                            description: Signals of prompt injection in tool arguments and prompts.
+                            nullable: true
+                            properties:
+                              action:
+                                description: What a prompt-injection signal does.
+                                enum:
+                                - ignore
+                                - count
+                                - score
+                                nullable: true
+                                type: string
+                              score:
+                                description: Score of a finding.
+                                format: int64
+                                maximum: 1000.0
+                                minimum: 1.0
+                                nullable: true
+                                type: integer
+                            type: object
+                            x-kubernetes-validations:
+                            - message: action score requires score, and score requires action score
+                              rule: (has(self.action) && self.action == 'score') == has(self.score)
+                        type: object
+                      graphql:
+                        description: GraphQL endpoints (feature `graphql.schema`).
+                        nullable: true
+                        properties:
+                          defaultListSize:
+                            description: |-
+                              Items assumed for a list field without a `first`, `last` or `limit` argument (default
+                              10).
+                            format: int64
+                            maximum: 100000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          fieldCosts:
+                            additionalProperties:
+                              format: int64
+                              type: integer
+                            description: >-
+                              Cost of single fields as `Type.field`, or `field` without a schema (default 1
+                              each).
+                            maxProperties: 256
+                            nullable: true
+                            type: object
+                          introspection:
+                            description: Allow `__schema` and `__type` (default false).
+                            nullable: true
+                            type: boolean
+                          maxAliases:
+                            description: Most aliased fields with fragments expanded (default 30).
+                            format: int64
+                            maximum: 100000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          maxBatch:
+                            description: Most operations in one batch (default 10).
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxCost:
+                            description: Highest total cost (default 10000).
+                            format: int64
+                            maximum: 1000000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxDepth:
+                            description: Deepest field nesting with fragments expanded (default 15).
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxTokens:
+                            description: Most tokens in one document (default 10000).
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          paths:
+                            description: |-
+                              Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+                              are inspected on every path.
+                            items:
+                              maxLength: 1024
+                              minLength: 1
+                              pattern: ^/
+                              type: string
+                            maxItems: 32
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          persistedQueries:
+                            description: >-
+                              Allow requests that name a stored query by its hash without its text (default
+                              false).
+                            nullable: true
+                            type: boolean
+                          schemaRef:
+                            description: |-
+                              `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and
+                              list sizes come only from `first`, `last` and `limit` arguments.
+                            nullable: true
+                            properties:
+                              name:
+                                description: Object name.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              namespace:
+                                description: Namespace; default the policy's namespace.
+                                maxLength: 63
+                                minLength: 1
+                                nullable: true
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          unknownField:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
+                      grpc:
+                        description: gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+                        nullable: true
+                        properties:
+                          descriptorSetRef:
+                            description: "`FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy."
+                            nullable: true
+                            properties:
+                              name:
+                                description: Object name.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              namespace:
+                                description: Namespace; default the policy's namespace.
+                                maxLength: 63
+                                minLength: 1
+                                nullable: true
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          maxDepth:
+                            description: Deepest message nesting (default 32).
+                            format: int64
+                            maximum: 100.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxFields:
+                            description: Most fields and elements in one message (default 100000).
+                            format: int64
+                            maximum: 10000000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          maxMessageBytes:
+                            description: Longest message, as sent and decompressed (default 4Mi).
+                            nullable: true
+                            x-kubernetes-int-or-string: true
+                          maxMessages:
+                            description: Most messages in one request; 0 is no limit (default).
+                            format: int64
+                            maximum: 1000000000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          unknownField:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          unknownMethod:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: maxMessageBytes must be between 1 and 16Mi
+                          rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
+                      websocket:
+                        description: |-
+                          Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+                          gateway passes them.
+                        nullable: true
+                        properties:
+                          binary:
+                            description: Allow binary messages from the client (default true).
+                            nullable: true
+                            type: boolean
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          maxMessageBytes:
+                            description: Longest message, decompressed (default 1Mi).
+                            nullable: true
+                            x-kubernetes-int-or-string: true
+                          maxMessagesPerSecond:
+                            description: Most messages per second from one client connection; 0 is no limit (default).
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          requireJson:
+                            description: Refuse text messages of the client that are not JSON (default false).
+                            nullable: true
+                            type: boolean
+                          toClient:
+                            description: Inspect messages of the backend too (default false).
+                            nullable: true
+                            type: boolean
+                        type: object
+                        x-kubernetes-validations:
+                        - message: maxMessageBytes must be between 1 and 16Mi
+                          rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
+                    type: object
                   rateLimits:
                     description: >-
                       Local rate limits, checked before route matching and signatures (429 with
@@ -2029,15 +3370,159 @@ spec:
                           nullable: true
                           type: integer
                         distributed:
-                          description: Distributed counting (Enterprise).
+                          description: |-
+                            Count over all data-plane pods in the shared store of the installation (Enterprise
+                            `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
                           nullable: true
                           type: boolean
                         identity:
-                          description: JWT claim or API key header for identity keys (Enterprise).
-                          maxLength: 256
-                          minLength: 1
+                          description: |-
+                            Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
+                            `ratelimit.identityKeys`).
                           nullable: true
-                          type: string
+                          properties:
+                            apiKey:
+                              description: "Key `apiKey`: where the key is."
+                              nullable: true
+                              properties:
+                                header:
+                                  description: Header that carries the key.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                query:
+                                  description: Query parameter that carries the key.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of header, query is required
+                                rule: has(self.header) != has(self.query)
+                            fallbackKey:
+                              description: Key of requests without an identity.
+                              enum:
+                              - clientIP
+                              - route
+                              - clientIPAndRoute
+                              nullable: true
+                              type: string
+                            jwt:
+                              description: "Key `jwtClaim`: a claim of a verified token."
+                              nullable: true
+                              properties:
+                                audiences:
+                                  description: Accepted `aud` values (default any).
+                                  items:
+                                    maxLength: 512
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  nullable: true
+                                  type: array
+                                claim:
+                                  description: Claim that identifies the caller, a string or an integer (default `sub`).
+                                  maxLength: 256
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                header:
+                                  description: Header with the token, with or without `Bearer` (default `authorization`).
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                issuers:
+                                  description: Accepted `iss` values (default any).
+                                  items:
+                                    maxLength: 512
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  nullable: true
+                                  type: array
+                                jwks:
+                                  description: Public keys that verify the token.
+                                  properties:
+                                    inline:
+                                      description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                      maxLength: 16384
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                    refreshInterval:
+                                      description: |-
+                                        How often the address is read (default 5m, at least the controller's
+                                        `sources.remote.minRefreshSeconds`, at most 24h).
+                                      nullable: true
+                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: refreshInterval must be at most 24h
+                                        rule: duration(self) <= duration('24h')
+                                    url:
+                                      description: |-
+                                        Address of the key set. The controller fetches it with the settings of remote
+                                        specification sources and keeps the last good set when a fetch fails.
+                                      nullable: true
+                                      properties:
+                                        caCertificates:
+                                          description: |-
+                                            CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                            `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                          maxLength: 65536
+                                          minLength: 1
+                                          nullable: true
+                                          type: string
+                                          x-kubernetes-validations:
+                                          - message: caCertificates must hold PEM certificates only
+                                            rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                        secretRef:
+                                          description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                          nullable: true
+                                          properties:
+                                            name:
+                                              description: Secret name.
+                                              maxLength: 253
+                                              minLength: 1
+                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                              type: string
+                                          required:
+                                          - name
+                                          type: object
+                                        url:
+                                          description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                          maxLength: 2048
+                                          minLength: 1
+                                          pattern: ^https?://[^\s]+$
+                                          type: string
+                                      required:
+                                      - url
+                                      type: object
+                                      x-kubernetes-validations:
+                                      - message: >-
+                                          caCertificates cannot be combined with secretRef; put the CA certificates into
+                                          key ca.crt of the Secret
+                                        rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: exactly one of inline, url is required
+                                    rule: has(self.inline) != has(self.url)
+                                  - message: refreshInterval is only used with url
+                                    rule: "!has(self.refreshInterval) || has(self.url)"
+                              required:
+                              - jwks
+                              type: object
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of jwt, apiKey is required
+                            rule: has(self.jwt) != has(self.apiKey)
                         key:
                           description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise)."
                           maxLength: 32
@@ -2070,13 +3555,204 @@ spec:
                       - name
                       - requests
                       type: object
+                      x-kubernetes-validations:
+                      - message: key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim
+                        rule: (self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))
+                      - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
+                        rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16
                     nullable: true
                     type: array
                   responseInspection:
-                    description: Response inspection (Enterprise, 0.2).
+                    description: |-
+                      Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+                      prevention, error details.
+                    nullable: true
+                    properties:
+                      bodyMode:
+                        description: Delivery of response bodies.
+                        enum:
+                        - buffered
+                        - streamed
+                        nullable: true
+                        type: string
+                      contentTypes:
+                        description: |-
+                          Media ranges whose bodies are inspected; replaces the built-in list of text types (text,
+                          JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole.
+                        items:
+                          maxLength: 255
+                          minLength: 3
+                          type: string
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      dlp:
+                        description: |-
+                          Data that must not leave, and error details of the application (feature
+                          `response.dlp`).
+                        nullable: true
+                        properties:
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          leaks:
+                            description: Stack traces and database errors.
+                            nullable: true
+                            properties:
+                              action:
+                                description: What a response with error details does.
+                                enum:
+                                - log
+                                - replace
+                                - block
+                                nullable: true
+                                type: string
+                              anyStatus:
+                                description: |-
+                                  Look at every response, not only at those with a status of 400 and above (default
+                                  false).
+                                nullable: true
+                                type: boolean
+                              databaseErrors:
+                                description: Look for database error messages (default true).
+                                nullable: true
+                                type: boolean
+                              stackTraces:
+                                description: Look for stack traces (default true).
+                                nullable: true
+                                type: boolean
+                            type: object
+                          rules:
+                            description: Data patterns, in order; where several match the same place, the first one acts.
+                            items:
+                              description: "`responseInspection.dlp.rules[]`."
+                              properties:
+                                action:
+                                  description: What a data match does.
+                                  enum:
+                                  - log
+                                  - mask
+                                  - block
+                                  nullable: true
+                                  type: string
+                                detect:
+                                  description: Built-in data detector.
+                                  enum:
+                                  - cardNumber
+                                  - secrets
+                                  - signedTokens
+                                  nullable: true
+                                  type: string
+                                keepLast:
+                                  description: "`mask`: characters left readable at the end, 0–4 (default 0)."
+                                  format: int64
+                                  maximum: 4.0
+                                  minimum: 0.0
+                                  nullable: true
+                                  type: integer
+                                name:
+                                  description: Name (merge key); findings carry `dlp.<name>`.
+                                  maxLength: 63
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                  type: string
+                                pattern:
+                                  description: Your own pattern.
+                                  nullable: true
+                                  properties:
+                                    maxLength:
+                                      description: Longest match in bytes, 1–4096 (default 256).
+                                      format: int64
+                                      maximum: 4096.0
+                                      minimum: 1.0
+                                      nullable: true
+                                      type: integer
+                                    regex:
+                                      description: Regular expression in linear syntax; it must not match the empty string.
+                                      maxLength: 1024
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - regex
+                                  type: object
+                              required:
+                              - name
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of detect, pattern is required
+                                rule: has(self.detect) != has(self.pattern)
+                              - message: keepLast is only used with action mask
+                                rule: "!has(self.keepLast) || (has(self.action) && self.action == 'mask')"
+                            maxItems: 64
+                            nullable: true
+                            type: array
+                            x-kubernetes-validations:
+                            - message: dlp rules must be unique by name
+                              rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        type: object
+                      maxBodyBytes:
+                        description: |-
+                          `buffered`: the longest body that is held back, as sent and after decompression,
+                          1Ki–16Mi (default 1Mi).
+                        nullable: true
+                        x-kubernetes-int-or-string: true
+                      maxRatio:
+                        description: Largest ratio of decompressed to compressed size (default 100).
+                        format: int64
+                        maximum: 100000.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                      oversizeAction:
+                        description: Oversize action.
+                        enum:
+                        - block
+                        - allowUninspected
+                        nullable: true
+                        type: string
+                      validation:
+                        description: >-
+                          Check responses against the policy's OpenAPI documents (feature
+                          `response.validation`).
+                        nullable: true
+                        properties:
+                          body:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          contentType:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                          enabled:
+                            description: Default true; `false` turns off what a less specific policy turned on.
+                            nullable: true
+                            type: boolean
+                          undocumentedStatus:
+                            description: What a failed check does.
+                            enum:
+                            - log
+                            - block
+                            nullable: true
+                            type: string
+                        type: object
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
+                    x-kubernetes-validations:
+                    - message: "bodyMode is required: buffered or streamed"
+                      rule: has(self.bodyMode)
+                    - message: maxBodyBytes must be between 1Ki and 16Mi
+                      rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
+                    - message: contentTypes entries must be type/subtype, type/*, type/*+suffix or */*
+                      rule: "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
                   shadow:
                     description: "Shadow processing (only with `mode: monitor`)."
                     nullable: true

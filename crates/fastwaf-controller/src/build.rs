@@ -13,32 +13,36 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{Diagnostic, Digest, PluginRegistry, PolicyKey};
 use fastwaf_engine::{CompileLimits, ObjectStore, compile_policy};
 use fastwaf_glue::GlueSettings;
+use fastwaf_ir::plugins::{IpSetIr, ResponseModelIr};
 use fastwaf_ir::{
-    ApiModel, ApiSpec, ExtensionRef, Level, PolicyIr, PolicyOrigin, RuleIr, RuleSet, SpecVersion,
-    to_canonical_vec,
+    ApiModel, ApiSpec, ExtensionIr, ExtensionRef, Level, PolicyIr, PolicyOrigin, RuleIr, RuleSet,
+    SpecVersion, to_canonical_vec,
 };
-use fastwaf_openapi::{ImportLimits, ImportOptions, Imported, import};
+use fastwaf_openapi::{ImportLimits, ImportOptions, Imported, import, import_responses};
 use fastwaf_rules::{
     LoadLimits, VirtualPatchPack, load_rule_set_yaml, load_virtual_patch_pack_yaml,
 };
 use fastwaf_snapshot::ObjectKind;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::apispec::{self, FastWafApiSpec};
-use crate::config::{CvePackSettings, OnOff};
+use crate::apispec::{self, ApiSpecType, Checked, FastWafApiSpec};
+use crate::config::{CvePackSettings, DistributedRateLimits, OnOff};
 use crate::crd::{
     FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchStageSpec,
     PolicySettings, VirtualPatchPackStatus,
 };
 use crate::entitlements::{EnterpriseField, EntitlementState};
 use crate::freeze::{EnterpriseSubset, decide};
+use crate::inspection;
 use crate::last_good::{HeldDoc, HeldRef, LastGoodSet, StoredPack, StoredPolicy};
-use crate::lower::{CountedRules, LowerInput, glue_settings, lower};
+use crate::lower::{CountedRules, LowerInput, Lowered, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
 use crate::packs::{ResolvedPack, needs_installed, pack_status};
@@ -159,6 +163,8 @@ pub struct Effective {
     pub glue: GlueSettings,
     /// Contributing policies, least specific first.
     pub chain: Vec<(Level, PolicyKey)>,
+    /// Data-plane plugins of `extensions`.
+    pub plugins: Vec<String>,
 }
 
 /// The policy an object reference is read for. A reference is read for the policy whose spec
@@ -216,15 +222,30 @@ fn spec_names(spec: &FastWafPolicySpec, kind: &str, r: &ObjectRef) -> bool {
             s.openapi
                 .iter()
                 .flat_map(|o| o.sources.iter().flatten())
-                .any(|src| src.api_spec_ref.as_ref() == Some(r))
+                .filter_map(|src| src.api_spec_ref.as_ref())
+                .chain(protocol_refs(s))
+                .any(|x| x == r)
         } else {
             s.signatures
                 .iter()
                 .flat_map(|sig| sig.rule_set_refs.iter().flatten())
                 .chain(s.virtual_patch_refs.iter().flatten())
+                .chain(
+                    s.ip_reputation
+                        .iter()
+                        .flat_map(|i| i.rule_set_refs.iter().flatten()),
+                )
                 .any(|x| x == r)
         }
     })
+}
+
+/// The `FastWafApiSpec` references of `protocols`.
+fn protocol_refs(s: &PolicySettings) -> impl Iterator<Item = &ObjectRef> {
+    let p = s.protocols.as_ref();
+    let graphql = p.and_then(|p| p.graphql.as_ref()?.schema_ref.as_ref());
+    let grpc = p.and_then(|p| p.grpc.as_ref()?.descriptor_set_ref.as_ref());
+    graphql.into_iter().chain(grpc)
 }
 
 /// What the references of merged settings resolved to.
@@ -235,6 +256,7 @@ struct Refs {
     packs: Vec<ResolvedPack>,
     held: Vec<HeldDoc>,
     complete: bool,
+    inspection: inspection::Documents,
 }
 
 #[derive(Clone)]
@@ -374,6 +396,7 @@ type ImportKey = (Digest, String, Option<String>, bool, bool);
 type ImportResult = Result<Arc<Imported>, Vec<Diagnostic>>;
 type RulesResult = Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>>;
 type CombinedResult = Result<(Digest, Arc<[u8]>), Vec<Diagnostic>>;
+type ResponsesResult = Result<Arc<(ResponseModelIr, Vec<Diagnostic>)>, Vec<Diagnostic>>;
 type PackResult = Result<Arc<VirtualPatchPack>, Vec<Diagnostic>>;
 
 /// The CVE rule packs installed with FastWAF (labelled rule sets of the controller namespace).
@@ -418,6 +441,10 @@ pub struct Resolver {
     builtin: BuiltinRules,
     docs: HashMap<String, CachedDoc>,
     imports: HashMap<ImportKey, ImportResult>,
+    /// Documented responses, for `responseInspection.validation`.
+    responses: HashMap<ImportKey, ResponsesResult>,
+    /// Packed address sets by the digests of their documents.
+    address_sets: HashMap<Vec<Digest>, Result<Arc<IpSetIr>, String>>,
     rule_docs: HashMap<Digest, RulesResult>,
     pack_docs: HashMap<Digest, PackResult>,
     combined: HashMap<Vec<Digest>, CombinedResult>,
@@ -462,6 +489,10 @@ pub struct Resolver {
     remote_quota: (u64, u64),
     /// Installation keys of payload capture (policies' `keyId` is checked against them).
     payload_keys: crate::payload::PayloadKeys,
+    /// The pods that have a shared store for rate limits.
+    distributed: DistributedRateLimits,
+    /// Effective policies are for the proxies of FastWAF's own gateway.
+    gateway_proxies: bool,
 }
 
 /// Key of an API model in the §5.5 recovery index: sha256 over the canonical JSON of the
@@ -483,6 +514,16 @@ pub struct FetchEnv {
     pub api_specs: Arc<HashMap<NsName, Arc<FastWafApiSpec>>>,
     /// `FastWafRuleSet` objects (from the watch).
     pub rule_sets: Arc<HashMap<NsName, Arc<FastWafRuleSet>>>,
+}
+
+fn import_key(doc: &FetchedDocument, src: &OpenApiSourceSpec, strict: bool) -> ImportKey {
+    (
+        doc.digest,
+        src.name.clone(),
+        src.base_path.clone(),
+        src.match_hosts.unwrap_or(false),
+        strict,
+    )
 }
 
 fn doc_key(spec: &SourceSpec) -> String {
@@ -618,6 +659,22 @@ pub fn normalize(spec: &mut FastWafPolicySpec, ns: &str) {
         for r in s.virtual_patch_refs.iter_mut().flatten() {
             fill(r);
         }
+        if let Some(p) = &mut s.protocols {
+            for r in [
+                p.graphql.as_mut().and_then(|g| g.schema_ref.as_mut()),
+                p.grpc.as_mut().and_then(|g| g.descriptor_set_ref.as_mut()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                fill(r);
+            }
+        }
+        if let Some(i) = &mut s.ip_reputation {
+            for r in i.rule_set_refs.iter_mut().flatten() {
+                fill(r);
+            }
+        }
     }
 }
 
@@ -643,6 +700,8 @@ impl Resolver {
             builtin,
             docs: HashMap::new(),
             imports: HashMap::new(),
+            responses: HashMap::new(),
+            address_sets: HashMap::new(),
             rule_docs: HashMap::new(),
             pack_docs: HashMap::new(),
             combined: HashMap::new(),
@@ -672,7 +731,21 @@ impl Resolver {
             import_bytes: 0,
             remote_quota,
             payload_keys: crate::payload::PayloadKeys::default(),
+            distributed: DistributedRateLimits::default(),
+            gateway_proxies: false,
         }
+    }
+
+    /// Says which pods have the shared store of `rateLimits[].distributed`. Without it the
+    /// limits count per pod.
+    pub fn set_distributed_rate_limits(&mut self, on: DistributedRateLimits) {
+        self.distributed = on;
+    }
+
+    /// Lowers the following effective policies for the proxies of FastWAF's own gateway, or
+    /// for the shared data plane again.
+    pub fn for_gateway_proxies(&mut self, on: bool) {
+        self.gateway_proxies = on;
     }
 
     /// Sets the installation keys of payload capture.
@@ -990,16 +1063,7 @@ impl Resolver {
         env: &FetchEnv,
     ) -> Result<FetchedDocument, SourceError> {
         if let Some(r) = spec.source.api_spec_ref.as_ref() {
-            let (key, shown) = check_ref(apispec::KIND, r, policy, env)?;
-            let o = env
-                .api_specs
-                .get(&key)
-                .cloned()
-                .ok_or(SourceError::NotFound(shown))?;
-            let max = self.limits.max_document_bytes;
-            let doc = self.object_doc(format!("spec:{}/{}", key.0, key.1), &o.metadata, || {
-                apispec::document(&o, max)
-            })?;
+            let doc = self.fetch_api_spec(r, ApiSpecType::Openapi, policy, env)?;
             check_pin(spec, &doc)?;
             return Ok(doc);
         }
@@ -1047,6 +1111,34 @@ impl Resolver {
         Ok(doc)
     }
 
+    /// The document of the `FastWafApiSpec` `r` names for `policy`, which must be of type
+    /// `wanted`.
+    fn fetch_api_spec(
+        &mut self,
+        r: &ObjectRef,
+        wanted: ApiSpecType,
+        policy: &PolicyKey,
+        env: &FetchEnv,
+    ) -> Result<FetchedDocument, SourceError> {
+        let (key, shown) = check_ref(apispec::KIND, r, policy, env)?;
+        let o = env
+            .api_specs
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
+        if o.spec.r#type != wanted {
+            return Err(SourceError::Invalid(format!(
+                "{shown} has type {}, not {}",
+                o.spec.r#type.as_str(),
+                wanted.as_str()
+            )));
+        }
+        let max = self.limits.max_document_bytes;
+        self.object_doc(format!("spec:{}/{}", key.0, key.1), &o.metadata, || {
+            apispec::document(&o, max)
+        })
+    }
+
     /// The document made from a watched object, cached while its uid and generation stay.
     fn object_doc(
         &mut self,
@@ -1073,11 +1165,11 @@ impl Resolver {
         Ok(doc)
     }
 
-    /// The rule set `r` names for `policy`, which must be of type `wanted`.
+    /// The rule set `r` names for `policy`, which must be of one of the types `wanted`.
     fn fetch_rule_set(
         &mut self,
         r: &ObjectRef,
-        wanted: RuleSetType,
+        wanted: &[RuleSetType],
         policy: &PolicyKey,
         env: &FetchEnv,
     ) -> Result<(FetchedDocument, PatchStageSpec), SourceError> {
@@ -1087,11 +1179,12 @@ impl Resolver {
             .get(&key)
             .cloned()
             .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
-        if o.spec.r#type != wanted {
+        if !wanted.contains(&o.spec.r#type) {
+            let names: Vec<&str> = wanted.iter().map(|t| t.as_str()).collect();
             return Err(SourceError::Invalid(format!(
                 "{shown} has type {}, not {}",
                 o.spec.r#type.as_str(),
-                wanted.as_str()
+                names.join(" or ")
             )));
         }
         let doc = self.object_doc(format!("rules:{}/{}", key.0, key.1), &o.metadata, || {
@@ -1204,27 +1297,47 @@ impl Resolver {
         }
     }
 
+    fn import_options(&self, src: &OpenApiSourceSpec, strict: bool) -> ImportOptions {
+        let mut opts = ImportOptions::new(src.name.clone());
+        opts.limits = self.import_limits.clone();
+        opts.strict = strict;
+        opts.base_path = src.base_path.clone();
+        opts.match_hosts = src.match_hosts.unwrap_or(false);
+        opts
+    }
+
+    /// The documented responses of a document that [`Self::import_doc`] accepted.
+    fn import_response_model(
+        &mut self,
+        doc: &FetchedDocument,
+        src: &OpenApiSourceSpec,
+        strict: bool,
+    ) -> ResponsesResult {
+        let key = import_key(doc, src, strict);
+        if let Some(r) = self.responses.get(&key) {
+            return r.clone();
+        }
+        let r = import_responses(&doc.bytes, &self.import_options(src, strict))
+            .map(Arc::new)
+            .map_err(|e| e.diagnostics);
+        if self.responses.len() > 64 {
+            self.responses.clear();
+        }
+        self.responses.insert(key, r.clone());
+        r
+    }
+
     fn import_doc(
         &mut self,
         doc: &FetchedDocument,
         src: &OpenApiSourceSpec,
         strict: bool,
     ) -> Result<Arc<Imported>, Vec<Diagnostic>> {
-        let key: ImportKey = (
-            doc.digest,
-            src.name.clone(),
-            src.base_path.clone(),
-            src.match_hosts.unwrap_or(false),
-            strict,
-        );
+        let key = import_key(doc, src, strict);
         if let Some(r) = self.imports.get(&key) {
             return r.clone();
         }
-        let mut opts = ImportOptions::new(src.name.clone());
-        opts.limits = self.import_limits.clone();
-        opts.strict = strict;
-        opts.base_path = src.base_path.clone();
-        opts.match_hosts = src.match_hosts.unwrap_or(false);
+        let opts = self.import_options(src, strict);
         let r = import(&doc.bytes, &opts)
             .map(Arc::new)
             .map_err(|e| e.diagnostics);
@@ -1438,6 +1551,10 @@ impl Resolver {
         let doc = o.document().map_err(|e| ("Invalid", e.to_string()))?;
         let invalid = |d: Vec<Diagnostic>| ("Invalid", summarize("invalid", &d));
         match o.spec.r#type {
+            RuleSetType::IpReputation => {
+                let lists = crate::reputation::lists(&o.native()).map_err(|m| ("Invalid", m))?;
+                Ok((doc.digest, crate::reputation::pack(&lists).1))
+            }
             RuleSetType::VirtualPatches => {
                 let pack = self
                     .load_pack_bytes(doc.digest, &doc.bytes)
@@ -1457,13 +1574,25 @@ impl Resolver {
         }
     }
 
-    /// Imports the document of one object on its own (`status` of a `FastWafApiSpec`).
+    /// Reads the document of one object on its own (`status` of a `FastWafApiSpec`).
     pub fn check_api_spec(
         &mut self,
         o: &FastWafApiSpec,
-    ) -> Result<(Digest, Arc<Imported>), (&'static str, String)> {
-        let doc = apispec::document(o, self.limits.max_document_bytes)
-            .map_err(|e| ("Invalid", e.to_string()))?;
+    ) -> Result<(Digest, Checked), (&'static str, String)> {
+        let max = self.limits.max_document_bytes;
+        let doc = apispec::document(o, max).map_err(|e| ("Invalid", e.to_string()))?;
+        let kind = o.spec.r#type;
+        let read = match kind {
+            ApiSpecType::Openapi => None,
+            ApiSpecType::ProtobufDescriptorSet => {
+                Some(apispec::descriptor_set(&doc, max).map(|b| b.len()))
+            }
+            ApiSpecType::GraphqlSchema => Some(apispec::graphql_schema(&doc, max).map(|t| t.len())),
+        };
+        if let Some(r) = read {
+            let n = r.map_err(|m| ("Invalid", format!("{}: {m}", doc.origin)))?;
+            return Ok((doc.digest, Checked::Other(kind, n)));
+        }
         let src = OpenApiSourceSpec {
             name: "spec".to_owned(),
             ..OpenApiSourceSpec::default()
@@ -1471,7 +1600,7 @@ impl Resolver {
         let imported = self
             .import_doc(&doc, &src, false)
             .map_err(|d| ("Invalid", summarize("the document does not parse", &d)))?;
-        Ok((doc.digest, imported))
+        Ok((doc.digest, Checked::Openapi(imported)))
     }
 
     /// Compile-checks a pack on its own (so a pack that loads but does not compile never
@@ -1516,7 +1645,7 @@ impl Resolver {
                 Some(h) => h.doc.clone(),
                 None => {
                     let policy = owner.key_for(ruleset::KIND, r, &env.grants);
-                    self.fetch_rule_set(r, RuleSetType::VirtualPatches, &policy, env)
+                    self.fetch_rule_set(r, &[RuleSetType::VirtualPatches], &policy, env)
                         .map_err(|e| Resolution::RefsFailed {
                             reason: e.reason(),
                             message: format!("virtualPatchRef {}: {e}", r.name),
@@ -1602,6 +1731,7 @@ impl Resolver {
         let mut held = Vec::new();
         let mut specs: Vec<ApiSpec> = Vec::new();
         let mut statuses = Vec::new();
+        let mut docs = inspection::Documents::default();
         let list: Vec<OpenApiSourceSpec> = settings
             .openapi
             .as_ref()
@@ -1707,6 +1837,20 @@ impl Resolver {
                     .map(|e| e.chars().take(512).collect()),
             });
             specs.push(imported.spec.clone());
+            if inspection::active_validation(settings).is_some() {
+                let model = self.import_response_model(&doc, src, strict).map_err(|d| {
+                    Resolution::RefsFailed {
+                        reason: "SpecInvalid",
+                        message: summarize(&format!("openapi source {}", src.name), &d),
+                    }
+                })?;
+                for d in model.1.iter().filter(|d| !d.is_error()) {
+                    if !warnings.contains(d) {
+                        warnings.push(d.clone());
+                    }
+                }
+                docs.responses.push(model.0.clone());
+            }
         }
         let complete = fetch_failed.is_none();
         let api = if let Some(failed) = fetch_failed {
@@ -1736,6 +1880,7 @@ impl Resolver {
                 .insert(model, (ObjectKind::ApiModel, Arc::clone(&bytes)));
             self.built_api.insert(key, (model, list.clone()));
             statuses.clear();
+            docs.responses.clear();
             Some(model)
         } else if specs.is_empty() {
             None
@@ -1767,7 +1912,7 @@ impl Resolver {
                 }) => (doc.clone(), *stage),
                 _ => {
                     let reader = owner.key_for(ruleset::KIND, r, &env.grants);
-                    self.fetch_rule_set(r, RuleSetType::Signatures, &reader, env)
+                    self.fetch_rule_set(r, &[RuleSetType::Signatures], &reader, env)
                         .map_err(|e| Resolution::RefsFailed {
                             reason: e.reason(),
                             message: format!("ruleSetRef {}: {e}", r.name),
@@ -1806,9 +1951,252 @@ impl Resolver {
             packs: Vec::new(),
             held,
             complete,
+            inspection: docs,
         };
         self.resolve_packs(settings, owner, env, &mut refs)?;
+        self.resolve_inspection(settings, policy, owner, env, &mut refs, warnings)
+            .await?;
         Ok(refs)
+    }
+
+    /// Reads the documents of `protocols`, `ipReputation` and `rateLimits[].identity`, held
+    /// documents first.
+    async fn resolve_inspection(
+        &mut self,
+        settings: &PolicySettings,
+        policy: &PolicyKey,
+        owner: RefOwner<'_>,
+        env: &FetchEnv,
+        out: &mut Refs,
+        warnings: &mut Vec<Diagnostic>,
+    ) -> Result<(), Resolution> {
+        let failed = |field: &str, e: &SourceError| Resolution::RefsFailed {
+            reason: e.reason(),
+            message: format!("{field}: {e}"),
+        };
+        let invalid = |field: &str, origin: &str, m: String| Resolution::RefsFailed {
+            reason: "SpecInvalid",
+            message: format!("{field}: {origin}: {m}"),
+        };
+        let max = self.limits.max_document_bytes;
+        let described = [
+            (
+                "protocols.graphql.schemaRef",
+                ApiSpecType::GraphqlSchema,
+                inspection::active_graphql(settings).and_then(|g| g.schema_ref.as_ref()),
+            ),
+            (
+                "protocols.grpc.descriptorSetRef",
+                ApiSpecType::ProtobufDescriptorSet,
+                inspection::active_grpc(settings).and_then(|g| g.descriptor_set_ref.as_ref()),
+            ),
+        ];
+        for (field, kind, r) in described {
+            let Some(r) = r else { continue };
+            let graphql = kind == ApiSpecType::GraphqlSchema;
+            let of = if graphql {
+                HeldRef::GraphqlSchema(r.clone())
+            } else {
+                HeldRef::DescriptorSet(r.clone())
+            };
+            let doc = match owner.held(|h| *h == of) {
+                Some(h) => h.doc.clone(),
+                None => {
+                    let reader = owner.key_for(apispec::KIND, r, &env.grants);
+                    self.fetch_api_spec(r, kind, &reader, env)
+                        .map_err(|e| failed(field, &e))?
+                }
+            };
+            let bad = |m| invalid(field, &doc.origin, m);
+            if graphql {
+                out.inspection.graphql_schema =
+                    Some(apispec::graphql_schema(&doc, max).map_err(bad)?);
+            } else {
+                let set = apispec::descriptor_set(&doc, max).map_err(bad)?;
+                out.inspection.descriptor_set = Some(STANDARD.encode(set));
+            }
+            out.held.push(HeldDoc { of, doc });
+        }
+        if let Some(i) = inspection::active_reputation(settings) {
+            const FIELD: &str = "ipReputation.ruleSetRefs";
+            let mut docs = Vec::new();
+            for r in i.rule_set_refs.iter().flatten() {
+                let of = HeldRef::Addresses(r.clone());
+                let doc = match owner.held(|h| *h == of) {
+                    Some(h) => h.doc.clone(),
+                    None => {
+                        let reader = owner.key_for(ruleset::KIND, r, &env.grants);
+                        let wanted = [RuleSetType::IpReputation, RuleSetType::VirtualPatches];
+                        self.fetch_rule_set(r, &wanted, &reader, env)
+                            .map_err(|e| failed(FIELD, &e))?
+                            .0
+                    }
+                };
+                docs.push(doc.clone());
+                out.held.push(HeldDoc { of, doc });
+            }
+            if !docs.is_empty() {
+                let set = self
+                    .address_set(&docs)
+                    .map_err(|m| Resolution::RefsFailed {
+                        reason: "SpecInvalid",
+                        message: format!("{FIELD}: {m}"),
+                    })?;
+                out.inspection.addresses = Some((*set).clone());
+            }
+        }
+        for (limit, jwks) in inspection::key_sets(settings) {
+            let field = format!("rateLimits {limit}: identity.jwt.jwks");
+            let keys = if let Some(text) = &jwks.inline {
+                inspection::read_key_set(text.as_bytes())
+                    .map_err(|m| invalid(&field, "inline", m))?
+            } else {
+                let of = HeldRef::KeySet(Box::new(jwks.clone()));
+                let source = OpenApiSourceSpec {
+                    name: "jwks".to_owned(),
+                    url: jwks.url.clone(),
+                    refresh_interval: jwks.refresh_interval.clone(),
+                    ..OpenApiSourceSpec::default()
+                };
+                let Some(spec) = SourceSpec::from_openapi(&source) else {
+                    return Err(invalid(&field, "jwks", "inline or url is required".into()));
+                };
+                let doc = match owner.held(|h| *h == of) {
+                    Some(h) => h.doc.clone(),
+                    None => self
+                        .fetch(&spec, policy, env)
+                        .await
+                        .map_err(|e| failed(&field, &e))?,
+                };
+                if let Some(err) = self
+                    .source_status(&spec, &policy.namespace)
+                    .and_then(|r| r.last_error)
+                {
+                    warnings.push(
+                        Diagnostic::warning(
+                            codes::POLICY_SOURCE_STALE,
+                            format!(
+                                "{field}: {err}; serving the last good key set fetched at {}",
+                                doc.fetched_at.format("%Y-%m-%dT%H:%M:%SZ")
+                            ),
+                        )
+                        .with_source("policy"),
+                    );
+                }
+                let keys = apispec::content(&doc, max)
+                    .and_then(|b| inspection::read_key_set(&b))
+                    .map_err(|m| invalid(&field, &doc.origin, m))?;
+                out.held.push(HeldDoc { of, doc });
+                keys
+            };
+            out.inspection.keys.insert(limit.to_owned(), keys);
+        }
+        Ok(())
+    }
+
+    /// The packed address set of rule set documents.
+    fn address_set(&mut self, docs: &[FetchedDocument]) -> Result<Arc<IpSetIr>, String> {
+        let key: Vec<Digest> = docs.iter().map(|d| d.digest).collect();
+        if let Some(r) = self.address_sets.get(&key) {
+            return r.clone();
+        }
+        let make = || {
+            let mut all = crate::reputation::Lists::new();
+            for d in docs {
+                let native = serde_json::from_slice(&d.bytes).map_err(|e| e.to_string())?;
+                let lists =
+                    crate::reputation::lists(&native).map_err(|m| format!("{}: {m}", d.origin))?;
+                for (category, nets) in lists {
+                    all.entry(category).or_default().extend(nets);
+                }
+            }
+            let (set, n) = crate::reputation::pack(&all);
+            if n > crate::reputation::MAX_ENTRIES {
+                return Err(format!(
+                    "{n} address ranges; at most {} fit",
+                    crate::reputation::MAX_ENTRIES
+                ));
+            }
+            Ok(Arc::new(set))
+        };
+        let r = make();
+        if self.address_sets.len() > 16 {
+            self.address_sets.clear();
+        }
+        self.address_sets.insert(key, r.clone());
+        r
+    }
+
+    /// Adds the plugin objects of the built-in Enterprise fields and returns their references.
+    fn add_inspection(
+        &mut self,
+        built: &[ExtensionIr],
+    ) -> Result<Vec<ExtensionRef>, Vec<Diagnostic>> {
+        let known = known_plugins(&self.plugins.inspection);
+        let (mut refs, mut errors) = (Vec::new(), Vec::new());
+        for e in built {
+            let field = inspection::field_of(&e.plugin).unwrap_or_default();
+            if !known.contains(&e.plugin) {
+                errors.push(
+                    Diagnostic::error(
+                        codes::DATAPLANE_MISSING_PLUGIN,
+                        format!(
+                            "{field} needs the data-plane plugin {}, which this FastWAF build does not have",
+                            e.plugin
+                        ),
+                    )
+                    .with_source("policy")
+                    .with_pointer(field_pointer(field)),
+                );
+                continue;
+            }
+            match self.add_object(ObjectKind::Extension, e) {
+                Ok(digest) => refs.push(ExtensionRef {
+                    plugin: e.plugin.clone(),
+                    digest,
+                }),
+                Err(e) => errors.push(Diagnostic::error(codes::IR_INVALID, e.to_string())),
+            }
+        }
+        if errors.is_empty() {
+            Ok(refs)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Merged settings with their documents → `PolicyIr`, with its extension objects added.
+    fn lower_policy(
+        &mut self,
+        merged: &PolicySettings,
+        origins: Vec<PolicyOrigin>,
+        refs: &Refs,
+        now: DateTime<Utc>,
+    ) -> Result<Lowered, Vec<Diagnostic>> {
+        let built = inspection::build(merged, &refs.inspection)?;
+        let mut lowered = lower(&LowerInput {
+            settings: merged,
+            origins,
+            rule_set: refs.rule_set,
+            counted: &refs.counted,
+            api: refs.api,
+            now,
+            packs: &refs.packs,
+            defaults: &self.installed.applied,
+            response: built.response,
+            distributed: if self.gateway_proxies {
+                self.distributed.gateway_proxies
+            } else {
+                self.distributed.shared_data_plane
+            },
+        })?;
+        lowered.ir.extensions = self.add_inspection(&built.extensions)?;
+        lowered
+            .ir
+            .extensions
+            .extend(self.compile_extensions(merged, refs.api)?);
+        lowered.warnings.extend(built.warnings);
+        Ok(lowered)
     }
 
     /// Resolves one policy generation: Enterprise settings (entitlement and the ADR-23 freeze
@@ -2058,24 +2446,16 @@ impl Resolver {
         if needs_installed(&merged) {
             warnings.extend(self.installed.warnings.iter().cloned());
         }
-        let mut lowered = match lower(&LowerInput {
-            settings: &merged,
-            origins: Vec::new(),
-            rule_set: refs.rule_set,
-            counted: &refs.counted,
-            api: refs.api,
-            now,
-            packs: &refs.packs,
-            defaults: &defaults,
-        }) {
+        let lowered = match self.lower_policy(&merged, Vec::new(), &refs, now) {
             Ok(l) => l,
             Err(diagnostics) => return Resolution::Invalid { diagnostics },
         };
-        match self.compile_extensions(&merged, refs.api) {
-            Ok(refs) => lowered.ir.extensions = refs,
-            Err(diagnostics) => return Resolution::Invalid { diagnostics },
-        }
-        warnings.extend(lowered.warnings);
+        warnings.extend(
+            lowered
+                .warnings
+                .into_iter()
+                .filter(|d| d.code != codes::POLICY_FEATURE_INACTIVE),
+        );
         let bytes = match to_canonical_vec(&lowered.ir) {
             Ok(b) => b,
             Err(e) => {
@@ -2189,18 +2569,7 @@ impl Resolver {
                 level: *level,
             })
             .collect();
-        let defaults = self.installed.applied.clone();
-        let mut lowered = lower(&LowerInput {
-            settings: &merged,
-            origins,
-            rule_set: refs.rule_set,
-            counted: &refs.counted,
-            api: refs.api,
-            now,
-            packs: &refs.packs,
-            defaults: &defaults,
-        })?;
-        lowered.ir.extensions = self.compile_extensions(&merged, refs.api)?;
+        let lowered = self.lower_policy(&merged, origins, &refs, now)?;
         warnings.extend(lowered.warnings);
         let bytes = to_canonical_vec(&lowered.ir)
             .map_err(|e| vec![Diagnostic::error(codes::IR_INVALID, e.to_string())])?;
@@ -2213,6 +2582,12 @@ impl Resolver {
                 digest,
                 glue,
                 chain: chain.iter().map(|(l, rp)| (*l, rp.key.clone())).collect(),
+                plugins: lowered
+                    .ir
+                    .extensions
+                    .iter()
+                    .map(|e| e.plugin.clone())
+                    .collect(),
             },
             lowered.ir,
             warnings,
@@ -2253,11 +2628,17 @@ impl Resolver {
         let objects: Vec<(Digest, ObjectKind, Arc<[u8]>)> = self
             .objects
             .iter()
-            .filter(|(_, (k, _))| matches!(k, ObjectKind::Ruleset | ObjectKind::ApiModel))
+            .filter(|(_, (k, _))| {
+                matches!(
+                    k,
+                    ObjectKind::Ruleset | ObjectKind::ApiModel | ObjectKind::Extension
+                )
+            })
             .map(|(d, (k, b))| (*d, *k, Arc::clone(b)))
             .collect();
         let state = Arc::clone(&self.compile);
         let limits = self.compile_limits.clone();
+        let registry = self.plugins.inspection.clone();
         let run = move || {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.inserted.len() > 256 {
@@ -2274,6 +2655,11 @@ impl Resolver {
                             st.store.insert_rule_set(d, rs);
                         }
                     }
+                    ObjectKind::Extension => {
+                        if let Ok(e) = serde_json::from_slice::<ExtensionIr>(&bytes) {
+                            st.store.insert_extension(d, e);
+                        }
+                    }
                     _ => {
                         if let Ok(m) = serde_json::from_slice::<ApiModel>(&bytes) {
                             st.store.insert_api_model(d, m);
@@ -2282,14 +2668,15 @@ impl Resolver {
                 }
                 st.inserted.insert(d);
             }
-            let registry = PluginRegistry::new();
+            let known = known_plugins(&registry);
             let mut out = HashMap::new();
             for (d, mut ir) in policies {
                 if let Some(r) = st.results.get(&d) {
                     out.insert(d, r.clone());
                     continue;
                 }
-                ir.extensions.clear();
+                ir.extensions.retain(|e| known.contains(&e.plugin));
+                ir.rate_limit_options.clear();
                 let r = compile_policy(&ir, &st.store, &registry, &limits)
                     .map(|c| {
                         c.warnings
@@ -2300,6 +2687,7 @@ impl Resolver {
                     .map_err(|ds| {
                         ds.into_iter()
                             .filter(Diagnostic::is_error)
+                            .map(name_field)
                             .collect::<Vec<_>>()
                     });
                 let r = match r {
@@ -2316,6 +2704,28 @@ impl Resolver {
         };
         tokio::task::spawn_blocking(run).await.unwrap_or_default()
     }
+}
+
+fn known_plugins(registry: &PluginRegistry) -> BTreeSet<String> {
+    registry.plugin_ids().into_iter().map(|p| p.id).collect()
+}
+
+/// `protocols.graphql` → `/protocols/graphql`.
+fn field_pointer(field: &str) -> String {
+    format!("/{}", field.replace("[]", "").replace('.', "/"))
+}
+
+/// Points an error of a plugin at the policy field its object comes from.
+fn name_field(mut d: Diagnostic) -> Diagnostic {
+    if let Some(field) = d
+        .pointer
+        .as_deref()
+        .and_then(|p| p.strip_prefix("/extensions/"))
+        .and_then(inspection::field_of)
+    {
+        d.pointer = Some(field_pointer(field));
+    }
+    d
 }
 
 /// Engine compile warnings shown in the policy status; the others repeat import or lowering
@@ -2402,6 +2812,7 @@ mod tests {
         let mut o = FastWafApiSpec::new(
             "shared",
             crate::apispec::FastWafApiSpecSpec {
+                r#type: Default::default(),
                 document: Some(SPEC.into()),
                 gzip: None,
             },

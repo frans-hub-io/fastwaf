@@ -111,6 +111,7 @@ fn issue_rank(reason: &str) -> u8 {
         "ExtensionRefMissing" => 3,
         "BufferLimitTooSmall" => 4,
         "AmbiguousRoute" => 5,
+        "FieldUnsupported" => 7,
         _ => 6,
     }
 }
@@ -294,11 +295,17 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
                 generation,
             )
         } else if let Some(first) = issues.iter().min_by_key(|i| issue_rank(i.reason)) {
+            // Every field without effect is named, also next to another problem.
+            let fields: String = issues
+                .iter()
+                .filter(|i| i.reason == "FieldUnsupported" && i.message != first.message)
+                .map(|i| format!("; {}", i.message))
+                .collect();
             cond(
                 PROGRAMMED,
                 false,
                 first.reason,
-                format!("{}{serving_note}", first.message),
+                format!("{}{fields}{serving_note}", first.message),
                 prog_gen,
             )
         } else {

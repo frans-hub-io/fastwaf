@@ -5,6 +5,10 @@
 //! Schema validation and CEL rules (`x-kubernetes-validations`) follow §6.3 and §14; the
 //! controller re-validates the merged result because CEL cannot see across policies.
 
+mod inspection;
+
+pub use inspection::*;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -313,10 +317,19 @@ pub struct PolicySettings {
     /// Audit sampling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditSpec>,
-    /// Response inspection (Enterprise, 0.2).
+    /// Response inspection (Enterprise): validation against the OpenAPI documents, data-loss
+    /// prevention, error details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub response_inspection: Option<serde_json::Value>,
+    pub response_inspection: Option<ResponseInspectionSpec>,
+    /// GraphQL, gRPC, WebSocket and AI traffic (Enterprise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocols: Option<ProtocolsSpec>,
+    /// Actions for client addresses on reputation lists (Enterprise `feeds.ipReputation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_reputation: Option<IpReputationSpec>,
+    /// Adaptive layer-7 protection (Enterprise `ddos.adaptive`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddos_protection: Option<DdosProtectionSpec>,
     /// Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
     /// blocked or logged request, a short snippet around a finding's match is sealed for the
     /// installation's public key; only the holder of the private key can read it.
@@ -350,10 +363,6 @@ pub struct PayloadCaptureSpec {
     #[schemars(length(max = 32))]
     #[schemars(inner(length(min = 1, max = 128)))]
     pub never_fields: Option<Vec<String>>,
-}
-
-fn free_object(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({"type": "object", "x-kubernetes-preserve-unknown-fields": true})
 }
 
 /// Policy mode.
@@ -1200,6 +1209,10 @@ pub struct ExclusionSpec {
 /// `rateLimits[]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))", "message": "key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim"},
+    {"rule": "(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))", "message": "key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey"}
+]))]
 pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
@@ -1220,13 +1233,14 @@ pub struct RateLimitSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000000000))]
     pub burst: Option<i64>,
-    /// Distributed counting (Enterprise).
+    /// Count over all data-plane pods in the shared store of the installation (Enterprise
+    /// `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distributed: Option<bool>,
-    /// JWT claim or API key header for identity keys (Enterprise).
+    /// Where the identity of the keys `jwtClaim` and `apiKey` comes from (Enterprise
+    /// `ratelimit.identityKeys`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 256))]
-    pub identity: Option<String>,
+    pub identity: Option<RateLimitIdentitySpec>,
 }
 
 /// `timeouts`.
