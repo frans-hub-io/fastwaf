@@ -1,0 +1,1271 @@
+//! `HTTPRoute` and `GRPCRoute` rules and `BackendTLSPolicy`, translated for the snapshot.
+//!
+//! - A rule is read from its JSON as written. A field, type or value that is not supported,
+//!   known to this version or not, refuses the whole rule: its requests get a 500 and the route
+//!   says which rule and why. What the rule matches stays as narrow as it can be expressed, and
+//!   never becomes part of a broader rule that is served.
+//! - A backend that cannot be used keeps its weight and answers its share with a 500.
+//! - A Service port with a `BackendTLSPolicy` is reached over TLS or not at all: while the
+//!   policy is not usable, neither is the backend.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use fastwaf_gw_model::http::{
+    AppProtocolIr, BackendTlsIr, HeaderChangesIr, HeaderIr, HttpActionIr, HttpBackendIr,
+    HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr, MAX_CONNECT_RETRIES, MAX_HTTP_TIMEOUT_MS,
+    PathChangeIr, RedirectIr, RefuseReason, RuleTimeoutsIr, SanIr, SchemeIr, UrlRewriteIr,
+    ValueMatchIr, is_header_value, is_reserved_header, is_route_path, is_token,
+};
+use fastwaf_gw_model::ir::{ClientCaIr, EndpointsIr, MAX_WEIGHT, NsNameIr, RouteKindIr};
+use fastwaf_snapshot::ObjectKind;
+use rustls::pki_types::CertificateDer;
+use serde_json::Value;
+
+use crate::model::{BackendRef, BackendTlsPolicyView, GatewayView, RouteView, ServiceView};
+use crate::plan::{
+    GwWorld, MAX_GATEWAY_CA_BYTES, NsName, Objects, Problem, namespace_allowed, resolve_backend,
+};
+use crate::provision::EgressTarget;
+use crate::refs::{MAX_GATEWAY_REFS, SharedDigests, is_object_name};
+use crate::status::{Condition, reasons, types};
+
+fn text<'a>(v: &'a Value, field: &str) -> Option<&'a str> {
+    v.get(field).and_then(Value::as_str)
+}
+
+fn list<'a>(v: &'a Value, field: &str) -> &'a [Value] {
+    v.get(field)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn given<'a>(v: &'a Value, field: &str) -> Option<&'a Value> {
+    v.get(field).filter(|v| !v.is_null())
+}
+
+/// Lowercase DNS name without wildcard, as the snapshot wants it.
+fn precise_host(h: &str) -> Option<String> {
+    let h = h.trim_end_matches('.').to_ascii_lowercase();
+    let ok = !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+    ok.then_some(h)
+}
+
+/// A Gateway API duration (GEP-2257) in milliseconds.
+fn duration_ms(s: &str) -> Option<u64> {
+    let mut rest = s;
+    let mut total = 0_u64;
+    let mut parts = 0;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .filter(|n| (1..=5).contains(n))?;
+        let n: u64 = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        let (unit, len) = if rest.starts_with("ms") {
+            (1, 2)
+        } else {
+            match rest.as_bytes().first()? {
+                b'h' => (3_600_000, 1),
+                b'm' => (60_000, 1),
+                b's' => (1_000, 1),
+                _ => return None,
+            }
+        };
+        rest = &rest[len..];
+        total += n * unit;
+        parts += 1;
+    }
+    (1..=4).contains(&parts).then_some(total)
+}
+
+/// Why a rule is refused.
+#[derive(Default)]
+struct Faults {
+    messages: Vec<String>,
+    incompatible: bool,
+}
+
+impl Faults {
+    fn add(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if !self.messages.contains(&message) {
+            self.messages.push(message);
+        }
+    }
+
+    /// Reports the fields of `v` that are not in `known`.
+    fn fields(&mut self, what: &str, v: &Value, known: &[&str]) {
+        for (k, v) in v.as_object().into_iter().flatten() {
+            if !v.is_null() && !known.contains(&k.as_str()) {
+                self.add(format!("{what} field {k} is not supported"));
+            }
+        }
+    }
+}
+
+/// Exact name and value conditions. Of entries with one name only the first counts. A
+/// condition that cannot be expressed leaves "the name is present".
+fn values(entries: &[Value], what: &str, header: bool, faults: &mut Faults) -> Vec<ValueMatchIr> {
+    let mut out: Vec<ValueMatchIr> = Vec::new();
+    for e in entries {
+        faults.fields(what, e, &["type", "name", "value"]);
+        let raw = text(e, "name").unwrap_or_default();
+        let name = if header {
+            raw.to_ascii_lowercase()
+        } else {
+            raw.to_owned()
+        };
+        if name.is_empty() || (header && !is_token(&name)) {
+            faults.add(format!("{what} name {raw:?} is not valid"));
+            continue;
+        }
+        if out.iter().any(|o| o.name == name) {
+            continue;
+        }
+        let value = match (text(e, "type").unwrap_or("Exact"), text(e, "value")) {
+            ("Exact", Some(v)) => Some(v.to_owned()),
+            ("Exact", None) => {
+                faults.add(format!("{what} {name} has no value"));
+                None
+            }
+            (other, _) => {
+                faults.add(format!("{what} type {other} is not supported"));
+                None
+            }
+        };
+        out.push(ValueMatchIr { name, value });
+    }
+    out
+}
+
+fn any_path() -> HttpPathIr {
+    HttpPathIr::Prefix { value: "/".into() }
+}
+
+fn http_path(v: Option<&Value>, faults: &mut Faults) -> HttpPathIr {
+    let Some(v) = v else { return any_path() };
+    faults.fields("path match", v, &["type", "value"]);
+    let value = text(v, "value").unwrap_or("/");
+    let type_ = text(v, "type").unwrap_or("PathPrefix");
+    if !matches!(type_, "Exact" | "PathPrefix") {
+        faults.add(format!("path match type {type_} is not supported"));
+        return any_path();
+    }
+    if !is_route_path(value) {
+        faults.add(format!("path {value:?} is not supported"));
+        return any_path();
+    }
+    if type_ == "Exact" {
+        return HttpPathIr::Exact {
+            value: value.to_owned(),
+        };
+    }
+    match value.trim_end_matches('/') {
+        "" => any_path(),
+        value => HttpPathIr::Prefix {
+            value: value.to_owned(),
+        },
+    }
+}
+
+fn grpc_path(v: Option<&Value>, faults: &mut Faults) -> HttpPathIr {
+    let mut part = |v: &Value, field: &str| {
+        let name = text(v, field).filter(|s| !s.is_empty())?;
+        if name.contains('/') || !is_route_path(&format!("/{name}")) {
+            faults.add(format!("gRPC {field} {name:?} is not supported"));
+            return None;
+        }
+        Some(name.to_owned())
+    };
+    let Some(v) = v else {
+        return HttpPathIr::Grpc {
+            service: None,
+            method: None,
+        };
+    };
+    let type_ = text(v, "type").unwrap_or("Exact");
+    let out = if type_ == "Exact" {
+        HttpPathIr::Grpc {
+            service: part(v, "service"),
+            method: part(v, "method"),
+        }
+    } else {
+        faults.add(format!("gRPC method match type {type_} is not supported"));
+        HttpPathIr::Grpc {
+            service: None,
+            method: None,
+        }
+    };
+    faults.fields("method match", v, &["type", "service", "method"]);
+    out
+}
+
+fn matches(kind: RouteKindIr, rule: &Value, faults: &mut Faults) -> Vec<HttpMatchIr> {
+    let grpc = kind == RouteKindIr::Grpc;
+    let mut out: Vec<HttpMatchIr> = list(rule, "matches")
+        .iter()
+        .map(|m| {
+            let headers = values(list(m, "headers"), "header match", true, faults);
+            if grpc {
+                faults.fields("match", m, &["method", "headers"]);
+                return HttpMatchIr {
+                    path: grpc_path(given(m, "method"), faults),
+                    method: None,
+                    headers,
+                    query: Vec::new(),
+                };
+            }
+            faults.fields("match", m, &["path", "headers", "queryParams", "method"]);
+            let method = text(m, "method").map(str::to_owned);
+            let valid = method.as_deref().is_none_or(is_token);
+            if !valid {
+                faults.add("method is not valid");
+            }
+            HttpMatchIr {
+                path: http_path(given(m, "path"), faults),
+                method: method.filter(|_| valid),
+                headers,
+                query: values(
+                    list(m, "queryParams"),
+                    "query parameter match",
+                    false,
+                    faults,
+                ),
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        out.push(HttpMatchIr {
+            path: if grpc {
+                grpc_path(None, faults)
+            } else {
+                any_path()
+            },
+            method: None,
+            headers: Vec::new(),
+            query: Vec::new(),
+        });
+    }
+    out
+}
+
+fn header_changes(v: &Value, what: &str, faults: &mut Faults) -> HeaderChangesIr {
+    faults.fields(what, v, &["set", "add", "remove"]);
+    let mut name_of = |raw: &str| {
+        let name = raw.to_ascii_lowercase();
+        if !is_token(&name) {
+            faults.add(format!("{what}: header name {raw:?} is not valid"));
+        } else if is_reserved_header(&name) {
+            faults.add(format!("{what}: header {name} is set by the proxy only"));
+        }
+        name
+    };
+    let mut pairs = |field: &str| {
+        let mut out: Vec<HeaderIr> = Vec::new();
+        for h in list(v, field) {
+            let name = name_of(text(h, "name").unwrap_or_default());
+            if !out.iter().any(|o| o.name == name) {
+                out.push(HeaderIr {
+                    name,
+                    value: text(h, "value").unwrap_or_default().to_owned(),
+                });
+            }
+        }
+        out
+    };
+    let (set, add) = (pairs("set"), pairs("add"));
+    let mut remove: Vec<String> = Vec::new();
+    for raw in list(v, "remove").iter().filter_map(Value::as_str) {
+        let name = name_of(raw);
+        if !remove.contains(&name) {
+            remove.push(name);
+        }
+    }
+    for h in set.iter().chain(&add) {
+        if !is_header_value(&h.value) {
+            faults.add(format!(
+                "{what}: the value of {} cannot be sent in a header",
+                h.name
+            ));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for name in set.iter().chain(&add).map(|h| &h.name).chain(&remove) {
+        if !seen.insert(name) {
+            faults.add(format!("{what}: header {name} is changed twice"));
+        }
+    }
+    HeaderChangesIr { set, add, remove }
+}
+
+fn path_change(v: &Value, prefixes: bool, faults: &mut Faults) -> Option<PathChangeIr> {
+    faults.fields(
+        "path modifier",
+        v,
+        &["type", "replaceFullPath", "replacePrefixMatch"],
+    );
+    match text(v, "type").unwrap_or_default() {
+        "ReplaceFullPath" => {
+            let value = text(v, "replaceFullPath").unwrap_or_default();
+            let value = if value.is_empty() { "/" } else { value };
+            if !is_route_path(value) {
+                faults.add(format!("replaceFullPath {value:?} is not supported"));
+            }
+            Some(PathChangeIr::Full {
+                value: value.to_owned(),
+            })
+        }
+        "ReplacePrefixMatch" => {
+            let value = text(v, "replacePrefixMatch").unwrap_or_default();
+            if !value.is_empty() && !is_route_path(value) {
+                faults.add(format!("replacePrefixMatch {value:?} is not supported"));
+            }
+            if !prefixes {
+                faults.add("replacePrefixMatch needs a PathPrefix match");
+            }
+            Some(PathChangeIr::Prefix {
+                value: value.to_owned(),
+            })
+        }
+        other => {
+            faults.add(format!("path modifier type {other} is not supported"));
+            None
+        }
+    }
+}
+
+fn hostname(v: &Value, what: &str, faults: &mut Faults) -> Option<String> {
+    let raw = text(v, "hostname")?;
+    let host = precise_host(raw);
+    if host.is_none() {
+        faults.add(format!("{what} hostname {raw:?} is not valid"));
+    }
+    host
+}
+
+fn redirect(v: &Value, prefixes: bool, faults: &mut Faults) -> RedirectIr {
+    faults.fields(
+        "requestRedirect",
+        v,
+        &["scheme", "hostname", "path", "port", "statusCode"],
+    );
+    let scheme = match text(v, "scheme") {
+        None => None,
+        Some("http") => Some(SchemeIr::Http),
+        Some("https") => Some(SchemeIr::Https),
+        Some(other) => {
+            faults.add(format!("requestRedirect scheme {other} is not supported"));
+            None
+        }
+    };
+    let port = given(v, "port").and_then(|p| {
+        let port = p
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0);
+        if port.is_none() {
+            faults.add("requestRedirect port is not valid");
+        }
+        port
+    });
+    let status = match given(v, "statusCode").map(Value::as_u64) {
+        None => 302,
+        Some(Some(s @ (301 | 302 | 303 | 307 | 308))) => u16::try_from(s).unwrap_or(302),
+        Some(_) => {
+            faults.add("requestRedirect statusCode is not supported");
+            302
+        }
+    };
+    RedirectIr {
+        scheme,
+        hostname: hostname(v, "requestRedirect", faults),
+        path: given(v, "path").and_then(|p| path_change(p, prefixes, faults)),
+        port,
+        status,
+    }
+}
+
+/// What the filters of a rule do.
+#[derive(Default)]
+struct Filters {
+    request_headers: Option<HeaderChangesIr>,
+    response_headers: Option<HeaderChangesIr>,
+    rewrite: Option<UrlRewriteIr>,
+    redirect: Option<RedirectIr>,
+}
+
+fn filters(kind: RouteKindIr, rule: &Value, prefixes: bool, faults: &mut Faults) -> Filters {
+    let mut out = Filters::default();
+    let http = kind == RouteKindIr::Http;
+    for f in list(rule, "filters") {
+        let type_ = text(f, "type").unwrap_or_default();
+        let field = match type_ {
+            "RequestHeaderModifier" => "requestHeaderModifier",
+            "ResponseHeaderModifier" => "responseHeaderModifier",
+            "RequestRedirect" if http => "requestRedirect",
+            "URLRewrite" if http => "urlRewrite",
+            other => {
+                faults.add(format!("filter {other} is not supported"));
+                continue;
+            }
+        };
+        faults.fields("filter", f, &["type", field]);
+        let Some(v) = given(f, field) else {
+            faults.add(format!("filter {type_} has no {field}"));
+            continue;
+        };
+        let twice = match type_ {
+            "RequestHeaderModifier" => out
+                .request_headers
+                .replace(header_changes(v, field, faults))
+                .is_some(),
+            "ResponseHeaderModifier" => out
+                .response_headers
+                .replace(header_changes(v, field, faults))
+                .is_some(),
+            "RequestRedirect" => out
+                .redirect
+                .replace(redirect(v, prefixes, faults))
+                .is_some(),
+            _ => {
+                faults.fields("urlRewrite", v, &["hostname", "path"]);
+                let rewrite = UrlRewriteIr {
+                    hostname: hostname(v, "urlRewrite", faults),
+                    path: given(v, "path").and_then(|p| path_change(p, prefixes, faults)),
+                };
+                out.rewrite.replace(rewrite).is_some()
+            }
+        };
+        if twice {
+            faults.add(format!("filter {type_} is repeated"));
+            faults.incompatible = true;
+        }
+    }
+    if out.rewrite.is_some() && out.redirect.is_some() {
+        faults.add("URLRewrite and RequestRedirect cannot be combined");
+        faults.incompatible = true;
+    }
+    if out.redirect.is_some() && !list(rule, "backendRefs").is_empty() {
+        faults.add("RequestRedirect cannot be combined with backendRefs");
+        faults.incompatible = true;
+    }
+    out
+}
+
+fn timeouts(rule: &Value, faults: &mut Faults) -> RuleTimeoutsIr {
+    let Some(v) = given(rule, "timeouts") else {
+        return RuleTimeoutsIr::default();
+    };
+    faults.fields("timeouts", v, &["request", "backendRequest"]);
+    let mut read = |field: &str| {
+        let raw = text(v, field)?;
+        let ms = duration_ms(raw)
+            .and_then(|ms| u32::try_from(ms).ok())
+            .filter(|ms| *ms <= MAX_HTTP_TIMEOUT_MS);
+        if ms.is_none() {
+            faults.add(format!(
+                "timeouts.{field} {raw:?} is not a duration of at most 24h"
+            ));
+        }
+        ms
+    };
+    let out = RuleTimeoutsIr {
+        request_ms: read("request"),
+        backend_request_ms: read("backendRequest"),
+    };
+    if matches!((out.request_ms, out.backend_request_ms), (Some(r), Some(b)) if r > 0 && b > r) {
+        faults.add("timeouts.backendRequest is longer than timeouts.request");
+    }
+    out
+}
+
+fn retries(rule: &Value, faults: &mut Faults) -> Option<u32> {
+    let v = given(rule, "retry")?;
+    faults.fields("retry", v, &["attempts", "codes"]);
+    if !list(v, "codes").is_empty() {
+        faults.add(
+            "retry.codes is not supported; only a connection that could not be made is retried",
+        );
+    }
+    let Some(n) = given(v, "attempts") else {
+        return Some(1);
+    };
+    let n = n
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n <= MAX_CONNECT_RETRIES);
+    if n.is_none() {
+        faults.add(format!("retry.attempts must be 0..={MAX_CONNECT_RETRIES}"));
+    }
+    n
+}
+
+/// A backend that can be used.
+#[derive(Clone, Debug)]
+pub(crate) struct Target<'a> {
+    service: &'a ServiceView,
+    port: i64,
+    protocol: AppProtocolIr,
+    tls: Option<Arc<BackendTls>>,
+}
+
+/// One rule before its objects are added to a snapshot.
+#[derive(Debug)]
+struct RulePlan<'a> {
+    ir: HttpRuleIr,
+    /// Weight and target of each backend of a rule that forwards.
+    backends: Vec<(u32, Option<Target<'a>>)>,
+}
+
+/// An `HTTPRoute` or `GRPCRoute` as one Gateway serves it.
+#[derive(Debug)]
+pub(crate) struct HttpRoutePlan<'a> {
+    rules: Vec<RulePlan<'a>>,
+    /// `ResolvedRefs`.
+    pub(crate) resolved: Condition,
+    /// The refused rules: index and why.
+    refused: Vec<(usize, String)>,
+    incompatible: bool,
+}
+
+/// Reads the rules of `route` and resolves their backends.
+pub(crate) fn plan_route<'a>(
+    world: &'a GwWorld,
+    route: &RouteView,
+    tls: &mut BackendTlsPlans<'a>,
+) -> HttpRoutePlan<'a> {
+    let kind = route.kind;
+    let ns = &route.meta.key.namespace;
+    let mut out = HttpRoutePlan {
+        rules: Vec::with_capacity(route.rules.len()),
+        resolved: Condition::new(
+            types::RESOLVED_REFS,
+            true,
+            reasons::RESOLVED_REFS,
+            "all backend references resolved",
+            route.meta.generation,
+        ),
+        refused: Vec::new(),
+        incompatible: false,
+    };
+    let mut problems: Vec<Problem> = Vec::new();
+    let known: &[&str] = if kind == RouteKindIr::Http {
+        &[
+            "name",
+            "matches",
+            "filters",
+            "backendRefs",
+            "timeouts",
+            "retry",
+        ]
+    } else {
+        &["name", "matches", "filters", "backendRefs"]
+    };
+    for (index, v) in route.rules.iter().enumerate() {
+        let mut faults = Faults::default();
+        faults.fields("rule", v, known);
+        let matches = matches(kind, v, &mut faults);
+        let prefixes = matches
+            .iter()
+            .all(|m| matches!(m.path, HttpPathIr::Prefix { .. }));
+        let filters = filters(kind, v, prefixes, &mut faults);
+        let timeouts = timeouts(v, &mut faults);
+        let connect_retries = retries(v, &mut faults);
+        let mut backends = Vec::new();
+        for b in list(v, "backendRefs") {
+            faults.fields(
+                "backendRef",
+                b,
+                &[
+                    "group",
+                    "kind",
+                    "name",
+                    "namespace",
+                    "port",
+                    "weight",
+                    "filters",
+                ],
+            );
+            if !list(b, "filters").is_empty() {
+                faults.add("filters of a backendRef are not supported");
+            }
+            let weight = BackendRef::from_value(b, ns).map(|b| {
+                let target = target(world, kind, ns, &b, tls)
+                    .map_err(|p| problems.push(p))
+                    .ok();
+                (b.weight.min(MAX_WEIGHT), target)
+            });
+            backends.push(weight.unwrap_or((1, None)));
+        }
+        let mut ir = HttpRuleIr {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            name: text(v, "name").map(str::to_owned),
+            matches,
+            request_headers: filters.request_headers,
+            response_headers: filters.response_headers,
+            rewrite: filters.rewrite,
+            timeouts,
+            connect_retries,
+            action: HttpActionIr::Refuse {
+                reason: RefuseReason::NoBackend,
+            },
+        };
+        if !faults.messages.is_empty() {
+            out.incompatible |= faults.incompatible;
+            out.refused.push((index, faults.messages.join(", ")));
+            backends.clear();
+            ir = HttpRuleIr {
+                request_headers: None,
+                response_headers: None,
+                rewrite: None,
+                timeouts: RuleTimeoutsIr::default(),
+                connect_retries: None,
+                action: HttpActionIr::Refuse {
+                    reason: RefuseReason::Unsupported,
+                },
+                ..ir
+            };
+        } else if let Some(redirect) = filters.redirect {
+            ir.action = HttpActionIr::Redirect { redirect };
+        } else if backends.iter().all(|(w, _)| *w == 0) {
+            backends.clear();
+        }
+        out.rules.push(RulePlan { ir, backends });
+    }
+    if let Some((reason, _)) = problems.first() {
+        let mut messages: Vec<&str> = Vec::new();
+        for (_, m) in &problems {
+            if !messages.contains(&m.as_str()) {
+                messages.push(m);
+            }
+        }
+        out.resolved = Condition::new(
+            types::RESOLVED_REFS,
+            false,
+            reason,
+            messages.join("; "),
+            route.meta.generation,
+        );
+    }
+    out
+}
+
+fn target<'a>(
+    world: &'a GwWorld,
+    kind: RouteKindIr,
+    ns: &str,
+    b: &BackendRef,
+    tls: &mut BackendTlsPlans<'a>,
+) -> Result<Target<'a>, Problem> {
+    let service = resolve_backend(world, kind, ns, b)?;
+    let port = b.port.unwrap_or(0);
+    let shown = format!("{}:{port}", service.key);
+    let Some(p) = service
+        .ports
+        .iter()
+        .find(|p| p.port == port && p.protocol == "TCP")
+    else {
+        return Err((
+            reasons::UNSUPPORTED_PROTOCOL,
+            format!("{shown}: the Service port is not a TCP port"),
+        ));
+    };
+    let policy = tls
+        .get(world, &service.key, p.name.as_deref())
+        .transpose()
+        .map_err(|(reason, why)| (reason, format!("{shown}: {why}")))?;
+    let protocol =
+        app_protocol(kind, p.app_protocol.as_deref(), policy.is_some()).map_err(|why| {
+            (
+                reasons::UNSUPPORTED_PROTOCOL,
+                format!("{shown}: appProtocol {why}"),
+            )
+        })?;
+    Ok(Target {
+        service,
+        port,
+        protocol,
+        tls: policy,
+    })
+}
+
+/// How a backend port is spoken to. Without `appProtocol`: HTTP/1.1, and HTTP/2 for gRPC.
+fn app_protocol(kind: RouteKindIr, name: Option<&str>, tls: bool) -> Result<AppProtocolIr, String> {
+    let grpc = kind == RouteKindIr::Grpc;
+    let own = if grpc {
+        AppProtocolIr::H2c
+    } else {
+        AppProtocolIr::Http1
+    };
+    match name {
+        None | Some("" | "http") => Ok(own),
+        Some("kubernetes.io/h2c" | "grpc") => Ok(AppProtocolIr::H2c),
+        Some(n @ ("https" | "kubernetes.io/wss")) if !tls => Err(format!(
+            "{n} needs a BackendTLSPolicy for the Service, which has none"
+        )),
+        Some("https") => Ok(own),
+        Some("kubernetes.io/ws" | "kubernetes.io/wss") if !grpc => Ok(AppProtocolIr::WebSocket),
+        Some(other) if grpc => Err(format!("{other} is not supported for a GRPCRoute")),
+        Some(other) => Err(format!("{other} is not supported")),
+    }
+}
+
+impl<'a> HttpRoutePlan<'a> {
+    /// The snapshot objects the route needs besides the topology.
+    pub(crate) fn objects(&self) -> usize {
+        let targets: BTreeSet<(&NsName, i64)> =
+            self.targets().map(|t| (&t.service.key, t.port)).collect();
+        let cas: BTreeSet<&NsName> = self
+            .targets()
+            .filter_map(|t| t.tls.as_ref().map(|t| &t.policy))
+            .collect();
+        targets.len() + cas.len()
+    }
+
+    /// Different Service ports the route names.
+    pub(crate) fn service_ports(&self) -> usize {
+        self.targets()
+            .map(|t| (&t.service.key, t.port))
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    fn targets(&self) -> impl Iterator<Item = &Target<'a>> {
+        self.rules
+            .iter()
+            .flat_map(|r| r.backends.iter().filter_map(|(_, t)| t.as_ref()))
+    }
+
+    pub(crate) fn rule_count(&self) -> u32 {
+        u32::try_from(self.rules.len()).unwrap_or(u32::MAX)
+    }
+
+    /// What the refused rules mean for the route: `Accepted=False` when no rule is left,
+    /// otherwise `PartiallyInvalid=True`.
+    pub(crate) fn verdict(&self, generation: i64) -> Option<Condition> {
+        if self.refused.is_empty() {
+            return None;
+        }
+        let shown = self
+            .refused
+            .iter()
+            .map(|(i, why)| format!("Dropped Rule {i}: {why}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let message = format!("{shown}; requests that match it get a 500");
+        Some(if self.refused.len() < self.rules.len() {
+            Condition::new(
+                types::PARTIALLY_INVALID,
+                true,
+                reasons::UNSUPPORTED_VALUE,
+                message,
+                generation,
+            )
+        } else {
+            let reason = if self.incompatible {
+                reasons::INCOMPATIBLE_FILTERS
+            } else {
+                reasons::UNSUPPORTED_VALUE
+            };
+            Condition::new(types::ACCEPTED, false, reason, message, generation)
+        })
+    }
+
+    /// The rules for the snapshot; adds what they refer to.
+    pub(crate) fn build(
+        &self,
+        objects: &mut Objects,
+        shared: &mut SharedDigests,
+        egress: &mut Vec<EgressTarget>,
+        problems: &mut Vec<String>,
+    ) -> Vec<HttpRuleIr> {
+        let mut out = Vec::with_capacity(self.rules.len());
+        for r in &self.rules {
+            let mut ir = r.ir.clone();
+            if !r.backends.is_empty() {
+                let backends = r
+                    .backends
+                    .iter()
+                    .map(|(weight, target)| HttpBackendIr {
+                        weight: *weight,
+                        target: target.as_ref().map_or(HttpTargetIr::Invalid, |t| {
+                            t.build(objects, shared, egress).unwrap_or_else(|e| {
+                                problems.push(e);
+                                HttpTargetIr::Invalid
+                            })
+                        }),
+                    })
+                    .collect();
+                ir.action = HttpActionIr::Forward { backends };
+            }
+            out.push(ir);
+        }
+        out
+    }
+}
+
+impl Target<'_> {
+    fn build(
+        &self,
+        objects: &mut Objects,
+        shared: &mut SharedDigests,
+        egress: &mut Vec<EgressTarget>,
+    ) -> Result<HttpTargetIr, String> {
+        let port = u16::try_from(self.port).map_err(|e| e.to_string())?;
+        let addresses: Vec<SocketAddr> = self
+            .service
+            .cluster_ips
+            .iter()
+            .filter_map(|ip| ip.parse::<IpAddr>().ok())
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect();
+        if !addresses.is_empty()
+            && !egress
+                .iter()
+                .any(|e| e.port == self.port && e.service.key == self.service.key)
+        {
+            egress.push(EgressTarget {
+                service: self.service.clone(),
+                port: self.port,
+            });
+        }
+        let endpoints = EndpointsIr {
+            service: NsNameIr {
+                namespace: self.service.key.namespace.clone(),
+                name: self.service.key.name.clone(),
+            },
+            port,
+            addresses,
+        };
+        let tls = match &self.tls {
+            Some(t) => Some(BackendTlsIr {
+                ca: shared
+                    .get(&t.ca, |ca| objects.add(ObjectKind::GwClientCa, ca))
+                    .map_err(|e| e.to_string())?,
+                hostname: t.hostname.clone(),
+                sans: t.sans.clone(),
+            }),
+            None => None,
+        };
+        Ok(HttpTargetIr::Service {
+            endpoints: objects
+                .add(ObjectKind::GwEndpoints, &endpoints)
+                .map_err(|e| e.to_string())?,
+            protocol: self.protocol,
+            tls,
+        })
+    }
+}
+
+/// TLS to a backend, from a usable `BackendTLSPolicy`.
+#[derive(Debug)]
+pub(crate) struct BackendTls {
+    policy: NsName,
+    ca: Arc<ClientCaIr>,
+    hostname: String,
+    sans: Vec<SanIr>,
+}
+
+/// One policy as this Gateway sees it.
+struct PolicyEval {
+    tls: Result<Arc<BackendTls>, Problem>,
+    conditions: Vec<Condition>,
+}
+
+type PolicyTarget = (NsName, Option<String>);
+
+/// The `BackendTLSPolicy` objects by target, oldest first, and what became of those that the
+/// routes of one Gateway use.
+pub(crate) struct BackendTlsPlans<'a> {
+    by_target: BTreeMap<PolicyTarget, Vec<&'a BackendTlsPolicyView>>,
+    /// CA ConfigMaps over the Gateway's limit; they are not read.
+    over: BTreeSet<NsName>,
+    room: usize,
+    evals: BTreeMap<NsName, PolicyEval>,
+    /// Policies that lost a target to an older one, with that one.
+    conflicts: BTreeMap<NsName, (i64, NsName)>,
+    /// CA ConfigMaps in use that were never read, and why.
+    pub(crate) unread: BTreeSet<String>,
+}
+
+fn index(world: &GwWorld) -> BTreeMap<PolicyTarget, Vec<&BackendTlsPolicyView>> {
+    let mut out: BTreeMap<PolicyTarget, Vec<&BackendTlsPolicyView>> = BTreeMap::new();
+    for p in &world.backend_tls {
+        for t in &p.target_refs {
+            if t.group.is_empty() && t.kind == "Service" {
+                let service = NsName::new(p.meta.key.namespace.clone(), t.name.clone());
+                out.entry((service, t.section_name.clone()))
+                    .or_default()
+                    .push(p);
+            }
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    }
+    out
+}
+
+/// The target that decides for a Service port: the port by name, then the whole Service.
+fn deciding<'m, 'a>(
+    by_target: &'m BTreeMap<PolicyTarget, Vec<&'a BackendTlsPolicyView>>,
+    service: &NsName,
+    port: Option<&str>,
+) -> Option<&'m [&'a BackendTlsPolicyView]> {
+    port.and_then(|p| by_target.get(&(service.clone(), Some(p.to_owned()))))
+        .or_else(|| by_target.get(&(service.clone(), None)))
+        .map(Vec::as_slice)
+}
+
+fn readable(world: &GwWorld, p: &BackendTlsPolicyView) -> impl Iterator<Item = NsName> {
+    let listed = world.gateway_namespaces.contains(&p.meta.key.namespace);
+    p.ca_refs
+        .iter()
+        .filter(move |r| {
+            listed && r.group.is_empty() && r.kind == "ConfigMap" && is_object_name(&r.name)
+        })
+        .map(|r| NsName::new(r.namespace.clone(), r.name.clone()))
+}
+
+/// The CA ConfigMaps behind the routes that name `gw`, those of older routes first: up to
+/// [`MAX_GATEWAY_REFS`] to read, and the others.
+pub(crate) fn backend_cas(world: &GwWorld, gw: &GatewayView) -> (Vec<NsName>, BTreeSet<NsName>) {
+    let mut read: Vec<NsName> = Vec::new();
+    let mut over = BTreeSet::new();
+    if world.backend_tls.is_empty() {
+        return (read, over);
+    }
+    let by_target = index(world);
+    let mut routes: Vec<&RouteView> = world
+        .routes
+        .iter()
+        .filter(|r| r.kind.is_http())
+        .filter(|r| r.parent_refs.iter().any(|p| p.is_gateway(&gw.meta.key)))
+        .filter(|r| {
+            gw.listeners
+                .iter()
+                .any(|l| namespace_allowed(world, gw, l, &r.meta.key.namespace))
+        })
+        .collect();
+    routes.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
+    let mut seen = BTreeSet::new();
+    for r in routes {
+        for b in &r.backends {
+            let Ok(service) = resolve_backend(world, r.kind, &r.meta.key.namespace, b) else {
+                continue;
+            };
+            let port = service
+                .ports
+                .iter()
+                .find(|p| Some(p.port) == b.port && p.protocol == "TCP");
+            let name = port.and_then(|p| p.name.as_deref());
+            let Some(policy) =
+                deciding(&by_target, &service.key, name).and_then(|list| list.first())
+            else {
+                continue;
+            };
+            for key in readable(world, policy) {
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                if read.len() < MAX_GATEWAY_REFS {
+                    read.push(key);
+                } else {
+                    over.insert(key);
+                }
+            }
+        }
+    }
+    (read, over)
+}
+
+impl<'a> BackendTlsPlans<'a> {
+    pub(crate) fn new(world: &'a GwWorld, gw: &GatewayView) -> BackendTlsPlans<'a> {
+        BackendTlsPlans {
+            by_target: index(world),
+            over: backend_cas(world, gw).1,
+            room: MAX_GATEWAY_CA_BYTES,
+            evals: BTreeMap::new(),
+            conflicts: BTreeMap::new(),
+            unread: BTreeSet::new(),
+        }
+    }
+
+    /// The TLS settings of a Service port; `None` without a policy, an error when its policy
+    /// cannot be used.
+    fn get(
+        &mut self,
+        world: &GwWorld,
+        service: &NsName,
+        port: Option<&str>,
+    ) -> Option<Result<Arc<BackendTls>, Problem>> {
+        let list = deciding(&self.by_target, service, port)?;
+        let (policy, losers) = list.split_first()?;
+        let policy: &'a BackendTlsPolicyView = policy;
+        for l in losers {
+            self.conflicts.insert(
+                l.meta.key.clone(),
+                (l.meta.generation, policy.meta.key.clone()),
+            );
+        }
+        let key = &policy.meta.key;
+        if !self.evals.contains_key(key) {
+            let eval = self.eval(world, policy);
+            self.evals.insert(key.clone(), eval);
+        }
+        self.evals.get(key).map(|e| e.tls.clone())
+    }
+
+    fn eval(&mut self, world: &GwWorld, p: &BackendTlsPolicyView) -> PolicyEval {
+        let g = p.meta.generation;
+        let key = &p.meta.key;
+        let mut invalid: Vec<String> = Vec::new();
+        if let Some(w) = &p.well_known {
+            invalid.push(format!(
+                "wellKnownCACertificates {w} is not supported; use caCertificateRefs"
+            ));
+        }
+        if !p.options.is_empty() {
+            invalid.push(format!(
+                "options {} are not supported",
+                p.options.join(", ")
+            ));
+        }
+        let host = precise_host(&p.hostname);
+        if host.is_none() {
+            invalid.push(format!("hostname {:?} is not valid", p.hostname));
+        }
+        let mut sans = Vec::new();
+        for (type_, value) in &p.sans {
+            let bare = value.strip_prefix("*.").unwrap_or(value);
+            match type_.as_str() {
+                "Hostname" if precise_host(bare).is_some() => sans.push(SanIr::Dns {
+                    value: value.trim_end_matches('.').to_ascii_lowercase(),
+                }),
+                "URI" if value.contains(':') && is_header_value(value) => sans.push(SanIr::Uri {
+                    value: value.clone(),
+                }),
+                _ => invalid.push(format!("subjectAltName {type_} {value:?} is not valid")),
+            }
+        }
+        let mut problems: Vec<Problem> = Vec::new();
+        let mut certs: Vec<CertificateDer<'_>> = Vec::new();
+        let mut waiting = false;
+        let readable = world.gateway_namespaces.contains(&key.namespace);
+        for r in &p.ca_refs {
+            let shown = format!("{}/{}", r.namespace, r.name);
+            let cm = NsName::new(r.namespace.clone(), r.name.clone());
+            let bad = reasons::INVALID_CA_CERTIFICATE_REF;
+            if !(r.group.is_empty() && r.kind == "ConfigMap") {
+                problems.push((
+                    reasons::INVALID_KIND,
+                    format!(
+                        "{shown}: only core ConfigMaps are supported as CA, not {}/{}",
+                        r.group, r.kind
+                    ),
+                ));
+            } else if !readable {
+                problems.push((bad, format!("{shown}: namespace {} is not in gateway.namespaces, so the controller cannot read its ConfigMaps", r.namespace)));
+            } else if !is_object_name(&r.name) {
+                problems.push((bad, format!("{shown}: not a valid object name")));
+            } else if self.over.contains(&cm) {
+                problems.push((
+                    bad,
+                    format!("{shown}: the backends of the Gateway use more than {MAX_GATEWAY_REFS} distinct CA ConfigMaps; this one is not read"),
+                ));
+            } else if let Some(why) = world.unread_ca_config_maps.get(&cm) {
+                waiting = true;
+                self.unread.insert(format!("{shown}: ConfigMap {why}"));
+                problems.push((bad, format!("{shown}: ConfigMap {why}")));
+            } else {
+                match world.ca_config_maps.get(&cm).map(|l| &l.data) {
+                    None => problems.push((bad, format!("{shown}: ConfigMap not found"))),
+                    Some(Err(e)) => problems.push((bad, format!("{shown}: {e}"))),
+                    Some(Ok(list)) => {
+                        for c in list.iter() {
+                            if !certs.iter().any(|o| o == c) {
+                                certs.push(CertificateDer::from_slice(c.as_ref()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if p.ca_refs.is_empty() && p.well_known.is_none() {
+            problems.push((
+                reasons::INVALID_CA_CERTIFICATE_REF,
+                "a caCertificateRef is required".into(),
+            ));
+        }
+        let size: usize = certs.iter().map(|c| c.len()).sum();
+        if size > self.room {
+            problems.push((
+                reasons::INVALID_CA_CERTIFICATE_REF,
+                format!("the CA certificates of the Gateway's backends are larger than {MAX_GATEWAY_CA_BYTES} bytes together"),
+            ));
+            certs.clear();
+        }
+        let resolved = match problems.first() {
+            None => Condition::new(
+                types::RESOLVED_REFS,
+                true,
+                reasons::RESOLVED_REFS,
+                "all references resolved",
+                g,
+            ),
+            Some((reason, _)) => Condition::new(
+                types::RESOLVED_REFS,
+                false,
+                reason,
+                problems
+                    .iter()
+                    .map(|(_, m)| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                g,
+            ),
+        };
+        let refused = if !invalid.is_empty() {
+            Some((reasons::INVALID, invalid.join("; ")))
+        } else if certs.is_empty() {
+            let reason = if waiting {
+                reasons::PENDING
+            } else {
+                reasons::NO_VALID_CA_CERTIFICATE
+            };
+            Some((reason, resolved.message.clone()))
+        } else {
+            None
+        };
+        let accepted = match &refused {
+            Some((reason, why)) => Condition::new(
+                types::ACCEPTED,
+                false,
+                reason,
+                format!("{why}; requests to the Service get a 500"),
+                g,
+            ),
+            None => Condition::new(
+                types::ACCEPTED,
+                true,
+                reasons::ACCEPTED,
+                "the Service is reached over TLS",
+                g,
+            ),
+        };
+        let tls = match (refused, host) {
+            (None, Some(hostname)) => {
+                self.room -= size;
+                Ok(Arc::new(BackendTls {
+                    policy: key.clone(),
+                    ca: Arc::new(ClientCaIr {
+                        source: NsNameIr {
+                            namespace: key.namespace.clone(),
+                            name: p
+                                .ca_refs
+                                .first()
+                                .map(|r| r.name.clone())
+                                .unwrap_or_default(),
+                        },
+                        bundle_pem: crate::certs::bundle_pem(&certs),
+                    }),
+                    hostname,
+                    sans,
+                }))
+            }
+            (refused, _) => {
+                let why = refused.map(|(_, why)| why).unwrap_or_default();
+                Err((
+                    problems
+                        .first()
+                        .map_or(reasons::INVALID_CA_CERTIFICATE_REF, |(r, _)| *r),
+                    format!("BackendTLSPolicy {key} cannot be used: {why}"),
+                ))
+            }
+        };
+        PolicyEval {
+            tls,
+            conditions: vec![accepted, resolved],
+        }
+    }
+
+    /// The conditions of every policy that a route of the Gateway uses or would use.
+    pub(crate) fn statuses(self) -> Vec<(NsName, Vec<Condition>)> {
+        let mut out: BTreeMap<NsName, Vec<Condition>> = self
+            .conflicts
+            .into_iter()
+            .map(|(key, (g, winner))| {
+                let c = Condition::new(
+                    types::ACCEPTED,
+                    false,
+                    reasons::CONFLICTED,
+                    format!("the older BackendTLSPolicy {winner} already applies to the Service"),
+                    g,
+                );
+                (key, vec![c])
+            })
+            .collect();
+        for (key, e) in self.evals {
+            out.insert(key, e.conditions);
+        }
+        out.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_follow_gep_2257() {
+        for (s, want) in [
+            ("10s", Some(10_000)),
+            ("1h2m3s4ms", Some(3_723_004)),
+            ("0s", Some(0)),
+            ("500ms", Some(500)),
+            ("", None),
+            ("10", None),
+            ("1.5s", None),
+            ("-1s", None),
+            ("123456s", None),
+            ("1s1s1s1s1s", None),
+            ("s", None),
+        ] {
+            assert_eq!(duration_ms(s), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn backend_protocols() {
+        use AppProtocolIr::{H2c, Http1, WebSocket};
+        let http = |n, tls| app_protocol(RouteKindIr::Http, n, tls).ok();
+        let grpc = |n, tls| app_protocol(RouteKindIr::Grpc, n, tls).ok();
+        assert_eq!(
+            (http(None, false), grpc(None, false)),
+            (Some(Http1), Some(H2c))
+        );
+        assert_eq!(http(Some("kubernetes.io/h2c"), false), Some(H2c));
+        assert_eq!(http(Some("kubernetes.io/ws"), false), Some(WebSocket));
+        assert_eq!(
+            http(Some("kubernetes.io/wss"), false),
+            None,
+            "never cleartext"
+        );
+        assert_eq!(http(Some("https"), false), None, "never cleartext");
+        assert_eq!(http(Some("https"), true), Some(Http1));
+        assert_eq!(grpc(Some("kubernetes.io/ws"), false), None);
+        assert_eq!(http(Some("mqtt"), false), None);
+    }
+}

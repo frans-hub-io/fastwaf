@@ -1,14 +1,17 @@
 //! Platform settings that bound what tenants can make the controller provision and publish
 //! (contract amendments A24-C to A28-C): which namespaces may own Gateways of our classes and
 //! how many, per-namespace route and per-route backend budgets, the object budget of one
-//! Gateway's snapshot, which endpoints a backend Service may have, and the maxima of the
-//! listener limits a `FastWafListenerPolicy` may set.
+//! Gateway's snapshot, which endpoints a backend Service may have, and the maxima of what a
+//! `FastWafListenerPolicy` and a `FastWafProxyConfig` may set.
 //!
 //! The chart passes them as JSON in `FASTWAF_GATEWAY_TENANCY` and
 //! `FASTWAF_GATEWAY_LIMIT_MAXIMA`; absent fields take the defaults below.
 
 use std::collections::BTreeMap;
 
+use fastwaf_gw_model::http::{
+    HttpListenerIr, MAX_CONCURRENT_STREAMS, MAX_HEADER_BYTES, MAX_HTTP2_FRAME, MAX_HTTP2_WINDOW,
+};
 use fastwaf_gw_model::ir::{
     DEFAULT_SOCKET_BUFFER_BYTES, ListenerLimitsIr, MAX_LISTENER_CONNECTIONS, MAX_UDP_DATAGRAM,
     MAX_UDP_IDLE_MS, MAX_UDP_SESSIONS, UdpDefaultsIr,
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::LabelSelector;
+use crate::params;
 
 /// Namespace label that admits Gateways of the GatewayClass named by its value, when no
 /// namespace selector is configured.
@@ -43,7 +47,8 @@ pub struct TenancyConfig {
     pub max_gateways_per_namespace: u32,
     /// Routes of one namespace attached to one Gateway; the oldest win.
     pub max_routes_per_namespace: u32,
-    /// backendRefs of one route.
+    /// backendRefs of one route; for an HTTPRoute or GRPCRoute the different Service ports
+    /// they name.
     pub max_backend_refs_per_route: u32,
     /// Objects of one Gateway's snapshot; routes that would go above it are not attached, the
     /// youngest first.
@@ -51,6 +56,58 @@ pub struct TenancyConfig {
     /// Backend Services may have EndpointSlices that the EndpointSlice controller does not
     /// manage, and need no selector.
     pub allow_unmanaged_endpoints: bool,
+    /// The most a `FastWafProxyConfig` may ask for.
+    pub proxy_maxima: ProxyMaxima,
+}
+
+/// The platform's ceilings for a `FastWafProxyConfig`. They bound what such an object sets, not
+/// the defaults of the controller's own settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ProxyMaxima {
+    /// Proxies of one Gateway.
+    pub replicas: i32,
+    /// CPU limit of one proxy; unset or empty is no maximum.
+    pub cpu: Option<String>,
+    /// Memory limit of one proxy; unset or empty is no maximum.
+    pub memory: Option<String>,
+    /// Service types that may be chosen besides the configured one.
+    pub service_types: Vec<String>,
+}
+
+impl Default for ProxyMaxima {
+    fn default() -> Self {
+        ProxyMaxima {
+            replicas: 10,
+            cpu: Some("4".into()),
+            memory: Some("4Gi".into()),
+            service_types: vec!["ClusterIP".into()],
+        }
+    }
+}
+
+impl ProxyMaxima {
+    fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.replicas < 1 {
+            out.push("proxyMaxima.replicas must be at least 1".into());
+        }
+        for (name, q) in [("cpu", &self.cpu), ("memory", &self.memory)] {
+            if let Some(q) = q.as_deref().filter(|q| !q.is_empty())
+                && params::milli(q).is_none()
+            {
+                out.push(format!("proxyMaxima.{name} {q:?} is not a quantity"));
+            }
+        }
+        if let Some(t) = self
+            .service_types
+            .iter()
+            .find(|t| !params::SERVICE_TYPES.contains(&t.as_str()))
+        {
+            out.push(format!("proxyMaxima.serviceTypes: {t:?} is not known"));
+        }
+        out
+    }
 }
 
 impl Default for TenancyConfig {
@@ -64,6 +121,7 @@ impl Default for TenancyConfig {
             max_backend_refs_per_route: 16,
             max_snapshot_objects: 4096,
             allow_unmanaged_endpoints: false,
+            proxy_maxima: ProxyMaxima::default(),
         }
     }
 }
@@ -90,6 +148,7 @@ impl TenancyConfig {
         {
             out.push("namespaceSelector must be a label selector object".into());
         }
+        out.extend(self.proxy_maxima.problems());
         out
     }
 
@@ -130,7 +189,7 @@ impl TenancyConfig {
     }
 }
 
-/// The highest values a `FastWafListenerPolicy` may set (L4 limits are tenant settings; these
+/// The highest values a `FastWafListenerPolicy` may set (the limits are tenant settings; these
 /// are the platform's ceilings). A policy above any of them is `Invalid` and not applied.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -161,6 +220,16 @@ pub struct LimitMaxima {
     pub max_silent_connections_per_source: u32,
     /// `udp.maxUnconfirmedSessions` (also when it follows from `udp.maxSessions`).
     pub udp_max_unconfirmed_sessions: u32,
+    /// `http.http2.maxConcurrentStreams`.
+    pub http2_max_concurrent_streams: u32,
+    /// `http.http2.streamWindowBytes`.
+    pub http2_stream_window_bytes: u32,
+    /// `http.http2.connectionWindowBytes`.
+    pub http2_connection_window_bytes: u32,
+    /// `http.http2.maxFrameBytes`.
+    pub http2_max_frame_bytes: u32,
+    /// `http.headers.maxBytes`.
+    pub http_header_bytes: u32,
 }
 
 impl Default for LimitMaxima {
@@ -180,6 +249,11 @@ impl Default for LimitMaxima {
             socket_buffer_bytes: DEFAULT_SOCKET_BUFFER_BYTES,
             max_silent_connections_per_source: MAX_LISTENER_CONNECTIONS,
             udp_max_unconfirmed_sessions: MAX_UDP_SESSIONS,
+            http2_max_concurrent_streams: MAX_CONCURRENT_STREAMS,
+            http2_stream_window_bytes: MAX_HTTP2_WINDOW,
+            http2_connection_window_bytes: MAX_HTTP2_WINDOW,
+            http2_max_frame_bytes: MAX_HTTP2_FRAME,
+            http_header_bytes: MAX_HEADER_BYTES,
         }
     }
 }
@@ -272,6 +346,42 @@ impl LimitMaxima {
             limits.silent_per_source(),
             self.max_silent_connections_per_source,
         );
+        out
+    }
+
+    /// Fields of `http` above the maxima.
+    pub fn http_exceeded(&self, http: &HttpListenerIr) -> Vec<String> {
+        let mut out = Vec::new();
+        let h = &http.http2;
+        for (field, value, max) in [
+            (
+                "http.http2.maxConcurrentStreams",
+                h.max_concurrent_streams,
+                self.http2_max_concurrent_streams,
+            ),
+            (
+                "http.http2.streamWindowBytes",
+                h.stream_window_bytes,
+                self.http2_stream_window_bytes,
+            ),
+            (
+                "http.http2.connectionWindowBytes",
+                h.connection_window_bytes,
+                self.http2_connection_window_bytes,
+            ),
+            (
+                "http.http2.maxFrameBytes",
+                h.max_frame_bytes,
+                self.http2_max_frame_bytes,
+            ),
+            (
+                "http.headers.maxBytes",
+                http.headers.max_bytes,
+                self.http_header_bytes,
+            ),
+        ] {
+            over(&mut out, field, value, max);
+        }
         out
     }
 }

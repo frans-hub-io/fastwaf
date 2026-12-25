@@ -46,25 +46,32 @@ pub(crate) enum Kind {
     Gateway,
     Route(RouteKindIr),
     ReferenceGrant,
+    BackendTlsPolicy,
     Policy(PolicyKind),
+    ProxyConfig,
 }
 
 impl Kind {
     /// Every kind.
-    pub(crate) const ALL: [Kind; 9] = [
+    pub(crate) const ALL: [Kind; 13] = [
         Kind::GatewayClass,
         Kind::Gateway,
+        Kind::Route(RouteKindIr::Http),
+        Kind::Route(RouteKindIr::Grpc),
         Kind::Route(RouteKindIr::Tls),
         Kind::Route(RouteKindIr::Tcp),
         Kind::Route(RouteKindIr::Udp),
         Kind::ReferenceGrant,
+        Kind::BackendTlsPolicy,
         Kind::Policy(PolicyKind::Broker),
         Kind::Policy(PolicyKind::Listener),
         Kind::Policy(PolicyKind::Override),
+        Kind::ProxyConfig,
     ];
 
     /// Whether the controller needs the kind. Without `ReferenceGrant` every cross-namespace
-    /// reference is refused, so the controller can do without it.
+    /// reference is refused, so the controller can do without it. `BackendTLSPolicy` is needed:
+    /// without its objects a backend that must be reached over TLS would get cleartext.
     pub(crate) fn required(self) -> bool {
         self != Kind::ReferenceGrant
     }
@@ -77,6 +84,20 @@ impl Kind {
             Kind::Route(RouteKindIr::Tls) => (GATEWAY_GROUP, "v1", "TLSRoute", "tlsroutes"),
             Kind::Route(RouteKindIr::Tcp) => (GATEWAY_GROUP, "v1", "TCPRoute", "tcproutes"),
             Kind::Route(RouteKindIr::Udp) => (GATEWAY_GROUP, "v1", "UDPRoute", "udproutes"),
+            Kind::Route(RouteKindIr::Http) => (GATEWAY_GROUP, "v1", "HTTPRoute", "httproutes"),
+            Kind::Route(RouteKindIr::Grpc) => (GATEWAY_GROUP, "v1", "GRPCRoute", "grpcroutes"),
+            Kind::BackendTlsPolicy => (
+                GATEWAY_GROUP,
+                "v1",
+                "BackendTLSPolicy",
+                "backendtlspolicies",
+            ),
+            Kind::ProxyConfig => (
+                FASTWAF_GROUP,
+                "v1alpha1",
+                crate::params::PROXY_CONFIG_KIND,
+                "fastwafproxyconfigs",
+            ),
             Kind::ReferenceGrant => (
                 GATEWAY_GROUP,
                 "v1beta1",

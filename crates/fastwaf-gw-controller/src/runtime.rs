@@ -43,8 +43,8 @@ use crate::identity::{self, IssuingCa};
 use crate::kinds::{Kind, Kinds, NOT_SYNCED};
 use crate::metrics::{ControllerMetrics, override_series};
 use crate::model::{
-    BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView, ListenerOverrideView,
-    ListenerPolicyView, RouteView, ServiceView,
+    BackendTlsPolicyView, BrokerPolicyView, ClassView, GATEWAY_GROUP, GatewayView, GrantView,
+    ListenerOverrideView, ListenerPolicyView, ProxyConfigView, RouteView, ServiceView,
 };
 use crate::plan::{
     CONTROLLER_NAME, DataPlaneObservation, GatewayPlan, GatewaySnapshotInput, GwWorld, NsName,
@@ -53,8 +53,11 @@ use crate::plan::{
 use crate::provision::{self, GATEWAY_HASH_LABEL, GATEWAY_UID_LABEL, MANAGED_BY, PROXY_NAME};
 use crate::rbac::{LEASE, STATE_CONFIG_MAP};
 use crate::refs::{self, Certificates, ClientCas, RefCache, read_error};
-use crate::status::{RouteParentStatusPatch, render_route_status};
+use crate::status::{
+    Condition, RouteParentStatusPatch, render_ancestor_status, render_route_status,
+};
 use crate::tenancy::SERVICE_NAME_LABEL;
+use crate::waf::WafHandle;
 use crate::{GatewayControllerConfig, rbac};
 
 /// Field manager of every write.
@@ -211,6 +214,15 @@ fn policy_resource(kind: PolicyKind) -> ApiResource {
     Kind::Policy(kind).resource()
 }
 
+/// Every route kind.
+const ROUTE_KINDS: [RouteKindIr; 5] = [
+    RouteKindIr::Http,
+    RouteKindIr::Grpc,
+    RouteKindIr::Tls,
+    RouteKindIr::Tcp,
+    RouteKindIr::Udp,
+];
+
 fn route_resource(kind: RouteKindIr) -> ApiResource {
     Kind::Route(kind).resource()
 }
@@ -316,6 +328,7 @@ struct Ctl {
     recorder: Recorder,
     metrics: Arc<ControllerMetrics>,
     readiness: Arc<Readiness>,
+    waf: WafHandle,
 }
 
 /// What `/readyz` answers: why the controller is not Ready, or nothing when it is.
@@ -410,6 +423,7 @@ impl Ctl {
             gateway_namespaces: self.cfg.gateway_namespaces.clone(),
             dataplane: self.cfg.dataplane.clone(),
             bundle_version: bundle,
+            waf: self.waf.clone(),
             ..GwWorld::default()
         };
         for c in w.kinds.objects(Kind::GatewayClass) {
@@ -422,7 +436,7 @@ impl Ctl {
                 world.gateways.insert(v.meta.key.clone(), v);
             }
         }
-        for kind in [RouteKindIr::Tls, RouteKindIr::Tcp, RouteKindIr::Udp] {
+        for kind in ROUTE_KINDS {
             for r in w.kinds.objects(Kind::Route(kind)) {
                 if let Some(v) = RouteView::from_value(kind, &to_value(&*r)) {
                     world.routes.push(v);
@@ -452,6 +466,11 @@ impl Ctl {
             Kind::Policy(PolicyKind::Override),
             ListenerOverrideView::from_value,
         );
+        world.backend_tls = views(w, Kind::BackendTlsPolicy, BackendTlsPolicyView::from_value);
+        world.proxy_configs = views(w, Kind::ProxyConfig, ProxyConfigView::from_value)
+            .into_iter()
+            .map(|c| (c.meta.key.clone(), c))
+            .collect();
         for s in w.services.state() {
             if let Some(v) = ServiceView::from_value(&to_value(&*s)) {
                 world.services.insert(v.key.clone(), v);
@@ -689,6 +708,7 @@ impl Ctl {
             }
         }
         self.policy_statuses(&world, &plans, now).await;
+        self.backend_tls_statuses(&world, &plans, now).await;
         let held: BTreeMap<NsName, String> = plans
             .iter()
             .filter(|(_, p)| p.hold.is_some())
@@ -732,6 +752,43 @@ impl Ctl {
                 );
                 write_status(&api, &key.name, status, rendered, kind.kind_name()).await;
             }
+        }
+    }
+
+    /// Writes `status.ancestors[]` of the `BackendTLSPolicy` objects: one entry per Gateway whose
+    /// routes use the policy; an entry nobody uses any more is removed.
+    async fn backend_tls_statuses(
+        &self,
+        world: &GwWorld,
+        plans: &[(NsName, GatewayPlan)],
+        now: DateTime<Utc>,
+    ) {
+        let mut ours: BTreeMap<&NsName, Vec<(Value, Vec<Condition>)>> = BTreeMap::new();
+        for (gateway, plan) in plans {
+            for (policy, conditions) in &plan.backend_tls {
+                let ancestor = json!({
+                    "group": GATEWAY_GROUP,
+                    "kind": "Gateway",
+                    "namespace": gateway.namespace,
+                    "name": gateway.name,
+                });
+                ours.entry(policy)
+                    .or_default()
+                    .push((ancestor, conditions.clone()));
+            }
+        }
+        let ar = Kind::BackendTlsPolicy.resource();
+        for p in &world.backend_tls {
+            let key = &p.meta.key;
+            let entries = ours.get(key).map(Vec::as_slice).unwrap_or(&[]);
+            let rendered = render_ancestor_status(&p.status, CONTROLLER_NAME, entries, now);
+            let empty = rendered["ancestors"].as_array().is_none_or(Vec::is_empty);
+            if rendered == p.status || (empty && p.status.get("ancestors").is_none()) {
+                continue;
+            }
+            let api: Api<DynamicObject> =
+                Api::namespaced_with(self.client.clone(), &key.namespace, &ar);
+            write_status(&api, &key.name, &p.status, rendered, "BackendTLSPolicy").await;
         }
     }
 
@@ -1369,9 +1426,27 @@ async fn serve_admin(
     }
 }
 
+/// Plans again whenever the WAF source says that its answers have changed.
+async fn follow_waf(
+    mut changes: watch::Receiver<u64>,
+    notify: Arc<Notify>,
+    shutdown: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            changed = changes.changed() => match changed {
+                Ok(()) => notify.notify_one(),
+                Err(_) => return,
+            },
+        }
+    }
+}
+
 pub(crate) async fn run(
     cfg: GatewayControllerConfig,
     client: Client,
+    waf: WafHandle,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -1396,6 +1471,7 @@ pub(crate) async fn run(
     let notify = Arc::new(Notify::new());
     let n = || Arc::clone(&notify);
     let s = || shutdown.clone();
+    tokio::spawn(follow_waf(waf.0.changes(), n(), s()));
     let ns = cfg.namespace.clone();
     let managed = format!("app.kubernetes.io/managed-by={MANAGED_BY}");
     let mut watches = Watches {
@@ -1527,6 +1603,7 @@ pub(crate) async fn run(
         recorder,
         metrics: Arc::clone(&metrics),
         readiness,
+        waf,
     };
     loop {
         let st = leader_rx.borrow().clone();

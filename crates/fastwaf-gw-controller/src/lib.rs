@@ -1,5 +1,5 @@
-//! FastWAF Gateway controller: the Gateway API implementation for `TLSRoute`, `TCPRoute` and
-//! `UDPRoute` (L4 gateway contract §3.1, §3.2, §4.4, §5).
+//! FastWAF Gateway controller: the Gateway API implementation for `HTTPRoute`, `GRPCRoute`,
+//! `TLSRoute`, `TCPRoute` and `UDPRoute` (L4 gateway contract §3.1, §3.2, §4.4, §5).
 //!
 //! Watches, the pure reconcile function ([`plan::plan_gateway`]), status writes,
 //! provisioning of one data plane per Gateway, NetworkPolicy, one `SnapshotPusher` per
@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use fastwaf_gw_model::ir::{BudgetIr, DrainIr, ListenerLimitsIr, UdpDefaultsIr};
 use fastwaf_snapshot::TlsFiles;
@@ -19,10 +20,13 @@ use tokio_util::sync::CancellationToken;
 
 pub mod certs;
 mod endpoints;
+mod http;
 pub mod identity;
 mod kinds;
+mod listener_http;
 pub mod metrics;
 pub mod model;
+pub mod params;
 pub mod plan;
 pub mod provision;
 pub mod rbac;
@@ -30,6 +34,7 @@ pub mod refs;
 mod runtime;
 pub mod status;
 pub mod tenancy;
+pub mod waf;
 
 pub use fastwaf_gw_model::ir::{DEFAULT_MAX_SILENT_PER_SOURCE, DEFAULT_SOCKET_BUFFER_BYTES};
 pub use plan::CONTROLLER_NAME;
@@ -62,7 +67,7 @@ pub struct DataPlaneTemplate {
     pub issuer: identity::IssuerFiles,
     /// Who may own Gateways and what one Gateway may hold.
     pub tenancy: tenancy::TenancyConfig,
-    /// Maxima of the limits a `FastWafListenerPolicy` may set.
+    /// Maxima of the limits and HTTP settings a `FastWafListenerPolicy` may set.
     pub limit_maxima: tenancy::LimitMaxima,
     /// Labels of the controller pods (NetworkPolicy ingress to 9444).
     pub controller_pod_labels: BTreeMap<String, String>,
@@ -107,6 +112,12 @@ impl DataPlaneTemplate {
                 .into_iter()
                 .map(|e| format!("chart default {e}")),
         );
+        out.extend(
+            listener_http::defaults(&self.limit_maxima)
+                .problems()
+                .into_iter()
+                .map(|e| format!("platform maximum too low: {e}")),
+        );
         out.extend(self.tenancy.problems());
         out
     }
@@ -144,11 +155,13 @@ pub struct GatewayControllerConfig {
 /// [`tenancy::LimitMaxima`]), `FASTWAF_GATEWAY_CA_CERT`, `FASTWAF_GATEWAY_CA_KEY`,
 /// `FASTWAF_GATEWAY_PROXY_CERT_DAYS`, `FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS` and `POD_NAME`. A
 /// tenancy or maxima variable that does not parse stops the controller.
+///
+/// This controller has no [`waf::WafSource`]: a Gateway with an HTTP or HTTPS listener is not
+/// published. [`run_with_waf`] takes one.
 pub async fn run(cfg: GatewayControllerConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     fastwaf_snapshot::tls::ensure_crypto_provider();
-    let cfg = runtime::with_env_defaults(cfg)?;
     let client = kube::Client::try_default().await?;
-    runtime::run(cfg, client, shutdown).await
+    run_with_client(cfg, client, shutdown).await
 }
 
 /// [`run`] with a given API client (tests run the controller against a local API server).
@@ -157,5 +170,17 @@ pub async fn run_with_client(
     client: kube::Client,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    runtime::run(runtime::with_env_defaults(cfg)?, client, shutdown).await
+    run_with_waf(cfg, client, waf::WafHandle::default().0, shutdown).await
+}
+
+/// [`run_with_client`] with the source of the WAF policies of HTTP and gRPC routes.
+pub async fn run_with_waf(
+    cfg: GatewayControllerConfig,
+    client: kube::Client,
+    waf: Arc<dyn waf::WafSource>,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    fastwaf_snapshot::tls::ensure_crypto_provider();
+    let cfg = runtime::with_env_defaults(cfg)?;
+    runtime::run(cfg, client, waf::WafHandle(waf), shutdown).await
 }
