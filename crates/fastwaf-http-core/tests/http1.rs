@@ -773,7 +773,7 @@ async fn dropping_the_proxy_ends_pooled_connections() {
     let p = Setup {
         upstream: UpstreamOptions {
             reuse_http1: true,
-            idle_timeout: Duration::from_millis(100),
+            idle_timeout_http1: Duration::from_millis(100),
             ..UpstreamOptions::default()
         },
         ..Setup::default()
