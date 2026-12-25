@@ -86,7 +86,8 @@ skip them. A request that fails a protocol check or a header limit is not counte
   keeps sending while limited gets through again at the configured rate.
 - **Keys** (Community): `clientIP` is the [resolved client address](client-ip.md), never a client-sent header that the
   data plane does not trust; `route` is the binding the request resolved to, the audit event's `binding.ref`: an HTTPRoute or
-  GRPCRoute rule on Envoy Gateway, otherwise the glue object (kgateway `TrafficPolicy`, Istio `EnvoyFilter`, Traefik
+  GRPCRoute rule on Envoy Gateway, and on Istio when the route's policy differs from its Gateway's; otherwise the glue
+  object (kgateway `TrafficPolicy`, Istio `EnvoyFilter`, Traefik
   `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `clientIPAndRoute` is both. In a
   `clientIP` or `clientIPAndRoute` limit, all requests without a client address share one key, so they are limited together
   (`fastwaf_rate_limit_no_client_total` counts them). IPv6 clients count by their /64 prefix; an IPv6 address that carries an

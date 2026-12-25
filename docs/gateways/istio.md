@@ -10,20 +10,49 @@ Tested with Istio 1.32 and Gateway API v1.7 (Istio's Gateway API implementation,
 
 ## What the controller generates
 
-For each Gateway that has a FastWafPolicy at Gateway or listener level, **one** controller-owned `EnvoyFilter`
+For each Gateway with a FastWafPolicy at any level (Gateway, listener, route or route rule), **one** controller-owned `EnvoyFilter`
 named `fastwaf-<gateway>` in the Gateway's namespace. It is merged across all policies of that Gateway; there is
 never one `EnvoyFilter` per policy.
 
 - It selects the Gateway's proxies with `workloadSelector` on `gateway.networking.k8s.io/gateway-name`.
 - It inserts the `envoy.filters.http.ext_proc` filter before the router, with `failure_mode_allow` written
   explicitly, `allow_mode_override: true`, request headers `SEND`, response headers `SKIP`, request body
-  `BUFFERED_PARTIAL`, and `request_attributes: [xds.route_name, source.address]`.
-- The filter sends the gRPC initial metadata `x-fastwaf-binding: <namespace>/<binding>`; that name is the key the data
-  plane maps to the effective policy.
-- Listener targets (a Gateway target with `sectionName`) match by port number.
+  `BUFFERED_PARTIAL`, and `request_attributes: [xds.route_name, xds.route_metadata, source.address]`.
+- The filter sends the gRPC initial metadata `x-fastwaf-binding: <namespace>/<binding>`; that name is the key of the
+  Gateway in the data plane; see [Route-level policies](#route-level-policies) for how a request finds its route.
+- When listeners have policies of their own (a Gateway target with `sectionName`), there is one filter per listener
+  port, matched by port number.
 - A second patch merges `per_connection_buffer_limit_bytes` (largest `maxBodyBytes` + 1 MiB) into the listener.
 
 Per installation, a `DestinationRule` for the data-plane host with passive outlier detection.
+
+## Route-level policies
+
+A policy can target an `HTTPRoute`, a `GRPCRoute` or one named rule of them, as on other gateways, and the policies of
+the Gateway and the listener apply as in [Policy merging](../concepts/merging.md). A route without a policy of its own
+runs the policy of its listener or Gateway.
+
+Istio has no place to attach a filter to one route, so the filter of the Gateway serves them all. The controller writes
+a table per Gateway: which Envoy route name, on which listener and host, belongs to which route rule, and which policy
+it runs. The data plane looks every request up there. Istio names a route `<namespace>.<name>.<rule index>`, or after
+the rule when the rule has a `name`; the listener and the host come from the metadata Istio adds to its routes.
+
+- **Rule names.** Rule names have to be unique among the routes that share a listener and a hostname. When two rules
+  there have one name and the same effective policy, nothing changes. When their policies differ, FastWAF cannot tell
+  their requests apart and denies them (static rule `fastwaf-ambiguous-route-name`; only logged when none of the
+  policies blocks). The route-level policies report `Programmed=False` with reason `AmbiguousRoute`; the message names
+  the rules, the listener and the host. Rename one of the rules, for example with the name of its route as a prefix.
+- **Requests without a known route** (a route the controller has not seen yet, a `VirtualService` you wrote yourself, a
+  route of a `ListenerSet`) run the policy of the filter: that of the Gateway or listener, or, without one, the
+  installation's `unmapped.action`, the baseline policy by default.
+- **One filter, one set of gateway settings.** The filter fails open only when every policy on it is `failOpen`; a
+  `failOpen` policy next to a `failClosed` one gets a warning. The message timeout is the longest one, the request body
+  is buffered when any policy buffers it, and `shadow` uses the observability mode only when every policy is `shadow`.
+  Route-level policies raise the buffer up to the [ceiling](index.md#what-the-controller-always-writes). Each policy's
+  own mode and limits still apply in the data plane. On a Gateway with a filter, requests of routes without any policy
+  also pass through the data plane, which lets them through without inspection.
+- **Several parents.** The listener is known here, so a route with several Istio listeners or Gateways runs the policy
+  of the one a request came through, not a combination.
 
 ## Alternative: ext_authz through AuthorizationPolicy
 
@@ -129,8 +158,6 @@ the mesh). See [TLS between the gateway and the data plane](../operations/gatewa
 
 ## Limitations
 
-- **Route-level policies are not supported yet.** A policy that targets an `HTTPRoute` or `GRPCRoute` on Istio reports
-  `Programmed=False`, reason `GatewayUnsupported`. Attach it to the Gateway (or a listener) instead.
 - `shadow: true` uses Envoy's observability mode and streams the request body.
 - Istio has no active health checks; only passive outlier detection.
 - `EnvoyFilter` is an Istio API with weaker compatibility guarantees across Istio versions; retest on upgrade.
@@ -139,7 +166,7 @@ the mesh). See [TLS between the gateway and the data plane](../operations/gatewa
 
 | Symptom | Likely cause and fix |
 |---|---|
-| `GatewayUnsupported` | the target is a route; use a Gateway or listener target |
+| `AmbiguousRoute` | two rules on one listener and host have the same `name` and different policies; rename one |
 | Filter not applied | `workloadSelector` does not match the proxy pods: compare the label on the Gateway's pods with `gateway.networking.k8s.io/gateway-name` |
 | Requests `unmapped` | the binding name in `x-fastwaf-binding` is not in the snapshot: check `Programmed` and `fastwaf_snapshot_info` on the data plane |
 | Cluster `outbound\|9002\|\|fastwaf-dataplane...` not found | the data-plane Service is outside the mesh's visibility; check Istio `exportTo` and `Sidecar` or discovery selectors |

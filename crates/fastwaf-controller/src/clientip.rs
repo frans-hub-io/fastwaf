@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{Diagnostic, Digest, GatewayKind, PolicyKey, RouteKind};
-use fastwaf_ir::BindingTableIr;
+use fastwaf_ir::{BindingTableIr, RoutePolicyIr};
 use fastwaf_snapshot::PodStatus;
 
 use crate::crd::ParentReference;
@@ -99,7 +99,8 @@ fn gateway_kind(label: &str) -> Option<GatewayKind> {
 
 /// The effective policy digests behind an audit binding reference, looked up as the data
 /// plane does: `httproute/<ns>/<name>/rule/<i>` matches the rule entry, else the route-wide
-/// entry; `<glue kind lowercase>/<ns>/<name>` matches glue entries of that kind (of the
+/// entry (Istio: the entries of the route in the tables of its Gateways);
+/// `<glue kind lowercase>/<ns>/<name>` matches glue entries of that kind (of the
 /// reporting gateway kind when it names one that has an entry).
 pub fn binding_policies(table: &BindingTableIr, gateway: &str, reference: &str) -> Vec<Digest> {
     let parts: Vec<&str> = reference.split('/').collect();
@@ -124,6 +125,24 @@ pub fn binding_policies(table: &BindingTableIr, gateway: &str, reference: &str) 
                 .find(|r| r.kind == kind && r.namespace == ns && r.name == name && r.rule == rule)
                 .map(|r| r.policy)
         };
+        let served: BTreeSet<Digest> = table
+            .glue
+            .iter()
+            .filter(|g| g.gateway_kind.as_str() == gateway)
+            .flat_map(|g| &g.envoy_routes)
+            .filter(|e| {
+                e.route.as_ref().is_some_and(|r| {
+                    r.kind == kind && r.namespace == ns && r.name == name && r.rule == rule
+                })
+            })
+            .filter_map(|e| match e.policy {
+                RoutePolicyIr::Policy(d) => Some(d),
+                RoutePolicyIr::Binding | RoutePolicyIr::NoPolicy => None,
+            })
+            .collect();
+        if !served.is_empty() {
+            return served.into_iter().collect();
+        }
         return find(rule)
             .or_else(|| rule.and_then(|_| find(None)))
             .into_iter()
@@ -153,7 +172,7 @@ pub fn binding_policies(table: &BindingTableIr, gateway: &str, reference: &str) 
     } else {
         of_kind
     };
-    let mut out: Vec<Digest> = chosen.iter().map(|g| g.policy).collect();
+    let mut out: Vec<Digest> = chosen.iter().filter_map(|g| g.policy).collect();
     out.sort();
     out.dedup();
     out
@@ -278,13 +297,8 @@ mod tests {
             rule,
             policy: d(p),
         };
-        let glue = |kind: GatewayKind, glue_kind: &str, name: &str, p: &str| GlueBindingIr {
-            namespace: "shop".into(),
-            name: name.into(),
-            gateway_kind: kind,
-            glue_kind: glue_kind.into(),
-            forward_source: None,
-            policy: d(p),
+        let glue = |kind: GatewayKind, glue_kind: &str, name: &str, p: &str| {
+            GlueBindingIr::new("shop", name, kind, glue_kind, d(p))
         };
         BindingTableIr {
             routes: vec![
@@ -316,6 +330,41 @@ mod tests {
                 policy: None,
             },
         }
+    }
+
+    #[test]
+    fn istio_routes_are_found_in_the_table_of_their_gateway() {
+        let mut t = table();
+        let mut g = GlueBindingIr::new(
+            "infra",
+            "fastwaf-public",
+            GatewayKind::Istio,
+            "EnvoyFilter",
+            d("edge"),
+        );
+        g.envoy_routes = vec![fastwaf_ir::EnvoyRouteIr {
+            name: "shop.orders.0".into(),
+            listeners: vec!["https".into()],
+            hosts: vec!["*".into()],
+            route: Some(fastwaf_ir::RouteRefIr {
+                kind: RouteKind::HttpRoute,
+                namespace: "shop".into(),
+                name: "orders".into(),
+                rule: Some(0),
+            }),
+            policy: RoutePolicyIr::Policy(d("istio")),
+        }];
+        t.glue.push(g);
+        let reference = "httproute/shop/orders/rule/0";
+        assert_eq!(binding_policies(&t, "istio", reference), [d("istio")]);
+        assert_eq!(
+            binding_policies(&t, "envoy-gateway", reference),
+            [d("orders")]
+        );
+        assert_eq!(
+            binding_policies(&t, "istio", "envoyfilter/infra/fastwaf-public"),
+            [d("edge")]
+        );
     }
 
     #[test]

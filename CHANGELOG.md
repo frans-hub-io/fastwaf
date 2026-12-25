@@ -31,6 +31,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   policy, engine limits, the tenant body limit, audit output and client address rules. It replaces the Helm values without
   a restart, and its status shows every value with its source, the edition and the license.
 - `fastwaf migrate config-maps` converts older manifests and rule files.
+- Istio: policies that target an `HTTPRoute`, a `GRPCRoute` or one named rule. Rules on one listener and host that have
+  the same name and different policies are refused and reported as `AmbiguousRoute`.
 
 ### Changed
 
@@ -38,6 +40,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
   `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
   and probes are on port 9091.
+- Istio: when several listeners share a port, the routes of each listener run that listener's policy.
 - The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
   Ready.
 - CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,

@@ -105,12 +105,8 @@ pub(crate) fn snapshot_plugins(
     let glue =
         |name: &str, kind: GatewayKind, glue_kind: &str, fs: Option<ForwardSource>, p: Digest| {
             GlueBindingIr {
-                namespace: "demo".into(),
-                name: name.into(),
-                gateway_kind: kind,
-                glue_kind: glue_kind.into(),
                 forward_source: fs,
-                policy: p,
+                ..GlueBindingIr::new("demo", name, kind, glue_kind, p)
             }
         };
     let table = BindingTableIr {

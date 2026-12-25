@@ -391,10 +391,14 @@ pub struct Decision {
 /// The audit `binding.ref` of a resolution, or `unmapped`.
 pub fn binding_text(resolved: &Resolved) -> String {
     match &resolved.resolution {
-        BindingResolution::Unmapped { .. } => "unmapped".to_owned(),
-        BindingResolution::Bound { .. } => binding_ref(resolved)
-            .reference
-            .unwrap_or_else(|| "bound".to_owned()),
+        BindingResolution::Unmapped { .. } | BindingResolution::Refused { .. } => {
+            "unmapped".to_owned()
+        }
+        BindingResolution::Bound { .. } | BindingResolution::NoPolicy { .. } => {
+            binding_ref(resolved)
+                .reference
+                .unwrap_or_else(|| "bound".to_owned())
+        }
     }
 }
 

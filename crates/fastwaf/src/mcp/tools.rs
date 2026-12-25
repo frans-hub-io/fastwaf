@@ -645,6 +645,24 @@ fn effective_report(
                 "notes": notes,
             })
         }
+        BindingResolution::NoPolicy { .. } => json!({
+            "route": route_text(key),
+            "bound": false,
+            "binding": binding,
+            "explanation": "No FastWafPolicy covers this route (directly, through its Gateway or listener), so its requests pass.",
+            "mergeCodeVersion": merge,
+            "source": source,
+            "notes": notes,
+        }),
+        BindingResolution::Refused { .. } => json!({
+            "route": route_text(key),
+            "bound": false,
+            "binding": binding,
+            "explanation": "The route cannot be told apart from another one, so its requests are refused.",
+            "mergeCodeVersion": merge,
+            "source": source,
+            "notes": notes,
+        }),
         BindingResolution::Unmapped { reason } => {
             let unmapped = &result.plan.bindings.unmapped;
             let baseline = unmapped

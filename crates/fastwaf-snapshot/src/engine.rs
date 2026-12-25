@@ -16,7 +16,8 @@ pub type EngineSnapshot = Snapshot<CompiledPolicy, BindingTableIr>;
 pub type EngineStore = Store<CompiledPolicy, BindingTableIr>;
 
 impl PolicySource for Snapshot<CompiledPolicy, BindingTableIr> {
-    /// Bound requests run their policy; unmapped requests follow the binding table's unmapped
+    /// Bound requests run their policy, requests of a route without a policy pass, refused ones
+    /// get 503; unmapped requests follow the binding table's unmapped
     /// action (ADR-07): the baseline policy, 503, or allow. A bound digest without a compiled
     /// policy cannot pass [`Snapshot::new`]; if it happens anyway the request fails closed.
     fn select(&self, binding: &BindingResolution) -> PolicySelection {
@@ -25,6 +26,8 @@ impl PolicySource for Snapshot<CompiledPolicy, BindingTableIr> {
                 Some(p) => PolicySelection::Policy(Arc::clone(p)),
                 None => PolicySelection::FailClosed,
             },
+            BindingResolution::NoPolicy { .. } => PolicySelection::Allow,
+            BindingResolution::Refused { .. } => PolicySelection::FailClosed,
             BindingResolution::Unmapped { .. } => match self.bindings.unmapped.action {
                 UnmappedAction::Baseline => PolicySelection::Policy(Arc::clone(&self.unmapped)),
                 UnmappedAction::FailClosed => PolicySelection::FailClosed,
@@ -127,6 +130,17 @@ mod tests {
                 PolicySelection::Allow => "allow",
             };
             assert_eq!(got, want);
+            let no_policy = BindingResolution::NoPolicy {
+                key: BindingKey::Glue {
+                    namespace: "infra".into(),
+                    name: "fastwaf-public".into(),
+                },
+            };
+            assert!(matches!(snap.select(&no_policy), PolicySelection::Allow));
+            let refused = BindingResolution::Refused {
+                reason: UnmappedReason::MappingError,
+            };
+            assert!(matches!(snap.select(&refused), PolicySelection::FailClosed));
         }
     }
 }

@@ -80,8 +80,8 @@ depends on a reader being connected.
 ## Mapping a request to a policy
 
 The data plane never trusts client-controlled values to choose a policy. It uses information the gateway
-provides: the route name (Envoy Gateway, Istio), the route metadata (kgateway) or the forward-auth path
-(Traefik, `ExternalAuth`). A request that maps to no policy runs the **baseline policy** (signatures at paranoia
+provides: the route name (Envoy Gateway), the Gateway's binding with the route name and metadata (Istio), the route
+metadata (kgateway) or the forward-auth path (Traefik, `ExternalAuth`). A request that maps to no policy runs the **baseline policy** (signatures at paranoia
 level 1, default limits, fail closed) and is counted in `fastwaf_unmapped_requests_total`. The controller option
 `unmapped.action` can change that to `failClosed` or `allow`.
 

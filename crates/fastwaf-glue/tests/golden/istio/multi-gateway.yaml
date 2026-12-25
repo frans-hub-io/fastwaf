@@ -50,6 +50,7 @@ spec:
             response_trailer_mode: SKIP
           request_attributes:
           - xds.route_name
+          - xds.route_metadata
           - source.address
   - applyTo: LISTENER
     match:
@@ -114,6 +115,7 @@ spec:
             response_trailer_mode: SKIP
           request_attributes:
           - xds.route_name
+          - xds.route_metadata
           - source.address
   - applyTo: LISTENER
     match:

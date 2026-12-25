@@ -345,8 +345,10 @@ pub struct Exchange {
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
 pub fn binding_ref(resolved: &Resolved) -> AuditBinding {
     let key = match &resolved.resolution {
-        BindingResolution::Bound { key, .. } => resolved.named.as_ref().unwrap_or(key),
-        BindingResolution::Unmapped { .. } => {
+        BindingResolution::Bound { key, .. } | BindingResolution::NoPolicy { key } => {
+            resolved.named.as_ref().unwrap_or(key)
+        }
+        BindingResolution::Unmapped { .. } | BindingResolution::Refused { .. } => {
             return AuditBinding {
                 kind: AuditBindingKind::Unmapped,
                 reference: None,

@@ -825,7 +825,10 @@ impl PolicySource for OneSnapshot {
     fn select(&self, binding: &BindingResolution) -> PolicySelection {
         match binding {
             BindingResolution::Bound { .. } => PolicySelection::Policy(self.policy.clone()),
-            BindingResolution::Unmapped { .. } => PolicySelection::FailClosed,
+            BindingResolution::NoPolicy { .. } => PolicySelection::Allow,
+            BindingResolution::Unmapped { .. } | BindingResolution::Refused { .. } => {
+                PolicySelection::FailClosed
+            }
         }
     }
 }
