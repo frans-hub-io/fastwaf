@@ -139,6 +139,30 @@ cd feed-2 && oras push registry.example.com/security/fastwaf-feed:stable feed.js
 Keep the private key offline. To change the key, publish a feed signed with the new one and set `feed.publicKey` in the
 clusters; the sequence continues.
 
+### Publish in the GitHub Container Registry
+
+Log in with a token that has `write:packages`, push both files as one artifact, and move the tag the clusters follow:
+
+```sh
+echo "$GITHUB_TOKEN" | oras login ghcr.io --username example --password-stdin
+cd feed-2
+oras push ghcr.io/example/fastwaf-feed:42 feed.json feed.json.sig
+oras tag ghcr.io/example/fastwaf-feed:42 stable
+```
+
+```yaml
+feed:
+  source:
+    oci: ghcr.io/example/fastwaf-feed:stable
+```
+
+The document and its signature are layers of one artifact, so clients never see one without the other. Use the sequence of
+the feed as the second tag to find earlier feeds. A new package is private: make it public in its settings, or give the
+clusters a Secret with `username` and a `password` that has `read:packages`, and set `feed.source.credentials`.
+
+The registry redirects downloads to another of its hosts, and the addresses of both change. `networkPolicy.feedEgress`
+must allow HTTPS to them.
+
 ## The document
 
 ```json

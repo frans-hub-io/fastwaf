@@ -72,10 +72,15 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// A port below those the system gives to outgoing connections, so nothing takes it before the
+/// gateway binds it, and another one on every call.
 pub fn free_port() -> u16 {
-    StdListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let base = std::process::id() * 64;
+    (0..5000)
+        .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        .map(|n| u16::try_from(20_000 + (base + n) % 10_000).expect("a port"))
+        .find(|p| StdListener::bind(("127.0.0.1", *p)).is_ok())
         .expect("free port")
 }
 

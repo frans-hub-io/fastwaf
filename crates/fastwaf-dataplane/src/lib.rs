@@ -431,7 +431,9 @@ impl DataPlane {
         sources_stop.cancel();
         tls_stop.cancel();
         admin_stop.cancel();
-        let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
+        if !admin_task.is_finished() {
+            let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
+        }
         admin_task.abort();
         tracing::info!("data plane stopped");
         match early {
