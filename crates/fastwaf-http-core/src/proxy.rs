@@ -13,19 +13,19 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::body::{BodyError, ClientBody, ReplyBody};
-use crate::canonical::{ConnectionInfo, RawRequest, canonicalize};
+use crate::canonical::{ConnectionInfo, RawRequest, address, canonicalize, is_grpc};
 use crate::client_addr::ClientAddrOptions;
 use crate::framing::{FramingOptions, HeadLimits, Reject};
-use crate::h2::Http2Options;
+use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
 use crate::inspect::{
     DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
 };
 use crate::path::PathOptions;
 use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
-use crate::upstream::{
-    Answer, BackendProtocol, Connector, SendError, Upgraded, Upstream, UpstreamOptions,
-};
+use crate::scopes::{HostScope, ScopeError, Scopes};
+use crate::tunnel::Tunnel;
+use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -38,6 +38,8 @@ pub struct Timeouts {
     pub idle: Duration,
     /// Without progress inside a request, a response or a tunnel.
     pub stream_idle: Duration,
+    /// Without progress inside a request body; `stream_idle` when absent.
+    pub body_idle: Option<Duration>,
     /// For each answer of the inspection.
     pub inspect: Duration,
     /// For the whole request, when the rule sets none.
@@ -52,6 +54,7 @@ impl Default for Timeouts {
             head: Duration::from_secs(10),
             idle: Duration::from_secs(60),
             stream_idle: Duration::from_secs(300),
+            body_idle: None,
             inspect: Duration::from_secs(5),
             request: None,
             drain: Duration::from_secs(30),
@@ -72,7 +75,7 @@ pub struct ListenerOptions {
     pub timeouts: Timeouts,
     /// HTTP/2 limits.
     pub http2: Http2Options,
-    /// Whose `X-Forwarded-For` is believed.
+    /// Whose forwarding header is believed, and which one.
     pub client_addr: ClientAddrOptions,
     /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
     /// that counts as leaving, and the request is given up at once.
@@ -80,34 +83,53 @@ pub struct ListenerOptions {
 }
 
 /// A listener: its settings and its current routes.
+///
+/// Several listeners of the Gateway API that share a port are one `Listener` with a
+/// [`HostScope`] each. What applies before the host of a request is known comes from the
+/// options given to [`Listener::new`]: framing, limits and timeout of the head, the idle and
+/// drain limits of the connection, and HTTP/2.
 #[derive(Debug)]
 pub struct Listener {
-    pub(crate) options: ListenerOptions,
-    routes: ArcSwap<RouteTable>,
+    pub(crate) options: Arc<ListenerOptions>,
+    scopes: ArcSwap<Scopes>,
 }
 
 impl Listener {
     /// A listener with its first routes.
     pub fn new(options: ListenerOptions, routes: RouteTable) -> Arc<Self> {
+        let options = Arc::new(options);
         Arc::new(Listener {
+            scopes: ArcSwap::from_pointee(Scopes::one(Arc::clone(&options), routes)),
             options,
-            routes: ArcSwap::from_pointee(routes),
         })
     }
 
-    /// Replaces the routes; requests in progress keep theirs.
+    /// Serves every host with `routes` and the listener's own options, in place of the routes
+    /// or scopes before; requests in progress keep theirs.
     pub fn set_routes(&self, routes: RouteTable) {
-        self.routes.store(Arc::new(routes));
+        let scopes = Scopes::one(Arc::clone(&self.options), routes);
+        self.scopes.store(Arc::new(scopes));
+    }
+
+    /// Replaces the routes or scopes in one step; requests in progress keep theirs. On an
+    /// error nothing changes. A request belongs to one scope: the one with its exact host, else
+    /// the one with the longest wildcard, else the one without a hostname. Only the routes of
+    /// that scope are searched, and without a scope the answer is 404.
+    pub fn set_scopes(&self, scopes: Vec<HostScope>) -> Result<(), ScopeError> {
+        self.scopes.store(Arc::new(Scopes::compile(scopes)?));
+        Ok(())
     }
 
     /// The most memory one connection takes outside the [`MemoryBudget`], for the caller's
-    /// reservation per connection: heads, windows and copy buffers, without TLS.
+    /// reservation per connection: heads, windows and copy buffers, without TLS. The streams of
+    /// an HTTP/2 connection are not part of it: each reserves its own share of the budget.
     pub fn connection_reserve(&self, http2: bool) -> u64 {
         let head = 2 * self.options.limits.max_bytes as u64;
         if http2 {
             let o = &self.options.http2;
             u64::from(o.connection_window)
-                + u64::from(o.max_concurrent_streams) * (head + o.max_send_buffer as u64)
+                + 2 * u64::from(o.max_frame_size.max(MIN_FRAME_SIZE))
+                + head
         } else {
             head + 4 * 64 * 1024
         }
@@ -149,7 +171,7 @@ pub struct Proxy(Arc<Inner>);
 
 pub(crate) enum Outcome {
     Reply(Response<ReplyBody>),
-    Tunnel(Response<()>, Upgraded, Option<Ending>),
+    Tunnel(Response<()>, Tunnel),
 }
 
 impl Proxy {
@@ -218,6 +240,19 @@ impl Proxy {
         }
     }
 
+    pub(crate) fn budget(&self) -> &dyn MemoryBudget {
+        &*self.0.budget
+    }
+
+    /// The answer to a request there is no memory for.
+    pub(crate) fn overloaded(&self, headers: &HeaderMap) -> Response<ReplyBody> {
+        let shape = Shape {
+            grpc: is_grpc(headers),
+            head_only: true,
+        };
+        shape.status(StatusCode::SERVICE_UNAVAILABLE)
+    }
+
     pub(crate) fn reject(&self, reject: Reject) -> Response<ReplyBody> {
         plain(reject.status())
     }
@@ -227,21 +262,35 @@ impl Proxy {
         listener: &Listener,
         conn: &ConnectionInfo,
         raw: RawRequest,
-        body: ClientBody,
+        mut body: ClientBody,
     ) -> Outcome {
         let started = Instant::now();
-        let options = &listener.options;
-        let mut head = match canonicalize(raw, conn, options.path, &options.client_addr) {
+        let shape = Shape {
+            grpc: is_grpc(&raw.headers),
+            head_only: raw.method == Method::HEAD,
+        };
+        let fail = |status| Outcome::Reply(shape.status(status));
+        let request = match address(raw) {
+            Ok(request) => request,
+            Err(reject) => return Outcome::Reply(self.reject(reject)),
+        };
+        if let Some(allowed) = &conn.tls_scope
+            && !allowed.allows(&request.host)
+        {
+            return fail(StatusCode::MISDIRECTED_REQUEST);
+        }
+        let Some(scope) = listener.scopes.load().find(&request.host) else {
+            return fail(StatusCode::NOT_FOUND);
+        };
+        let options = &*scope.options;
+        let stream_idle = options.timeouts.stream_idle;
+        body.set_idle(options.timeouts.body_idle.unwrap_or(stream_idle));
+        let mut head = match canonicalize(request, conn, options.path, &options.client_addr) {
             Ok(head) => head,
             Err(reject) => return Outcome::Reply(self.reject(reject)),
         };
-        let shape = Shape {
-            grpc: head.is_grpc(),
-            head_only: head.method == Method::HEAD,
-        };
-        let fail = |status| Outcome::Reply(shape.status(status));
 
-        let Some(selected) = listener.routes.load().select(&head) else {
+        let Some(selected) = scope.routes.select(&head) else {
             return fail(StatusCode::NOT_FOUND);
         };
         if let Some((status, headers)) = selected.redirect(&head, conn) {
@@ -301,7 +350,7 @@ impl Proxy {
         let quiet = async {
             loop {
                 let sent = state.is_complete();
-                tokio::time::sleep(options.timeouts.stream_idle).await;
+                tokio::time::sleep(stream_idle).await;
                 if sent {
                     return;
                 }
@@ -345,14 +394,20 @@ impl Proxy {
             Answer::Upgraded(mut response, upgraded) => {
                 clean_response(response.headers_mut());
                 selected.response_headers(Some(reference), response.headers_mut());
-                Outcome::Tunnel(response, upgraded, Some(ending))
+                let tunnel = Tunnel {
+                    backend: upgraded,
+                    ending,
+                    idle: stream_idle,
+                };
+                Outcome::Tunnel(response, tunnel)
             }
             Answer::Response(response) => {
                 let (mut parts, body) = response.into_parts();
                 let length = content_length_of_head(&parts.headers);
                 clean_response(&mut parts.headers);
                 selected.response_headers(Some(reference), &mut parts.headers);
-                let body = ReplyBody::backend(body, options.timeouts.stream_idle, deadline);
+                let mut body = ReplyBody::backend(body, stream_idle, deadline);
+                body.stall = Some(stream_idle);
                 if let Some(length) = length.filter(|_| shape.head_only) {
                     parts.headers.insert(header::CONTENT_LENGTH, length);
                 }

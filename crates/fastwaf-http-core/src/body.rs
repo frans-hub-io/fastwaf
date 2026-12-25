@@ -162,6 +162,10 @@ impl ClientBody {
         self.length == Some(self.seen)
     }
 
+    pub(crate) fn set_idle(&mut self, idle: Duration) {
+        self.idle = idle;
+    }
+
     /// Ends the body with an error when `over` resolves.
     pub(crate) fn end_with(&mut self, over: WaitForCancellationFutureOwned) {
         self.over = Some(Box::pin(over));
@@ -365,6 +369,8 @@ pub(crate) struct ReplyBody {
     deadline: Option<Pin<Box<Sleep>>>,
     /// Reports the end of the request to the inspection.
     ending: Option<Ending>,
+    /// How long the client may take no data; the listener's limit when absent.
+    pub(crate) stall: Option<Duration>,
     /// Released when the exchange is over.
     pub(crate) in_flight: Option<InFlight>,
 }
@@ -412,6 +418,7 @@ impl ReplyBody {
             timer: IdleTimer::default(),
             deadline: None,
             ending: None,
+            stall: None,
             in_flight: None,
         }
     }
@@ -423,6 +430,7 @@ impl ReplyBody {
             timer: IdleTimer::default(),
             deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(d))),
             ending: None,
+            stall: None,
             in_flight: None,
         }
     }

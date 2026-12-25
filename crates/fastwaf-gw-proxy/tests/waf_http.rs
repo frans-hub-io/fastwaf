@@ -127,6 +127,7 @@ async fn env(route: &str, with_policy: bool) -> Env {
         created: 0,
         hostnames: Vec::new(),
         rules: vec![RuleSpec {
+            index: None,
             matches: Vec::new(),
             filters: Vec::new(),
             backends: vec![WeightedBackend::new(Backend::new(
@@ -135,6 +136,7 @@ async fn env(route: &str, with_policy: bool) -> Env {
                 vec![addr],
             ))],
             timeouts: RuleTimeouts::default(),
+            connect_attempts: None,
             body: BodyMode::Inspect {
                 max_bytes: 1024 * 1024,
             },
@@ -162,6 +164,7 @@ impl Env {
             peer: "203.0.113.5:41000".parse().expect("peer"),
             local_port: 80,
             tls: false,
+            tls_scope: None,
         };
         let task = tokio::spawn(async move {
             proxy

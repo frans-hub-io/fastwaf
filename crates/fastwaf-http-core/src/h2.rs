@@ -18,8 +18,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::body::{ClientBody, IdleTimer, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest};
-use crate::framing::{Reject, content_length, expects_continue, tokens};
+use crate::framing::{HeadLimits, Reject, content_length, expects_continue, tokens};
+use crate::inspect::Reservation;
 use crate::proxy::{Listener, Outcome, Proxy};
+
+pub(crate) const MIN_FRAME_SIZE: u32 = 16 * 1024;
+const MAX_FRAME_SIZE: u32 = (1 << 24) - 1;
 
 /// Limits of an HTTP/2 connection. The header list is bounded by
 /// [`HeadLimits`](crate::HeadLimits).
@@ -31,6 +35,9 @@ pub struct Http2Options {
     pub stream_window: u32,
     /// Flow-control window of the connection.
     pub connection_window: u32,
+    /// The largest frame the client may send, from 16 KiB to 16 MiB; other values are moved
+    /// into this range.
+    pub max_frame_size: u32,
     /// Response bytes buffered per stream.
     pub max_send_buffer: usize,
     /// Streams the client reset before they were accepted; more end the connection.
@@ -48,6 +55,7 @@ impl Default for Http2Options {
             max_concurrent_streams: 100,
             stream_window: 64 * 1024,
             connection_window: 256 * 1024,
+            max_frame_size: MIN_FRAME_SIZE,
             max_send_buffer: 64 * 1024,
             max_pending_resets: 20,
             max_error_resets: 100,
@@ -78,7 +86,7 @@ where
         .max_concurrent_streams(limits.max_concurrent_streams)
         .initial_window_size(limits.stream_window)
         .initial_connection_window_size(limits.connection_window)
-        .max_frame_size(16 * 1024)
+        .max_frame_size(limits.max_frame_size.clamp(MIN_FRAME_SIZE, MAX_FRAME_SIZE))
         .max_header_list_size(u32::try_from(options.limits.max_bytes).unwrap_or(u32::MAX))
         .max_send_buffer_size(limits.max_send_buffer)
         .max_pending_accept_reset_streams(limits.max_pending_resets)
@@ -132,7 +140,7 @@ where
                 }
             }
             accepted = connection.accept() => {
-                let Some(Ok((request, respond))) = accepted else {
+                let Some(Ok((request, mut respond))) = accepted else {
                     return requests;
                 };
                 requests += 1;
@@ -141,7 +149,14 @@ where
                     stop_at = Some(Instant::now());
                     continue;
                 }
+                let share = stream_reserve(&request, limits.max_send_buffer);
+                let Some(held) = proxy.budget().try_reserve(share) else {
+                    let response = proxy.overloaded(request.headers()).map(|_| ());
+                    let _ = respond.send_response(response, true);
+                    continue;
+                };
                 streams.spawn(stream(
+                    held,
                     proxy.clone(),
                     Arc::clone(&listener),
                     Arc::clone(&conn),
@@ -154,12 +169,16 @@ where
 }
 
 /// The rules of the framing filter that HTTP/2 leaves to the server.
-fn check(request: &Request<RecvStream>, max_headers: usize) -> Result<(), Reject> {
+fn check(request: &Request<RecvStream>, limits: &HeadLimits) -> Result<(), Reject> {
     let headers = request.headers();
     if request.method() == Method::CONNECT {
         return Err(Reject::Connect);
     }
-    if headers.len() > max_headers {
+    let path = request.uri().path_and_query();
+    if path.is_some_and(|p| p.as_str().len() > limits.max_request_line_bytes) {
+        return Err(Reject::RequestLineTooLong);
+    }
+    if headers.len() > limits.max_headers {
         return Err(Reject::HeadTooLarge);
     }
     for name in [
@@ -179,7 +198,22 @@ fn check(request: &Request<RecvStream>, max_headers: usize) -> Result<(), Reject
     Ok(())
 }
 
+/// What a stream takes from the memory budget: its head, as received and in canonical form,
+/// and the response bytes that wait for the client.
+fn stream_reserve(request: &Request<RecvStream>, send_buffer: usize) -> u64 {
+    /// An entry of the header map, without its text.
+    const FIELD: usize = 128;
+    let fields = request.headers().iter();
+    let fields = fields.map(|(n, v)| n.as_str().len() + v.len() + FIELD);
+    let target = request
+        .uri()
+        .path_and_query()
+        .map_or(0, |p| p.as_str().len());
+    (2 * (fields.sum::<usize>() + target) + send_buffer) as u64
+}
+
 async fn stream(
+    _held: Reservation,
     proxy: Proxy,
     listener: Arc<Listener>,
     conn: Arc<ConnectionInfo>,
@@ -218,7 +252,8 @@ async fn stream(
     if end {
         return StreamEnd::Answered;
     }
-    send_body(send, body, listener.options.timeouts.stream_idle).await
+    let stall = body.stall.unwrap_or(listener.options.timeouts.stream_idle);
+    send_body(send, body, stall).await
 }
 
 async fn exchange(
@@ -228,7 +263,7 @@ async fn exchange(
     request: Request<RecvStream>,
     go: oneshot::Sender<()>,
 ) -> Response<ReplyBody> {
-    let checked = check(&request, listener.options.limits.max_headers)
+    let checked = check(&request, &listener.options.limits)
         .and_then(|()| content_length(request.headers(), false))
         .and_then(|length| Ok((length, expects_continue(request.headers())?)));
     let (length, expects) = match checked {

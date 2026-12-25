@@ -25,10 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::body::{ClientBody, IdleTimer, InFlight, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{Framing, FramingFilter, Head, Reject, Step};
-use crate::inspect::Ending;
 use crate::proxy::{Listener, Outcome, Proxy};
-use crate::tunnel;
-use crate::upstream::Upgraded;
+use crate::tunnel::{self, Tunnel};
 
 const READ: usize = 8 * 1024;
 /// What is read ahead while a request is being served.
@@ -46,7 +44,7 @@ struct State {
     busy: bool,
     reject: Option<Reject>,
     waker: Option<Waker>,
-    tunnel: Option<(Upgraded, Option<Ending>)>,
+    tunnel: Option<Tunnel>,
     /// Data of a request was left unread.
     unread: bool,
     requests: u64,
@@ -311,12 +309,12 @@ async fn answer(
             response.body_mut().in_flight = Some(in_flight);
             Ok(response)
         }
-        Outcome::Tunnel(response, upgraded, ending) => {
+        Outcome::Tunnel(response, tunnel) => {
             let mut response = response.map(|()| ReplyBody::full(Bytes::new()));
             let headers = response.headers_mut();
             headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
             headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
-            shared.lock().tunnel = Some((upgraded, ending));
+            shared.lock().tunnel = Some(tunnel);
             Ok(response)
         }
     }
@@ -411,20 +409,18 @@ where
         let mut s = shared.lock();
         (s.tunnel.take(), s.unread)
     };
-    if let Some((mut upgraded, ending)) = tunnel {
+    if let Some(mut tunnel) = tunnel {
         let early = filtered.raw.split();
         tunnel::run(
             filtered.io,
-            &mut upgraded.io,
+            &mut tunnel.backend.io,
             &early,
-            options.timeouts.stream_idle,
+            tunnel.idle,
             drain,
             options.timeouts.drain,
         )
         .await;
-        if let Some(mut ending) = ending {
-            ending.set(crate::RequestEnd::Completed);
-        }
+        tunnel.ending.set(crate::RequestEnd::Completed);
     } else {
         let _ = tokio::time::timeout(LINGER, linger(&mut filtered.io, unread)).await;
     }

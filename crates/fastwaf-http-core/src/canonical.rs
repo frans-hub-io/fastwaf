@@ -1,12 +1,14 @@
 //! The canonical request: the one form that routing, inspection and the backend use.
 
+use std::any::Any;
+use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Version};
 
-use crate::client_addr::{self, ClientAddrOptions};
+use crate::client_addr::{self, ClientAddrOptions, ClientAddressSource, ClientSource};
 use crate::framing::{Reject, te_trailers};
 use crate::headers::{is_reserved, strip_hop_by_hop};
 use crate::path::{PathOptions, clean_query, normalize_path};
@@ -21,6 +23,31 @@ pub struct ConnectionInfo {
     pub local_port: u16,
     /// TLS was terminated on this connection.
     pub tls: bool,
+    /// The hosts that may be requested on this connection; `None` allows every host.
+    pub tls_scope: Option<TlsScope>,
+}
+
+/// Which hosts a TLS connection may be used for. A request for another host gets 421, so a
+/// client that reuses a connection for a host with other TLS settings opens a new one.
+#[derive(Clone)]
+pub struct TlsScope(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl TlsScope {
+    /// `allows` gets the host in lower case, without port and trailing dot. It is called for
+    /// every request and must not block.
+    pub fn new(allows: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        TlsScope(Arc::new(allows))
+    }
+
+    pub(crate) fn allows(&self, host: &str) -> bool {
+        (self.0)(host)
+    }
+}
+
+impl fmt::Debug for TlsScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsScope")
+    }
 }
 
 impl ConnectionInfo {
@@ -30,14 +57,35 @@ impl ConnectionInfo {
     }
 }
 
+/// Anything the caller ties to a route table
+/// ([`RouteTable::with_context`](crate::RouteTable::with_context)).
+pub type RouteContext = Arc<dyn Any + Send + Sync>;
+
 /// The route rule a request matched.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct MatchedRoute {
     /// The route's identifier from [`RouteSpec::id`](crate::RouteSpec::id).
     pub route: Arc<str>,
-    /// The index of the rule in the route.
+    /// The index of the rule in the route ([`RuleSpec::index`](crate::RuleSpec::index)).
     pub rule: usize,
+    /// The context of the table that routed the request.
+    pub context: Option<RouteContext>,
 }
+
+impl PartialEq for MatchedRoute {
+    /// Contexts are equal when they are the same object.
+    fn eq(&self, other: &Self) -> bool {
+        self.route == other.route
+            && self.rule == other.rule
+            && match (&self.context, &other.context) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+
+impl Eq for MatchedRoute {}
 
 /// The canonical head of a request.
 ///
@@ -72,6 +120,8 @@ pub struct RequestHead {
     pub websocket: bool,
     /// The client's address.
     pub client: IpAddr,
+    /// Where that address was found, with the number of hops walked.
+    pub client_source: ClientSource,
     /// The peer of the connection.
     pub peer: SocketAddr,
     /// The rule the request matched; `None` until it is routed.
@@ -89,11 +139,11 @@ impl RequestHead {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
+}
 
-    pub(crate) fn is_grpc(&self) -> bool {
-        self.header("content-type")
-            .is_some_and(|t| t.starts_with("application/grpc"))
-    }
+pub(crate) fn is_grpc(headers: &HeaderMap) -> bool {
+    let content_type = headers.get(header::CONTENT_TYPE);
+    content_type.is_some_and(|t| t.as_bytes().starts_with(b"application/grpc"))
 }
 
 pub(crate) fn join_target(path: &str, query: Option<&str>) -> String {
@@ -121,34 +171,30 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 
-pub(crate) fn canonicalize(
+/// A request whose host is known. The host chooses the settings for the rest of the head.
+pub(crate) struct Addressed {
     raw: RawRequest,
-    conn: &ConnectionInfo,
-    path: PathOptions,
-    addr: &ClientAddrOptions,
-) -> Result<RequestHead, Reject> {
-    let RawRequest {
-        method,
-        target,
-        authority,
-        version,
-        mut headers,
-        content_length,
-        has_body,
-        websocket,
-    } = raw;
-    if method == Method::CONNECT {
+    pub(crate) host: String,
+    authority: String,
+    /// Where path and query start in the target; `None` stands for `/`.
+    path_at: Option<usize>,
+}
+
+/// Reads the host, which every place that names one must agree on.
+pub(crate) fn address(raw: RawRequest) -> Result<Addressed, Reject> {
+    if raw.method == Method::CONNECT {
         return Err(Reject::Connect);
     }
     let mut named = Vec::new();
-    for value in headers.get_all(header::HOST) {
+    for value in raw.headers.get_all(header::HOST) {
         named.push(value.to_str().map_err(|_| Reject::Host)?.to_owned());
     }
     if named.len() > 1 {
         return Err(Reject::Host);
     }
-    named.extend(authority);
-    let mut target = target.as_str();
+    named.extend(raw.authority.clone());
+    let target = raw.target.as_str();
+    let mut path_at = Some(0);
     if !target.starts_with('/') {
         let (scheme, rest) = target.split_once("://").ok_or(Reject::Target)?;
         if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
@@ -156,9 +202,9 @@ pub(crate) fn canonicalize(
         }
         let end = rest.find(['/', '?']).unwrap_or(rest.len());
         named.push(rest[..end].to_owned());
-        target = match &rest[end..] {
-            "" => "/",
-            t if t.starts_with('/') => t,
+        path_at = match &rest[end..] {
+            "" => None,
+            t if t.starts_with('/') => Some(target.len() - t.len()),
             _ => return Err(Reject::Target),
         };
     }
@@ -169,7 +215,37 @@ pub(crate) fn canonicalize(
             return Err(Reject::Host);
         }
     }
+    Ok(Addressed {
+        raw,
+        host,
+        authority,
+        path_at,
+    })
+}
 
+pub(crate) fn canonicalize(
+    request: Addressed,
+    conn: &ConnectionInfo,
+    path: PathOptions,
+    addr: &ClientAddrOptions,
+) -> Result<RequestHead, Reject> {
+    let Addressed {
+        raw,
+        host,
+        authority,
+        path_at,
+    } = request;
+    let RawRequest {
+        method,
+        target,
+        authority: _,
+        version,
+        mut headers,
+        content_length,
+        has_body,
+        websocket,
+    } = raw;
+    let target = path_at.map_or("/", |at| &target[at..]);
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
@@ -182,21 +258,35 @@ pub(crate) fn canonicalize(
     headers.remove(header::HOST);
     headers.remove(header::CONTENT_LENGTH);
     headers.remove(header::EXPECT);
-    drop_lookalikes(&mut headers);
+    drop_lookalikes(&mut headers, &addr.header);
 
     let peer = conn.peer.ip().to_canonical();
     let resolved = client_addr::resolve(addr, peer, &headers);
     let mut chain = peer.to_string();
-    if resolved.trusted {
+    if resolved.trusted && addr.header != ClientAddressSource::XForwardedFor {
+        // Nobody vouches for an `X-Forwarded-For` next to the header that is trusted.
+        if resolved.source != ClientSource::Peer {
+            chain = format!("{}, {peer}", resolved.client);
+        }
+    } else if resolved.trusted {
         let earlier: Vec<&str> = headers
             .get_all(&X_FORWARDED_FOR)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .collect();
-        chain = format!("{}, {peer}", earlier.join(", "));
+        let earlier = earlier.join(", ");
+        let last = earlier.rsplit(',').next().unwrap_or_default().trim();
+        chain = match last {
+            "" => chain,
+            _ if last == chain => earlier,
+            _ => format!("{earlier}, {peer}"),
+        };
     } else {
         headers.remove(header::FORWARDED);
         headers.remove("x-real-ip");
+        if let ClientAddressSource::Single(name) = &addr.header {
+            headers.remove(name);
+        }
         let forwarded: Vec<HeaderName> = headers
             .keys()
             .filter(|n| n.as_str().starts_with("x-forwarded-"))
@@ -229,6 +319,7 @@ pub(crate) fn canonicalize(
         body_inspectable: false,
         websocket,
         client: resolved.client,
+        client_source: resolved.source,
         peer: conn.peer,
         matched: None,
         te_trailers,
@@ -237,7 +328,7 @@ pub(crate) fn canonicalize(
 
 /// Removes headers that a backend which reads `_` as `-` (CGI, WSGI) would take for one that
 /// the proxy writes or removes.
-fn drop_lookalikes(headers: &mut HeaderMap) {
+fn drop_lookalikes(headers: &mut HeaderMap, source: &ClientAddressSource) {
     let lookalikes: Vec<HeaderName> = headers
         .keys()
         .filter(|n| {
@@ -246,6 +337,8 @@ fn drop_lookalikes(headers: &mut HeaderMap) {
                 name.starts_with("x-forwarded-")
                     || name.starts_with("x-fastwaf-")
                     || matches!(name.as_str(), "x-real-ip" | "x-request-id")
+                    || matches!(source, ClientAddressSource::Single(s) if *s != n.as_str()
+                        && s.as_str().replace('_', "-") == name)
                     || HeaderName::from_bytes(name.as_bytes()).is_ok_and(|n| is_reserved(&n))
             }
         })
@@ -326,9 +419,10 @@ mod tests {
             peer: "198.51.100.1:9".parse().unwrap(),
             local_port: 443,
             tls: true,
+            tls_scope: None,
         };
         canonicalize(
-            raw,
+            address(raw)?,
             &conn,
             PathOptions::default(),
             &ClientAddrOptions::default(),

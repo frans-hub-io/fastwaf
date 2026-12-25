@@ -572,6 +572,7 @@ async fn time_limits() {
             limits: HeadLimits {
                 max_bytes: 1000,
                 max_headers: 10,
+                ..HeadLimits::default()
             },
             ..ListenerOptions::default()
         },
