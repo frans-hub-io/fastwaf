@@ -5,8 +5,6 @@ hide:
 
 <div class="fw-hero" markdown>
 
-<p class="fw-hero__eyebrow">FastWAF by FransHub</p>
-
 # FastWAF documentation
 
 FastWAF is a web application firewall for Kubernetes clusters that use the
