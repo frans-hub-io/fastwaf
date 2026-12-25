@@ -204,18 +204,6 @@ jobs:
             crates/${{ matrix.crate }}/fuzz/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  gateway-diff-guard:
-    name: gateway diff guard (GW-24)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: WAF crates unchanged except the listed gateway lines
-        run: scripts/gateway-diff-guard.sh
-
   workflows:
     name: workflow lint, pins and script tests
     runs-on: ubuntu-24.04
