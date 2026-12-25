@@ -126,14 +126,11 @@ fn condition(r: &OfflineResult, kind: &str) -> (String, String, String) {
 }
 
 fn warnings(r: &OfflineResult) -> String {
-    format!(
-        "{}",
-        r.statuses
-            .iter()
-            .map(|(_, s)| serde_json::to_value(s).unwrap()["warnings"].to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    )
+    r.statuses
+        .iter()
+        .map(|(_, s)| serde_json::to_value(s).unwrap()["warnings"].to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn policy(defaults: &str) -> String {

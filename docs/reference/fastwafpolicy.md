@@ -152,12 +152,6 @@ Actions for client addresses on reputation lists (Enterprise `feeds.ipReputation
 | `ipReputation.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
 | `ipReputation.ruleSetRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 
-Validation rules (CEL, evaluated by the API server):
-
-| Applies to | Rule | Message |
-|---|---|---|
-| `ipReputation.ruleSetRefs` | `self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))` | ruleSetRefs must be unique |
-
 ### limits
 
 Header, argument, JSON and multipart limits.

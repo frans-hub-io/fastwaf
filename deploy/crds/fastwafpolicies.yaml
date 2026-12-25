@@ -372,9 +372,6 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: ruleSetRefs must be unique
-                          rule: "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))"
                     type: object
                   limits:
                     description: Header, argument, JSON and multipart limits.
@@ -2446,9 +2443,6 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: ruleSetRefs must be unique
-                          rule: "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))"
                     type: object
                   limits:
                     description: Header, argument, JSON and multipart limits.

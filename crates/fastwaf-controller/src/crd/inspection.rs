@@ -570,7 +570,6 @@ pub struct IpReputationSpec {
     /// feed installs. Another namespace needs a ReferenceGrant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 8))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name && (has(a.namespace) ? a.namespace : '') == (has(b.namespace) ? b.namespace : '')))", "message": "ruleSetRefs must be unique"}]))]
     pub rule_set_refs: Option<Vec<ObjectRef>>,
     /// Action per category; categories without an entry are ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]

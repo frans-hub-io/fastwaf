@@ -1940,6 +1940,11 @@ async fn envtest_suite() {
     });
 
     step!(
+        "the guides are admitted and inspection settings are validated",
+        Box::pin(inspection_fields_are_validated(&e)).await
+    );
+
+    step!(
         "built-in packs, FastWafInstallation, and a restart that keeps policies whose source is gone",
         Box::pin(configuration_objects(&e, &sink)).await
     );
@@ -2751,7 +2756,7 @@ async fn rate_limits_enforced(e: &Env, sink: &Sink) {
         json!({
             "rateLimits": [
                 {"name": "per-client", "key": "clientIP", "requests": 2, "period": "1m"},
-                {"name": "per-key", "key": "apiKey", "identity": "x-api-key", "requests": 100}
+                {"name": "per-key", "key": "apiKey", "identity": {"apiKey": {"header": "x-api-key"}}, "requests": 100}
             ]
         }),
     )
@@ -3494,6 +3499,95 @@ async fn configuration_objects(e: &Env, sink: &Sink) {
         let name = n.split_once('/').unwrap().1;
         delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, name).await;
     }
+}
+
+/// The API server admits the example of every guide and refuses inspection settings that do not
+/// fit together.
+async fn inspection_fields_are_validated(e: &Env) {
+    let dry_run = |o: Value| {
+        let api = kube::Api::<kube::core::DynamicObject>::namespaced_with(
+            e.cluster.client.clone(),
+            o["metadata"]["namespace"].as_str().unwrap(),
+            &resource(FWP, o["kind"].as_str().unwrap()),
+        );
+        let params = kube::api::PatchParams {
+            dry_run: true,
+            force: true,
+            ..kube::api::PatchParams::apply("test")
+        };
+        async move {
+            let name = o["metadata"]["name"].as_str().unwrap().to_owned();
+            api.patch(&name, &params, &kube::api::Patch::Apply(o))
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
+        }
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides");
+    for f in std::fs::read_dir(dir).unwrap() {
+        let path = f.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let example = text
+            .split("```yaml\n")
+            .skip(1)
+            .filter_map(|b| b.split("```").next())
+            .find(|b| b.starts_with("apiVersion:"))
+            .unwrap();
+        for o in fastwaf_controller::offline::read_documents(example).unwrap() {
+            dry_run(o).await.unwrap_or_else(|m| panic!("{path:?}: {m}"));
+        }
+    }
+    let limit = |v: Value| {
+        let mut l = json!({"name": "a", "requests": 5});
+        l.as_object_mut()
+            .unwrap()
+            .extend(v.as_object().unwrap().clone());
+        json!({"rateLimits": [l]})
+    };
+    for (defaults, why) in [
+        (
+            json!({"responseInspection": {"bodyMode": "buffered", "dlp": {"rules": [{"name": "a", "detect": "secrets", "pattern": {"regex": "a"}, "action": "mask"}]}}}),
+            "a detector and a pattern",
+        ),
+        (
+            limit(json!({"key": "jwtClaim"})),
+            "a claim key without identity",
+        ),
+        (
+            limit(json!({"key": "clientIP", "identity": {"apiKey": {"header": "X-Api-Key"}}})),
+            "identity with an address key",
+        ),
+        (
+            limit(json!({"key": "apiKey", "identity": {"apiKey": {"header": "a", "query": "b"}}})),
+            "a header and a query parameter",
+        ),
+        (
+            limit(json!({"key": "jwtClaim", "identity": {"jwt": {"jwks": {}}}})),
+            "a key set without a source",
+        ),
+        (
+            json!({"ipReputation": {"categories": {"a": {"action": "tag"}}}}),
+            "a tag action without a tag",
+        ),
+        (
+            json!({"ddosProtection": {"mode": "other"}}),
+            "an unknown mode",
+        ),
+    ] {
+        let o = json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "a", "namespace": "shop"},
+                       "spec": {"targetRefs": route_target("orders"), "defaults": defaults}});
+        assert!(dry_run(o).await.is_err(), "admitted: {why}");
+    }
+    for spec in [
+        json!({"type": "protobufDescriptorSet", "document": "x"}),
+        json!({"type": "graphqlSchema"}),
+    ] {
+        let o = json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "a", "namespace": "shop"}, "spec": spec});
+        assert!(dry_run(o).await.is_err());
+    }
+    let o = json!({"apiVersion": FWP, "kind": "FastWafRuleSet", "metadata": {"name": "a", "namespace": "shop"},
+                   "spec": {"type": "ipReputation"}});
+    assert!(dry_run(o).await.is_err());
 }
 
 async fn refs_rechecked_and_glue_restored(e: &Env) {
