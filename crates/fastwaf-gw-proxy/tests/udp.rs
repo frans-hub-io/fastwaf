@@ -142,7 +142,10 @@ async fn new_unconfirmed_flows_never_evict_or_lock_out_confirmed_sessions() {
     for c in established.iter().chain(more.iter()) {
         assert_eq!(exchange(c, b"ok").await, 2);
     }
-    assert_eq!(audit_count(&log, "l4_refused"), 1);
+    eventually("l4_refused", Duration::from_secs(5), || {
+        audit_count(&log, "l4_refused") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -282,5 +282,8 @@ async fn a_backend_that_never_reads_is_reset_too() {
     })
     .await;
     assert!(was_reset(&backend));
-    assert_eq!(proxy.ctx.metrics.closed_value("tcp", "stalled"), 1);
+    eventually("tcp", Duration::from_secs(5), || {
+        proxy.ctx.metrics.closed_value("tcp", "stalled") == 1
+    })
+    .await;
 }

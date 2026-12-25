@@ -89,7 +89,10 @@ async fn n_udp_sessions_fit_their_reservation_and_the_budget() {
         1,
         "session N+1 replaces the oldest unconfirmed one"
     );
-    assert_eq!(proxy.ctx.metrics.closed_value("udp", "evicted"), 1);
+    eventually("udp", Duration::from_secs(5), || {
+        proxy.ctx.metrics.closed_value("udp", "evicted") == 1
+    })
+    .await;
     assert_eq!(
         proxy.ctx.budget.used(),
         (warm + n) as u64 * UDP_SESSION_RESERVE

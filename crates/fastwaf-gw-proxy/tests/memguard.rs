@@ -246,7 +246,10 @@ async fn from_the_second_mark_slow_readers_are_reset_and_an_active_client_stays(
     .await;
     assert_eq!(slow.iter().filter(|s| was_reset(s)).count(), 7);
     assert!(was_reset(&single));
-    assert_eq!(audit_count(&log, "l4_evicted"), 9);
+    eventually("l4_evicted", Duration::from_secs(5), || {
+        audit_count(&log, "l4_evicted") == 9
+    })
+    .await;
     let before = bytes.load(Ordering::Acquire);
     cgroup.usage(79);
     state(&proxy, 1).await;

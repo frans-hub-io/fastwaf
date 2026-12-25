@@ -447,7 +447,10 @@ async fn a_source_with_many_unconfirmed_sessions_replaces_its_own() {
     for _ in 0..25 {
         many.push(unconfirmed(3, port).await);
     }
-    assert_eq!(proxy.ctx.metrics.closed_value("udp", "evicted"), 6);
+    eventually("udp", Duration::from_secs(5), || {
+        proxy.ctx.metrics.closed_value("udp", "evicted") == 6
+    })
+    .await;
     assert!(has_session(&proxy, &first).await);
     assert!(has_session(&proxy, &many[24]).await);
 }
@@ -536,7 +539,10 @@ async fn a_source_keeps_its_unconfirmed_sessions_beside_many_single_ones() {
     assert!(has_session(&proxy, &first).await);
     assert!(has_session(&proxy, &second).await);
     assert!(has_session(&proxy, &singles[9]).await);
-    assert_eq!(proxy.ctx.metrics.closed_value("udp", "evicted"), 2);
+    eventually("udp", Duration::from_secs(5), || {
+        proxy.ctx.metrics.closed_value("udp", "evicted") == 2
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

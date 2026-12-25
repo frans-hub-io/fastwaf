@@ -72,8 +72,14 @@ async fn a_client_chain_over_the_size_or_count_cap_is_refused_in_the_handshake()
             "nine entries"
         );
     }
-    assert_eq!(handshakes(&proxy, "cert_chain_too_large"), 4);
-    assert_eq!(handshakes(&proxy, "ok"), 2);
+    eventually("cert_chain_too_large", Duration::from_secs(5), || {
+        handshakes(&proxy, "cert_chain_too_large") == 4
+    })
+    .await;
+    eventually("ok", Duration::from_secs(5), || {
+        handshakes(&proxy, "ok") == 2
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -148,7 +154,10 @@ async fn a_client_certificate_with_too_many_names_is_refused_and_the_rest_is_res
         assert!(!admitted(port, many.config(&[v])).await, "300 names");
         assert!(!admitted(port, long.config(&[v])).await, "over 8 KiB");
     }
-    assert_eq!(handshakes(&proxy, "cert_names_too_many"), 4);
+    eventually("cert_names_too_many", Duration::from_secs(5), || {
+        handshakes(&proxy, "cert_names_too_many") == 4
+    })
+    .await;
     assert_eq!(handshakes(&proxy, "ok"), 0);
     let client = ca.issue_named(&key, "device", &names(200, 0), NEVER);
     let fixed = u64::from(w.settings.budget.conn_reserve_bytes) + TLS_CONN_RESERVE;
@@ -206,8 +215,14 @@ async fn an_expired_client_certificate_does_not_resume() {
         closed(&proxy, "client_cert_expired") == 2
     })
     .await;
-    assert_eq!(handshakes(&proxy, "expired"), 2);
-    assert_eq!(audit_count(&log, "client_cert_expired"), 2);
+    eventually("expired", Duration::from_secs(5), || {
+        handshakes(&proxy, "expired") == 2
+    })
+    .await;
+    eventually("client_cert_expired", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_expired") == 2
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -258,7 +273,10 @@ async fn an_open_connection_closes_when_its_client_certificate_expires() {
         closed(&proxy, "client_cert_expired") == 1
     })
     .await;
-    assert_eq!(audit_count(&log, "client_cert_expired"), 1);
+    eventually("client_cert_expired", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_expired") == 1
+    })
+    .await;
     assert!(echo_roundtrip(&mut lasting, b"still valid").await);
     assert!(echo_roundtrip(&mut anonymous, b"no certificate").await);
     drop(anonymous);

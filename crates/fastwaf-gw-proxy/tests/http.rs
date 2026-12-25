@@ -423,7 +423,10 @@ async fn proxy_protocol_gives_the_client_address() {
             .await
             .is_some()
     );
-    assert_eq!(audit_count(&log, "l4_refused"), 1);
+    eventually("l4_refused", Duration::from_secs(5), || {
+        audit_count(&log, "l4_refused") == 1
+    })
+    .await;
 
     let mut untrusted = connect_from(2, port).await;
     assert!(

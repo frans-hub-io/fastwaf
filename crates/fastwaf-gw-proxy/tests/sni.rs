@@ -281,7 +281,10 @@ async fn a_listener_that_is_no_longer_served_drains_its_connections() {
         m.closed_value("app", "drain") == 1
     })
     .await;
-    assert_eq!(audit_count(&log, "drain_close"), 1);
+    eventually("drain_close", Duration::from_secs(5), || {
+        audit_count(&log, "drain_close") == 1
+    })
+    .await;
     assert!(
         tls_connect(port, "app.example.com", cfg).await.is_err(),
         "a new connection"

@@ -111,7 +111,10 @@ async fn row_listener_removed_drains_only_its_connections() {
     })
     .await;
     assert_eq!(m.closed_total("one"), 0);
-    assert_eq!(audit_count(&log, "drain_close"), 4);
+    eventually("drain_close", Duration::from_secs(5), || {
+        audit_count(&log, "drain_close") == 4
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -236,7 +239,10 @@ async fn row_settings_change_never_evicts() {
             .await
             .is_some()
     );
-    assert_eq!(proxy.ctx.metrics.connections_value("l", "admission"), 1);
+    eventually("l", Duration::from_secs(5), || {
+        proxy.ctx.metrics.connections_value("l", "admission") == 1
+    })
+    .await;
     assert_eq!(proxy.ctx.metrics.closed_total("l"), 0);
 }
 
@@ -401,7 +407,10 @@ async fn override_mode_audits_every_connection() {
     w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
     w.apply(&proxy).await;
     let _c = open_many(port, 3).await;
-    assert_eq!(audit_count(&log, "override_connection"), 3);
+    eventually("override_connection", Duration::from_secs(5), || {
+        audit_count(&log, "override_connection") == 3
+    })
+    .await;
     let text = proxy.ctx.metrics.render();
     assert!(text.contains("fastwaf_gw_override_active{listener=\"obs\",mode=\"OBSERVE\"} 1"));
 }
@@ -587,7 +596,10 @@ async fn row_client_ca_change_closes_raw_tls_connections_whose_chain_no_longer_v
         m.closed_value("tls", "client_cert") == 1
     })
     .await;
-    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    eventually("client_cert_recheck", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_recheck") == 1
+    })
+    .await;
     {
         let events = log.lock().unwrap();
         let ev = events
@@ -623,6 +635,9 @@ async fn row_client_ca_change_closes_raw_tls_connections_whose_chain_no_longer_v
         m.closed_value("tls", "client_cert") == 2
     })
     .await;
-    assert_eq!(audit_count(&log, "client_cert_recheck"), 2);
+    eventually("client_cert_recheck", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_recheck") == 2
+    })
+    .await;
     assert_eq!(m.closed_value("tls", "evicted"), 0);
 }

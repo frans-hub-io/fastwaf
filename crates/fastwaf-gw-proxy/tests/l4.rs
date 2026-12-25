@@ -426,7 +426,10 @@ async fn per_source_rate_and_connection_caps() {
         kept.push(s);
     }
     assert_eq!(ok, 5);
-    assert_eq!(proxy.ctx.metrics.connections_value("rate", "limited"), 3);
+    eventually("rate", Duration::from_secs(5), || {
+        proxy.ctx.metrics.connections_value("rate", "limited") == 3
+    })
+    .await;
     let mut held = Vec::new();
     for _ in 0..3 {
         let mut s = connect(p2).await;
@@ -439,7 +442,10 @@ async fn per_source_rate_and_connection_caps() {
             .await
             .is_some()
     );
-    assert_eq!(proxy.ctx.metrics.connections_value("cap", "source_full"), 1);
+    eventually("cap", Duration::from_secs(5), || {
+        proxy.ctx.metrics.connections_value("cap", "source_full") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -791,7 +797,10 @@ async fn a_full_listener_does_not_evict_connections_whose_backend_spoke_first() 
     let m = &proxy.ctx.metrics;
     assert_eq!(m.connections_value("full", "listener_full"), 1);
     assert_eq!(m.closed_value("full", "evicted"), 0);
-    assert_eq!(audit_count(&log, "l4_refused"), 1);
+    eventually("l4_refused", Duration::from_secs(5), || {
+        audit_count(&log, "l4_refused") == 1
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

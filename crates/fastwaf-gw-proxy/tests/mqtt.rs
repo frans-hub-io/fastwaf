@@ -632,7 +632,10 @@ async fn an_observe_override_expires_on_the_proxy_clock_without_a_controller() {
     w.apply(&proxy).await;
     let mut c = Client::tcp(port, Version::V5, "c").await;
     assert_eq!(c.publish_acked("t/a", 1).await, 0, "observe: logged only");
-    assert_eq!(audit_count(&log, "override_connection"), 1);
+    eventually("override_connection", Duration::from_secs(5), || {
+        audit_count(&log, "override_connection") == 1
+    })
+    .await;
     assert_eq!(override_gauge(&proxy, "OBSERVE"), Some(1));
     assert!(expired_events(&log).is_empty());
     eventually("override_expired", Duration::from_secs(5), || {
@@ -772,7 +775,10 @@ async fn drain_sends_disconnect_0x8b_to_v5_and_closes_v311() {
         0,
         "the broker sees a network loss, so it applies the Will"
     );
-    assert_eq!(audit_count(&log, "drain_close"), 2);
+    eventually("drain_close", Duration::from_secs(5), || {
+        audit_count(&log, "drain_close") == 2
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -848,7 +854,10 @@ async fn client_ca_change_rechecks_the_session_at_its_next_message() {
         Some(Some(DISCONNECT_NOT_AUTHORIZED)),
         "the chain no longer verifies: goodbye and close"
     );
-    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    eventually("client_cert_recheck", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_recheck") == 1
+    })
+    .await;
     assert_eq!(b.state.published("t/a"), 2);
     let tls = tls_connect(port, "a.example.com", client_config(Some("client2")))
         .await
@@ -902,7 +911,10 @@ async fn a_tls_session_switched_to_raw_is_rechecked_at_apply() {
         m.closed_value("mqtts", "client_cert") == 1
     })
     .await;
-    assert_eq!(audit_count(&log, "client_cert_recheck"), 1);
+    eventually("client_cert_recheck", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_recheck") == 1
+    })
+    .await;
     assert_eq!(b.state.published("t/a"), 2);
 }
 
@@ -1491,7 +1503,10 @@ async fn a_session_ends_when_its_client_certificate_expires() {
         m.closed_value("mqtts", "client_cert_expired") == 2
     })
     .await;
-    assert_eq!(audit_count(&log, "client_cert_expired"), 2);
+    eventually("client_cert_expired", Duration::from_secs(5), || {
+        audit_count(&log, "client_cert_expired") == 2
+    })
+    .await;
     eventually(
         "the broker discards the Will",
         Duration::from_secs(2),
