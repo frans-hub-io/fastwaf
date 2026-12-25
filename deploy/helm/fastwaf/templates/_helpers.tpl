@@ -295,9 +295,20 @@ true
   mountPath: /etc/fastwaf/valkey
   readOnly: true
 {{- end }}
+{{- if include "fastwaf.otelTls" . }}
+- name: otel-tls
+  mountPath: /etc/fastwaf/otel-tls
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "fastwaf.pluginVolumes" -}}
+{{- if include "fastwaf.otelTls" . }}
+- name: otel-tls
+  secret:
+    secretName: {{ .Values.otel.tls.existingSecret }}
+    defaultMode: 0440
+{{- end }}
 {{- with include "fastwaf.valkeySecrets" . }}
 - name: valkey
   projected:
@@ -347,7 +358,10 @@ true
 {{- $console := include "fastwaf.selectorLabels" (dict "root" . "component" "console") | fromYaml -}}
 {{- $_ := set $waf "callers" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.console.namespace)) "podSelector" (dict "matchLabels" $console))) -}}
 {{- end -}}
-{{- $egress := concat ($np.siemEgress | default list) ($np.valkeyEgress | default list) -}}
+{{- with include "fastwaf.otelEnv" . | trim -}}
+{{- $_ := set $waf "env" (fromYamlArray .) -}}
+{{- end -}}
+{{- $egress := concat ($np.otelEgress | default list) ($np.siemEgress | default list) ($np.valkeyEgress | default list) -}}
 {{- if $egress -}}
 {{- $dns := dict "to" (list $np.dnsSelector) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
 {{- $_ := set $waf "egress" (prepend $egress $dns) -}}

@@ -30,7 +30,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   `http3MaxConnections`, metrics `fastwaf_gw_cache_responses_total` and `fastwaf_gw_cache_bytes`.
 - A Gateway with HTTP listeners outside `controller.config.watchNamespaces` says so in its status.
 - The proxies of FastWAF's own Gateways run the Enterprise plugins with the settings of the data plane: SIEM export,
-  shared rate limits, payload capture and the console. The console works with `dataplane.enabled: false`. Chart value
+  shared rate limits, payload capture and the console, and export traces and logs with `otel`. The console works with `dataplane.enabled: false`. Chart value
   `console.tls.gatewayCaBundle`.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
   a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.

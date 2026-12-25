@@ -46,6 +46,19 @@ def check(path):
     wanted = list(files(plugins)) + [config["tls"]["snapshot"]["console"]["caFile"]]
     for f in wanted:
         assert any(f.startswith(m + "/") for m in mounts.values()), f"{f} is not mounted"
+    dataplane = [
+        c
+        for d in docs
+        if d["kind"] == "Deployment" and d["metadata"]["name"] == "fastwaf-dataplane"
+        for c in d["spec"]["template"]["spec"]["containers"]
+    ]
+    otel = [e for e in waf.get("env", []) if e["name"].startswith("OTEL_")]
+    assert otel, "no OTLP settings"
+    for c in dataplane:
+        assert otel == [e for e in c["env"] if e["name"].startswith("OTEL_")], otel
+    for e in otel:
+        if "/etc/" in e.get("value", ""):
+            assert any(e["value"].startswith(m + "/") for m in mounts.values()), e
     ports = {p["port"] for rule in waf["egress"] for p in rule["ports"]}
     assert {53, 6379, 6514} <= ports, ports
     assert waf["callers"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "console"

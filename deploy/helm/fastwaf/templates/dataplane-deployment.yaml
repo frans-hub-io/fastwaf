@@ -104,11 +104,6 @@ spec:
             - name: peer-ca
               mountPath: /etc/fastwaf/peer-ca
               readOnly: true
-            {{- if include "fastwaf.otelTls" . }}
-            - name: otel-tls
-              mountPath: /etc/fastwaf/otel-tls
-              readOnly: true
-            {{- end }}
             {{- if .Values.tls.gateway.enabled }}
             - name: gateway-tls
               mountPath: /etc/fastwaf/gateway-tls
@@ -120,12 +115,6 @@ spec:
       volumes:
         {{- with include "fastwaf.pluginVolumes" . | trim }}
         {{- . | nindent 8 }}
-        {{- end }}
-        {{- if include "fastwaf.otelTls" . }}
-        - name: otel-tls
-          secret:
-            secretName: {{ .Values.otel.tls.existingSecret }}
-            defaultMode: 0440
         {{- end }}
         - name: config
           configMap:

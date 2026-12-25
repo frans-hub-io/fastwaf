@@ -92,7 +92,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.kubeApiCIDRs` | `[]` | API server CIDRs for controller egress |
 | `networkPolicy.kubeApiPorts` | `[443, 6443]` | |
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
-| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
+| `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, all components (plus DNS for the data plane and the gateway proxies); needed for OTLP export while `networkPolicy.enabled` |
 | `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
 | `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
 | `networkPolicy.valkeyEgress` | `[]` | egress rules (`to`, `ports`) from the data plane to the server of `dataplane.distributedRateLimits`; required with it while `networkPolicy.enabled` |
@@ -116,7 +116,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `otel.protocol` | `grpc` | `grpc` or `http/protobuf` (`OTEL_EXPORTER_OTLP_PROTOCOL`); with `http/protobuf` the components append `/v1/traces` and `/v1/logs` to the endpoint |
 | `otel.traces` / `otel.logs` | `true` / `true` | export that signal; `false` sets `OTEL_TRACES_EXPORTER=none` or `OTEL_LOGS_EXPORTER=none` |
 | `otel.sampler` / `otel.samplerArg` | `""` / `""` | `OTEL_TRACES_SAMPLER` and its argument; empty keeps the default `parentbased_always_on` (follow the gateway's sampled flag, sample requests without `traceparent`). For example `parentbased_traceidratio` with `"0.1"` |
-| `otel.resourceAttributes` | `""` | `OTEL_RESOURCE_ATTRIBUTES`, for example `deployment.environment=prod`; `service.name` defaults to `fastwaf-dataplane` and `fastwaf-controller` |
+| `otel.resourceAttributes` | `""` | `OTEL_RESOURCE_ATTRIBUTES`, for example `deployment.environment=prod`; `service.name` defaults to `fastwaf-dataplane`, `fastwaf-controller` and `fastwaf-gateway-proxy` |
 | `otel.headers.existingSecret` / `key` | `""` / `headers` | Secret key holding `OTEL_EXPORTER_OTLP_HEADERS` (`name=value,name2=value2`, values percent-encoded), for collector credentials |
 | `otel.tls.existingSecret` / `caKey` / `clientCertificate` | `""` / `ca.crt` / `false` | Secret mounted at `/etc/fastwaf/otel-tls` for an `https://` endpoint: `caKey` is trusted in addition to the system roots (`OTEL_EXPORTER_OTLP_CERTIFICATE`); `clientCertificate: true` presents `tls.crt` and `tls.key` (mutual TLS) |
 | `crds.install` / `crds.keep` | `true` / `true` | |
@@ -560,8 +560,9 @@ The chart refuses to render `dataplane.enabled: false` without `gateway.enabled`
 `controller.config.gateways.*` set to `on`.
 
 The gateway proxies take the values of the data plane that concern inspection: `dataplane.config`,
-`dataplane.distributedRateLimits`, `siem.destinations`, `payloadCapture` and the console, with the Secrets and the egress
-rules they need. They are in ConfigMap `fastwaf-gateway-proxy-config`; a change replaces the proxies one after another.
+`dataplane.distributedRateLimits`, `siem.destinations`, `payloadCapture`, `otel` and the console, with the Secrets and the
+egress rules they need. The configuration is in ConfigMap `fastwaf-gateway-proxy-config`; a change replaces the proxies
+one after another.
 These values apply with `dataplane.enabled: false` too.
 
 The chart binds no role to `FastWafListenerOverride`. It ships the ClusterRole `fastwaf-gateway-override-editor`
