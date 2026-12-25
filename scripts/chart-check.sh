@@ -67,6 +67,25 @@ grep -q '"perPodPerSecond": 3' "$out/enterprise.yaml" || fail "payloadCapture.pe
 grep -q '"namespaces": \[' "$out/enterprise.yaml" || fail "payloadCapture key namespaces are not passed to the controller"
 if grep -q '"payloadCapture"' "$out/default.yaml"; then fail "payloadCapture is rendered without edition enterprise and payloadCapture.enabled"; fi
 
+echo "== shared rate limits (Enterprise)"
+grep -q '"passwordFile": "/etc/fastwaf/valkey/password"' "$out/enterprise.yaml" || fail "the Valkey password file is not passed to the data plane"
+grep -q '"sharedDataPlane": true' "$out/enterprise.yaml" || fail "the controller is not told about the shared store"
+grep -q 'cidr: 198.51.100.20/32' "$out/enterprise.yaml" || fail "networkPolicy.valkeyEgress is not used"
+if grep -q 'valkey' "$out/default.yaml"; then fail "Valkey settings are rendered without dataplane.distributedRateLimits.enabled"; fi
+reject_valkey() {
+  local why="$1"
+  shift
+  if "$helm" "${render[@]}" -f "$chart/ci/enterprise-values.yaml" "$@" >/dev/null 2>&1; then
+    fail "accepted: $why"
+  fi
+  echo "rejected: $why"
+}
+reject_valkey "a store without its URL" --set dataplane.distributedRateLimits.url=
+reject_valkey "credentials in the store URL" --set dataplane.distributedRateLimits.url=redis://a:b@valkey.example.com
+reject_valkey "a store without a key Secret" --set dataplane.distributedRateLimits.keySecret=null
+reject_valkey "a store without its egress rule" --set networkPolicy.valkeyEgress=null
+reject_valkey "a store in Community" --set edition=community --set license.existingSecret=
+
 echo "== console (Enterprise)"
 if grep -q 'fastwaf-console' "$out/default.yaml" "$out/enterprise.yaml"; then fail "the console is rendered without console.enabled"; fi
 console_out="$work/console"

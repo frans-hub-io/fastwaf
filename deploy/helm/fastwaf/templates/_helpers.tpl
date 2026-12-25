@@ -216,6 +216,7 @@ true
   "listen" (dict "admin" "0.0.0.0:9090")
   "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt"))
 -}}
+{{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" .Values.dataplane.distributedRateLimits.enabled) -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
 {{- if .Values.tls.gateway.enabled -}}
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
@@ -238,6 +239,32 @@ true
 {{- toPrettyJson $cfg -}}
 {{- end -}}
 
+{{- define "fastwaf.valkeyConfig" -}}
+{{- $v := .Values.dataplane.distributedRateLimits -}}
+{{- $cfg := dict "url" $v.url "keyPrefix" $v.keyPrefix "timeoutMillis" (int $v.timeoutMillis) -}}
+{{- with $v.username -}}{{- $_ := set $cfg "username" . -}}{{- end -}}
+{{- if $v.passwordSecret.name -}}{{- $_ := set $cfg "passwordFile" "/etc/fastwaf/valkey/password" -}}{{- end -}}
+{{- if $v.caSecret.name -}}{{- $_ := set $cfg "caFile" "/etc/fastwaf/valkey/ca.crt" -}}{{- end -}}
+{{- if $v.keySecret.name -}}{{- $_ := set $cfg "keySecretFile" "/etc/fastwaf/valkey/key" -}}{{- end -}}
+{{- toJson $cfg -}}
+{{- end -}}
+
+{{- define "fastwaf.valkeySecrets" -}}
+{{- $v := .Values.dataplane.distributedRateLimits -}}
+{{- if $v.enabled -}}
+{{- $files := list (dict "from" $v.passwordSecret "path" "password") (dict "from" $v.caSecret "path" "ca.crt") (dict "from" $v.keySecret "path" "key") -}}
+{{- range $files -}}
+{{- if .from.name }}
+- secret:
+    name: {{ .from.name }}
+    items:
+      - key: {{ .from.key }}
+        path: {{ .path }}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "fastwaf.dataplaneConfig" -}}
 {{- $user := deepCopy (.Values.dataplane.config | default dict) -}}
 {{- $forced := dict
@@ -252,6 +279,9 @@ true
 {{- $in := .Values.console.ingest -}}
 {{- $stream := dict "enabled" true "perPodEventsPerSecond" (int $in.perPodEventsPerSecond) "ringBytes" (include "fastwaf.bytes" $in.ringBytes | int64) -}}
 {{- $_ := set $forced "plugins" (dict "decision-stream" $stream) -}}
+{{- end -}}
+{{- if .Values.dataplane.distributedRateLimits.enabled -}}
+{{- $_ := set $forced "plugins" (mergeOverwrite (dict "valkey" (include "fastwaf.valkeyConfig" . | fromJson)) ($forced.plugins | default dict)) -}}
 {{- end -}}
 {{- if and (eq .Values.edition "enterprise") .Values.payloadCapture.enabled -}}
 {{- if not .Values.payloadCapture.keys -}}
@@ -377,6 +407,21 @@ seccompProfile:
 {{- $ctl := .Values.controller.config | default dict -}}
 {{- if and (dig "glueNamespaces" (list) $ctl) (not (dig "watchNamespaces" (list) $ctl)) -}}
 {{- fail "controller.config.glueNamespaces needs controller.config.watchNamespaces" -}}
+{{- end -}}
+{{- $drl := .Values.dataplane.distributedRateLimits -}}
+{{- if $drl.enabled -}}
+{{- if ne .Values.edition "enterprise" -}}
+{{- fail "dataplane.distributedRateLimits.enabled needs edition: enterprise" -}}
+{{- end -}}
+{{- if not $drl.url -}}
+{{- fail "dataplane.distributedRateLimits.enabled needs dataplane.distributedRateLimits.url" -}}
+{{- end -}}
+{{- if not $drl.keySecret.name -}}
+{{- fail "dataplane.distributedRateLimits.enabled needs dataplane.distributedRateLimits.keySecret" -}}
+{{- end -}}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.valkeyEgress) -}}
+{{- fail "dataplane.distributedRateLimits.enabled needs networkPolicy.valkeyEgress: the egress rules to the Valkey server" -}}
+{{- end -}}
 {{- end -}}
 {{- if and (ne .Values.edition "enterprise") .Values.license.existingSecret -}}
 {{- fail "license.existingSecret is used only with edition: enterprise" -}}

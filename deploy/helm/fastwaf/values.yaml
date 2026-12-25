@@ -42,6 +42,15 @@ dataplane:
       cpu: "2"
       memory: 1Gi
   config: {}
+  distributedRateLimits:
+    enabled: false
+    url: ""
+    username: ""
+    passwordSecret: {}
+    caSecret: {}
+    keySecret: {}
+    keyPrefix: "fastwaf:rl"
+    timeoutMillis: 20
   autoscaling:
     enabled: true
     mode: cpu
@@ -168,6 +177,7 @@ networkPolicy:
       matchLabels:
         k8s-app: kube-dns
   otelEgress: []
+  valkeyEgress: []
   controllerExtraEgress: []
 
 license:

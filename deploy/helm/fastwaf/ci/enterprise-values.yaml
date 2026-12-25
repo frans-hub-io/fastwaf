@@ -1,4 +1,12 @@
 edition: enterprise
+dataplane:
+  distributedRateLimits:
+    enabled: true
+    url: rediss://valkey.example.com:6379
+    username: fastwaf
+    passwordSecret: {name: fastwaf-valkey, key: password}
+    caSecret: {name: fastwaf-valkey, key: ca.crt}
+    keySecret: {name: fastwaf-valkey, key: hash-key}
 image:
   repository: docker.io/franshub/fastwaf
   enterpriseRepository: docker.io/franshub/fastwaf-enterprise
@@ -59,6 +67,13 @@ networkPolicy:
           app.kubernetes.io/component: proxy
   kubeApiCIDRs:
     - 198.51.100.10/32
+  valkeyEgress:
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.20/32
+      ports:
+        - port: 6379
+          protocol: TCP
   otelEgress:
     - to:
         - namespaceSelector:
