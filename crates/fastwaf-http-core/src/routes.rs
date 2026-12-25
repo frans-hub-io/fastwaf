@@ -32,6 +32,7 @@ use crate::headers::HeaderChanges;
 use crate::mirror::Mirror;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
+use crate::websocket::WebSocketOptions;
 
 const REGEX_SIZE: usize = 1 << 20;
 
@@ -125,6 +126,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Checks the frames of WebSockets and bounds their messages. At most one per rule.
+    WebSocket(WebSocketOptions),
     /// Sends copies of requests to another backend. May be repeated.
     Mirror(Mirror),
     /// Answers preflights and writes the CORS headers of responses. At most one per rule.
@@ -346,6 +349,7 @@ pub(crate) struct Rule {
     pub(crate) connect_attempts: Option<u32>,
     pub(crate) cors: Option<CorsRule>,
     pub(crate) mirrors: Vec<Mirror>,
+    pub(crate) websocket: Option<WebSocketOptions>,
     pub(crate) body: BodyMode,
 }
 
@@ -483,6 +487,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         body: spec.body,
         cors: None,
         mirrors: Vec::new(),
+        websocket: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -531,6 +536,11 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
                     return Err(format!("mirror {}/{}", m.numerator, m.denominator));
                 }
                 rule.mirrors.push(m.clone());
+            }
+            Filter::WebSocket(options) => {
+                if rule.websocket.replace(*options).is_some() {
+                    return Err("two WebSocket filters".into());
+                }
             }
             Filter::Cors(cors) => {
                 if rule.cors.replace(CorsRule::compile(cors)?).is_some() {

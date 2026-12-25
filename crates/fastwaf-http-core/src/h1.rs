@@ -26,7 +26,7 @@ use crate::body::{ClientBody, IdleTimer, InFlight, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{Framing, FramingFilter, Head, Reject, Step};
 use crate::proxy::{Listener, Outcome, Proxy};
-use crate::tunnel::{self, Tunnel};
+use crate::tunnel::Tunnel;
 
 const READ: usize = 8 * 1024;
 /// What is read ahead while a request is being served.
@@ -409,18 +409,11 @@ where
         let mut s = shared.lock();
         (s.tunnel.take(), s.unread)
     };
-    if let Some(mut tunnel) = tunnel {
+    if let Some(tunnel) = tunnel {
         let early = filtered.raw.split();
-        tunnel::run(
-            filtered.io,
-            &mut tunnel.backend.io,
-            &early,
-            tunnel.idle,
-            drain,
-            options.timeouts.drain,
-        )
-        .await;
-        tunnel.ending.set(crate::RequestEnd::Completed);
+        tunnel
+            .run(filtered.io, early, drain, options.timeouts.drain)
+            .await;
     } else {
         let _ = tokio::time::timeout(LINGER, linger(&mut filtered.io, unread)).await;
     }

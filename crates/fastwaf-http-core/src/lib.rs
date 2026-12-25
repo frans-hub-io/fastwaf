@@ -34,6 +34,7 @@ mod routes;
 mod scopes;
 mod tunnel;
 mod upstream;
+mod websocket;
 
 pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, TlsScope};
 pub use client_addr::{
@@ -51,7 +52,7 @@ pub use mirror::{Mirror, MirrorOptions, MirrorStats};
 pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
 pub use response::{
-    ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseFailure, ResponseHead,
+    OnFailure, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
 };
 pub use routes::{
     BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
@@ -62,3 +63,4 @@ pub use upstream::{
     Backend, BackendProtocol, BackendTls, ConnectFuture, Connector, Io, TcpConnector,
     UpstreamOptions,
 };
+pub use websocket::{MessageDecision, WebSocketMessage, WebSocketOptions};

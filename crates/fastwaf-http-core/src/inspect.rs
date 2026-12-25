@@ -21,9 +21,10 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 use crate::body::{BodyError, BodyState, ClientBody, ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::HeaderChanges;
-use crate::response::{ResponseBodyDecision, ResponseDecision, ResponseFailure, ResponseHead};
+use crate::response::{OnFailure, ResponseBodyDecision, ResponseDecision, ResponseHead};
 use crate::routes::BodyMode;
 use crate::upstream::Outgoing;
+use crate::websocket::{MessageDecision, WebSocketMessage};
 
 /// First size of a body buffer.
 const FIRST_BUFFER: usize = 8 * 1024;
@@ -138,7 +139,7 @@ pub trait Inspection: Send {
     /// Whether the backend's response is inspected, and what a failure of that means. Asked
     /// once, when the response arrives; with `None`, the default, the methods below are never
     /// called. Responses of the proxy itself are not inspected.
-    fn response(&self) -> Option<ResponseFailure> {
+    fn response(&self) -> Option<OnFailure> {
         None
     }
 
@@ -161,6 +162,20 @@ pub trait Inspection: Send {
     fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseBodyDecision> {
         let _ = t;
         Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+    }
+
+    /// Whether the messages of an accepted WebSocket are inspected, and what a failure of that
+    /// means. Asked once, before the handshake goes to the backend; with `None`, the default,
+    /// [`Self::websocket_message`] is never called.
+    fn websocket(&self) -> Option<OnFailure> {
+        None
+    }
+
+    /// Decides on a complete text or binary message, which is forwarded after that. Both
+    /// directions take turns.
+    fn websocket_message(&mut self, m: WebSocketMessage) -> HookFuture<'_, MessageDecision> {
+        let _ = m;
+        Box::pin(async { Ok(MessageDecision::Forward) })
     }
 
     /// Called exactly once, after everything else. It must not block.
@@ -347,13 +362,14 @@ pub(crate) async fn ask<T>(
     }
 }
 
-/// Whether the response is to be inspected. A hook that fails here fails closed.
-pub(crate) async fn wants_response(
+/// What the hook says about itself. One that fails here fails closed.
+pub(crate) async fn wants(
     session: &Arc<Session>,
     timeout: Duration,
-) -> Result<Option<ResponseFailure>, Refused> {
+    what: impl FnOnce(&dyn Inspection) -> Option<OnFailure>,
+) -> Result<Option<OnFailure>, Refused> {
     ask(session, timeout, |i| {
-        let wanted = i.response();
+        let wanted = what(i);
         Box::pin(async move { Ok(wanted) })
     })
     .await
@@ -524,15 +540,8 @@ impl AsRef<[u8]> for Held {
 }
 
 impl Default for Buffer {
-    /// A buffer that holds nothing and no reservation.
     fn default() -> Self {
-        Buffer {
-            held: Held {
-                data: Vec::new(),
-                _reserved: Box::new(()),
-            },
-            expected: 0,
-        }
+        Buffer::growing(0)
     }
 }
 
@@ -548,6 +557,17 @@ fn reserve(budget: &dyn MemoryBudget, bytes: usize) -> Result<Reservation, Refus
 }
 
 impl Buffer {
+    /// A buffer that reserves nothing until something is appended.
+    pub(crate) fn growing(expected: usize) -> Self {
+        Buffer {
+            held: Held {
+                data: Vec::new(),
+                _reserved: Box::new(()),
+            },
+            expected,
+        }
+    }
+
     pub(crate) fn new(expected: usize, budget: &dyn MemoryBudget) -> Result<Self, Refused> {
         let first = expected.min(FIRST_BUFFER);
         let held = Held {

@@ -22,13 +22,14 @@ use crate::inspect::{
     Buffer, DenyResponse, HookFailure, MemoryBudget, Refused, Session, ask, checked,
 };
 
-/// What the client gets when the inspection of a response fails: an error, a panic, a timeout,
-/// a decision that is not possible, or no memory for the buffer.
+/// What follows when the inspection of a response or of a WebSocket message fails: an error, a
+/// panic, a timeout, a decision that is not possible, or no memory for the buffer of a response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResponseFailure {
-    /// 503, or a response that breaks off when its head was already sent.
+pub enum OnFailure {
+    /// The client gets 503, or a response that breaks off when its head was already sent. A
+    /// WebSocket is closed with 1011.
     Close,
-    /// The rest of the response without inspection.
+    /// The rest of the response, or the message, passes without inspection.
     Open,
 }
 
@@ -107,7 +108,7 @@ pub(crate) struct Reply {
 pub(crate) struct Inspecting<'a> {
     pub(crate) session: &'a Arc<Session>,
     pub(crate) timeout: Duration,
-    pub(crate) on_failure: ResponseFailure,
+    pub(crate) on_failure: OnFailure,
     pub(crate) budget: &'a dyn MemoryBudget,
 }
 
@@ -158,7 +159,7 @@ impl Inspecting<'_> {
 
     fn survives(&self, refused: Refused) -> Result<(), Refused> {
         match (refused, self.on_failure) {
-            (Refused::Hook(_) | Refused::NoMemory, ResponseFailure::Open) => Ok(()),
+            (Refused::Hook(_) | Refused::NoMemory, OnFailure::Open) => Ok(()),
             (refused, _) => Err(refused),
         }
     }
@@ -367,7 +368,7 @@ struct Gate {
     body: ReplyBody,
     session: Arc<Session>,
     timeout: Duration,
-    on_failure: ResponseFailure,
+    on_failure: OnFailure,
     /// Bytes that are still to be inspected.
     left: u64,
     /// The hook has not decided on everything.
@@ -425,7 +426,7 @@ impl Gate {
             Ok(ResponseBodyDecision::Continue) if !last => return Ok(()),
             Ok(ResponseBodyDecision::Pass(_)) => {}
             Ok(ResponseBodyDecision::Deny(_)) => return Err(BodyError::Refused),
-            Ok(_) | Err(_) if self.on_failure == ResponseFailure::Close => {
+            Ok(_) | Err(_) if self.on_failure == OnFailure::Close => {
                 return Err(BodyError::Hook);
             }
             Ok(_) | Err(_) => {}

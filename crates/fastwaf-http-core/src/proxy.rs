@@ -6,7 +6,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use bytes::{Bytes, BytesMut};
 use http::header::{self, HeaderMap, HeaderValue};
-use http::{Method, Response, StatusCode};
+use http::{Method, Response, StatusCode, Version};
 use http_body::Body as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time::Instant;
@@ -19,8 +19,7 @@ use crate::framing::{FramingOptions, HeadLimits, Reject};
 use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
 use crate::inspect::{
-    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
-    wants_response,
+    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open, wants,
 };
 use crate::mirror::{self, MirrorStats, Mirrors};
 use crate::path::PathOptions;
@@ -29,6 +28,7 @@ use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
 use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
+use crate::websocket::{self, Hook, Messages};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -389,6 +389,32 @@ impl Proxy {
             }
         };
         let mut outgoing = approved.into_outgoing();
+        let mut messages = None;
+        if head.websocket {
+            let session = ending.session();
+            let timeout = options.timeouts.inspect;
+            let hook = match wants(session, timeout, |i| i.websocket()).await {
+                Ok(on_failure) => on_failure.map(|on_failure| Hook {
+                    session: Arc::clone(session),
+                    timeout,
+                    on_failure,
+                }),
+                Err(refused) => {
+                    let (response, end) = shape.refused(refused);
+                    ending.set(end);
+                    return Outcome::Reply(finish(response, ending));
+                }
+            };
+            if hook.is_some() || rule.websocket.is_some() {
+                let extensions = header::SEC_WEBSOCKET_EXTENSIONS;
+                outgoing.headers.remove(extensions);
+                messages = Some(Messages {
+                    options: rule.websocket.unwrap_or_default(),
+                    hook,
+                    budget: Arc::clone(&self.0.budget),
+                });
+            }
+        }
         if !rule.mirrors.is_empty() {
             mirror::start(&self.0, &selected, &mut outgoing);
         }
@@ -426,6 +452,16 @@ impl Proxy {
         };
         match answer {
             Answer::Upgraded(mut response, upgraded) => {
+                let checked = messages.is_some() || head.version != Version::HTTP_11;
+                let extended = messages.is_some()
+                    && response
+                        .headers()
+                        .contains_key(header::SEC_WEBSOCKET_EXTENSIONS);
+                if extended || checked && !websocket::accepted(&head.headers, response.headers()) {
+                    ending.set(RequestEnd::GatewayError);
+                    let response = shape.status(StatusCode::BAD_GATEWAY);
+                    return Outcome::Reply(finish(response, ending));
+                }
                 clean_response(response.headers_mut());
                 let reply = Reply {
                     status: response.status(),
@@ -447,6 +483,7 @@ impl Proxy {
                     backend: upgraded,
                     ending,
                     idle: stream_idle,
+                    messages,
                 };
                 Outcome::Tunnel(response, tunnel)
             }
@@ -494,7 +531,7 @@ impl Proxy {
     ) -> Result<Reply, Refused> {
         let timeout = options.timeouts.inspect;
         let session = ending.session();
-        let Some(on_failure) = wants_response(session, timeout).await? else {
+        let Some(on_failure) = wants(session, timeout, |i| i.response()).await? else {
             return Ok(reply);
         };
         let inspecting = Inspecting {

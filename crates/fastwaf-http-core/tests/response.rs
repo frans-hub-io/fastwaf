@@ -10,8 +10,8 @@ use bytes::Bytes;
 use common::{Budget, WAIT, h1_backend, manual_backend, read_until, rule, table};
 use fastwaf_http_core::{
     Backend, BodyMode, ConnectionInfo, DenyResponse, HeadDecision, HeaderChanges, HookFuture,
-    Inspection, Inspector, Listener, ListenerOptions, Protocol, Proxy, RequestEnd, RequestHead,
-    ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseFailure, ResponseHead,
+    Inspection, Inspector, Listener, ListenerOptions, OnFailure, Protocol, Proxy, RequestEnd,
+    RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
     TcpConnector, Timeouts, UpstreamOptions,
 };
 use fastwaf_http_core::{BodyDecision, BodyDelivery};
@@ -38,7 +38,7 @@ enum Step {
 
 #[derive(Clone, Copy, Debug)]
 struct Plan {
-    failure: ResponseFailure,
+    failure: OnFailure,
     head: Step,
     body: Option<(ResponseDelivery, Step)>,
 }
@@ -106,7 +106,7 @@ impl Inspection for Hook {
         Box::pin(async { Ok(BodyDecision::Allow(HeaderChanges::default())) })
     }
 
-    fn response(&self) -> Option<ResponseFailure> {
+    fn response(&self) -> Option<OnFailure> {
         Some(self.plan.failure)
     }
 
@@ -241,7 +241,7 @@ async fn run(plan: Plan, response: &'static str) -> (String, Vec<String>) {
 
 fn plan(head: Step, body: Option<(ResponseDelivery, Step)>) -> Plan {
     Plan {
-        failure: ResponseFailure::Close,
+        failure: OnFailure::Close,
         head,
         body,
     }
@@ -290,8 +290,8 @@ async fn trailers_and_long_bodies() {
 #[tokio::test]
 async fn failures_follow_the_declared_mode() {
     for step in [Step::Fail, Step::Panic, Step::Hang, Step::Reserved] {
-        for failure in [ResponseFailure::Close, ResponseFailure::Open] {
-            let open = failure == ResponseFailure::Open;
+        for failure in [OnFailure::Close, OnFailure::Open] {
+            let open = failure == OnFailure::Open;
             let mut plans = vec![(step, None)];
             if step != Step::Reserved {
                 plans.push((Step::Pass, Some((BUFFERED, step))));
@@ -311,10 +311,7 @@ async fn failures_follow_the_declared_mode() {
     }
     let (backend, _) = h1_backend(OK).await;
     let mut p = plan(Step::Pass, Some((BUFFERED, Step::Pass)));
-    for (failure, want) in [
-        (ResponseFailure::Close, "503"),
-        (ResponseFailure::Open, "200"),
-    ] {
+    for (failure, want) in [(OnFailure::Close, "503"), (OnFailure::Open, "200")] {
         p.failure = failure;
         let p = start(p, backend.clone());
         p.budget.limit.store(3, Ordering::SeqCst);
@@ -364,10 +361,7 @@ async fn streams_are_inspected_up_to_their_limit() {
     let (r, log) = run(plan(Step::Pass, Some((short, Step::Continue))), CHUNKED).await;
     assert!(r.ends_with("0\r\n\r\n") && r.contains("ret"), "{r}");
     assert_eq!(log[1..], ["body sec false", "end Completed"]);
-    for (failure, whole) in [
-        (ResponseFailure::Close, false),
-        (ResponseFailure::Open, true),
-    ] {
+    for (failure, whole) in [(OnFailure::Close, false), (OnFailure::Open, true)] {
         let p = Plan {
             failure,
             head: Step::Pass,
