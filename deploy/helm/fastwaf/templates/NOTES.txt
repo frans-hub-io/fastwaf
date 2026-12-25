@@ -58,7 +58,7 @@ They are renewed by any helm upgrade run within {{ .Values.tls.internal.helm.ren
 {{- $g := .Values.gateway }}
 {{- $lim := $g.proxy.limits }}
 
-FastWAF Gateway (TCPRoute, TLSRoute, UDPRoute with MQTT inspection) is enabled.
+FastWAF Gateway (HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute) is enabled.
   GatewayClass: {{ $g.className }} (controllerName fastwaf.franshub.io/gateway)
   Controller:   deployment/fastwaf-gateway-controller, {{ $g.controller.replicas }} replica(s)
   kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-gateway-controller

@@ -61,6 +61,8 @@ impl BindKey {
             L4Protocol::Tcp => "TCP",
             L4Protocol::Tls => "TLS",
             L4Protocol::Udp => "UDP",
+            L4Protocol::Http => "HTTP",
+            L4Protocol::Https => "HTTPS",
         }
     }
 }

@@ -8,7 +8,7 @@ platform team configures. For the HTTP WAF see [Gateway hardening](../operations
 | Role | Typical rights | Controls |
 |---|---|---|
 | Platform team | installs the chart, owns the release namespace | the GatewayClass, `gateway.*` chart values, the gateway CA, who may hold the override role |
-| Gateway owner | `Gateway` and `FastWafListenerPolicy` in an admitted namespace | listeners, certificates, `allowedRoutes`, L4 limits up to the platform maxima |
+| Gateway owner | `Gateway` and `FastWafListenerPolicy` in an admitted namespace | listeners, certificates, `allowedRoutes`, limits and HTTP settings up to the platform maxima; with `FastWafProxyConfig`, replicas, resources and Service type of the proxies up to theirs |
 | Route owner | routes, Services and `FastWafBrokerPolicy` in their namespace | backends of their routes and the MQTT rules for them |
 | Override holder | the unbound ClusterRole `fastwaf-gateway-override-editor`, bound by the platform team | temporary `Observe` or `Passthrough` modes, at most 7 days |
 
@@ -56,7 +56,7 @@ Routes are admitted to a Gateway oldest first, and a new route that does not fit
 | Value | Default | Effect |
 |---|---|---|
 | `gateway.tenancy.maxRoutesPerNamespace` | `64` | Routes from one namespace attached to one Gateway. |
-| `gateway.tenancy.maxBackendRefsPerRoute` | `16` | backendRefs of one route. |
+| `gateway.tenancy.maxBackendRefsPerRoute` | `16` | backendRefs of one route; for HTTP and gRPC routes, different Service ports. |
 | `gateway.tenancy.maxSnapshotObjects` | `4096` | Objects of one Gateway's snapshot (endpoints, policies, certificates). |
 
 A route over a budget gets `Accepted=False` with reason `LimitExceeded` on that Gateway, and the rest of the Gateway's
@@ -96,9 +96,13 @@ For a group add `--as-group`; a service account is `--as system:serviceaccount:<
 
 ## Limits tenants may set
 
-Gateway owners set L4 limits with a [`FastWafListenerPolicy`](reference/listenerpolicy.md) up to the maxima in
+Gateway owners set limits and HTTP settings with a [`FastWafListenerPolicy`](reference/listenerpolicy.md) up to the maxima in
 `gateway.proxy.limitMaxima`. The UDP reply ratio and allowance are capped at the built-in values by default; raise
 those maxima only for listeners whose clients are known.
+
+A [`FastWafProxyConfig`](reference/proxyconfig.md) sets the replicas, resources and Service type of a Gateway's proxies
+up to `gateway.tenancy.proxyMaxima`. By default it cannot ask for a Service type the platform did not choose, other than
+`ClusterIP`.
 
 ## Certificates and Secrets
 
@@ -143,7 +147,7 @@ the `FastWafBrokerPolicy` reference.
 1. Decide which namespaces may own Gateways, and label them or set `gateway.tenancy`.
 2. Set `gateway.tenancy.maxGatewaysPerNamespace` and a ResourceQuota on the release namespace.
 3. Keep `gateway.tenancy.allowUnmanagedEndpoints` off unless backends outside the cluster are needed.
-4. Review `gateway.proxy.limitMaxima`, in particular the UDP reply maxima.
+4. Review `gateway.proxy.limitMaxima`, in particular the UDP reply maxima, and `gateway.tenancy.proxyMaxima`.
 5. List in `gateway.namespaces` only the namespaces whose Gateways terminate TLS.
 6. Bind `fastwaf-gateway-override-editor` only for the people who may bypass inspection.
 7. Give each team that needs its own boundary its own Gateway.

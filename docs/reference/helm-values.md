@@ -475,12 +475,12 @@ first reconcile after an upgrade. Glue that is no longer wanted when the upgrade
 starts keeps no label and is not removed automatically; find it with
 `kubectl get <kind> -A -l 'app.kubernetes.io/managed-by=fastwaf,!fastwaf.franshub.io/installation'`.
 
-## Gateway (L4 and MQTT)
+## FastWAF Gateway
 
 `gateway.enabled: true` installs FastWAF Gateway: a second controller (`fastwaf gateway controller`, Deployment
-`fastwaf-gateway-controller`) that implements Gateway API `TCPRoute`, `TLSRoute` and `UDPRoute` with MQTT inspection,
-the GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy` and
-`FastWafListenerOverride`, and their RBAC. The controller provisions one proxy Deployment and Service per Gateway of
+`fastwaf-gateway-controller`) that implements Gateway API `HTTPRoute`, `GRPCRoute`, `TLSRoute`,
+`TCPRoute` and `UDPRoute`, the GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`,
+`FastWafListenerPolicy`, `FastWafListenerOverride` and `FastWafProxyConfig`, and their RBAC. The controller provisions one proxy Deployment and Service per Gateway of
 the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
 references: [FastWAF Gateway](../gateway/index.md); tenancy settings: [Security model](../gateway/security-model.md).
 
@@ -493,7 +493,9 @@ references: [FastWAF Gateway](../gateway/index.md); tenancy settings: [Security 
 | `gateway.tenancy.maxGatewaysPerNamespace` | `8` | accepted Gateways of FastWAF classes per namespace, oldest first; the rest get `LimitExceeded` |
 | `gateway.tenancy.maxRoutesPerNamespace` / `maxBackendRefsPerRoute` / `maxSnapshotObjects` | `64` / `16` / `4096` | per-Gateway budgets; a route over one gets `Accepted=False` with reason `LimitExceeded` and the rest of the Gateway still builds |
 | `gateway.tenancy.allowUnmanagedEndpoints` | `false` | accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage |
-| `gateway.crds.install` | `true` | render the three gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
+| `gateway.tenancy.proxyMaxima.replicas` / `cpu` / `memory` / `serviceTypes` | `10` / `4` / `4Gi` / `[ClusterIP]` | the most a `FastWafProxyConfig` may ask for; an empty `cpu` or `memory` is no maximum |
+| `gateway.parametersRef.name` / `namespace` | empty | the `FastWafProxyConfig` the GatewayClass names; the namespace defaults to the release namespace |
+| `gateway.crds.install` | `true` | render the four gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
 | `gateway.controller.replicas` | `2` | controller replicas (leader election; a PDB with `minAvailable: 1` from 2 replicas) |
 | `gateway.controller.resources` | 100m/128Mi, 1 CPU/512Mi | |
 | `gateway.controller.podAnnotations` / `podLabels` / `nodeSelector` / `tolerations` / `affinity` | empty | controller pods |
@@ -504,7 +506,7 @@ references: [FastWAF Gateway](../gateway/index.md); tenancy settings: [Security 
 | `gateway.proxy.limits.udpMaxUnconfirmedSessions` | `0` | default cap of UDP sessions without a two-way exchange yet, per listener and proxy pod (1 to `udpMaxSessions`); `0` means a quarter of `udpMaxSessions`, at least 1. When full, a new session closes an unconfirmed one of the source that holds the most of them |
 | `gateway.proxy.limits.maxSilentConnectionsPerSource` | `16` | default number of silent connections (no byte in either direction yet) one source (IPv4 address or IPv6 /64) may hold per listener and proxy pod (1 to 1 000 000); a new one beyond it closes the source's oldest silent connection once that has been silent for 2 s. Raise it when many clients share one address |
 | `gateway.proxy.limits.socketBufferBytes` | `32768` | default `SO_SNDBUF` and `SO_RCVBUF` of accepted client sockets and upstream TCP sockets, and `SO_RCVBUF` of UDP session upstream sockets (4096 to 4 194 304); the kernel doubles it, so 32768 gives 64 KiB per buffer. Kernel buffers are bounded, not reserved from the proxy memory budget |
-| `gateway.proxy.limitMaxima.*` | the CRD bounds; `udpReplyRatio` `3`, `udpReplyAllowanceBytes` `4096`, `socketBufferBytes` `32768`, `maxSilentConnectionsPerSource` and `udpMaxUnconfirmedSessions` `1000000` | highest values a `FastWafListenerPolicy` may set (`maxConnections`, `maxConnectionsPerSource`, `idleTimeoutMs`, `writeStallTimeoutMs`, `maxSilentConnectionsPerSource`, `socketBufferBytes`, `udpMaxSessions`, `udpMaxSessionsPerSource`, `udpMaxUnconfirmedSessions`, `udpIdleTimeoutMs`, `udpMaxDatagramBytes`, `udpReplyRatio`, `udpReplyAllowanceBytes`); a policy above one is `Invalid`, with the field and the maximum in the message. Only the platform can allow larger socket buffers or a higher UDP reply ratio and allowance. The `limits` defaults must not exceed them; the chart refuses to render otherwise |
+| `gateway.proxy.limitMaxima.*` | the CRD bounds; `udpReplyRatio` `3`, `udpReplyAllowanceBytes` `4096`, `socketBufferBytes` `32768`, `maxSilentConnectionsPerSource` and `udpMaxUnconfirmedSessions` `1000000` | highest values a `FastWafListenerPolicy` may set (`maxConnections`, `maxConnectionsPerSource`, `idleTimeoutMs`, `writeStallTimeoutMs`, `maxSilentConnectionsPerSource`, `socketBufferBytes`, `udpMaxSessions`, `udpMaxSessionsPerSource`, `udpMaxUnconfirmedSessions`, `udpIdleTimeoutMs`, `udpMaxDatagramBytes`, `udpReplyRatio`, `udpReplyAllowanceBytes`, `http2MaxConcurrentStreams`, `http2StreamWindowBytes`, `http2ConnectionWindowBytes`, `http2MaxFrameBytes`, `httpHeaderBytes`); a policy above one is `Invalid`, with the field and the maximum in the message. Only the platform can allow larger socket buffers or a higher UDP reply ratio and allowance. The `limits` defaults must not exceed them; the chart refuses to render otherwise |
 | `gateway.proxy.resources` | 250m/256Mi, 2 CPU/1Gi | proxy containers; the memory budget for connections is 70 % of the memory limit |
 | `gateway.proxy.nodeSelector` / `tolerations` / `affinity` | empty | proxy pods |
 | `gateway.networkPolicy.monitoringSelectors` | `[]` | NetworkPolicy peers allowed to scrape the proxies on 9090 |

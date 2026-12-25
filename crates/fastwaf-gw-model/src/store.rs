@@ -3,13 +3,15 @@
 //! Track B owns this module; track 0 wrote the skeleton. Per GW-1, nothing keeps an
 //! `Arc<GatewaySnapshot>` across two decisions: every decision calls [`GatewayStore::load`].
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwapOption;
-use fastwaf_core::SnapshotError;
+use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_snapshot::{Admission, Manifest};
 
+use crate::http::HttpRouteIr;
 use crate::ids::{ListenerId, RouteId};
 use crate::ir::{EndpointsIr, GwSettingsIr, L4Protocol, ListenerIr, RouteIr};
 use crate::policy::CompiledMqttPolicy;
@@ -47,8 +49,17 @@ pub struct GatewaySnapshot {
     pub settings: Arc<GwSettingsIr>,
     /// Listeners, sorted by id.
     pub listeners: Vec<CompiledListener>,
-    /// Routes, sorted by id.
+    /// L4 routes, sorted by id.
     pub routes: Vec<CompiledRoute>,
+    /// `HTTPRoute`s and `GRPCRoute`s, sorted by id.
+    pub http_routes: Vec<HttpRouteIr>,
+    /// Every backend Service of `http_routes`, by digest.
+    pub http_endpoints: HashMap<Digest, Arc<EndpointsIr>>,
+    /// Every backend CA bundle of `http_routes`, by digest.
+    pub backend_cas: HashMap<Digest, Arc<rustls::RootCertStore>>,
+    /// The verified manifest of the WAF part; set whenever there is an HTTP or HTTPS listener.
+    /// `fastwaf_snapshot::build_snapshot` takes it with the objects of this snapshot.
+    pub waf: Option<Manifest>,
 }
 
 impl GatewaySnapshot {
@@ -69,7 +80,7 @@ impl GatewaySnapshot {
     }
 
     /// The listeners bound to one socket: the same port and protocol (several only for TLS
-    /// listeners with distinct hostnames), in id order.
+    /// or HTTP listeners with distinct hostnames), in id order.
     pub fn listeners_on(
         &self,
         port: u16,
@@ -85,13 +96,52 @@ impl GatewaySnapshot {
     /// hostname), the one whose hostname matches `sni` most specifically: an exact name, then
     /// the longest wildcard suffix, then the listener without a hostname; `None` when none
     /// matches.
+    ///
+    /// `TLS` and `HTTPS` listeners on one port are told apart by hostname together: a name
+    /// that belongs to a listener of the other protocol gives `None`, so an HTTPS name is
+    /// never carried by a wider passthrough listener. [`GatewaySnapshot::tls_listener_for`]
+    /// gives the listener of either protocol.
     pub fn listener_for(
         &self,
         port: u16,
         protocol: L4Protocol,
         sni: Option<&str>,
     ) -> Option<&CompiledListener> {
-        let mut on = self.listeners_on(port, protocol);
+        if protocol.is_tls() {
+            return self
+                .tls_listener_for(port, sni)
+                .filter(|l| l.ir.protocol == protocol);
+        }
+        Self::by_hostname(self.listeners_on(port, protocol), sni)
+    }
+
+    /// The `TLS` or `HTTPS` listener of a port that serves `sni`, as in
+    /// [`GatewaySnapshot::listener_for`].
+    pub fn tls_listener_for(&self, port: u16, sni: Option<&str>) -> Option<&CompiledListener> {
+        let on = self
+            .listeners
+            .iter()
+            .filter(|l| l.ir.port == port && l.ir.protocol.is_tls());
+        Self::by_hostname(on, sni)
+    }
+
+    /// The `HTTP` listener of a port that serves the `Host` `host`: the most specific hostname
+    /// wins, `None` when none matches (404). `HTTPS` listeners are chosen by SNI.
+    pub fn http_listener_for(&self, port: u16, host: &str) -> Option<&CompiledListener> {
+        let host = normalize_host(host)?;
+        self.listeners_on(port, L4Protocol::Http)
+            .filter_map(|l| match &l.ir.hostname {
+                None => Some((0, l)),
+                Some(h) => host_score(h, &host).map(|s| (s, l)),
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, l)| l)
+    }
+
+    fn by_hostname<'a>(
+        mut on: impl Iterator<Item = &'a CompiledListener>,
+        sni: Option<&str>,
+    ) -> Option<&'a CompiledListener> {
         let first = on.next()?;
         let Some(second) = on.next() else {
             return Some(first);

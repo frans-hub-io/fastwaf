@@ -9,7 +9,7 @@
 | CRD label | `gateway.networking.k8s.io/policy: direct` |
 | `kubectl get` columns | Gateway, Listener, Accepted, Reason, Age |
 
-`FastWafListenerPolicy` sets the L4 limits of the listeners of a Gateway in its own namespace: of every listener
+`FastWafListenerPolicy` sets the limits and HTTP settings of the listeners of a Gateway in its own namespace: of every listener
 (`targetRefs[]` without `sectionName`), or of one listener (`sectionName`). Fields it does not set keep the value
 from the less specific level:
 
@@ -46,6 +46,11 @@ the maxima either; the chart refuses to render otherwise.
 | `socketBufferBytes` | `limits.socketBufferBytes` | `32768` |
 | `maxSilentConnectionsPerSource` | `limits.maxSilentConnectionsPerSource` | `1000000` |
 | `udpMaxUnconfirmedSessions` | `udp.maxUnconfirmedSessions` | `1000000` |
+| `http2MaxConcurrentStreams` | `http.http2.maxConcurrentStreams` | `1000` |
+| `http2StreamWindowBytes` | `http.http2.streamWindowBytes` | `16777216` |
+| `http2ConnectionWindowBytes` | `http.http2.connectionWindowBytes` | `16777216` |
+| `http2MaxFrameBytes` | `http.http2.maxFrameBytes` | `1048576` |
+| `httpHeaderBytes` | `http.headers.maxBytes` | `1048576` |
 
 The UDP reply ratio and allowance decide how many bytes a listener may send to an address it has only received a few
 bytes from, and the socket buffer size decides how much kernel memory a connection may hold outside the pod memory
@@ -61,8 +66,9 @@ allow more.
 | `targetRefs[].kind` | string | yes | `Gateway` | |
 | `targetRefs[].name` | string | yes | DNS subdomain, maxLength 253 | Gateway name. |
 | `targetRefs[].sectionName` | string | | DNS subdomain, maxLength 253 | Listener name; without it, every listener. |
-| `limits` | object | one of `limits`, `udp` | at least one field | Connection limits. |
-| `udp` | object | one of `limits`, `udp` | at least one field | UDP session limits; applied to `UDP` listeners only. |
+| `limits` | object | one of `limits`, `udp`, `http` | at least one field | Connection limits. |
+| `udp` | object | one of `limits`, `udp`, `http` | at least one field | UDP session limits; applied to `UDP` listeners only. |
+| `http` | object | one of `limits`, `udp`, `http` | | HTTP settings (alpha); applied to `HTTP` and `HTTPS` listeners only. On other listeners they have no effect, and the message of the policy says so. |
 
 ## spec.limits
 
@@ -96,20 +102,55 @@ allow more.
 | `replyRatio` | integer | `3` | 1 to 100 | Bytes sent to a client are at most `replyRatio` times the bytes received from it, plus `replyAllowanceBytes`. Before the session is confirmed, the cap is the smaller of 3 and `replyRatio` times the bytes received, with no allowance. |
 | `replyAllowanceBytes` | integer | `4096` | 0 to 1 048 576 | Extra bytes a confirmed session may receive beyond `replyRatio`. |
 
-## Several TLS listeners on one port
+## spec.http
 
-TLS listeners with different hostnames may share a port. The proxy checks the CIDR lists of the listener the SNI
-selects, but the connection caps, the per-source rate and the TLS handshake slots of the port are those of its first
-listener, because they apply before the client hello is read. The same holds for `socketBufferBytes`: the accepted
-socket gets the value of the port's first listener. A policy on another listener of such a port is accepted, and its
+These fields are alpha and may change. Timeouts are in milliseconds.
+
+| Field | Type | Default | Constraints | Description |
+|---|---|---|---|---|
+| `timeouts.requestHeaderMs` | integer | `10000` | 1 to 86 400 000 | From the first byte of a request to the end of its header fields. |
+| `timeouts.bodyIdleMs` | integer | `30000` | 1 to 86 400 000 | The longest pause while a request body is read. |
+| `timeouts.keepAliveMs` | integer | `60000` | 1 to 86 400 000 | A connection without a request in progress is closed after this long. |
+| `timeouts.requestMs` | integer | `0` | 0 to 86 400 000 | The whole request, for rules without `timeouts.request`; 0 is no limit. |
+| `timeouts.backendRequestMs` | integer | `0` | at most `requestMs`, unless that is 0 | One request to a backend, for rules without `timeouts.backendRequest`; 0 is no limit. |
+| `http2.maxConcurrentStreams` | integer | `100` | 1 to 1000 | Open streams per connection. |
+| `http2.streamWindowBytes` | integer | `65535` | 65 535 to 16 777 216 | Receive window of one stream. |
+| `http2.connectionWindowBytes` | integer | `1048576` | 65 535 to 16 777 216 | Receive window of one connection. |
+| `http2.maxFrameBytes` | integer | `16384` | 16 384 to 1 048 576 | Largest frame accepted. |
+| `http2.maxPendingResets` | integer | `20` | 1 to 1000 | Streams a client may reset before the proxy has finished with them; beyond that the connection is closed. |
+| `headers.maxCount` | integer | `100` | 1 to 1000 | Header fields. |
+| `headers.maxBytes` | integer | `32768` | 1024 to 1 048 576 | Bytes of all header fields. |
+| `headers.maxRequestLineBytes` | integer | `8192` | 256 to 65 536 | Bytes of the request line, or of the HTTP/2 path. |
+| `relaxations` | []string | `[]` | `ChunkExtensions`, `FoldedHeaders`, `RepeatedContentLength` | Strict HTTP/1.1 parsing rules given up for old clients. The request to the backend is always written anew without the relaxed form. A list on one listener replaces the list of the Gateway. The message of the policy lists what is relaxed. |
+
+## spec.http.clientAddress
+
+Without `trustedProxies`, the client address is the peer of the connection and no header is believed.
+
+| Field | Type | Default | Constraints | Description |
+|---|---|---|---|---|
+| `trustedProxies` | []string | `[]` | maxItems 64; CIDRs with a prefix longer than 0 | Peers whose PROXY protocol header and header fields are believed. |
+| `proxyProtocol` | boolean | `false` | needs `trustedProxies` | Every connection starts with a PROXY protocol header (version 1 or 2). Only peers in `trustedProxies` may connect. |
+| `header` | string | none | `None`, `XForwardedFor`, `Forwarded`, `XRealIp`, `Custom`; needs `trustedProxies` | Request header with the client address. `None` on a listener undoes the setting of the Gateway. |
+| `customHeader` | string | | required with `Custom`, not allowed otherwise | Header name. |
+| `trustedHops` | integer | `0` | 0 to 16; needs `header` | Hops trusted by position, counting the peer as the first. |
+
+## Several listeners on one port
+
+HTTP listeners with different hostnames may share a port, and so may HTTPS and TLS listeners. The proxy checks the CIDR lists of the listener the SNI
+or `Host` selects, but the connection caps, the per-source rate and the TLS handshake slots of the port are those of its first
+listener, because they apply before the client hello or request is read. The same holds for `socketBufferBytes`: the accepted
+socket gets the value of the port's first listener. The PROXY protocol setting of the first HTTP or HTTPS listener
+applies to all of them, and so do the request head limits of the first HTTP listener. The first listener is the one with
+the lowest identifier, not the first in the Gateway. A policy on another listener of such a port is accepted, and its
 `Accepted` message names the listener whose caps apply first.
 
 ## status
 
 | Reason | Status | Meaning |
 |---|---|---|
-| `Accepted` | True | the limits apply to at least one listener; the message names them, and any target they do not apply to |
-| `Invalid` | False | the combined limits are not valid, or one is above the platform maximum; the message says which |
+| `Accepted` | True | the settings apply to at least one listener; the message names them, any target they do not apply to, and the HTTP parsing rules that are relaxed |
+| `Invalid` | False | the combined limits or HTTP settings are not valid, or one is above the platform maximum; the message says which |
 | `Conflicted` | False | an older policy already sets the limits at the same level |
 | `TargetNotFound` | False | no target is a programmed listener of a FastWAF Gateway in this namespace |
 

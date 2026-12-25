@@ -13,6 +13,8 @@ pub mod types {
     pub const PROGRAMMED: &str = "Programmed";
     /// `ResolvedRefs`.
     pub const RESOLVED_REFS: &str = "ResolvedRefs";
+    /// `PartiallyInvalid` (route parent), only ever `True`: some rules are not served.
+    pub const PARTIALLY_INVALID: &str = "PartiallyInvalid";
     /// `Conflicted`.
     pub const CONFLICTED: &str = "Conflicted";
     /// `SupportedVersion` (GatewayClass).
@@ -53,6 +55,8 @@ pub mod reasons {
     pub const PORT_UNAVAILABLE: &str = "PortUnavailable";
     /// `UnsupportedValue`.
     pub const UNSUPPORTED_VALUE: &str = "UnsupportedValue";
+    /// `IncompatibleFilters` (route): a rule combines filters that exclude each other.
+    pub const INCOMPATIBLE_FILTERS: &str = "IncompatibleFilters";
     /// `NoConflicts`.
     pub const NO_CONFLICTS: &str = "NoConflicts";
     /// `ProtocolConflict`.
@@ -86,7 +90,8 @@ pub mod reasons {
     pub const INVALID_KIND: &str = "InvalidKind";
     /// `TargetNotFound` (policies and overrides).
     pub const TARGET_NOT_FOUND: &str = "TargetNotFound";
-    /// `Conflicted` (policies and overrides): an older object targets the same thing.
+    /// `Conflicted` (policies, overrides and routes): an older object has the same target, or
+    /// an older route of the other HTTP kind has the same hostname.
     pub const CONFLICTED: &str = "Conflicted";
     /// `Expired` (overrides).
     pub const EXPIRED: &str = "Expired";
@@ -340,9 +345,10 @@ pub struct RouteParentStatusPatch {
     pub conditions: Vec<Condition>,
 }
 
-const ROUTE_OWNED: [&str; 3] = [
+const ROUTE_OWNED: [&str; 4] = [
     types::ACCEPTED,
     types::RESOLVED_REFS,
+    types::PARTIALLY_INVALID,
     types::POLICY_ATTACHED,
 ];
 
@@ -369,6 +375,46 @@ impl PolicyStatusPatch {
         );
         Value::Object(status)
     }
+}
+
+/// Entries one policy may have in `status.ancestors[]` (Gateway API).
+const MAX_ANCESTORS: usize = 16;
+const ANCESTOR_OWNED: [&str; 2] = [types::ACCEPTED, types::RESOLVED_REFS];
+
+/// The full status of a `BackendTLSPolicy`: `status.ancestors[]` entries of other controllers
+/// from `current`, then ours: one per Gateway (reference and conditions). An empty list removes
+/// ours. The API allows 16 entries; ours take the room the others leave.
+pub fn render_ancestor_status(
+    current: &Value,
+    controller_name: &str,
+    ours: &[(Value, Vec<Condition>)],
+    now: DateTime<Utc>,
+) -> Value {
+    let mut status = current.as_object().cloned().unwrap_or_default();
+    let previous: &[Value] = current
+        .get("ancestors")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let is_ours =
+        |a: &&Value| a.get("controllerName").and_then(Value::as_str) == Some(controller_name);
+    let mut ancestors: Vec<Value> = previous.iter().filter(|a| !is_ours(a)).cloned().collect();
+    for (ancestor, conditions) in ours {
+        if ancestors.len() >= MAX_ANCESTORS {
+            break;
+        }
+        let before = previous.iter().filter(is_ours).find(|a| {
+            a.get("ancestorRef")
+                .is_some_and(|r| same_parent(r, ancestor))
+        });
+        ancestors.push(json!({
+            "ancestorRef": ancestor,
+            "controllerName": controller_name,
+            "conditions": merge_conditions(before.and_then(|b| b.get("conditions")), conditions, &ANCESTOR_OWNED, now),
+        }));
+    }
+    status.insert("ancestors".into(), Value::Array(ancestors));
+    Value::Object(status)
 }
 
 fn same_parent(a: &Value, b: &Value) -> bool {
@@ -494,5 +540,29 @@ mod tests {
         assert_eq!(parents.len(), 2);
         assert_eq!(parents[0]["controllerName"], "example.com/other");
         assert_eq!(parents[1]["parentRef"]["name"], "gw");
+    }
+
+    #[test]
+    fn ancestors_of_other_controllers_are_kept() {
+        let theirs = |i: usize| json!({"ancestorRef": {"name": format!("gw{i}")}, "controllerName": "example.com/other", "conditions": []});
+        let gw = |name: &str| json!({"group": "gateway.networking.k8s.io", "kind": "Gateway", "namespace": "app", "name": name});
+        let accepted = vec![Condition::new(types::ACCEPTED, true, "Accepted", "", 1)];
+        let now = DateTime::parse_from_rfc3339("2026-12-19T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let ours = [(gw("a"), accepted.clone()), (gw("b"), accepted)];
+        let first = render_ancestor_status(&json!({"ancestors": [theirs(0)]}), "me", &ours, now);
+        assert_eq!(first["ancestors"].as_array().unwrap().len(), 3);
+        let later = now + chrono::Duration::hours(1);
+        assert_eq!(
+            render_ancestor_status(&first, "me", &ours, later),
+            first,
+            "nothing changed"
+        );
+        let removed = render_ancestor_status(&first, "me", &[], later);
+        assert_eq!(removed["ancestors"], json!([theirs(0)]));
+        let full: Vec<Value> = (0..15).map(theirs).collect();
+        let full = render_ancestor_status(&json!({"ancestors": full}), "me", &ours, now);
+        assert_eq!(full["ancestors"].as_array().unwrap().len(), 16);
     }
 }

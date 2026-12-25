@@ -13,6 +13,8 @@ use crate::model::{
 };
 use crate::status::Condition;
 
+mod http;
+
 const NS: &str = "app";
 
 fn now() -> DateTime<Utc> {
@@ -224,7 +226,7 @@ fn listener_protocols_and_ports() {
             json!([
                 {"name": "tcp", "port": 1883, "protocol": "TCP"},
                 {"name": "udp", "port": 5683, "protocol": "UDP"},
-                {"name": "http", "port": 80, "protocol": "HTTP"},
+                {"name": "other", "port": 80, "protocol": "example.com/other"},
                 {"name": "admin", "port": 9090, "protocol": "TCP"},
                 {"name": "tls", "port": 8883, "protocol": "TLS", "tls": {"mode": "Passthrough"}}
             ]),
@@ -235,14 +237,14 @@ fn listener_protocols_and_ports() {
     let acc = cond(&gs.conditions, types::ACCEPTED);
     assert!(acc.status);
     assert_eq!(acc.reason, reasons::LISTENERS_NOT_VALID);
-    let http = listener(&p, "http");
+    let other = listener(&p, "other");
     assert_eq!(
-        cond(&http.conditions, types::ACCEPTED).reason,
+        cond(&other.conditions, types::ACCEPTED).reason,
         reasons::UNSUPPORTED_PROTOCOL
     );
-    assert!(http.supported_kinds.is_empty());
+    assert!(other.supported_kinds.is_empty());
     assert_eq!(
-        cond(&http.conditions, types::PROGRAMMED).reason,
+        cond(&other.conditions, types::PROGRAMMED).reason,
         reasons::INVALID
     );
     assert_eq!(
@@ -267,9 +269,9 @@ fn listener_protocols_and_ports() {
     let k2 = add_gateway(
         &mut w,
         gateway(
-            "http-only",
+            "other-only",
             1,
-            json!([{"name": "http", "port": 80, "protocol": "HTTP"}]),
+            json!([{"name": "other", "port": 80, "protocol": "example.com/other"}]),
         ),
     );
     let p2 = plan_gateway(&w, &k2, now());
@@ -1179,7 +1181,7 @@ fn route_ids_follow_age_and_listener_ids_follow_port_and_protocol() {
         .id;
     assert_eq!(
         before,
-        tls_listener_id(8883, hostname_slot("*.example.com"))
+        hostname_listener_id(8883, L4Protocol::Tls, hostname_slot("*.example.com"))
     );
     w.gateways.get_mut(&k).unwrap().listeners[1].name = "renamed".into();
     for r in &mut w.routes {
@@ -1348,7 +1350,7 @@ fn tls_listeners_share_a_port_by_hostname() {
     assert_eq!(ids["any"], listener_id(443, Some(L4Protocol::Tls)));
     assert_eq!(
         ids["a"],
-        tls_listener_id(443, hostname_slot("a.example.com"))
+        hostname_listener_id(443, L4Protocol::Tls, hostname_slot("a.example.com"))
     );
     assert_ne!(ids["a"], ids["b"]);
     assert!(ids.values().all(|id| id.0 & 0xffff != 0));
@@ -1380,7 +1382,12 @@ fn tls_listeners_share_a_port_by_hostname() {
         );
     }
     let tcp2 = cond(&listener(&p, "tcp2").conditions, types::PROGRAMMED);
-    assert!(!tcp2.status && tcp2.message.contains("only TLS listeners can share a port"));
+    assert!(
+        !tcp2.status
+            && tcp2
+                .message
+                .contains("only HTTP, HTTPS and TLS listeners can share a port")
+    );
     let ports = p.provision.as_ref().unwrap();
     let service_ports = ports.service["spec"]["ports"].as_array().unwrap();
     assert_eq!(

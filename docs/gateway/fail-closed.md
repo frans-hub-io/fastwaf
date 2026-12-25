@@ -57,9 +57,13 @@ reason `AppProtocol`.
 | The API server does not serve a kind the controller needs, or the controller cannot find out | the controller is not Ready and changes nothing; the proxies keep their snapshot, and proxy pods that start meanwhile get none, see [Kinds the controller needs](operations/controller-loss.md#kinds-the-controller-needs) |
 | A snapshot fails validation on the proxy | the last good snapshot keeps serving |
 | A listener's certificate or client CA is missing or not usable | the listener is unbound, the others keep serving; the Gateway keeps its Service and address |
-| A TLS listener is not served, and another listener on its port covers its hostname (for example `*.example.com` and `app.example.com`) | connections for that hostname are closed; they do not go to the other listener |
+| An HTTP, HTTPS or TLS listener is not served, and another listener on its port covers its hostname (for example `*.example.com` and `app.example.com`) | connections for that hostname are closed; they do not go to the other listener |
 | A certificate or client CA cannot be read | the version read before stays in use, see [Certificates](operations/certificates.md#when-a-certificate-or-client-ca-is-missing-or-cannot-be-read) |
-| A backend Service is missing, not permitted or headless | its share of the weight is refused at accept (`backend_invalid`); the route reports `ResolvedRefs=False` |
+| The WAF policies of a Gateway's HTTP routes are missing or older than the routes | nothing new is published for the Gateway; the proxies keep their snapshot, see [HTTP routes](http.md#every-route-has-a-waf-policy) |
+| A rule of an HTTP route uses something the gateway does not serve | the rule answers 500; it is not served without that part |
+| A `BackendTLSPolicy` cannot be used | its backends answer 500; they are not reached in cleartext |
+| A `FastWafProxyConfig` is missing or not valid | the data planes behind it do not change |
+| A backend Service is missing, not permitted or headless | its share of the weight is refused at accept (`backend_invalid`), on HTTP routes with a 500; the route reports `ResolvedRefs=False` |
 | No backend can be dialled within the retry budget | the client is closed; an MQTT client that sent CONNECT gets CONNACK 0x88 Server unavailable (MQTT 3.1.1: return code 3) |
 | The broker closes or resets the connection before its CONNACK, also while the proxy writes the CONNECT | the same CONNACK refusal; counted as `upstream` |
 | No SNI, or an SNI that matches no listener or route on a TLS port | the connection is closed before any byte is forwarded |

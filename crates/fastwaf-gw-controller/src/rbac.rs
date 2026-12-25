@@ -3,9 +3,9 @@
 //!
 //! | Object | Scope | What |
 //! |---|---|---|
-//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces as metadata only), the four Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, events |
+//! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces as metadata only), the seven Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, `FastWafProxyConfig` (read), events |
 //! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch), the Lease and the state ConfigMap by name (create unrestricted) |
-//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (`get` only: referenced listener certificates and client CA bundles are read by name, never listed or watched) |
+//! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (`get` only: referenced listener certificates and CA bundles are read by name, never listed or watched) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
 //! | ServiceAccount `fastwaf-gateway-proxy` | release namespace | identity of the data-plane pods, no token, no bindings |
 //!
@@ -26,8 +26,11 @@ pub const LEASE: &str = "fastwaf-gateway-controller";
 /// The leader state ConfigMap (epoch).
 pub const STATE_CONFIG_MAP: &str = "fastwaf-gateway-controller-state";
 /// Gateway API CRDs the controller reads the bundle version from.
-pub const GATEWAY_API_CRDS: [&str; 4] = [
+pub const GATEWAY_API_CRDS: [&str; 7] = [
     "gateways.gateway.networking.k8s.io",
+    "httproutes.gateway.networking.k8s.io",
+    "grpcroutes.gateway.networking.k8s.io",
+    "backendtlspolicies.gateway.networking.k8s.io",
     "tlsroutes.gateway.networking.k8s.io",
     "tcproutes.gateway.networking.k8s.io",
     "udproutes.gateway.networking.k8s.io",
@@ -78,12 +81,12 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
             "kind": "ClusterRole",
             "metadata": {"name": NAME, "labels": labels()},
             "rules": [
-                {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses", "gateways", "tlsroutes", "tcproutes", "udproutes", "referencegrants"], "verbs": READ},
-                {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses/status", "gateways/status", "tlsroutes/status", "tcproutes/status", "udproutes/status"], "verbs": STATUS_WRITE},
+                {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes", "backendtlspolicies", "referencegrants"], "verbs": READ},
+                {"apiGroups": ["gateway.networking.k8s.io"], "resources": ["gatewayclasses/status", "gateways/status", "httproutes/status", "grpcroutes/status", "tlsroutes/status", "tcproutes/status", "udproutes/status", "backendtlspolicies/status"], "verbs": STATUS_WRITE},
                 {"apiGroups": [""], "resources": ["services", "namespaces"], "verbs": READ},
                 {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": READ},
                 {"apiGroups": ["apiextensions.k8s.io"], "resources": ["customresourcedefinitions"], "resourceNames": GATEWAY_API_CRDS, "verbs": ["get"]},
-                {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafbrokerpolicies", "fastwaflistenerpolicies", "fastwaflisteneroverrides"], "verbs": READ},
+                {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafbrokerpolicies", "fastwaflistenerpolicies", "fastwaflisteneroverrides", "fastwafproxyconfigs"], "verbs": READ},
                 {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafbrokerpolicies/status", "fastwaflistenerpolicies/status", "fastwaflisteneroverrides/status"], "verbs": STATUS_WRITE},
                 {"apiGroups": ["", "events.k8s.io"], "resources": ["events"], "verbs": ["create", "patch"]},
             ],

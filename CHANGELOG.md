@@ -6,6 +6,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
+  listeners may share a port. A Gateway with HTTP listeners is published only together with the WAF policies of its
+  routes, and a rule with an unsupported field answers 500 and is reported in the route's status.
+- `FastWafListenerPolicy.spec.http`: timeouts, HTTP/2 and header limits, parsing relaxations and the source of the client
+  address, with platform maxima in `gateway.proxy.limitMaxima`.
+- `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
+  a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
+
+### Changed
+
+- The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
+  Ready.
+
 ## [0.1.4] - 2026-12-19
 
 Fixes from following 0.1.3 as a new user: MCP results that the official SDKs rejected, the permissions of the release

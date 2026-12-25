@@ -633,6 +633,12 @@ impl ListenerManager {
                 let sock = Arc::new(bind_udp(self.ctx.bind_ip, key.port)?);
                 tokio::spawn(crate::udp::serve(sock, key, state, ctx, stop.clone()))
             }
+            L4Protocol::Http | L4Protocol::Https => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!("{} listeners are not served yet", key.protocol_label()),
+                ));
+            }
             L4Protocol::Tcp | L4Protocol::Tls => {
                 let listener = bind_tcp(self.ctx.bind_ip, key.port)?;
                 self.ctx.conns.add_listener(&state);

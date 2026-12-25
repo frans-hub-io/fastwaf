@@ -37,9 +37,10 @@ use rustls::sign::CertifiedKey;
 use serde::de::DeserializeOwned;
 
 use crate::client_chain::BoundedClientVerifier;
+use crate::http::{HttpActionIr, HttpTargetIr};
 use crate::ir::{
-    ClientAuth, ClientCaIr, EndpointsIr, GwPolicyIr, GwSettingsIr, GwTopologyIr, ListenerIr,
-    ProtocolIr, TlsCertIr, TlsMode,
+    ClientAuth, ClientCaIr, EndpointsIr, GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol,
+    ListenerIr, ProtocolIr, TlsCertIr, TlsMode,
 };
 use crate::policy::{CompiledMqttPolicy, compile_mqtt_policy};
 use crate::store::{CompiledListener, CompiledRoute, GatewaySnapshot, host_score, normalize_host};
@@ -237,6 +238,25 @@ fn tls_identity_unchanged(old: &ListenerIr, new: &ListenerIr) -> bool {
     }
 }
 
+fn ca_roots(index: &Index<'_>, ca: &Digest, what: &str) -> Result<RootCertStore, SnapshotError> {
+    let ir: ClientCaIr = index.decode(ca, ObjectKind::GwClientCa)?;
+    let mut roots = RootCertStore::empty();
+    let parsed = CertificateDer::pem_slice_iter(ir.bundle_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| SnapshotError::Decode {
+            object: ca.to_string(),
+            message: format!("{what}: {e}"),
+        })?;
+    let (added, ignored) = roots.add_parsable_certificates(parsed);
+    if added == 0 || ignored > 0 {
+        return Err(SnapshotError::Decode {
+            object: ca.to_string(),
+            message: format!("{what} holds an unusable certificate"),
+        });
+    }
+    Ok(roots)
+}
+
 /// A compiled Terminate listener: its server configuration and client verifier.
 type ListenerTls = (
     Option<Arc<ServerConfig>>,
@@ -272,21 +292,7 @@ fn compile_listener_tls(
     let mut client_verifier: Option<Arc<dyn ClientCertVerifier>> = None;
     let builder = match (&tls.client_ca, tls.client_auth) {
         (Some(ca), auth) if auth != ClientAuth::None => {
-            let ir: ClientCaIr = index.decode(ca, ObjectKind::GwClientCa)?;
-            let mut roots = RootCertStore::empty();
-            let parsed = CertificateDer::pem_slice_iter(ir.bundle_pem.as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| SnapshotError::Decode {
-                    object: ca.to_string(),
-                    message: format!("client CA bundle: {e}"),
-                })?;
-            let (added, ignored) = roots.add_parsable_certificates(parsed);
-            if added == 0 || ignored > 0 {
-                return Err(SnapshotError::Decode {
-                    object: ca.to_string(),
-                    message: "client CA bundle holds an unusable certificate".into(),
-                });
-            }
+            let roots = ca_roots(index, ca, "client CA bundle")?;
             let mut v = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
             if auth == ClientAuth::Optional {
                 v = v.allow_unauthenticated();
@@ -301,6 +307,9 @@ fn compile_listener_tls(
         _ => builder.with_no_client_auth(),
     };
     let mut config = builder.with_cert_resolver(Arc::new(SniResolver { certs: chosen }));
+    if l.protocol == L4Protocol::Https {
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    }
     let reuse = previous
         .filter(|p| tls_identity_unchanged(&p.ir, l))
         .and_then(|p| p.tls.as_ref());
@@ -426,6 +435,51 @@ pub fn build_gateway_snapshot(
         });
     }
 
+    let mut backend_cas = HashMap::new();
+    let mut http_endpoints = HashMap::new();
+    let targets = topology
+        .http_routes
+        .iter()
+        .flat_map(|r| &r.rules)
+        .filter_map(|r| match &r.action {
+            HttpActionIr::Forward { backends } => Some(backends),
+            _ => None,
+        })
+        .flatten()
+        .map(|b| &b.target);
+    for target in targets {
+        let HttpTargetIr::Service {
+            endpoints: digest,
+            tls,
+            ..
+        } = target
+        else {
+            continue;
+        };
+        if !http_endpoints.contains_key(digest) {
+            match index.decode::<EndpointsIr>(digest, ObjectKind::GwEndpoints) {
+                Ok(e) => {
+                    http_endpoints.insert(*digest, Arc::new(e));
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if let Some(ca) = tls.as_ref().map(|t| t.ca)
+            && !backend_cas.contains_key(&ca)
+        {
+            match ca_roots(&index, &ca, "backend CA bundle") {
+                Ok(roots) => {
+                    backend_cas.insert(ca, Arc::new(roots));
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    let waf = crate::waf::waf_manifest(manifest, &settings).unwrap_or_else(|e| {
+        errors.push(e);
+        None
+    });
+
     let mut listeners = Vec::with_capacity(topology.listeners.len());
     for l in &topology.listeners {
         let previous = current.and_then(|c| c.listener(l.id));
@@ -446,5 +500,9 @@ pub fn build_gateway_snapshot(
         settings: Arc::new(settings),
         listeners,
         routes,
+        http_routes: topology.http_routes,
+        http_endpoints,
+        backend_cas,
+        waf,
     })
 }

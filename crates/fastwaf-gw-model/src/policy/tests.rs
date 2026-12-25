@@ -547,6 +547,7 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
         mode,
         override_until: None,
         limits: ListenerLimitsIr::default(),
+        http: None,
     };
     let route = |id: u32, protocol: Option<ProtocolIr>| RouteIr {
         id: RouteId(id),
@@ -563,6 +564,7 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
         limits: MqttLimitsIr::default(),
     });
     let topology = GwTopologyIr {
+        http_routes: vec![],
         listeners: vec![listener.clone()],
         routes: vec![route(1, mqtt.clone()), route(2, None), route(3, mqtt)],
     };
@@ -587,6 +589,10 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
             client_verifier: None,
         }],
         routes,
+        http_routes: vec![],
+        http_endpoints: Default::default(),
+        backend_cas: Default::default(),
+        waf: None,
     }
 }
 

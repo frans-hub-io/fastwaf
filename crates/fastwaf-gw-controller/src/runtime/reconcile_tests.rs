@@ -9,6 +9,7 @@ use super::*;
 use crate::certs::tests::test_ca;
 use crate::provision::object_name;
 use crate::tenancy::{ENDPOINTSLICE_CONTROLLER, MANAGED_BY_LABEL};
+use crate::waf::tests::TestWaf;
 
 const SYSTEM: &str = "fastwaf-system";
 
@@ -31,9 +32,13 @@ struct Objects {
 type Shared = Arc<Mutex<Objects>>;
 
 /// Ends of the collection paths the controller lists.
-const COLLECTIONS: [&str; 17] = [
+const COLLECTIONS: [&str; 21] = [
     "/gatewayclasses",
     "/gateways",
+    "/httproutes",
+    "/grpcroutes",
+    "/backendtlspolicies",
+    "/fastwafproxyconfigs",
     "/tlsroutes",
     "/tcproutes",
     "/udproutes",
@@ -173,6 +178,7 @@ struct Harness {
     client: Client,
     tenancy: crate::tenancy::TenancyConfig,
     ctl: Ctl,
+    waf: Arc<TestWaf>,
 }
 
 impl Harness {
@@ -187,12 +193,14 @@ impl Harness {
         tokio::spawn(async move { axum::serve(listener, app).await });
         let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
         let tenancy = crate::DataPlaneTemplate::default().tenancy;
-        let ctl = controller(&client, &api, &tenancy);
+        let waf = Arc::new(TestWaf::default());
+        let ctl = controller(&client, &api, &tenancy, &waf);
         let h = Harness {
             api,
             client,
             tenancy,
             ctl,
+            waf,
         };
         h.put(
             "/apis/gateway.networking.k8s.io/v1/gatewayclasses/fastwaf",
@@ -209,6 +217,9 @@ impl Harness {
             &[
                 "gatewayclasses",
                 "gateways",
+                "httproutes",
+                "grpcroutes",
+                "backendtlspolicies",
                 "tlsroutes",
                 "tcproutes",
                 "udproutes",
@@ -232,7 +243,8 @@ impl Harness {
         let mut cfg = self.ctl.cfg.clone();
         cfg.admin = admin;
         let stop = CancellationToken::new();
-        tokio::spawn(run(cfg, self.client.clone(), stop.clone()));
+        let waf = WafHandle(self.waf.clone());
+        tokio::spawn(run(cfg, self.client.clone(), waf, stop.clone()));
         Running { admin, stop }
     }
 
@@ -311,7 +323,7 @@ impl Harness {
 
     /// The same cluster with a new leader that has read nothing yet.
     fn restart(&mut self) {
-        self.ctl = controller(&self.client, &self.api, &self.tenancy);
+        self.ctl = controller(&self.client, &self.api, &self.tenancy, &self.waf);
     }
 
     /// Two passes with fresh caches, as after watch events.
@@ -355,10 +367,11 @@ impl Harness {
     }
 }
 
-const ALL_POLICIES: [&str; 3] = [
+const ALL_POLICIES: [&str; 4] = [
     "fastwafbrokerpolicies",
     "fastwaflistenerpolicies",
     "fastwaflisteneroverrides",
+    "fastwafproxyconfigs",
 ];
 
 struct Running {
@@ -483,7 +496,12 @@ fn watches(client: &Client, api: &Shared) -> Watches {
     }
 }
 
-fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyConfig) -> Ctl {
+fn controller(
+    client: &Client,
+    api: &Shared,
+    tenancy: &crate::tenancy::TenancyConfig,
+    waf: &Arc<TestWaf>,
+) -> Ctl {
     let certs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fastwaf-snapshot/tests/certs");
     let mut cfg = with_env_defaults(GatewayControllerConfig {
@@ -522,6 +540,7 @@ fn controller(client: &Client, api: &Shared, tenancy: &crate::tenancy::TenancyCo
         ),
         metrics: Arc::new(ControllerMetrics::default()),
         readiness: Arc::new(Readiness::new()),
+        waf: WafHandle(waf.clone()),
     }
 }
 
@@ -1158,4 +1177,68 @@ async fn a_client_ca_that_is_no_longer_named_is_not_trusted() {
     h.settle().await;
     assert_eq!(cas(&h), (0, 0), "the listener is not served");
     assert_eq!(h.condition("a", "Programmed").1, "Pending");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_keeps_its_snapshot_while_the_waf_part_is_missing() {
+    let mut h = Harness::new().await;
+    let gateway = NsName::new("app", "web");
+    h.put(
+        &gateway_path("web"),
+        json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+            "metadata": {"namespace": "app", "name": "web", "uid": "uid-web", "generation": 1, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"gatewayClassName": "fastwaf", "listeners": [{"name": "web", "port": 80, "protocol": "HTTP"}]}
+        }),
+    );
+    h.waf.fail(Some("not compiled"));
+    h.settle().await;
+    assert_eq!(h.published(&gateway), 0);
+    assert!(data_plane(&gateway).iter().all(|p| h.get(p).is_none()));
+    h.waf.fail(None);
+    h.settle().await;
+    assert_eq!(h.published(&gateway), 1);
+    let deployment = h.get(&data_plane(&gateway)[0]).unwrap();
+
+    let route = "/apis/gateway.networking.k8s.io/v1/namespaces/app/httproutes/shop";
+    h.put(
+        route,
+        json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+            "metadata": {"namespace": "app", "name": "shop", "generation": 1, "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {"parentRefs": [{"name": "web"}], "rules": [{"backendRefs": [{"name": "echo", "port": 80}]}]}
+        }),
+    );
+    h.waf.fail(Some("not compiled"));
+    h.settle().await;
+    let pusher = &h.ctl.leading.as_ref().unwrap().pushers[&gateway];
+    assert!(pusher.pusher.published().is_some() && pusher.sequence == 1);
+    assert_eq!(h.get(&data_plane(&gateway)[0]), Some(deployment));
+    let (status, _, message) = h.condition("web", "Programmed");
+    assert!(
+        status == "False" && message.contains("not compiled"),
+        "{message}"
+    );
+    assert_eq!(
+        h.get(route).unwrap()["status"]["parents"][0]["conditions"][0]["status"],
+        "True"
+    );
+    h.waf.fail(None);
+    h.settle().await;
+    assert_eq!(h.published(&gateway), 2);
+}
+
+#[tokio::test]
+async fn a_change_of_the_waf_source_plans_again() {
+    let waf = TestWaf::default();
+    let notify = Arc::new(Notify::new());
+    let stop = CancellationToken::new();
+    let changes = crate::waf::WafSource::changes(&waf);
+    let task = tokio::spawn(follow_waf(changes, Arc::clone(&notify), stop.clone()));
+    waf.fail(None);
+    tokio::time::timeout(Duration::from_secs(5), notify.notified())
+        .await
+        .expect("the controller is told");
+    stop.cancel();
+    task.await.unwrap();
 }

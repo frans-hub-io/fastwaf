@@ -1028,7 +1028,7 @@
     },
     "gateway": {
       "type": "object",
-      "description": "FastWAF Gateway: Gateway API TCPRoute, TLSRoute and UDPRoute with MQTT inspection.",
+      "description": "FastWAF Gateway: Gateway API HTTPRoute, GRPCRoute, TLSRoute, TCPRoute and UDPRoute.",
       "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean", "description": "Install the gateway controller, its GatewayClass, CRDs and RBAC."},
@@ -1046,12 +1046,32 @@
             "maxRoutesPerNamespace": {"type": "integer", "minimum": 1, "maximum": 10000},
             "maxBackendRefsPerRoute": {"type": "integer", "minimum": 1, "maximum": 1000},
             "maxSnapshotObjects": {"type": "integer", "minimum": 16, "maximum": 10000},
-            "allowUnmanagedEndpoints": {"type": "boolean", "description": "Accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage."}
+            "allowUnmanagedEndpoints": {"type": "boolean", "description": "Accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage."},
+            "proxyMaxima": {
+              "type": "object",
+              "description": "The most a FastWafProxyConfig may ask for; an empty cpu or memory is no maximum.",
+              "additionalProperties": false,
+              "properties": {
+                "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cpu": {"type": "string", "pattern": "^$|^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$"},
+                "memory": {"type": "string", "pattern": "^$|^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([numkMGTP]|[KMGTP]i|[eE][+-]?[0-9]+)?$"},
+                "serviceTypes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "enum": ["LoadBalancer", "ClusterIP"]}}
+              }
+            }
+          }
+        },
+        "parametersRef": {
+          "type": "object",
+          "description": "The FastWafProxyConfig the GatewayClass names; no name: none. The namespace defaults to the release namespace.",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+            "namespace": {"type": "string", "maxLength": 63, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
           }
         },
         "crds": {
           "type": "object",
-          "description": "The FastWafBrokerPolicy, FastWafListenerPolicy and FastWafListenerOverride CRDs.",
+          "description": "The FastWafBrokerPolicy, FastWafListenerPolicy, FastWafListenerOverride and FastWafProxyConfig CRDs.",
           "additionalProperties": false,
           "properties": {"install": {"type": "boolean"}}
         },
@@ -1108,7 +1128,12 @@
                 "udpReplyAllowanceBytes": {"type": "integer", "minimum": 0, "maximum": 1048576},
                 "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
                 "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
-                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "http2MaxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "http2StreamWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
+                "http2ConnectionWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
+                "http2MaxFrameBytes": {"type": "integer", "minimum": 16384, "maximum": 1048576},
+                "httpHeaderBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
               }
             },
             "resources": {"$ref": "#/definitions/resources"},

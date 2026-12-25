@@ -54,12 +54,12 @@ spec:
             type: object
           spec:
             type: object
-            description: L4 limits for the listeners of the target Gateways.
+            description: Limits and HTTP settings for the listeners of the target Gateways.
             required:
             - targetRefs
             x-kubernetes-validations:
-            - rule: has(self.limits) || has(self.udp)
-              message: limits or udp is required
+            - rule: has(self.limits) || has(self.udp) || has(self.http)
+              message: limits, udp or http is required
             properties:
               targetRefs:
                 type: array
@@ -226,9 +226,150 @@ spec:
                   message: maxSessionsPerSource must not exceed maxSessions
                 - rule: '!has(self.maxSessions) || !has(self.maxUnconfirmedSessions) || self.maxUnconfirmedSessions <= self.maxSessions'
                   message: maxUnconfirmedSessions must not exceed maxSessions
+              http:
+                type: object
+                minProperties: 1
+                description: Settings of HTTP and HTTPS listeners. Alpha; fields may change. They have no effect on TCP, TLS and UDP listeners.
+                properties:
+                  timeouts:
+                    type: object
+                    minProperties: 1
+                    description: Timeouts in milliseconds.
+                    properties:
+                      requestHeaderMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: From the first byte of a request to the end of its header fields (default 10 s).
+                      bodyIdleMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: The longest pause while a request body is read (default 30 s).
+                      keepAliveMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: An open connection without a request in progress is closed after this long (default 60 s).
+                      requestMs:
+                        type: integer
+                        minimum: 0
+                        maximum: 86400000
+                        description: The whole request, for route rules without their own timeouts.request; 0 is no limit (default 0).
+                      backendRequestMs:
+                        type: integer
+                        minimum: 0
+                        maximum: 86400000
+                        description: One request to a backend, for route rules without their own timeouts.backendRequest; 0 is no limit (default 0).
+                    x-kubernetes-validations:
+                    - rule: '!has(self.requestMs) || !has(self.backendRequestMs) || self.requestMs == 0 || self.backendRequestMs <= self.requestMs'
+                      message: backendRequestMs must not exceed requestMs
+                  http2:
+                    type: object
+                    minProperties: 1
+                    description: HTTP/2 limits of client connections.
+                    properties:
+                      maxConcurrentStreams:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Open streams per connection (default 100).
+                      streamWindowBytes:
+                        type: integer
+                        minimum: 65535
+                        maximum: 16777216
+                        description: Receive window of one stream (default 65535).
+                      connectionWindowBytes:
+                        type: integer
+                        minimum: 65535
+                        maximum: 16777216
+                        description: Receive window of one connection (default 1048576).
+                      maxFrameBytes:
+                        type: integer
+                        minimum: 16384
+                        maximum: 1048576
+                        description: Largest frame accepted (default 16384).
+                      maxPendingResets:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Streams a client may reset before the proxy has finished with them; beyond that the connection is closed (default 20).
+                  headers:
+                    type: object
+                    minProperties: 1
+                    description: Limits of a request head, for HTTP/1.1 and HTTP/2.
+                    properties:
+                      maxCount:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Header fields (default 100).
+                      maxBytes:
+                        type: integer
+                        minimum: 1024
+                        maximum: 1048576
+                        description: Bytes of all header fields (default 32768).
+                      maxRequestLineBytes:
+                        type: integer
+                        minimum: 256
+                        maximum: 65536
+                        description: Bytes of the request line, or of the HTTP/2 path (default 8192).
+                  relaxations:
+                    type: array
+                    maxItems: 3
+                    x-kubernetes-list-type: set
+                    description: Strict HTTP/1.1 parsing rules this listener gives up for old clients. The request to the backend is always written anew without the relaxed form. An empty list on one listener undoes the list of the Gateway.
+                    items:
+                      type: string
+                      enum:
+                      - ChunkExtensions
+                      - FoldedHeaders
+                      - RepeatedContentLength
+                  clientAddress:
+                    type: object
+                    minProperties: 1
+                    description: Where the client address comes from. Without trustedProxies it is the peer of the connection.
+                    properties:
+                      proxyProtocol:
+                        type: boolean
+                        description: Every connection starts with a PROXY protocol header (version 1 or 2). Only peers in trustedProxies may connect.
+                      trustedProxies:
+                        type: array
+                        maxItems: 64
+                        x-kubernetes-list-type: set
+                        description: Peers whose PROXY protocol header and header fields are believed.
+                        items:
+                          type: string
+                          maxLength: 49
+                          x-kubernetes-validations:
+                          - rule: isCIDR(self) && cidr(self).prefixLength() > 0
+                            message: must be a CIDR with a prefix longer than 0, for example 198.51.100.0/24
+                      header:
+                        type: string
+                        enum:
+                        - None
+                        - XForwardedFor
+                        - Forwarded
+                        - XRealIp
+                        - Custom
+                        description: Request header with the client address; read only when the peer is one of trustedProxies.
+                      customHeader:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                        pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        description: Header name for header Custom.
+                      trustedHops:
+                        type: integer
+                        minimum: 0
+                        maximum: 16
+                        description: Hops trusted by position, counting the peer as the first (default 0).
+                    x-kubernetes-validations:
+                    - rule: '(has(self.header) && self.header == ''Custom'') == has(self.customHeader)'
+                      message: customHeader is required with header Custom and not allowed without it
           status:
             type: object
-            description: 'Accepted: whether the limits apply to at least one listener.'
+            description: 'Accepted: whether the settings apply to at least one listener.'
             properties:
               conditions:
                 type: array

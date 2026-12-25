@@ -90,6 +90,30 @@ impl Meta {
     }
 }
 
+/// A `parametersRef`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParametersRef {
+    /// Group.
+    pub group: String,
+    /// Kind.
+    pub kind: String,
+    /// Namespace; `None` when not written (a Gateway's reference has no such field).
+    pub namespace: Option<String>,
+    /// Name.
+    pub name: String,
+}
+
+impl ParametersRef {
+    fn from_value(v: &Value) -> Option<ParametersRef> {
+        (!v.is_null()).then(|| ParametersRef {
+            group: string_at(v, "/group").unwrap_or_default(),
+            kind: string_at(v, "/kind").unwrap_or_default(),
+            namespace: string_at(v, "/namespace"),
+            name: string_at(v, "/name").unwrap_or_default(),
+        })
+    }
+}
+
 /// A GatewayClass.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassView {
@@ -99,8 +123,8 @@ pub struct ClassView {
     pub generation: i64,
     /// `spec.controllerName`.
     pub controller_name: String,
-    /// `spec.parametersRef` is set.
-    pub has_parameters: bool,
+    /// `spec.parametersRef`.
+    pub parameters: Option<ParametersRef>,
     /// Current `status`.
     pub status: Value,
 }
@@ -113,9 +137,9 @@ impl ClassView {
             name: meta.key.name,
             generation: meta.generation,
             controller_name: string_at(v, "/spec/controllerName")?,
-            has_parameters: v
+            parameters: v
                 .pointer("/spec/parametersRef")
-                .is_some_and(|p| !p.is_null()),
+                .and_then(ParametersRef::from_value),
             status: v.get("status").cloned().unwrap_or(Value::Null),
         })
     }
@@ -308,8 +332,8 @@ pub struct GatewayView {
     pub frontend: FrontendTls,
     /// `spec.addresses` is non-empty.
     pub has_addresses: bool,
-    /// `spec.infrastructure` is set.
-    pub has_infrastructure: bool,
+    /// `spec.infrastructure.parametersRef`.
+    pub parameters: Option<ParametersRef>,
     /// Current `status`.
     pub status: Value,
 }
@@ -380,9 +404,9 @@ impl GatewayView {
             listeners,
             frontend: FrontendTls::from_value(v, &ns),
             has_addresses: !array_at(v, "/spec/addresses").is_empty(),
-            has_infrastructure: v
-                .pointer("/spec/infrastructure")
-                .is_some_and(|i| !i.is_null()),
+            parameters: v
+                .pointer("/spec/infrastructure/parametersRef")
+                .and_then(ParametersRef::from_value),
             status: v.get("status").cloned().unwrap_or(Value::Null),
             meta,
         })
@@ -408,6 +432,16 @@ pub struct ParentRef {
     pub raw: Value,
 }
 
+impl ParentRef {
+    /// True when this reference names the Gateway `gateway`.
+    pub fn is_gateway(&self, gateway: &NsName) -> bool {
+        self.group == GATEWAY_GROUP
+            && self.kind == "Gateway"
+            && self.namespace == gateway.namespace
+            && self.name == gateway.name
+    }
+}
+
 /// A route `backendRef`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendRef {
@@ -425,7 +459,25 @@ pub struct BackendRef {
     pub weight: u32,
 }
 
-/// A TLSRoute, TCPRoute or UDPRoute.
+impl BackendRef {
+    /// From a `backendRefs[]` entry of a route in `ns`.
+    pub fn from_value(b: &Value, ns: &str) -> Option<BackendRef> {
+        Some(BackendRef {
+            group: string_at(b, "/group").unwrap_or_default(),
+            kind: string_at(b, "/kind").unwrap_or_else(|| "Service".into()),
+            namespace: string_at(b, "/namespace").unwrap_or_else(|| ns.to_owned()),
+            name: string_at(b, "/name")?,
+            port: b.get("port").and_then(Value::as_i64),
+            weight: b
+                .get("weight")
+                .and_then(Value::as_u64)
+                .map(|w| u32::try_from(w).unwrap_or(u32::MAX))
+                .unwrap_or(1),
+        })
+    }
+}
+
+/// A route of any of the five kinds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouteView {
     /// Kind.
@@ -434,10 +486,13 @@ pub struct RouteView {
     pub meta: Meta,
     /// `spec.parentRefs`.
     pub parent_refs: Vec<ParentRef>,
-    /// `spec.hostnames` (TLSRoute).
+    /// `spec.hostnames` (TLSRoute, HTTPRoute and GRPCRoute).
     pub hostnames: Vec<String>,
     /// Every `rules[].backendRefs[]`.
     pub backends: Vec<BackendRef>,
+    /// `spec.rules` of an HTTPRoute or GRPCRoute as written, so that a field this controller
+    /// does not know is seen and not skipped; empty for the other kinds.
+    pub rules: Vec<Value>,
     /// Current `status`.
     pub status: Value,
 }
@@ -448,6 +503,8 @@ pub fn route_kind_name(kind: RouteKindIr) -> &'static str {
         RouteKindIr::Tls => "TLSRoute",
         RouteKindIr::Tcp => "TCPRoute",
         RouteKindIr::Udp => "UDPRoute",
+        RouteKindIr::Http => "HTTPRoute",
+        RouteKindIr::Grpc => "GRPCRoute",
     }
 }
 
@@ -457,6 +514,8 @@ pub fn route_kind_of(name: &str) -> Option<RouteKindIr> {
         "TLSRoute" => Some(RouteKindIr::Tls),
         "TCPRoute" => Some(RouteKindIr::Tcp),
         "UDPRoute" => Some(RouteKindIr::Udp),
+        "HTTPRoute" => Some(RouteKindIr::Http),
+        "GRPCRoute" => Some(RouteKindIr::Grpc),
         _ => None,
     }
 }
@@ -483,20 +542,7 @@ impl RouteView {
         let backends = array_at(v, "/spec/rules")
             .iter()
             .flat_map(|r| array_at(r, "/backendRefs"))
-            .filter_map(|b| {
-                Some(BackendRef {
-                    group: string_at(b, "/group").unwrap_or_default(),
-                    kind: string_at(b, "/kind").unwrap_or_else(|| "Service".into()),
-                    namespace: string_at(b, "/namespace").unwrap_or_else(|| ns.clone()),
-                    name: string_at(b, "/name")?,
-                    port: b.get("port").and_then(Value::as_i64),
-                    weight: b
-                        .get("weight")
-                        .and_then(Value::as_u64)
-                        .map(|w| u32::try_from(w).unwrap_or(u32::MAX))
-                        .unwrap_or(1),
-                })
-            })
+            .filter_map(|b| BackendRef::from_value(b, &ns))
             .collect();
         Some(RouteView {
             kind,
@@ -506,6 +552,11 @@ impl RouteView {
                 .collect(),
             parent_refs,
             backends,
+            rules: if kind.is_http() {
+                array_at(v, "/spec/rules").to_vec()
+            } else {
+                Vec::new()
+            },
             status: v.get("status").cloned().unwrap_or(Value::Null),
             meta,
         })
@@ -703,6 +754,90 @@ pub struct CaConfigMapView {
     pub problem: Option<String>,
 }
 
+/// A `BackendTLSPolicy`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackendTlsPolicyView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec.targetRefs`; `sectionName` is a Service port name.
+    pub target_refs: Vec<TargetRef>,
+    /// `spec.validation.caCertificateRefs`, in the policy's namespace.
+    pub ca_refs: Vec<CertRef>,
+    /// `spec.validation.wellKnownCACertificates`.
+    pub well_known: Option<String>,
+    /// `spec.validation.hostname`.
+    pub hostname: String,
+    /// `spec.validation.subjectAltNames`: type and value.
+    pub sans: Vec<(String, String)>,
+    /// Keys of `spec.options`.
+    pub options: Vec<String>,
+    /// Current `status`.
+    pub status: Value,
+}
+
+impl BackendTlsPolicyView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<BackendTlsPolicyView> {
+        let meta = Meta::from_value(v)?;
+        Some(BackendTlsPolicyView {
+            target_refs: array_at(v, "/spec/targetRefs")
+                .iter()
+                .filter_map(|t| {
+                    Some(TargetRef {
+                        group: string_at(t, "/group").unwrap_or_default(),
+                        kind: string_at(t, "/kind")?,
+                        name: string_at(t, "/name")?,
+                        section_name: string_at(t, "/sectionName").filter(|s| !s.is_empty()),
+                    })
+                })
+                .collect(),
+            ca_refs: array_at(v, "/spec/validation/caCertificateRefs")
+                .iter()
+                .map(|r| CertRef {
+                    group: string_at(r, "/group").unwrap_or_default(),
+                    kind: string_at(r, "/kind").unwrap_or_default(),
+                    namespace: meta.key.namespace.clone(),
+                    name: string_at(r, "/name").unwrap_or_default(),
+                })
+                .collect(),
+            well_known: string_at(v, "/spec/validation/wellKnownCACertificates")
+                .filter(|s| !s.is_empty()),
+            hostname: string_at(v, "/spec/validation/hostname").unwrap_or_default(),
+            sans: array_at(v, "/spec/validation/subjectAltNames")
+                .iter()
+                .map(|s| {
+                    let type_ = string_at(s, "/type").unwrap_or_default();
+                    let field = if type_ == "URI" { "/uri" } else { "/hostname" };
+                    let value = string_at(s, field).unwrap_or_default();
+                    (type_, value)
+                })
+                .collect(),
+            options: labels_at(v, "/spec/options").into_keys().collect(),
+            status: v.get("status").cloned().unwrap_or(Value::Null),
+            meta,
+        })
+    }
+}
+
+/// A `FastWafProxyConfig`: how many proxies a Gateway gets and how they are exposed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProxyConfigView {
+    /// Metadata.
+    pub meta: Meta,
+    /// `spec`.
+    pub spec: Value,
+}
+
+impl ProxyConfigView {
+    /// From the object's JSON.
+    pub fn from_value(v: &Value) -> Option<ProxyConfigView> {
+        Some(ProxyConfigView {
+            meta: Meta::from_value(v)?,
+            spec: v.get("spec").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
 /// A `FastWafBrokerPolicy` (spike name, `fastwaf.franshub.io/v1alpha1`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrokerPolicyView {
@@ -783,7 +918,7 @@ impl ListenerOverrideView {
     }
 }
 
-/// A `FastWafListenerPolicy`: L4 limits for the listeners of a Gateway, or for one listener.
+/// A `FastWafListenerPolicy`: L4 limits and HTTP settings for the listeners of a Gateway, or for one listener.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListenerPolicyView {
     /// Metadata.
@@ -794,6 +929,8 @@ pub struct ListenerPolicyView {
     pub limits: Value,
     /// `spec.udp`.
     pub udp: Value,
+    /// `spec.http`.
+    pub http: Value,
     /// Current `status`.
     pub status: Value,
 }
@@ -809,6 +946,7 @@ impl ListenerPolicyView {
                 .collect(),
             limits: v.pointer("/spec/limits").cloned().unwrap_or(Value::Null),
             udp: v.pointer("/spec/udp").cloned().unwrap_or(Value::Null),
+            http: v.pointer("/spec/http").cloned().unwrap_or(Value::Null),
             status: v.get("status").cloned().unwrap_or(Value::Null),
             meta,
         })

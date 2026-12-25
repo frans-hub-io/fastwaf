@@ -1,9 +1,10 @@
-//! Objects that listeners reference and the controller reads by name (contract amendments
-//! A27-C, A37-C and A38-C to A40-C): certificate Secrets and client CA ConfigMaps. None is
-//! listed or watched.
+//! Objects that listeners and `BackendTLSPolicy` objects reference and the controller reads by
+//! name (contract amendments A27-C, A37-C and A38-C to A40-C): certificate Secrets and CA
+//! ConfigMaps. None is listed or watched.
 //!
 //! - Only accepted Gateways cause reads, and one Gateway may name at most
-//!   [`MAX_GATEWAY_REFS`] distinct objects ([`gateway_refs`]).
+//!   [`MAX_GATEWAY_REFS`] distinct objects ([`gateway_refs`]) and its routes lead to at most
+//!   as many CA ConfigMaps of backends ([`backend_cas`]).
 //! - Each namespace has its own data budget ([`RefCache`]), which does not
 //!   depend on what other namespaces use.
 //! - A pass reads at most [`READS_PER_PASS`] objects of a kind and ends after
@@ -35,6 +36,7 @@ use tokio::task::{self, JoinSet};
 use tokio::time::Instant;
 
 use crate::certs::{self, ListenerCert};
+use crate::http::backend_cas;
 use crate::model::{CaConfigMapView, CertRef, FrontendValidation, GatewayView, SecretView};
 use crate::plan::{GwWorld, NsName, refusal};
 
@@ -126,8 +128,8 @@ pub fn gateway_refs(world: &GwWorld, gw: &GatewayView) -> GatewayRefs {
         |r: &CertRef, kind: &str| r.group.is_empty() && r.kind == kind && r.namespace == *ns;
     let mut seen: BTreeSet<(bool, &str)> = BTreeSet::new();
     for (i, l) in gw.listeners.iter().enumerate() {
-        let terminates =
-            l.protocol == "TLS" && l.tls.as_ref().is_none_or(|t| t.mode == "Terminate");
+        let terminates = matches!(l.protocol.as_str(), "TLS" | "HTTPS")
+            && l.tls.as_ref().is_none_or(|t| t.mode == "Terminate");
         if !terminates {
             continue;
         }
@@ -170,14 +172,15 @@ pub fn gateway_refs(world: &GwWorld, gw: &GatewayView) -> GatewayRefs {
     out
 }
 
-/// The certificate Secrets and client CA ConfigMaps of every Gateway the controller serves,
-/// those of older Gateways first. Refused Gateways cause no reads.
+/// The certificate Secrets and CA ConfigMaps (of clients and of backends) of every Gateway the
+/// controller serves, those of older Gateways first. Refused Gateways cause no reads, unless
+/// their data plane stays as it is.
 pub(crate) fn wanted(world: &GwWorld) -> (Vec<NsName>, Vec<NsName>) {
     let mut gateways: Vec<&GatewayView> = world
         .our_gateways()
         .iter()
         .filter_map(|k| world.gateways.get(k))
-        .filter(|gw| refusal(world, gw).is_none())
+        .filter(|gw| refusal(world, gw).is_none_or(|r| r.hold))
         .collect();
     gateways.sort_by(|a, b| a.meta.age_key().cmp(&b.meta.age_key()));
     let (mut certificates, mut cas) = (Vec::new(), Vec::new());
@@ -189,7 +192,7 @@ pub(crate) fn wanted(world: &GwWorld) -> (Vec<NsName>, Vec<NsName>) {
                 certificates.push(k);
             }
         }
-        for k in refs.client_cas {
+        for k in refs.client_cas.into_iter().chain(backend_cas(world, gw).0) {
             if seen_cas.insert(k.clone()) {
                 cas.push(k);
             }

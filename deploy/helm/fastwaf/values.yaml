@@ -394,6 +394,15 @@ gateway:
     maxBackendRefsPerRoute: 16
     maxSnapshotObjects: 4096
     allowUnmanagedEndpoints: false
+    proxyMaxima:
+      replicas: 10
+      cpu: "4"
+      memory: 4Gi
+      serviceTypes:
+        - ClusterIP
+  parametersRef:
+    name: ""
+    namespace: ""
   crds:
     install: true
   controller:
@@ -436,6 +445,11 @@ gateway:
       udpMaxUnconfirmedSessions: 1000000
       socketBufferBytes: 32768
       maxSilentConnectionsPerSource: 1000000
+      http2MaxConcurrentStreams: 1000
+      http2StreamWindowBytes: 16777216
+      http2ConnectionWindowBytes: 16777216
+      http2MaxFrameBytes: 1048576
+      httpHeaderBytes: 1048576
     resources:
       requests:
         cpu: 250m

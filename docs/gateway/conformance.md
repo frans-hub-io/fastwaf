@@ -1,5 +1,9 @@
 # Gateway API conformance
 
+!!! note "Measured before HTTP support"
+    The results on this page are from the version that served only TLS, TCP and UDP. The HTTP and gRPC profiles have not
+    been measured yet, and the reasons below for skipping tests with HTTP listeners no longer hold.
+
 FastWAF Gateway reports **PARTIAL** conformance for Gateway API v1.7.1 in the profiles `GATEWAY-TLS` and
 `GATEWAY-TCP`, and measures `GATEWAY-UDP`. Every `GATEWAY-TLS` and `GATEWAY-TCP` test that does not need an HTTP
 listener passes; six `GATEWAY-UDP` tests fail (see [Results](#results)).
@@ -51,5 +55,39 @@ FastWAF limits replies to three times the bytes the client sent, and the echo ba
 it is dropped. A client that retries from the same socket gets the next reply. `UDPRouteWeightedRouting` also exceeds
 the default limit of 64 UDP sessions per source, and raising `udp.maxSessionsPerSource` alone does not make it pass.
 
-`status.supportedFeatures` of the GatewayClass: `Gateway`, `ReferenceGrant`, `TCPRoute`, `TLSRoute`,
-`TLSRouteModeMixed`, `TLSRouteModeTerminate`, `UDPRoute`.
+## Supported features
+
+`status.supportedFeatures` of the GatewayClass:
+
+- `BackendTLSPolicy`
+- `BackendTLSPolicySANValidation`
+- `GRPCRoute`
+- `GRPCRouteNamedRouteRule`
+- `GRPCRouteRequestHeaderModifier`
+- `Gateway`
+- `GatewayHTTPListenerIsolation`
+- `HTTPRoute`
+- `HTTPRoute303RedirectStatusCode`
+- `HTTPRoute307RedirectStatusCode`
+- `HTTPRoute308RedirectStatusCode`
+- `HTTPRouteBackendProtocolH2C`
+- `HTTPRouteBackendProtocolWebSocket`
+- `HTTPRouteBackendTimeout`
+- `HTTPRouteHostRewrite`
+- `HTTPRouteMethodMatching`
+- `HTTPRouteNamedRouteRule`
+- `HTTPRouteParentRefPort`
+- `HTTPRoutePathRedirect`
+- `HTTPRoutePathRewrite`
+- `HTTPRoutePortRedirect`
+- `HTTPRouteQueryParamMatching`
+- `HTTPRouteRequestTimeout`
+- `HTTPRouteResponseHeaderModification`
+- `HTTPRouteRetryConnectionError`
+- `HTTPRouteSchemeRedirect`
+- `ReferenceGrant`
+- `TCPRoute`
+- `TLSRoute`
+- `TLSRouteModeMixed`
+- `TLSRouteModeTerminate`
+- `UDPRoute`
