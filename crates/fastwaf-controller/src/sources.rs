@@ -1,4 +1,5 @@
-//! Community spec sources (ADR-29): `configMapRef`, `inline`, `file`.
+//! Community spec sources (ADR-29): `inline`, `file`. The resolver reads
+//! `apiSpecRef` from the watched `FastWafApiSpec` objects.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -6,8 +7,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use fastwaf_core::{BoxFut, Digest, Feature, PolicyKey};
-use k8s_openapi::api::core::v1::ConfigMap;
-use kube::api::Api;
 
 use crate::plugin::{
     FetchedDocument, PolicySource, SourceCtx, SourceError, SourceKind, SourceSpec,
@@ -23,11 +22,7 @@ pub fn community_sources(file_root: impl Into<PathBuf>) -> Vec<Arc<dyn PolicySou
 
 /// The Community sources with an explicit `file` source.
 pub fn community_sources_with(file: FileSource) -> Vec<Arc<dyn PolicySource>> {
-    vec![
-        Arc::new(ConfigMapSource),
-        Arc::new(InlineSource),
-        Arc::new(file),
-    ]
+    vec![Arc::new(InlineSource), Arc::new(file)]
 }
 
 pub(crate) fn media_type_of(name: &str) -> Option<String> {
@@ -39,101 +34,6 @@ pub(crate) fn media_type_of(name: &str) -> Option<String> {
         Some("application/yaml".into())
     } else {
         None
-    }
-}
-
-/// `configMapRef`: a key of `data` or `binaryData` (gzip allowed), ≤ 1 MiB; cross-namespace
-/// only with a ReferenceGrant.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ConfigMapSource;
-
-impl PolicySource for ConfigMapSource {
-    fn kind(&self) -> SourceKind {
-        SourceKind::ConfigMap
-    }
-
-    fn feature(&self) -> Option<Feature> {
-        None
-    }
-
-    fn fetch<'a>(
-        &'a self,
-        spec: &'a SourceSpec,
-        ctx: &'a SourceCtx,
-    ) -> BoxFut<'a, Result<FetchedDocument, SourceError>> {
-        Box::pin(async move {
-            let r = spec
-                .source
-                .config_map_ref
-                .as_ref()
-                .ok_or_else(|| SourceError::Invalid("configMapRef missing".into()))?;
-            let ns = r
-                .namespace
-                .clone()
-                .unwrap_or_else(|| ctx.policy.namespace.clone());
-            let shown = format!("configmap:{ns}/{}#{}", r.name, r.key);
-            if !ctx
-                .grants
-                .allows_config_map(&ctx.policy.namespace, &ns, &r.name)
-            {
-                return Err(SourceError::NotPermitted(format!(
-                    "{shown}: no ReferenceGrant"
-                )));
-            }
-            let api: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), &ns);
-            let cm = api
-                .get_opt(&r.name)
-                .await
-                .map_err(|e| SourceError::Fetch(format!("{shown}: {}", short_error(&e))))?
-                .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
-            config_map_document(shown, &cm, &r.key, &ctx.limits)
-        })
-    }
-
-    fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
-        None
-    }
-}
-
-/// The document under `key` of a ConfigMap (`data` before `binaryData`), within the ConfigMap
-/// value limit. `shown` names the reference in errors and becomes the document's origin.
-pub fn config_map_document(
-    shown: String,
-    cm: &ConfigMap,
-    key: &str,
-    limits: &crate::plugin::SourceLimits,
-) -> Result<FetchedDocument, SourceError> {
-    let bytes: Vec<u8> = if let Some(v) = cm.data.as_ref().and_then(|d| d.get(key)) {
-        v.as_bytes().to_vec()
-    } else if let Some(v) = cm.binary_data.as_ref().and_then(|d| d.get(key)) {
-        v.0.clone()
-    } else {
-        return Err(SourceError::NotFound(format!("{shown}: key not found")));
-    };
-    if bytes.len() as u64 > limits.max_config_map_bytes {
-        return Err(SourceError::Invalid(format!(
-            "{shown}: larger than {} bytes",
-            limits.max_config_map_bytes
-        )));
-    }
-    Ok(FetchedDocument {
-        digest: Digest::sha256(&bytes),
-        bytes: Bytes::from(bytes),
-        media_type: media_type_of(key),
-        origin: shown,
-        fetched_at: crate::now(),
-        version: cm.metadata.resource_version.clone(),
-        verified_by: None,
-    })
-}
-
-/// A short description of an API error for policy status: the HTTP code and reason only (the
-/// full error goes to the controller log).
-fn short_error(e: &kube::Error) -> String {
-    tracing::debug!(error = %e, "ConfigMap read failed");
-    match e {
-        kube::Error::Api(s) => format!("read failed: {} {}", s.code, s.reason),
-        _ => "read failed".to_owned(),
     }
 }
 
@@ -413,7 +313,6 @@ mod tests {
             ))
             .unwrap(),
             limits: crate::plugin::SourceLimits::default(),
-            grants: Arc::default(),
             previous: None,
         };
         assert!(src.fetch(&spec("shop/a.json"), &ctx).await.is_ok());

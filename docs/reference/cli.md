@@ -14,11 +14,12 @@ fastwaf <command>
 | `fastwaf test` | run the requests of a HAR file through the compiled policy and print each decision |
 | `fastwaf conformance` | generate per-endpoint positive and negative go-ftw tests from a policy's OpenAPI specs |
 | `fastwaf migrate ingress-nginx` | translate ingress-nginx ModSecurity settings into `FastWafPolicy` objects |
+| `fastwaf migrate config-maps` | turn manifests that keep specifications and rules in ConfigMaps, and rule files, into FastWAF objects |
 | `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
 | `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
-| `fastwaf crd` | print the `FastWafPolicy` CustomResourceDefinition |
+| `fastwaf crd` | print the CustomResourceDefinitions |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
 | `fastwaf snapshot inspect` | print a snapshot's manifest and objects and verify every digest |
 | `fastwaf rules gate` | check CVE rule packs against attack samples, variants, legitimate corpora, the CRS baseline and a time budget |
@@ -122,12 +123,13 @@ Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from 
 | `dataPlane.service`, `podSelector`, `grpcPort`, `httpPort`, `snapshotPort`, `adminPort`, `clusterDomain` | `fastwaf-dataplane`, `app.kubernetes.io/component=dataplane`, 9002, 8081, 9444, 9090, `cluster.local` | where glue points and which pods receive snapshots |
 | `gateways.envoyGateway`, `kgateway`, `istio`, `traefik` | `auto` | `auto`, `on`, `off` (quote `"off"` in YAML) |
 | `traefik.routeAttachment` | `manual` | `manual` or `patch` |
+| `traefik.allowPatch` | `false` | the controller may patch HTTPRoutes, so a `FastWafInstallation` may choose `patch` (set by the chart) |
 | `istio.rootNamespace` | `istio-system` | Istio mesh root namespace; with `watchNamespaces`, `EnvoyFilter` rights there only when `glueNamespaces` lists it |
 | `targetConditions` | `true` | write `FastWafPolicyAffected` on Gateways |
 | `unmapped.action` | `baseline` | `baseline`, `failClosed` or `allow` for requests with no policy |
 | `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import; a `file` source path starts with the policy's namespace (`<fileRoot>/<namespace>/...`) |
 | `sources.fileSourcesSharedDirs` | `[]` | directory names under `fileRoot` that policies of every namespace may read |
-| `cvePacks.configMap`, `default` | `fastwaf-cve-packs`, `on` | ConfigMap in the controller namespace with one CVE rule pack per key; `on` applies every pack to every policy and the baseline policy, `off` only through `virtualPatchRefs` (the chart sets both from `cvePacks.*`) |
+| `cvePacks.default`, `source`, `packs` | `on`, `builtin`, `{}` | `on` applies every labelled CVE rule pack of the controller namespace to every policy and the baseline policy, `off` only through `virtualPatchRefs`; `builtin` lets the controller install its own packs, `external` leaves them to you; `packs.<name>.enabled` and `stage` per shipped pack (the chart sets these from `cvePacks.*`) |
 | `license.secretName`, `key` | `fastwaf-license`, `license.json` | Enterprise only |
 | `leaderElection.leaseName`, `leaseSeconds`, `renewSeconds`, `retrySeconds` | `fastwaf-controller`, 15, 10, 2 | `retry < renew < lease` |
 | `listen.admin` | `0.0.0.0:9090` | metrics and health |
@@ -137,7 +139,8 @@ Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from 
 
 ## fastwaf crd
 
-Prints the CRD that is also shipped as `deploy/crds/fastwafpolicies.yaml`.
+Prints the CRDs of `FastWafPolicy`, `FastWafApiSpec`, `FastWafRuleSet` and `FastWafInstallation`, which are also shipped in
+`deploy/crds/`.
 
 ## fastwaf snapshot build
 
@@ -161,14 +164,14 @@ fastwaf <command> --policy FILE|DIR [--policy ...] [--spec [NAME=]FILE ...]
 
 | Flag | Meaning |
 |---|---|
-| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, `ConfigMap` and `Namespace` (labels for listener `allowedRoutes` selectors) objects the policies use, Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` objects, and kgateway `ListenerPolicy`, `GatewayExtension` and `TrafficPolicy` objects (your own extensions are checked for fail-open, see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions)); other kinds are ignored with a note |
-| `--spec` | an OpenAPI document standing in for an `openapi.sources[]` entry: `NAME=FILE` names the source; a bare `FILE` matches a source whose ConfigMap key, `file` path or name (the file stem) equals the file name. A policy that names no source gets every `--spec` file as a `file` source of `defaults` |
+| `--policy` | YAML or JSON, multi-document; a directory reads every `.yaml`, `.yml` and `.json` file. Besides `FastWafPolicy` objects it may hold the `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, `FastWafApiSpec`, `FastWafRuleSet`, `FastWafInstallation` and `Namespace` (labels for listener `allowedRoutes` selectors) objects the policies use, Envoy Gateway `ClientTrafficPolicy`/`BackendTrafficPolicy` objects, and kgateway `ListenerPolicy`, `GatewayExtension` and `TrafficPolicy` objects (your own extensions are checked for fail-open, see [kgateway](../gateways/kgateway.md#your-own-gatewayextensions)); other kinds are ignored with a note |
+| `--spec` | an OpenAPI document standing in for an `openapi.sources[]` entry: `NAME=FILE` names the source; a bare `FILE` matches a source whose `apiSpecRef` name, `file` path or name (the file stem) equals the file name. A policy that names no source gets every `--spec` file as a `file` source of `defaults` |
 | `--config` | controller configuration (data-plane Service, `traefik.routeAttachment`, `unmapped.action`, gateway switches, `cvePacks.default`); default: the built-in defaults. The environment is not read |
 | `--gateway-kind` | the kind of gateway that stand-in GatewayClasses get (default `envoy-gateway`) |
 | `--namespace` | namespace of input objects that name none (default `default`) |
 | `--dataplane-namespace` | namespace of the data plane the glue points at (default `fastwaf-system`) |
 | `--file-root` | root of `file` sources (default: the directory of the first `--policy`); paths start with the policy's namespace, as in the cluster |
-| `--cve-packs` | CVE rule pack files installed with FastWAF, as the chart's `fastwaf-cve-packs` ConfigMap holds them (for example `deploy/helm/fastwaf/files/cve`); default: none |
+| `--cve-packs` | CVE rule packs installed with FastWAF, as pack files (for example `rules/cve`) or `FastWafRuleSet` objects; default: none |
 
 What differs from a cluster, printed as `note:` lines on stderr:
 
@@ -179,7 +182,8 @@ What differs from a cluster, printed as `note:` lines on stderr:
 - Routes count as accepted by every Gateway they name; listeners are still chosen by `sectionName`, `port`,
   `hostname` and `allowedRoutes`. Without `Namespace` documents a namespace has only the
   `kubernetes.io/metadata.name` label.
-- `configMapRef` sources read the ConfigMaps of the input; a missing one fails as in the cluster (`RefNotFound`).
+- `apiSpecRef`, `ruleSetRefs` and `virtualPatchRefs` read the objects of the input; a missing one fails as in the cluster
+  (`RefNotFound`). A `FastWafInstallation` in the input applies over `--config`.
 - Nothing is delivered: `fastwaf.franshub.io/Programmed` stays `False` with reason `Pending`.
 
 Names are checked as the API server would check them, because the input never went through one: `metadata.name`
@@ -297,6 +301,23 @@ converted with ingress2gateway). `--route-name ingress` (default) assumes one HT
 With files and no `--configmap`, the ConfigMap that carries a ModSecurity key is used; with `--from-cluster` the
 default is `ingress-nginx/ingress-nginx-controller`. Exit code 0, 1 when a generated policy fails the checks, 2 for an
 input error.
+
+## fastwaf migrate config-maps
+
+```sh
+fastwaf migrate config-maps --file manifests.yaml [--file ...] [--namespace NS] [--default-packs] [--out objects.yaml]
+```
+
+Rewrites manifests that kept OpenAPI documents, rule sets, CVE rule packs, CA certificates and public keys in ConfigMaps:
+
+- a ConfigMap that a policy references becomes `FastWafApiSpec` or `FastWafRuleSet` objects, and the policy refers to
+  them (`apiSpecRef`, `ruleSetRefs`, `virtualPatchRefs`); ReferenceGrants get the new kinds;
+- CA certificates and public keys move into the policy (`caCertificates`, `signature.publicKey`);
+- rule files (`apiVersion: rules.fastwaf.franshub.io/v1`) become `FastWafRuleSet` objects in `--namespace`.
+  `--default-packs` labels the CVE rule packs among them so that they apply to every policy.
+
+The input must hold the policies together with the ConfigMaps they use. Other documents pass through unchanged. What
+could not be converted is reported on stderr. Exit code 0, 1 when something was not converted, 2 for an input error.
 
 ## fastwaf check-config
 

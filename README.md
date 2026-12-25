@@ -28,7 +28,7 @@ flowchart LR
 ```
 
 The gateway asks the data plane about every request. The controller watches `FastWafPolicy`, routes and
-ConfigMaps, compiles policies into snapshots, pushes them to every data-plane pod and generates the
+specifications and rule sets, compiles policies into snapshots, pushes them to every data-plane pod and generates the
 gateway objects that make the gateway call FastWAF.
 
 ## Quick start

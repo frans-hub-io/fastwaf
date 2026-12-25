@@ -4,52 +4,6 @@ metadata:
   name: shop
 ---
 apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: orders-openapi
-  namespace: shop
-data:
-  openapi.yaml: |
-    openapi: 3.0.3
-    info:
-      title: orders
-      version: 1.0.0
-    paths:
-      /orders:
-        get:
-          operationId: listOrders
-          parameters:
-            - name: limit
-              in: query
-              schema:
-                type: integer
-                minimum: 1
-                maximum: 100
-          responses:
-            "200":
-              description: ok
-        post:
-          operationId: createOrder
-          requestBody:
-            required: true
-            content:
-              application/json:
-                schema:
-                  type: object
-                  additionalProperties: false
-                  required: [item, qty]
-                  properties:
-                    item:
-                      type: string
-                      maxLength: 64
-                    qty:
-                      type: integer
-                      minimum: 1
-          responses:
-            "200":
-              description: ok
----
-apiVersion: v1
 kind: Service
 metadata:
   name: echo

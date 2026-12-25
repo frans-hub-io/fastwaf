@@ -91,7 +91,6 @@ fn tick(shot: &Shot, interval: Duration) {
 }
 
 async fn sample(shared: Arc<Shared>, shot: Arc<Shot>) {
-    let limit = Duration::from_millis(shared.cfg.evaluation.queue_timeout_millis);
     loop {
         let mut woken = pin!(shot.notify.notified());
         woken.as_mut().enable();
@@ -107,6 +106,7 @@ async fn sample(shared: Arc<Shared>, shot: Arc<Shot>) {
             continue;
         };
         let scheduled = at.elapsed();
+        let limit = shared.limiter.queue_timeout();
         let slot = shared.limiter.probe_wait(limit).await;
         shared
             .metrics

@@ -68,6 +68,20 @@ most version-sensitive.
 
 `helm rollback fastwaf`. The data plane keeps its last snapshot while pods restart. Policies are not changed by a rollback.
 
+## Configuration in ConfigMaps
+
+Versions up to 0.1.4 kept OpenAPI documents, rule sets, CVE rule packs, CA certificates and signing keys in ConfigMaps. They
+are now [objects of their own](../reference/configuration-objects.md) or fields of the policy, and the ConfigMap references
+are gone from the CRD. Before the upgrade, convert the manifests and keep the result ready:
+
+```sh
+fastwaf migrate config-maps --file policies.yaml --file configmaps.yaml --out objects.yaml
+```
+
+After the upgrade apply `objects.yaml`. The data plane keeps its last snapshot until then. The chart no longer renders
+`fastwaf-cve-packs`: the controller installs the packs itself, `cvePacks.configMapName` is gone, and `cvePacks.source: chart`
+is now `builtin`.
+
 ## Before you upgrade
 
 1. Put new policies and mode changes in `monitor` first; do not combine them with an upgrade.

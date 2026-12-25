@@ -1,0 +1,162 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafrulesets.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafRuleSet
+    plural: fastwafrulesets
+    shortNames:
+    - fwrs
+    singular: fastwafruleset
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.stage
+      name: Stage
+      type: string
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for FastWafRuleSetSpec via `CustomResource`
+        properties:
+          spec:
+            description: "`FastWafRuleSet` spec."
+            properties:
+              product:
+                description: Protected product (`virtualPatches` only).
+                maxLength: 128
+                minLength: 1
+                nullable: true
+                type: string
+              rules:
+                description: |-
+                  Rules in the native format. In a CVE rule pack every id starts with the object's name
+                  and a dash, and `advisories` and `reviewBy` are required.
+                items:
+                  properties:
+                    id:
+                      pattern: ^[0-9A-Za-z_.-]{1,32}$
+                      type: string
+                    targets:
+                      items:
+                        maxLength: 256
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                  required:
+                  - id
+                  - match
+                  - targets
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                maxItems: 1000
+                minItems: 1
+                type: array
+              stage:
+                default: block
+                description: "`block` (default) or `count`: matches are reported and never change the decision."
+                enum:
+                - count
+                - block
+                type: string
+              type:
+                description: |-
+                  `signatures` (scored rules, `signatures.ruleSetRefs`) or `virtualPatches` (a CVE rule
+                  pack, `virtualPatchRefs`: one match blocks).
+                enum:
+                - signatures
+                - virtualPatches
+                type: string
+              version:
+                description: Version, shown in statuses and audit events.
+                maxLength: 128
+                minLength: 1
+                nullable: true
+                type: string
+            required:
+            - rules
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: type virtualPatches requires version and product; product is only used with it
+              rule: "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)"
+          status:
+            description: "`FastWafRuleSet` status."
+            nullable: true
+            properties:
+              conditions:
+                default: []
+                description: "`Accepted`: `True` when every rule loaded and compiled."
+                items:
+                  description: "`metav1.Condition`."
+                  properties:
+                    lastTransitionTime:
+                      description: Last status change (RFC 3339).
+                      type: string
+                    message:
+                      default: ""
+                      description: Message.
+                      type: string
+                    observedGeneration:
+                      description: Generation the condition was computed for.
+                      format: int64
+                      nullable: true
+                      type: integer
+                    reason:
+                      description: Reason.
+                      type: string
+                    status:
+                      description: "`True`, `False` or `Unknown`."
+                      type: string
+                    type:
+                      description: Type.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 8
+                type: array
+              digest:
+                description: sha256 of the native document made from the object.
+                nullable: true
+                type: string
+              observedGeneration:
+                description: Generation the status was computed for.
+                format: int64
+                nullable: true
+                type: integer
+              rules:
+                description: Rules loaded.
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: FastWafRuleSet
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

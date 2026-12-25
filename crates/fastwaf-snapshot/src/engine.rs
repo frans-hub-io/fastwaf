@@ -92,6 +92,7 @@ mod tests {
             baseline_policy: digest,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         });
         let bound = BindingResolution::Bound {
             key: BindingKey::Route {

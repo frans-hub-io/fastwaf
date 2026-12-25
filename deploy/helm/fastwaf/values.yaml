@@ -19,6 +19,7 @@ controller:
       cpu: "1"
       memory: 1Gi
   config: {}
+  allowRoutePatch: false
   specVolumes: []
   extraEnv: []
   podAnnotations: {}
@@ -223,8 +224,7 @@ crds:
 
 cvePacks:
   install: true
-  source: chart
-  configMapName: fastwaf-cve-packs
+  source: builtin
   default: true
   packs:
     drupal:

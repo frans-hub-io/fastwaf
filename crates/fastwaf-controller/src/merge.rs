@@ -151,7 +151,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         p.id.clone()
     });
     keyed(&mut dst.virtual_patch_refs, &src.virtual_patch_refs, |r| {
-        r.pack.clone()
+        r.name.clone()
     });
     deep(
         &mut dst.virtual_patch_overrides,
@@ -250,9 +250,7 @@ fn limits(d: &mut LimitsSpec, s: &LimitsSpec) {
 fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec) {
     set(&mut d.enabled, &s.enabled);
     set(&mut d.rule_set, &s.rule_set);
-    keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| {
-        r.config_map_ref.clone()
-    });
+    keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| r.clone());
     set(&mut d.detection_paranoia, &s.detection_paranoia);
     set(&mut d.blocking_paranoia, &s.blocking_paranoia);
     set(&mut d.inbound_threshold, &s.inbound_threshold);
@@ -312,8 +310,8 @@ pub fn chain_order<T: Copy>(levels: &[(Level, T, T)]) -> Vec<(Level, T)> {
 mod tests {
     use super::*;
     use crate::crd::{
-        ConfigMapKeyRef, ExclusionSpec, FailureModeSpec, ModeSpec, OpenApiSourceSpec, Quantity,
-        RuleSetRefSpec, StaticActionSpec, StaticRuleSpec,
+        ExclusionSpec, FailureModeSpec, ModeSpec, ObjectRef, OpenApiSourceSpec, Quantity,
+        StaticActionSpec, StaticRuleSpec,
     };
 
     fn s() -> PolicySettings {
@@ -601,12 +599,9 @@ mod tests {
                     ("php".into(), false),
                     ("java".into(), false),
                 ])),
-                rule_set_refs: Some(vec![RuleSetRefSpec {
-                    config_map_ref: ConfigMapKeyRef {
-                        name: "a".into(),
-                        key: "k".into(),
-                        namespace: None,
-                    },
+                rule_set_refs: Some(vec![ObjectRef {
+                    name: "a".into(),
+                    namespace: None,
                 }]),
                 detection_paranoia: Some(2),
                 ..Default::default()
@@ -618,19 +613,13 @@ mod tests {
                 disabled_rules: Some(vec!["2".into(), "3".into()]),
                 families: Some(BTreeMap::from([("php".into(), true)])),
                 rule_set_refs: Some(vec![
-                    RuleSetRefSpec {
-                        config_map_ref: ConfigMapKeyRef {
-                            name: "a".into(),
-                            key: "k".into(),
-                            namespace: None,
-                        },
+                    ObjectRef {
+                        name: "a".into(),
+                        namespace: None,
                     },
-                    RuleSetRefSpec {
-                        config_map_ref: ConfigMapKeyRef {
-                            name: "b".into(),
-                            key: "k".into(),
-                            namespace: None,
-                        },
+                    ObjectRef {
+                        name: "b".into(),
+                        namespace: None,
                     },
                 ]),
                 ..Default::default()

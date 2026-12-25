@@ -19,9 +19,11 @@ pub struct ControllerArgs {
     pub config: Option<PathBuf>,
 }
 
-/// Prints the FastWafPolicy CRD.
+/// Prints the FastWAF CRDs as a multi-document YAML stream.
 pub fn print_crd() -> ExitCode {
-    print!("{}", fastwaf_controller::crd_yaml());
+    for (_, crd) in fastwaf_controller::crds() {
+        print!("---\n{}", fastwaf_controller::crd_yaml(&crd));
+    }
     ExitCode::SUCCESS
 }
 

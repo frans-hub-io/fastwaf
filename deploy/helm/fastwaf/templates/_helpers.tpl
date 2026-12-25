@@ -172,6 +172,35 @@ true
 {{- dig "shutdown" "drainSeconds" 15 .Values.dataplane.config | int -}}
 {{- end -}}
 
+{{- define "fastwaf.routePatch" -}}
+{{- $mode := dig "traefik" "routeAttachment" "manual" (.Values.controller.config | default dict) -}}
+{{- if and (include "fastwaf.gatewayOn" (dict "root" . "kind" "traefik")) (or .Values.controller.allowRoutePatch (eq $mode "patch")) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.dataPlaneDefaults" -}}
+{{- $dp := .Values.dataplane.config | default dict -}}
+{{- $out := dict -}}
+{{- $eval := $dp.evaluation | default dict -}}
+{{- if hasKey $eval "queueTimeoutMillis" -}}
+{{- $_ := set $out "queueTimeoutMillis" (int64 $eval.queueTimeoutMillis) -}}
+{{- end -}}
+{{- if hasKey $eval "wallCeilingMillis" -}}
+{{- $_ := set $out "wallCeilingMillis" (int64 $eval.wallCeilingMillis) -}}
+{{- end -}}
+{{- $audit := $dp.audit | default dict -}}
+{{- if hasKey $audit "stdout" -}}
+{{- $_ := set $out "auditStdout" $audit.stdout -}}
+{{- end -}}
+{{- if hasKey $audit "payloadEnvelopes" -}}
+{{- $_ := set $out "auditPayloadEnvelopes" $audit.payloadEnvelopes -}}
+{{- end -}}
+{{- with $dp.clientIp -}}
+{{- $_ := set $out "clientIpDefault" (omit . "gateways") -}}
+{{- $_ := set $out "clientIpGateways" (.gateways | default dict) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
 {{- define "fastwaf.controllerConfig" -}}
 {{- $user := deepCopy (.Values.controller.config | default dict) -}}
 {{- if hasKey $user "gateways" -}}
@@ -191,7 +220,10 @@ true
 {{- if .Values.tls.gateway.enabled -}}
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
 {{- end -}}
-{{- $_ := set $forced "cvePacks" (dict "configMap" .Values.cvePacks.configMapName "default" (ternary "on" "off" $packsOn)) -}}
+{{- $packSource := ternary .Values.cvePacks.source "external" .Values.cvePacks.install -}}
+{{- $_ := set $forced "cvePacks" (dict "default" (ternary "on" "off" $packsOn) "source" $packSource "packs" .Values.cvePacks.packs) -}}
+{{- $_ := set $forced "traefik" (dict "allowPatch" (eq (include "fastwaf.routePatch" .) "true")) -}}
+{{- $_ := set $forced "dataPlaneDefaults" (include "fastwaf.dataPlaneDefaults" . | fromJson) -}}
 {{- if eq .Values.edition "enterprise" -}}
 {{- $_ := set $forced "license" (dict "secretName" (include "fastwaf.licenseSecretName" .) "key" .Values.license.key) -}}
 {{- if .Values.payloadCapture.enabled -}}
@@ -359,14 +391,11 @@ seccompProfile:
     resources: [gateways/status]
     verbs: [patch]
   - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies]
+    resources: [fastwafpolicies, fastwafapispecs, fastwafrulesets]
     verbs: [get, list, watch]
   - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies/status]
+    resources: [fastwafpolicies/status, fastwafapispecs/status, fastwafrulesets/status]
     verbs: [patch]
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [get, list, watch]
   {{- if .traefikPatch }}
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]

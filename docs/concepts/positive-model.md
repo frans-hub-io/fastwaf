@@ -6,8 +6,8 @@ rejects the rest. FastWAF compiles your OpenAPI specifications into that descrip
 ## Inputs
 
 - Swagger 2.0, OpenAPI 3.0.x and 3.1.x, as YAML or JSON.
-- Several specifications per policy (up to 16); sources are a ConfigMap (up to 1 MiB, gzip allowed in `binaryData`),
-  an inline document (up to 256 KiB) or a file under the controller's spec root (for large documents).
+- Several specifications per policy (up to 16); sources are a
+  [`FastWafApiSpec`](../reference/configuration-objects.md#fastwafapispec) object (text up to 1 MiB, or gzip), an inline document (up to 256 KiB) or a file under the controller's spec root (for large documents).
   URL, Git and OCI sources, with refresh, pinning and signatures, are Enterprise features: see
   [Remote specification sources](remote-sources.md).
 - An optional `sha256` pins the document you expect.

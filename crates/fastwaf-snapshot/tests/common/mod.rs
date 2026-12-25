@@ -159,6 +159,7 @@ pub fn snapshot_from(
         baseline_policy: base_d,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     };
     let (bind_d, bind_b) = bytes_of(&bindings);
     let (set_d, set_b) = bytes_of(&settings);

@@ -5,8 +5,8 @@
 //! Two sources feed a policy:
 //!
 //! - **explicit** packs, named in `virtualPatchRefs`;
-//! - **default** packs, every pack of the installation ConfigMap (`cvePacks.configMap` in the
-//!   controller configuration, when `cvePacks.default` is `on`). They apply to every policy and
+//! - **default** packs, every `FastWafRuleSet` of the controller namespace labelled
+//!   `fastwaf.franshub.io/default-pack: "true"` (when `cvePacks.default` is `on`). They apply to every policy and
 //!   to the baseline policy unless the merged settings say `virtualPatchDefaults: false`. An
 //!   explicit reference to a pack with the same name wins over the default pack.
 //!
@@ -38,13 +38,15 @@ pub const MAX_PACK_RULES: usize = 1024;
 /// Pointer of warnings about default packs.
 const DEFAULTS_POINTER: &str = "/virtualPatchDefaults";
 
-/// A pack fetched from its ConfigMap and loaded.
+/// A loaded CVE rule pack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPack {
     /// Digest of the pack document.
     pub digest: Digest,
-    /// Where it came from (`configmap:<ns>/<name>#<key>`).
+    /// Where it came from (`FastWafRuleSet <ns>/<name>`).
     pub origin: String,
+    /// The pack document.
+    pub bytes: bytes::Bytes,
     /// The pack.
     pub pack: Arc<VirtualPatchPack>,
 }
@@ -126,7 +128,7 @@ pub fn implicit_packs<'a>(
     defaults
         .iter()
         .filter(|d| all || ov.enforced.contains(&d.pack.name))
-        .filter(|d| !refs.iter().any(|r| r.pack == d.pack.name))
+        .filter(|d| !refs.iter().any(|r| r.name == d.pack.name))
         .collect()
 }
 
@@ -172,20 +174,20 @@ pub fn lower_packs(
     let mut owner: BTreeMap<String, String> = BTreeMap::new();
     let mut added = 0usize;
     for (i, r) in refs.iter().enumerate() {
-        let Some(rp) = packs.iter().find(|p| p.pack.name == r.pack) else {
+        let Some(rp) = packs.iter().find(|p| p.pack.name == r.name) else {
             errors.push(bad(
                 &format!("/virtualPatchRefs/{i}"),
-                format!("pack {} is not resolved", r.pack),
+                format!("pack {} is not resolved", r.name),
             ));
             continue;
         };
         known_rules.extend(rp.pack.rules.iter().map(|x| x.rule.id.clone()));
-        if ov.pack_off(&r.pack) {
+        if ov.pack_off(&r.name) {
             continue;
         }
         for rule in &rp.pack.rules {
             let id = &rule.rule.id;
-            if ov.rule_off(&r.pack, id) {
+            if ov.rule_off(&r.name, id) {
                 continue;
             }
             if let Some(j) = inline.get(id.as_str()) {
@@ -193,21 +195,21 @@ pub fn lower_packs(
                     &format!("/virtualPatches/{j}/id"),
                     format!(
                         "id {id} is a rule of pack {}; turn it off with virtualPatchOverrides.disabledRules and give the inline patch another id",
-                        r.pack
+                        r.name
                     ),
                 ));
                 continue;
             }
-            if let Some(other) = owner.insert(id.clone(), r.pack.clone()) {
+            if let Some(other) = owner.insert(id.clone(), r.name.clone()) {
                 errors.push(bad(
                     &format!("/virtualPatchRefs/{i}"),
-                    format!("rule id {id} is in packs {other} and {}", r.pack),
+                    format!("rule id {id} is in packs {other} and {}", r.name),
                 ));
                 continue;
             }
             if rule.review_by < today {
                 warnings.push(review_due(
-                    &r.pack,
+                    &r.name,
                     id,
                     rule.review_by,
                     &format!("/virtualPatchRefs/{i}"),
@@ -276,7 +278,7 @@ pub fn lower_packs(
         });
     }
     let applied =
-        |p: &str| refs.iter().any(|r| r.pack == p) || implicit.iter().any(|d| d.pack.name == p);
+        |p: &str| refs.iter().any(|r| r.name == p) || implicit.iter().any(|d| d.pack.name == p);
     for p in &ov.enforced {
         if !applied(p) {
             warnings.push(unknown_override(
@@ -288,7 +290,7 @@ pub fn lower_packs(
                 "/virtualPatchOverrides/disabledPacks",
                 format!("disabledPacks names {p}, which enforcedPacks keeps on; it applies"),
             ));
-        } else if !uses_defaults(s) && !refs.iter().any(|r| &r.pack == p) {
+        } else if !uses_defaults(s) && !refs.iter().any(|r| &r.name == p) {
             warnings.push(enforced(
                 DEFAULTS_POINTER,
                 format!("installed pack {p} is enforced; it applies although virtualPatchDefaults is false"),
@@ -356,7 +358,7 @@ pub fn pack_status(
         .virtual_patch_refs
         .iter()
         .flatten()
-        .filter_map(|r| packs.iter().find(|p| p.pack.name == r.pack))
+        .filter_map(|r| packs.iter().find(|p| p.pack.name == r.name))
         .map(|rp| (PackSourceStatus::Explicit, rp));
     let implicit = implicit_packs(s, defaults)
         .into_iter()
@@ -389,8 +391,7 @@ pub fn pack_status(
 mod tests {
     use super::*;
     use crate::crd::{
-        PackConfigMapRef, PackSourceStatus, PatchRuleSpec, VirtualPatchOverridesSpec,
-        VirtualPatchRefSpec, VirtualPatchSpec,
+        ObjectRef, PackSourceStatus, PatchRuleSpec, VirtualPatchOverridesSpec, VirtualPatchSpec,
     };
     use fastwaf_ir::{PatchStage, RegexEngine};
     use fastwaf_rules::{LoadLimits, load_virtual_patch_pack_yaml};
@@ -403,20 +404,17 @@ mod tests {
         assert!(loaded.is_clean(), "{:?}", loaded.diagnostics);
         ResolvedPack {
             digest: Digest::sha256(STRAPI.as_bytes()),
-            origin: "configmap:fastwaf-system/fastwaf-cve-packs#strapi.yaml".into(),
+            origin: "FastWafRuleSet fastwaf-system/strapi".into(),
+            bytes: bytes::Bytes::from_static(STRAPI.as_bytes()),
             pack: Arc::new(loaded.pack),
         }
     }
 
     fn settings(over: Option<VirtualPatchOverridesSpec>) -> PolicySettings {
         PolicySettings {
-            virtual_patch_refs: Some(vec![VirtualPatchRefSpec {
-                pack: "strapi".into(),
-                config_map_ref: PackConfigMapRef {
-                    name: "fastwaf-cve-packs".into(),
-                    key: None,
-                    namespace: Some("fastwaf-system".into()),
-                },
+            virtual_patch_refs: Some(vec![ObjectRef {
+                name: "strapi".into(),
+                namespace: Some("fastwaf-system".into()),
             }]),
             virtual_patch_overrides: over,
             ..Default::default()

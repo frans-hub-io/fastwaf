@@ -162,6 +162,7 @@ impl Site {
             baseline_policy: policy,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         };
         self.world.settings.waf = Some(WafRefIr {
             settings: add(ObjectKind::Settings, to_canonical_vec(&settings).unwrap()),

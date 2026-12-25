@@ -28,6 +28,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::metrics::Metrics;
+use crate::runtime::RuntimeApplier;
 
 /// Manifest file name inside a snapshot directory.
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -42,6 +43,7 @@ pub struct SnapshotApplier {
     store: Arc<EngineStore>,
     metrics: Arc<Metrics>,
     registry: PluginRegistry,
+    runtime: Option<Arc<RuntimeApplier>>,
 }
 
 impl SnapshotApplier {
@@ -54,6 +56,19 @@ impl SnapshotApplier {
             store,
             metrics,
             registry,
+            runtime: None,
+        }
+    }
+
+    /// Applies the runtime settings of every snapshot in force through `runtime`.
+    pub(crate) fn with_runtime(mut self, runtime: Arc<RuntimeApplier>) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    fn sync_runtime(&self) {
+        if let Some(r) = &self.runtime {
+            r.sync();
         }
     }
 
@@ -76,7 +91,10 @@ impl SnapshotApplier {
         let result = self.store.apply(build);
         let elapsed = started.elapsed();
         match &result {
-            Ok(s) => self.metrics.snapshot_applied(s, elapsed),
+            Ok(s) => {
+                self.sync_runtime();
+                self.metrics.snapshot_applied(s, elapsed);
+            }
             Err(_) => self.metrics.snapshot_apply_failed(elapsed),
         }
         result
@@ -90,7 +108,10 @@ impl SnapshotApplier {
             return;
         }
         match (&event.snapshot, event.ok) {
-            (Some(s), true) => self.metrics.snapshot_applied(s, event.elapsed),
+            (Some(s), true) => {
+                self.sync_runtime();
+                self.metrics.snapshot_applied(s, event.elapsed);
+            }
             _ => self.metrics.snapshot_apply_failed(event.elapsed),
         }
     }
@@ -549,6 +570,7 @@ mod tests {
             baseline_policy: baseline,
             allow_sample_permille: 0,
             test_mode: fastwaf_ir::TestModeIr::default(),
+            runtime: None,
         })
         .expect("settings");
         let _ = p;
@@ -625,6 +647,7 @@ mod tests {
             baseline_policy: Digest::sha256(b"not a policy of the manifest"),
             allow_sample_permille: 0,
             test_mode: fastwaf_ir::TestModeIr::default(),
+            runtime: None,
         })
         .expect("settings");
         let err = b.build(1, 1, &PluginRegistry::new()).unwrap_err();

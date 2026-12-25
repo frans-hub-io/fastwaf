@@ -384,6 +384,7 @@
         "replicas": {"type": "integer", "minimum": 1, "maximum": 5},
         "resources": {"$ref": "#/definitions/resources"},
         "config": {"$ref": "#/definitions/controllerConfig"},
+        "allowRoutePatch": {"type": "boolean", "description": "Let the controller patch HTTPRoutes, so that the FastWafInstallation can set traefik.routeAttachment to patch (implied by controller.config.traefik.routeAttachment: patch)."},
         "specVolumes": {
           "type": "array",
           "items": {
@@ -780,16 +781,15 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "install": {"type": "boolean", "description": "Render the shipped CVE rule packs into a ConfigMap in the release namespace."},
-        "source": {"type": "string", "enum": ["chart", "external"], "description": "chart renders the shipped packs into the ConfigMap; external renders no ConfigMap and uses the one you create under configMapName (for example from a newer rule pack release)."},
-        "configMapName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 253},
+        "install": {"type": "boolean", "description": "Install the CVE rule packs as FastWafRuleSet objects in the release namespace."},
+        "source": {"type": "string", "enum": ["builtin", "external"], "description": "builtin: the controller installs and updates the packs of its version; external: it writes no packs and uses the labelled FastWafRuleSet objects of the release namespace as you keep them (for example from a newer rule pack release)."},
         "default": {
-          "description": "Apply every pack of the ConfigMap to every policy and to the baseline policy (policies opt out with virtualPatchDefaults: false or virtualPatchOverrides).",
+          "description": "Apply every installed pack to every policy and to the baseline policy (policies opt out with virtualPatchDefaults: false or virtualPatchOverrides).",
           "enum": ["on", "off", true, false]
         },
         "packs": {
           "type": "object",
-          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"},
+          "propertyNames": {"enum": ["drupal", "gitlab", "nextjs", "spring", "strapi", "wordpress"]},
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

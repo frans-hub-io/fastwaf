@@ -13,8 +13,8 @@ use fastwaf_glue::{
     glue_name, reference_grants, truncate_name,
 };
 use fastwaf_ir::{
-    BindingTableIr, ForwardSource, GlueBindingIr, Level, PolicyIr, RouteBindingIr, SettingsIr,
-    TestModeIr, UnmappedAction, UnmappedBindingIr,
+    BindingTableIr, ForwardSource, GlueBindingIr, Level, PolicyIr, RouteBindingIr,
+    RuntimeSettingsIr, SettingsIr, TestModeIr, UnmappedAction, UnmappedBindingIr,
 };
 use fastwaf_snapshot::{ObjectKind, ObjectRef};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
@@ -244,17 +244,24 @@ pub struct SnapshotContents {
 impl Plan {
     /// Takes from `all` (the resolver's objects of this pass) what the snapshot of this plan
     /// needs: every bound `POLICY`, the baseline, the rule sets, API models and extensions
-    /// they reference, plus the `SETTINGS` and `BINDINGS` objects.
+    /// they reference, plus the `SETTINGS` and `BINDINGS` objects. `runtime` holds the
+    /// data-plane settings of the installation object.
+    ///
+    /// The contents follow the plan's bindings, so a plan made from a [`World`] with a subset
+    /// of the Gateways and routes yields the objects of that subset (with the Gateway-level
+    /// policies that apply to it).
     pub fn snapshot_contents(
         &self,
-        all: &mut Objects,
+        all: &Objects,
         unmapped: UnmappedAction,
+        runtime: Option<RuntimeSettingsIr>,
     ) -> anyhow::Result<SnapshotContents> {
         let settings = SettingsIr {
             unmapped_action: unmapped,
             baseline_policy: self.baseline,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime,
         };
         let settings_bytes = fastwaf_ir::to_canonical_vec(&settings)?;
         let settings_digest = Digest::sha256(&settings_bytes);
@@ -279,7 +286,7 @@ impl Plan {
         let mut objects: HashMap<Digest, Arc<[u8]>> = HashMap::new();
         let mut list: Vec<ObjectRef> = Vec::new();
         for d in wanted.iter().chain(refs.iter()) {
-            if let Some((kind, bytes)) = all.remove(d) {
+            if let Some((kind, bytes)) = all.get(d).cloned() {
                 let plugin = if kind == ObjectKind::Extension {
                     plugins.get(d).cloned()
                 } else {
@@ -1865,7 +1872,8 @@ mod tests {
         FetchEnv {
             client: None,
             grants: Arc::default(),
-            config_maps: Arc::default(),
+            api_specs: Arc::default(),
+            rule_sets: Arc::default(),
         }
     }
 

@@ -62,6 +62,7 @@ fn apply(waf: &EmbeddedWaf) -> Arc<EngineSnapshot> {
         baseline_policy: policy,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     })
     .expect("settings");
     let snapshot = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");

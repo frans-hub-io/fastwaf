@@ -1,7 +1,7 @@
 # Remote specification sources (Enterprise)
 
 The Enterprise edition reads OpenAPI and Swagger documents from an HTTPS URL, a Git repository or an OCI registry, in
-addition to the Community sources (ConfigMap, inline, file). The controller refreshes them on an interval, can pin them
+addition to the Community sources (`FastWafApiSpec`, inline, file). The controller refreshes them on an interval, can pin them
 to a digest or commit, and can require a signature. The feature id in the license is `openapi.remoteSources`.
 
 Only the controller fetches. The data plane receives the imported model inside the snapshot, as with every other
@@ -17,11 +17,16 @@ openapi:
     - name: orders
       url:
         url: https://specs.example.com/orders/openapi.yaml
-        secretRef: {name: spec-portal}          # optional, see Credentials
-        caConfigMapRef: {name: spec-ca, key: ca.crt}   # optional private CA
+        caCertificates: |                       # optional private CA, PEM
+          -----BEGIN CERTIFICATE-----
+          ...
+          -----END CERTIFICATE-----
       refreshInterval: 10m
       sha256: 4b5a8f6b2e0c4d0a6f1e2d3c4b5a69788776655443322110ffeeddccbbaa9988   # optional pin
 ```
+
+A server that needs credentials gets `secretRef: {name: spec-portal}` instead of `caCertificates` (see
+[Credentials](#credentials)).
 
 The controller sends `If-None-Match` with the last `ETag`; a `304 Not Modified` keeps the document without
 downloading it again.
@@ -94,15 +99,15 @@ downloaded again.
   longer than the refresh interval. A source that never fetched successfully reports
   `fastwaf.franshub.io/ResolvedRefs=False`, reason `SourceFetchFailed`, `RefNotFound`, `RefNotPermitted` or `SpecInvalid`.
 - When a reference becomes forbidden (`RefNotPermitted`: the Secret no longer allows the namespace or the host, the
-  Secret was removed from `credentialSecrets` or deleted, the ReferenceGrant of `caConfigMapRef` or
-  `signature.publicKeyRef` was removed, the address is refused), the cached copy is dropped instead of kept. The
+  Secret was removed from `credentialSecrets` or deleted, the address is refused), the cached copy is dropped instead of kept. The
   controller re-checks these references on every reconcile, not only when the source is fetched again (a credential
   Secret's annotations are read again at most every 15 seconds).
 - Connection errors appear in `status.openapi[].lastError` as one message ("connection failed"), whatever the cause, so
   that policy authors cannot probe which names resolve or which ports answer inside the cluster. The controller log
   has the cause.
-- After a controller restart, while a source cannot be fetched, the controller serves the model it recovers from the
-  data-plane pods when one of them still holds it (the same recovery as for frozen Enterprise settings).
+- After a controller restart, while a source cannot be fetched, the policy keeps serving with the last good document. The
+  controller stores the documents of served policies, compressed, in ConfigMaps of its own namespace; only the FastWAF
+  operators need access to them.
 - A signature that does not verify, a pin that does not match or a document over the size limit counts as a failed
   fetch: the last verified document keeps serving.
 
@@ -124,7 +129,10 @@ Metrics: `fastwaf_controller_source_fetch_total{kind, result}` (`kind` `url`, `g
 
 ```yaml
       signature:
-        publicKeyRef: {name: spec-signing, key: cosign.pub}   # PEM public key, ECDSA P-256 or Ed25519
+        publicKey: |                                           # PEM public key, ECDSA P-256 or Ed25519
+          -----BEGIN PUBLIC KEY-----
+          ...
+          -----END PUBLIC KEY-----
         url: https://specs.example.com/orders/openapi.yaml.sig   # URL sources; default <url>.sig
         path: orders/openapi.yaml.sig                            # Git sources; default <path>.sig
 ```
@@ -141,8 +149,7 @@ air-gapped clusters.
   payload must name the manifest digest. The newer Sigstore bundle format and keyless signatures are not supported
   yet.
 
-The public key lives in a ConfigMap in the policy namespace (another namespace needs a ReferenceGrant, as for
-ConfigMap sources). When the key changes, an unchanged document (`304`, the same commit or manifest digest) is not
+The public key is part of the policy. When the key changes, an unchanged document (`304`, the same commit or manifest digest) is not
 kept: it is downloaded and verified again with the new key.
 
 ## Credentials
@@ -177,8 +184,7 @@ stringData:
 - Documents fetched for one namespace are never served to policies of another namespace from the cache.
 - Credentials in the URL itself are refused.
 - A connection that carries a Secret's credentials trusts only a CA bundle of the operator: key `ca.crt` of the same
-  Secret, or a `caConfigMapRef` in the controller namespace (with a ReferenceGrant there). A `caConfigMapRef` in any
-  other namespace together with `secretRef` is refused (`RefNotPermitted`).
+  Secret. `caCertificates` cannot be combined with `secretRef`; the API server refuses such a policy.
 
 ## Network rules
 
@@ -190,7 +196,7 @@ stringData:
 | Proxies | not used (`HTTPS_PROXY` is ignored) |
 | Timeouts | connect `sources.remote.connectTimeoutSeconds` (10), whole fetch `sources.remote.timeoutSeconds` (60) |
 | Sizes | document `sources.maxSpecBytes` (8 MiB), Git pack `sources.remote.maxGitPackBytes`, manifests and signatures 4 MiB and 16 KiB |
-| TLS | public roots, or only the CA bundle of `caConfigMapRef` (or of key `ca.crt` of the credential Secret) when it is set; see Credentials |
+| TLS | public roots, or only the CA bundle of `caCertificates` (or of key `ca.crt` of the credential Secret) when it is set; see Credentials |
 
 `sources.remote.allowedCIDRs` applies to every namespace whose policies may use remote sources: a range opened for one
 team's Git server can be reached by the sources of every such namespace. Open only the addresses of the servers that

@@ -215,6 +215,7 @@ pub(crate) mod tests {
             baseline_policy: policy,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         };
         let settings = add(ObjectKind::Settings, to_canonical_vec(&settings).unwrap());
         let bindings = BindingTableIr {

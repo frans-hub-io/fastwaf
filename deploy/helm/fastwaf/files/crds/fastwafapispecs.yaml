@@ -1,0 +1,131 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafapispecs.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafApiSpec
+    plural: fastwafapispecs
+    shortNames:
+    - fwas
+    singular: fastwafapispec
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.openapiVersion
+      name: OpenAPI
+      type: string
+    - jsonPath: .status.operations
+      name: Operations
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for FastWafApiSpecSpec via `CustomResource`
+        properties:
+          spec:
+            description: "`FastWafApiSpec` spec."
+            properties:
+              document:
+                description: The OpenAPI document (3.0, 3.1 or Swagger 2.0) as YAML or JSON text.
+                maxLength: 1048576
+                minLength: 1
+                nullable: true
+                type: string
+              gzip:
+                description: |-
+                  The OpenAPI document compressed with gzip and encoded as base64, for documents that do
+                  not fit as text. The decompressed size is limited by the controller's
+                  `sources.maxSpecBytes` (default 8 MiB).
+                maxLength: 1400000
+                minLength: 1
+                nullable: true
+                pattern: ^[A-Za-z0-9+/\s]+={0,2}\s*$
+                type: string
+            type: object
+            x-kubernetes-validations:
+            - message: exactly one of document, gzip is required
+              rule: has(self.document) != has(self.gzip)
+          status:
+            description: "`FastWafApiSpec` status."
+            nullable: true
+            properties:
+              conditions:
+                default: []
+                description: "`Accepted`: `True` when the document parsed as an OpenAPI document."
+                items:
+                  description: "`metav1.Condition`."
+                  properties:
+                    lastTransitionTime:
+                      description: Last status change (RFC 3339).
+                      type: string
+                    message:
+                      default: ""
+                      description: Message.
+                      type: string
+                    observedGeneration:
+                      description: Generation the condition was computed for.
+                      format: int64
+                      nullable: true
+                      type: integer
+                    reason:
+                      description: Reason.
+                      type: string
+                    status:
+                      description: "`True`, `False` or `Unknown`."
+                      type: string
+                    type:
+                      description: Type.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 8
+                type: array
+              digest:
+                description: sha256 of the stored document (of the gzip stream for `gzip`).
+                nullable: true
+                type: string
+              observedGeneration:
+                description: Generation the status was computed for.
+                format: int64
+                nullable: true
+                type: integer
+              openapiVersion:
+                description: Spec version (`2.0`, `3.0`, `3.1`).
+                nullable: true
+                type: string
+              operations:
+                description: Imported operations.
+                format: int64
+                nullable: true
+                type: integer
+              warnings:
+                description: Import warnings (≤ 10 entries, ≤ 256 bytes each).
+                items:
+                  maxLength: 256
+                  type: string
+                maxItems: 10
+                type: array
+            type: object
+        required:
+        - spec
+        title: FastWafApiSpec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

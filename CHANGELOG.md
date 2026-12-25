@@ -6,6 +6,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+User configuration moves from ConfigMaps and Helm values into objects of its own. The `v1alpha1` API changes in place, and
+manifests that use ConfigMap references must be converted with `fastwaf migrate config-maps` (see
+[Upgrades](docs/operations/upgrades.md#configuration-in-configmaps)).
+
 ### Added
 
 - Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
@@ -15,11 +19,33 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   address, with platform maxima in `gateway.proxy.limitMaxima`.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
   a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
+- `FastWafApiSpec`: an OpenAPI document as text or gzip, with a status that says whether it parsed. Policies use it with
+  `openapi.sources[].apiSpecRef`.
+- `FastWafRuleSet`: custom signatures and CVE rule packs, with stage `block` or `count`. Policies use it with
+  `signatures.ruleSetRefs` and `virtualPatchRefs`.
+- `FastWafInstallation`: a cluster-scoped object for integrations, Traefik and Istio modes, the action for requests without a
+  policy, engine limits, the tenant body limit, audit output and client address rules. It replaces the Helm values without
+  a restart, and its status shows every value with its source, the edition and the license.
+- `fastwaf migrate config-maps` converts older manifests and rule files.
 
 ### Changed
 
 - The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
   Ready.
+- CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,
+  `signature.publicKey`).
+- The controller installs the shipped CVE rule packs itself. `cvePacks.source` is `builtin` or `external`.
+- The controller no longer reads the ConfigMaps of tenants.
+
+### Removed
+
+- `configMapRef` in `openapi.sources`, `signatures.ruleSetRefs` and `virtualPatchRefs`, `caConfigMapRef`, `publicKeyRef`, and
+  the chart value `cvePacks.configMapName`.
+
+### Fixed
+
+- A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart
+  of the controller. The last good policies are now stored with their documents and survive a restart.
 
 ## [0.1.4] - 2026-12-19
 

@@ -423,6 +423,7 @@ pub fn build_snapshot(
         baseline_policy: baseline,
         allow_sample_permille: p.allow_sample_permille.unwrap_or(0),
         test_mode: dev.test_mode.clone(),
+        runtime: None,
     })?;
     let sequence = u64::try_from(
         SystemTime::now()

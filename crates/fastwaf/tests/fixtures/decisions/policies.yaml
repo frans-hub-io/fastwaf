@@ -1,0 +1,126 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: signatures, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: signatures}
+  defaults:
+    mode: enforce-known
+    signatures: {ruleSet: crs-v4}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: paranoid, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: paranoid}
+  defaults:
+    mode: enforce-known
+    signatures: {ruleSet: crs-v4, detectionParanoia: 3, blockingParanoia: 3}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: monitor, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: monitor}
+  defaults:
+    mode: monitor
+    signatures: {ruleSet: crs-v4}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: strict, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: strict}
+  defaults:
+    mode: strict
+    signatures: {ruleSet: crs-v4}
+    openapi:
+      sources:
+        - name: orders
+          apiSpecRef: {name: orders}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: tuned, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: tuned}
+  defaults:
+    mode: enforce-known
+    signatures: {ruleSet: crs-v4}
+    bodyLimits: {maxBodyBytes: 64Ki, oversizeAction: block}
+    exclusions:
+      - {comment: search text, families: [sqli], paths: [/search]}
+    staticRules:
+      - {name: admin, action: deny, comment: not public, match: {paths: [{type: PathPrefix, value: /admin}]}}
+      - {name: health, action: allow, comment: probes, match: {paths: [{type: Exact, value: /healthz}]}}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: custom, namespace: shop}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: custom}
+  defaults:
+    mode: enforce-known
+    signatures:
+      ruleSetRefs: [{name: shop-rules}]
+    virtualPatchRefs: [{name: shop-pack}]
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafRuleSet
+metadata: {name: shop-rules, namespace: shop}
+spec:
+  type: signatures
+  rules:
+    - {id: shop.0001, severity: critical, paranoia: 1, family: custom, targets: [query.values], match: {contains: forbidden-word}}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafRuleSet
+metadata: {name: shop-pack, namespace: shop}
+spec:
+  type: virtualPatches
+  version: 1.0.0
+  product: shop
+  rules:
+    - {id: shop-pack-0001, severity: critical, advisories: [CVE-2026-0001], reviewBy: "2999-12-31", targets: [path.raw], match: {contains: /legacy-export}}
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafApiSpec
+metadata: {name: orders, namespace: shop}
+spec:
+  document: |
+    openapi: 3.1.0
+    info: {title: orders, version: "1"}
+    servers: [{url: "https://api.example.com/v1"}]
+    paths:
+      /orders:
+        get:
+          operationId: listOrders
+          parameters:
+            - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 100}}
+          responses: {"200": {description: ok}}
+        post:
+          operationId: createOrder
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  type: object
+                  required: [item, quantity]
+                  additionalProperties: false
+                  properties:
+                    item: {type: string, pattern: "^[a-z]{3,10}$"}
+                    quantity: {type: integer, minimum: 1}
+                    note: {type: string, maxLength: 200}
+          responses: {"201": {description: created}}
+      /orders/{id}:
+        get:
+          operationId: getOrder
+          parameters:
+            - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+          responses: {"200": {description: ok}}

@@ -19,6 +19,12 @@
 //! the license Secret and persists the evaluator's state in ConfigMap `fastwaf-license-state`.
 //! Every edition's leader also writes the non-secret entitlement summary to ConfigMap
 //! `fastwaf-entitlements` ([`crate::summary`]) when it changes.
+//!
+//! Installation settings ([`crate::installation`]): every pass applies the
+//! `FastWafInstallation` object over the Helm configuration. The last good policies, packs and
+//! installation settings are stored ([`crate::last_good`]) before a snapshot is published, and
+//! a new leader reads them before its first pass, so a restart never publishes less protection
+//! than was served.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
@@ -48,9 +54,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::analyze::{Analysis, analyze};
+use crate::apispec::{self, FastWafApiSpec};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
-use crate::config::{ControllerConfig, Switch};
-use crate::crd::{self, FastWafPolicy, FastWafPolicyStatus};
+use crate::config::{ControllerConfig, PackSource, Switch};
+use crate::crd::{self, Condition, FastWafPolicy, FastWafPolicyStatus};
 use crate::entitlements::{
     EntitlementState, Entitlements, LICENSE_STATE_CONFIG_MAP, LICENSE_STATE_KEY, LicenseStateStore,
     MAX_LICENSE_STATE_BYTES,
@@ -58,6 +65,10 @@ use crate::entitlements::{
 use crate::freeze::{
     ACCEPTED_CONFIG_MAP_PREFIX, EnterpriseSubset, MAX_SUBSET_BYTES, RECOVERY_KEY, SUBSET_KEY,
 };
+use crate::installation::{
+    self, FastWafInstallation, FastWafInstallationSpec, FastWafInstallationStatus, InForce,
+};
+use crate::last_good::LastGoodStore;
 use crate::leader::{self, ElectionTiming, Elector, EpochStore, LeaderStatus, SystemClock};
 use crate::metrics::{ControllerMetrics, GlueLabels, KindResultLabels, StateLabels};
 use crate::model::{
@@ -67,6 +78,7 @@ use crate::plan::{
     Issue, Plan, PlanInput, SnapshotContents, USER_POLICY_KINDS, UserPolicies, plan,
 };
 use crate::plugin::{ControllerPlugins, ReferenceGrantIndex, SourceLimits};
+use crate::ruleset::{self, FastWafRuleSet};
 use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
 };
@@ -230,7 +242,9 @@ struct Watches {
     http_routes: Stores<DynamicObject>,
     grpc_routes: Option<Stores<DynamicObject>>,
     grants: Option<Stores<DynamicObject>>,
-    config_maps: Stores<PartialObjectMeta<ConfigMap>>,
+    api_specs: Stores<FastWafApiSpec>,
+    rule_sets: Stores<FastWafRuleSet>,
+    installations: Store<FastWafInstallation>,
     namespaces: Stores<PartialObjectMeta<Namespace>>,
     pods: Store<Pod>,
     license: Option<Store<Secret>>,
@@ -248,7 +262,9 @@ impl Watches {
         if let Some(g) = &self.grants {
             g.ready().await;
         }
-        self.config_maps.ready().await;
+        self.api_specs.ready().await;
+        self.rule_sets.ready().await;
+        let _ = self.installations.wait_until_ready().await;
         self.namespaces.ready().await;
         let _ = self.pods.wait_until_ready().await;
         if let Some(l) = &self.license {
@@ -301,18 +317,25 @@ impl Watches {
         w
     }
 
-    fn config_map_versions(&self) -> HashMap<NsName, String> {
-        self.config_maps
-            .state()
-            .iter()
-            .filter_map(|m| {
-                Some((
-                    (m.metadata.namespace.clone()?, m.metadata.name.clone()?),
-                    m.metadata.resource_version.clone()?,
-                ))
-            })
-            .collect()
+    fn api_specs(&self) -> HashMap<NsName, Arc<FastWafApiSpec>> {
+        by_name(self.api_specs.state())
     }
+
+    fn rule_sets(&self) -> HashMap<NsName, Arc<FastWafRuleSet>> {
+        by_name(self.rule_sets.state())
+    }
+}
+
+/// Objects by namespace and name, without those being deleted.
+fn by_name<K: Resource>(objects: Vec<Arc<K>>) -> HashMap<NsName, Arc<K>> {
+    objects
+        .into_iter()
+        .filter(|o| o.meta().deletion_timestamp.is_none())
+        .filter_map(|o| {
+            let key = (o.meta().namespace.clone()?, o.meta().name.clone()?);
+            Some((key, o))
+        })
+        .collect()
 }
 
 async fn api_group_has(client: &Client, api_version: &str, plural: &str) -> bool {
@@ -405,7 +428,24 @@ struct Accepted {
 
 struct Ctl {
     client: Client,
+    /// The Helm configuration.
+    base: ControllerConfig,
+    /// The configuration in force: `base` with the `FastWafInstallation` applied.
     cfg: ControllerConfig,
+    /// What the installation object changes for the data plane.
+    in_force: InForce,
+    /// The last accepted installation spec.
+    installation: Option<FastWafInstallationSpec>,
+    /// Why the current installation object is not in force.
+    installation_issue: Option<String>,
+    last_good: LastGoodStore,
+    /// The stored last good state was read during this leadership.
+    state_loaded: bool,
+    /// Statuses of rule sets and API specs by uid: generation and status.
+    object_status: HashMap<String, (i64, serde_json::Value)>,
+    /// Gateway kinds whose glue may exist: not turned off in the Helm values and with their
+    /// CRDs installed.
+    present: BTreeSet<GatewayKind>,
     plugins: ControllerPlugins,
     entitlements: Arc<dyn Entitlements>,
     resolver: Resolver,
@@ -578,31 +618,35 @@ impl Ctl {
             return set.clone();
         }
         let mut set = BTreeSet::new();
+        self.present.clear();
         for g in self.plugins.glue.clone() {
             let kind = g.gateway_kind();
-            let switch = match kind {
-                GatewayKind::EnvoyGateway => self.cfg.gateways.envoy_gateway,
-                GatewayKind::Kgateway => self.cfg.gateways.kgateway,
-                GatewayKind::Istio => self.cfg.gateways.istio,
-                GatewayKind::Traefik => self.cfg.gateways.traefik,
+            let switch = |cfg: &ControllerConfig| match kind {
+                GatewayKind::EnvoyGateway => cfg.gateways.envoy_gateway,
+                GatewayKind::Kgateway => cfg.gateways.kgateway,
+                GatewayKind::Istio => cfg.gateways.istio,
+                GatewayKind::Traefik => cfg.gateways.traefik,
                 _ => Switch::Auto,
             };
-            let on = match switch {
-                Switch::Off => false,
-                Switch::On => true,
-                Switch::Auto => {
-                    let mut all = true;
-                    for r in g.required_crds() {
-                        if !api_group_has(&self.client, &r.api_version(), r.plural).await {
-                            all = false;
-                            break;
-                        }
-                    }
-                    all
+            if switch(&self.base) == Switch::Off {
+                continue;
+            }
+            let mut crds = true;
+            for r in g.required_crds() {
+                if !api_group_has(&self.client, &r.api_version(), r.plural).await {
+                    crds = false;
+                    break;
                 }
-            };
-            if on {
-                set.insert(kind);
+            }
+            if crds {
+                self.present.insert(kind);
+            }
+            match switch(&self.cfg) {
+                Switch::Off => {}
+                Switch::Auto if !crds => {}
+                Switch::On | Switch::Auto => {
+                    set.insert(kind);
+                }
             }
         }
         self.enabled = (Some(Instant::now()), set.clone());
@@ -1192,14 +1236,28 @@ impl Ctl {
 
     async fn reconcile(&mut self) -> anyhow::Result<()> {
         let started = Instant::now();
+        if !self.state_loaded {
+            let set =
+                self.last_good.load().await.map_err(|e| {
+                    anyhow::anyhow!("reading the last good state: {}", short_error(&e))
+                })?;
+            self.installation = set.installation.clone();
+            self.resolver.restore(set);
+            self.state_loaded = true;
+        }
+        self.apply_installation();
         let world = self.watches.world();
         let enabled = self.enabled_kinds().await;
         let ent = self.entitlement_state().await;
         let analysis = analyze(&world);
+        let api_specs = self.watches.api_specs();
+        let mut rule_sets = self.watches.rule_sets();
+        self.install_packs(&mut rule_sets).await;
         let env = FetchEnv {
             client: Some(self.client.clone()),
             grants: Arc::new(world.grants.clone()),
-            config_maps: Arc::new(self.watches.config_map_versions()),
+            api_specs: Arc::new(api_specs),
+            rule_sets: Arc::new(rule_sets),
         };
         let live: HashSet<String> = world.policies.iter().map(|p| p.uid.clone()).collect();
         let licensed = ent.freeze || !ent.granted.is_empty();
@@ -1285,6 +1343,7 @@ impl Ctl {
             return Ok(());
         }
         self.report_fail_open(&plan).await;
+        self.store_last_good().await;
         if lost.is_empty() {
             self.publish(&plan)
                 .instrument(phase_span("fastwaf.reconcile.publish"))
@@ -1308,6 +1367,8 @@ impl Ctl {
             .instrument(phase_span("fastwaf.reconcile.status"))
             .await;
         self.target_conditions(&world).await;
+        self.write_object_statuses(&env).await;
+        self.write_installation_status().await;
         self.metrics
             .reconcile_duration
             .get_or_create(&KindResultLabels {
@@ -1316,6 +1377,266 @@ impl Ctl {
             })
             .observe(started.elapsed().as_secs_f64());
         Ok(())
+    }
+
+    /// Applies the `FastWafInstallation` over the Helm configuration. An object that does not
+    /// validate leaves the last accepted settings in force.
+    fn apply_installation(&mut self) {
+        let object = self.watches.installations.state().into_iter().find(|o| {
+            o.metadata.name.as_deref() == Some(installation::NAME)
+                && o.metadata.deletion_timestamp.is_none()
+        });
+        let mut issue = None;
+        let in_force = match &object {
+            None => {
+                self.installation = None;
+                InForce::helm(&self.base)
+            }
+            Some(o) => match installation::apply(&self.base, &o.spec) {
+                Ok(f) => {
+                    self.installation = Some(o.spec.clone());
+                    f
+                }
+                Err(message) => {
+                    let kept = self
+                        .installation
+                        .as_ref()
+                        .and_then(|s| installation::apply(&self.base, s).ok());
+                    if kept.is_none() {
+                        self.installation = None;
+                    }
+                    issue = Some(message);
+                    kept.unwrap_or_else(|| InForce::helm(&self.base))
+                }
+            },
+        };
+        if issue != self.installation_issue {
+            if let Some(m) = &issue {
+                tracing::warn!(problem = %m, "FastWafInstallation refused; the last good settings stay in force");
+            }
+            self.installation_issue = issue;
+        }
+        if in_force != self.in_force {
+            tracing::info!("installation settings changed");
+            self.enabled.0 = None;
+            self.cfg = in_force.config.clone();
+            self.in_force = in_force;
+        }
+    }
+
+    /// Stores the last good state before a snapshot built from it is published. A failure is
+    /// reported and does not hold the snapshot.
+    async fn store_last_good(&mut self) {
+        let mut set = self.resolver.last_good_set();
+        set.installation.clone_from(&self.installation);
+        if let Err(e) = self.last_good.save(&set).await {
+            tracing::warn!(error = %short_error(&e), "storing the last good state failed; a restart now would start from an older one");
+        }
+    }
+
+    /// Keeps the built-in CVE rule packs as `FastWafRuleSet` objects of the controller
+    /// namespace (`cvePacks.source: builtin`): writes those that are missing or differ and
+    /// deletes those it wrote that are no longer wanted. An object of the same name that
+    /// somebody else created is left alone. `rule_sets` gets the written objects, so the pass
+    /// uses them before the watch reports them.
+    async fn install_packs(&mut self, rule_sets: &mut HashMap<NsName, Arc<FastWafRuleSet>>) {
+        if !self.leading() || self.cfg.cve_packs.source == PackSource::External {
+            return;
+        }
+        let ns = self.cfg.pod.namespace.clone();
+        let api: Api<FastWafRuleSet> = Api::namespaced(self.client.clone(), &ns);
+        let wanted: BTreeMap<String, FastWafRuleSet> =
+            ruleset::builtin_packs(&self.cfg.cve_packs.packs)
+                .into_iter()
+                .map(|o| (o.name_any(), o))
+                .collect();
+        for (name, o) in &wanted {
+            let key = (ns.clone(), name.clone());
+            if let Some(have) = rule_sets.get(&key) {
+                if !ruleset::is_managed(have) {
+                    tracing::debug!(rule_set = %name, "a rule set with the name of a built-in pack exists; it is not touched");
+                    continue;
+                }
+                if have.spec == o.spec
+                    && o.labels()
+                        .iter()
+                        .all(|(k, v)| have.labels().get(k) == Some(v))
+                {
+                    continue;
+                }
+            }
+            let mut body = o.clone();
+            body.metadata.namespace = Some(ns.clone());
+            match api
+                .patch(
+                    name,
+                    &PatchParams::apply(FIELD_MANAGER).force(),
+                    &Patch::Apply(&body),
+                )
+                .await
+            {
+                Ok(written) => {
+                    tracing::info!(rule_set = %name, version = ?written.spec.version, "built-in CVE rule pack installed");
+                    rule_sets.insert(key, Arc::new(written));
+                }
+                Err(e) => {
+                    tracing::warn!(rule_set = %name, error = %short_error(&e), "installing a built-in CVE rule pack failed")
+                }
+            }
+        }
+        let stale: Vec<NsName> = rule_sets
+            .iter()
+            .filter(|((n, name), o)| {
+                *n == ns && ruleset::is_managed(o) && !wanted.contains_key(name)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale {
+            match api.delete(&key.1, &DeleteParams::default()).await {
+                Ok(_) => {
+                    tracing::info!(rule_set = %key.1, "deleted a CVE rule pack that is no longer installed");
+                    rule_sets.remove(&key);
+                }
+                Err(e) => {
+                    tracing::warn!(rule_set = %key.1, error = %short_error(&e), "deleting a CVE rule pack failed")
+                }
+            }
+        }
+    }
+
+    /// Writes the status of every `FastWafApiSpec` and `FastWafRuleSet` whose generation has
+    /// not been checked yet, or whose stored status differs.
+    async fn write_object_statuses(&mut self, env: &FetchEnv) {
+        let mut live = HashSet::new();
+        for ((ns, name), o) in env.api_specs.iter() {
+            let (uid, generation) = identity(&o.metadata);
+            live.insert(uid.clone());
+            let known = self
+                .object_status
+                .get(&uid)
+                .filter(|(g, _)| *g == generation);
+            let status = match known {
+                Some((_, s)) => s.clone(),
+                None => {
+                    let old = o.status.as_ref().map(|s| s.conditions.as_slice());
+                    let r = self.resolver.check_api_spec(o);
+                    to_json(&apispec::status(r, generation, old.unwrap_or_default()))
+                }
+            };
+            if to_json(&o.status) != status || known.is_none() {
+                let api: Api<FastWafApiSpec> = Api::namespaced(self.client.clone(), ns);
+                if !self
+                    .patch_object_status(&api, apispec::KIND, name, to_json(&o.status), &status)
+                    .await
+                {
+                    continue;
+                }
+            }
+            self.object_status.insert(uid, (generation, status));
+        }
+        for ((ns, name), o) in env.rule_sets.iter() {
+            let (uid, generation) = identity(&o.metadata);
+            live.insert(uid.clone());
+            let known = self
+                .object_status
+                .get(&uid)
+                .filter(|(g, _)| *g == generation);
+            let status = match known {
+                Some((_, s)) => s.clone(),
+                None => {
+                    let old = o.status.as_ref().map(|s| s.conditions.as_slice());
+                    let r = self.resolver.check_rule_set(o).await;
+                    to_json(&ruleset::status(r, generation, old.unwrap_or_default()))
+                }
+            };
+            if to_json(&o.status) != status || known.is_none() {
+                let api: Api<FastWafRuleSet> = Api::namespaced(self.client.clone(), ns);
+                if !self
+                    .patch_object_status(&api, ruleset::KIND, name, to_json(&o.status), &status)
+                    .await
+                {
+                    continue;
+                }
+            }
+            self.object_status.insert(uid, (generation, status));
+        }
+        self.object_status.retain(|uid, _| live.contains(uid));
+    }
+
+    /// Applies a status that differs from `stored`; false when it could not be written.
+    async fn patch_object_status<K>(
+        &self,
+        api: &Api<K>,
+        kind: &str,
+        name: &str,
+        stored: serde_json::Value,
+        status: &serde_json::Value,
+    ) -> bool
+    where
+        K: Clone + DeserializeOwned + Debug,
+    {
+        if stored == *status {
+            return true;
+        }
+        if !self.leading() {
+            return false;
+        }
+        let body = json!({"apiVersion": crd::API_VERSION, "kind": kind, "status": status});
+        let pp = PatchParams::apply(FIELD_MANAGER).force();
+        match api.patch_status(name, &pp, &Patch::Apply(&body)).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(kind, name, error = %short_error(&e), "status update failed");
+                false
+            }
+        }
+    }
+
+    async fn write_installation_status(&mut self) {
+        let Some(o) = self
+            .watches
+            .installations
+            .state()
+            .into_iter()
+            .find(|o| o.metadata.name.as_deref() == Some(installation::NAME))
+        else {
+            return;
+        };
+        let generation = o.metadata.generation.unwrap_or_default();
+        let old = o.status.clone().unwrap_or_default();
+        let (ok, reason, message) = match &self.installation_issue {
+            None => (true, "Accepted", "the settings are in force".to_owned()),
+            Some(m) => (
+                false,
+                "Invalid",
+                format!("{m}; the last good settings stay in force"),
+            ),
+        };
+        let summary = self.summary_written.as_ref().map(|(s, _)| s.clone());
+        let status = FastWafInstallationStatus {
+            conditions: vec![accepted(ok, reason, &message, generation, &old.conditions)],
+            observed_generation: Some(generation),
+            settings: installation::effective_settings(
+                &self.base,
+                &self.in_force,
+                self.installation.as_ref(),
+            ),
+            edition: summary
+                .as_ref()
+                .map_or(old.edition, |s| Some(s.edition.clone())),
+            license: summary
+                .as_ref()
+                .map_or(old.license, installation::license_status),
+        };
+        let api: Api<FastWafInstallation> = Api::all(self.client.clone());
+        self.patch_object_status(
+            &api,
+            installation::KIND,
+            installation::NAME,
+            to_json(&o.status),
+            &to_json(&status),
+        )
+        .await;
     }
 
     async fn resolve_all(
@@ -1395,10 +1716,10 @@ impl Ctl {
 
     async fn apply_glue(&mut self, plan: &mut Plan) {
         let res = self.resources();
-        let enabled = self.enabled.1.clone();
         let mut kinds: Vec<ApiResource> = Vec::new();
         for g in &self.plugins.glue {
-            if !enabled.contains(&g.gateway_kind()) {
+            let kind = g.gateway_kind();
+            if !self.enabled.1.contains(&kind) && !self.present.contains(&kind) {
                 continue;
             }
             for r in g.required_crds() {
@@ -1617,13 +1938,17 @@ impl Ctl {
             return Ok(());
         };
         run.pusher.set_pods(pods.clone());
-        let mut all = self.resolver.take_objects();
+        let all = self.resolver.take_objects();
         let SnapshotContents {
             settings: settings_digest,
             bindings: bindings_digest,
             list,
             objects,
-        } = plan.snapshot_contents(&mut all, self.cfg.unmapped.action)?;
+        } = plan.snapshot_contents(
+            &all,
+            self.cfg.unmapped.action,
+            self.in_force.runtime.clone(),
+        )?;
         let content: Vec<Digest> = list.iter().map(|o| o.digest).collect();
         let key = (content, settings_digest, bindings_digest);
         if run.published.as_ref() == Some(&key) {
@@ -2033,6 +2358,8 @@ impl Ctl {
                     last_objects: HashSet::new(),
                 });
                 self.written.clear();
+                self.object_status.clear();
+                self.state_loaded = false;
                 self.accepted = None;
                 self.license_state_stored = None;
                 self.summary_written = None;
@@ -2049,6 +2376,43 @@ impl Ctl {
             (false, None) => {}
         }
         Ok(())
+    }
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or_default()
+}
+
+/// Uid and generation of an object.
+fn identity(m: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta) -> (String, i64) {
+    (
+        m.uid.clone().unwrap_or_default(),
+        m.generation.unwrap_or_default(),
+    )
+}
+
+/// The `Accepted` condition of a FastWAF object; the transition time stays while the status
+/// does.
+pub(crate) fn accepted(
+    ok: bool,
+    reason: &str,
+    message: &str,
+    generation: i64,
+    old: &[Condition],
+) -> Condition {
+    let status = if ok { "True" } else { "False" };
+    let since = old
+        .iter()
+        .find(|c| c.r#type == crate::status::ACCEPTED && c.status == status)
+        .map(|c| c.last_transition_time.clone());
+    Condition {
+        r#type: crate::status::ACCEPTED.to_owned(),
+        status: status.to_owned(),
+        reason: reason.to_owned(),
+        message: message.chars().take(1024).collect(),
+        observed_generation: Some(generation),
+        last_transition_time: since
+            .unwrap_or_else(|| crate::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
     }
 }
 
@@ -2113,6 +2477,20 @@ pub async fn run_controller_with(
             () = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
     }
+    for plural in [
+        "fastwafpolicies",
+        "fastwafapispecs",
+        "fastwafrulesets",
+        "fastwafinstallations",
+    ] {
+        while !api_group_has(&client, crd::API_VERSION, plural).await {
+            tracing::warn!(crd = %format!("{plural}.{}", crd::GROUP), "FastWAF CRD not found; waiting");
+            tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+    }
     let has_grpc = api_group_has(&client, gw_version, "grpcroutes").await;
     let has_grants = api_group_has(
         &client,
@@ -2161,18 +2539,11 @@ pub async fn run_controller_with(
             })
             .collect(),
     };
-    let mut cm_namespaces = namespaces.clone();
-    if cfg.cve_packs.default == crate::config::OnOff::On
-        && !cm_namespaces.contains(&None)
-        && !cm_namespaces.contains(&Some(cfg.pod.namespace.clone()))
-    {
-        cm_namespaces.push(Some(cfg.pod.namespace.clone()));
-    }
-    let config_maps = Stores {
-        stores: cm_namespaces
+    let api_specs = Stores {
+        stores: namespaces
             .iter()
             .map(|ns| {
-                let api: Api<PartialObjectMeta<ConfigMap>> = match ns {
+                let api: Api<FastWafApiSpec> = match ns {
                     Some(ns) => Api::namespaced(client.clone(), ns),
                     None => Api::all(client.clone()),
                 };
@@ -2181,11 +2552,41 @@ pub async fn run_controller_with(
                     watcher::Config::default(),
                     Arc::clone(&notify),
                     shutdown.clone(),
-                    "configmaps",
+                    "fastwafapispecs",
                 )
             })
             .collect(),
     };
+    let own = Some(cfg.pod.namespace.clone());
+    let mut rule_namespaces = namespaces.clone();
+    if !rule_namespaces.contains(&None) && !rule_namespaces.contains(&own) {
+        rule_namespaces.push(own);
+    }
+    let rule_sets = Stores {
+        stores: rule_namespaces
+            .iter()
+            .map(|ns| {
+                let api: Api<FastWafRuleSet> = match ns {
+                    Some(ns) => Api::namespaced(client.clone(), ns),
+                    None => Api::all(client.clone()),
+                };
+                spawn_watch(
+                    api,
+                    watcher::Config::default(),
+                    Arc::clone(&notify),
+                    shutdown.clone(),
+                    "fastwafrulesets",
+                )
+            })
+            .collect(),
+    };
+    let installations = spawn_watch(
+        Api::<FastWafInstallation>::all(client.clone()),
+        watcher::Config::default(),
+        Arc::clone(&notify),
+        shutdown.clone(),
+        "fastwafinstallations",
+    );
     let namespace_labels = Stores {
         stores: namespaces
             .iter()
@@ -2255,7 +2656,9 @@ pub async fn run_controller_with(
                 "referencegrants",
             )],
         }),
-        config_maps,
+        api_specs,
+        rule_sets,
+        installations,
         pods,
     };
     tokio::select! {
@@ -2312,7 +2715,15 @@ pub async fn run_controller_with(
             r.set_payload_keys(cfg.payload_capture.validate().unwrap_or_default());
             r
         },
+        base: cfg.clone(),
+        in_force: InForce::helm(&cfg),
         cfg: cfg.clone(),
+        installation: None,
+        installation_issue: None,
+        last_good: LastGoodStore::new(client.clone(), &cfg.pod.namespace),
+        state_loaded: false,
+        object_status: HashMap::new(),
+        present: BTreeSet::new(),
         plugins,
         entitlements,
         metrics: Arc::clone(&metrics),

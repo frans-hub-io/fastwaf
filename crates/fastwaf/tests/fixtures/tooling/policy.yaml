@@ -11,4 +11,4 @@ spec:
     openapi:
       sources:
         - name: orders
-          configMapRef: {name: orders-openapi, key: orders.yaml}
+          apiSpecRef: {name: orders-openapi}

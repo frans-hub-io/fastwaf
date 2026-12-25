@@ -45,6 +45,7 @@ fn waf_part(b: &mut SnapshotBuilder) -> WafRefIr {
         baseline_policy: policy,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     };
     WafRefIr {
         settings: add(ObjectKind::Settings, to_canonical_vec(&settings).unwrap()),

@@ -371,25 +371,12 @@ spec:
                         items:
                           description: "`openapi.sources[]`."
                           properties:
-                            basePath:
-                              description: Base path override.
-                              maxLength: 1024
-                              minLength: 1
-                              nullable: true
-                              pattern: ^/
-                              type: string
-                            configMapRef:
-                              description: ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`).
+                            apiSpecRef:
+                              description: "`FastWafApiSpec` object. Another namespace needs a ReferenceGrant."
                               nullable: true
                               properties:
-                                key:
-                                  description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[-._a-zA-Z0-9]+$
-                                  type: string
                                 name:
-                                  description: ConfigMap name.
+                                  description: Object name.
                                   maxLength: 253
                                   minLength: 1
                                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -402,9 +389,15 @@ spec:
                                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
-                              - key
                               - name
                               type: object
+                            basePath:
+                              description: Base path override.
+                              maxLength: 1024
+                              minLength: 1
+                              nullable: true
+                              pattern: ^/
+                              type: string
                             file:
                               description: File under the controller's spec root.
                               nullable: true
@@ -427,33 +420,17 @@ spec:
                               description: Git source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
-                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                caCertificates:
+                                  description: |-
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 commit:
                                   description: |-
                                     Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without
@@ -503,6 +480,10 @@ spec:
                               x-kubernetes-validations:
                               - message: path must be relative and must not contain '..'
                                 rule: "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')"
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                             inline:
                               description: Inline document (≤ 256 KiB).
                               maxLength: 262144
@@ -522,33 +503,17 @@ spec:
                               description: OCI source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
-                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                caCertificates:
+                                  description: |-
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 digest:
                                   description: |-
                                     Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must
@@ -591,6 +556,11 @@ spec:
                               required:
                               - reference
                               type: object
+                              x-kubernetes-validations:
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                             refreshInterval:
                               description: |-
                                 Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
@@ -618,34 +588,14 @@ spec:
                                   minLength: 1
                                   nullable: true
                                   type: string
-                                publicKeyRef:
-                                  description: >-
-                                    Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a
-                                    ReferenceGrant.
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                publicKey:
+                                  description: Public key (PEM, ECDSA P-256 or Ed25519, at most 8 KiB).
+                                  maxLength: 8192
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: publicKey must hold a PEM public key
+                                    rule: self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')
                                 url:
                                   description: "`url` sources: URL of the detached signature (default `<url>.sig`)."
                                   maxLength: 2048
@@ -654,41 +604,23 @@ spec:
                                   pattern: ^https?://[^\s]+$
                                   type: string
                               required:
-                              - publicKeyRef
+                              - publicKey
                               type: object
                             url:
                               description: URL source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
+                                caCertificates:
                                   description: |-
-                                    CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
-                                    ReferenceGrant.
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 secretRef:
                                   description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
                                   nullable: true
@@ -711,12 +643,17 @@ spec:
                               required:
                               - url
                               type: object
+                              x-kubernetes-validations:
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                           required:
                           - name
                           type: object
                           x-kubernetes-validations:
-                          - message: exactly one of configMapRef, inline, file, url, git, oci is required
-                            rule: "[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+                          - message: exactly one of apiSpecRef, inline, file, url, git, oci is required
+                            rule: "[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1"
                         maxItems: 16
                         nullable: true
                         type: array
@@ -973,38 +910,29 @@ spec:
                         pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                         type: string
                       ruleSetRefs:
-                        description: User rule sets.
+                        description: |-
+                          Custom signatures: `FastWafRuleSet` objects of type `signatures`. Another namespace
+                          needs a ReferenceGrant.
                         items:
-                          description: "`signatures.ruleSetRefs[]`."
+                          description: |-
+                            A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                            needs a ReferenceGrant there.
                           properties:
-                            configMapRef:
-                              description: ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`).
-                              properties:
-                                key:
-                                  description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[-._a-zA-Z0-9]+$
-                                  type: string
-                                name:
-                                  description: ConfigMap name.
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                  type: string
-                                namespace:
-                                  description: Namespace; default the policy's namespace.
-                                  maxLength: 63
-                                  minLength: 1
-                                  nullable: true
-                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                  type: string
-                              required:
-                              - key
-                              - name
-                              type: object
+                            name:
+                              description: Object name.
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                            namespace:
+                              description: Namespace; default the policy's namespace.
+                              maxLength: 63
+                              minLength: 1
+                              nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
                           required:
-                          - configMapRef
+                          - name
                           type: object
                         maxItems: 8
                         nullable: true
@@ -1192,54 +1120,36 @@ spec:
                     type: object
                   virtualPatchRefs:
                     description: |-
-                      CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
-                      stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
-                      unique by `pack`).
+                      CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
+                      virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
+                      them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
                     items:
-                      description: "`virtualPatchRefs[]`: one CVE rule pack."
+                      description: |-
+                        A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                        needs a ReferenceGrant there.
                       properties:
-                        configMapRef:
-                          description: ConfigMap holding the pack; cross-namespace only with a ReferenceGrant.
-                          properties:
-                            key:
-                              description: Key in `data` or `binaryData`; default `<pack>.yaml`.
-                              maxLength: 253
-                              minLength: 1
-                              nullable: true
-                              pattern: ^[-._a-zA-Z0-9]+$
-                              type: string
-                            name:
-                              description: ConfigMap name.
-                              maxLength: 253
-                              minLength: 1
-                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                              type: string
-                            namespace:
-                              description: Namespace; default the policy's namespace.
-                              maxLength: 63
-                              minLength: 1
-                              nullable: true
-                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                              type: string
-                          required:
-                          - name
-                          type: object
-                        pack:
-                          description: Pack id; must equal the pack document's `metadata.name` (merge key).
+                        name:
+                          description: Object name.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        namespace:
+                          description: Namespace; default the policy's namespace.
                           maxLength: 63
                           minLength: 1
-                          pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                          nullable: true
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                       required:
-                      - configMapRef
-                      - pack
+                      - name
                       type: object
                     maxItems: 16
                     nullable: true
                     type: array
                     x-kubernetes-validations:
-                    - message: virtualPatchRefs must be unique by pack
-                      rule: self.all(a, self.exists_one(b, a.pack == b.pack))
+                    - message: virtualPatchRefs must be unique by name
+                      rule: self.all(a, self.exists_one(b, a.name == b.name))
                   virtualPatches:
                     description: Virtual patches.
                     items:
@@ -1697,25 +1607,12 @@ spec:
                         items:
                           description: "`openapi.sources[]`."
                           properties:
-                            basePath:
-                              description: Base path override.
-                              maxLength: 1024
-                              minLength: 1
-                              nullable: true
-                              pattern: ^/
-                              type: string
-                            configMapRef:
-                              description: ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`).
+                            apiSpecRef:
+                              description: "`FastWafApiSpec` object. Another namespace needs a ReferenceGrant."
                               nullable: true
                               properties:
-                                key:
-                                  description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[-._a-zA-Z0-9]+$
-                                  type: string
                                 name:
-                                  description: ConfigMap name.
+                                  description: Object name.
                                   maxLength: 253
                                   minLength: 1
                                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -1728,9 +1625,15 @@ spec:
                                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                               required:
-                              - key
                               - name
                               type: object
+                            basePath:
+                              description: Base path override.
+                              maxLength: 1024
+                              minLength: 1
+                              nullable: true
+                              pattern: ^/
+                              type: string
                             file:
                               description: File under the controller's spec root.
                               nullable: true
@@ -1753,33 +1656,17 @@ spec:
                               description: Git source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
-                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                caCertificates:
+                                  description: |-
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 commit:
                                   description: |-
                                     Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without
@@ -1829,6 +1716,10 @@ spec:
                               x-kubernetes-validations:
                               - message: path must be relative and must not contain '..'
                                 rule: "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')"
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                             inline:
                               description: Inline document (≤ 256 KiB).
                               maxLength: 262144
@@ -1848,33 +1739,17 @@ spec:
                               description: OCI source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
-                                  description: CA bundle (PEM) trusted instead of the public roots.
+                                caCertificates:
+                                  description: |-
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 digest:
                                   description: |-
                                     Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must
@@ -1917,6 +1792,11 @@ spec:
                               required:
                               - reference
                               type: object
+                              x-kubernetes-validations:
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                             refreshInterval:
                               description: |-
                                 Refresh interval of remote sources (Enterprise; default 5m, at least the controller's
@@ -1944,34 +1824,14 @@ spec:
                                   minLength: 1
                                   nullable: true
                                   type: string
-                                publicKeyRef:
-                                  description: >-
-                                    Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a
-                                    ReferenceGrant.
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                publicKey:
+                                  description: Public key (PEM, ECDSA P-256 or Ed25519, at most 8 KiB).
+                                  maxLength: 8192
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: publicKey must hold a PEM public key
+                                    rule: self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')
                                 url:
                                   description: "`url` sources: URL of the detached signature (default `<url>.sig`)."
                                   maxLength: 2048
@@ -1980,41 +1840,23 @@ spec:
                                   pattern: ^https?://[^\s]+$
                                   type: string
                               required:
-                              - publicKeyRef
+                              - publicKey
                               type: object
                             url:
                               description: URL source (Enterprise).
                               nullable: true
                               properties:
-                                caConfigMapRef:
+                                caCertificates:
                                   description: |-
-                                    CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
-                                    ReferenceGrant.
+                                    CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                    `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                  maxLength: 65536
+                                  minLength: 1
                                   nullable: true
-                                  properties:
-                                    key:
-                                      description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[-._a-zA-Z0-9]+$
-                                      type: string
-                                    name:
-                                      description: ConfigMap name.
-                                      maxLength: 253
-                                      minLength: 1
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                      type: string
-                                    namespace:
-                                      description: Namespace; default the policy's namespace.
-                                      maxLength: 63
-                                      minLength: 1
-                                      nullable: true
-                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                      type: string
-                                  required:
-                                  - key
-                                  - name
-                                  type: object
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: caCertificates must hold PEM certificates only
+                                    rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
                                 secretRef:
                                   description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
                                   nullable: true
@@ -2037,12 +1879,17 @@ spec:
                               required:
                               - url
                               type: object
+                              x-kubernetes-validations:
+                              - message: >-
+                                  caCertificates cannot be combined with secretRef; put the CA certificates into
+                                  key ca.crt of the Secret
+                                rule: "!(has(self.secretRef) && has(self.caCertificates))"
                           required:
                           - name
                           type: object
                           x-kubernetes-validations:
-                          - message: exactly one of configMapRef, inline, file, url, git, oci is required
-                            rule: "[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+                          - message: exactly one of apiSpecRef, inline, file, url, git, oci is required
+                            rule: "[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1"
                         maxItems: 16
                         nullable: true
                         type: array
@@ -2299,38 +2146,29 @@ spec:
                         pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                         type: string
                       ruleSetRefs:
-                        description: User rule sets.
+                        description: |-
+                          Custom signatures: `FastWafRuleSet` objects of type `signatures`. Another namespace
+                          needs a ReferenceGrant.
                         items:
-                          description: "`signatures.ruleSetRefs[]`."
+                          description: |-
+                            A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                            needs a ReferenceGrant there.
                           properties:
-                            configMapRef:
-                              description: ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`).
-                              properties:
-                                key:
-                                  description: Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[-._a-zA-Z0-9]+$
-                                  type: string
-                                name:
-                                  description: ConfigMap name.
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                  type: string
-                                namespace:
-                                  description: Namespace; default the policy's namespace.
-                                  maxLength: 63
-                                  minLength: 1
-                                  nullable: true
-                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                                  type: string
-                              required:
-                              - key
-                              - name
-                              type: object
+                            name:
+                              description: Object name.
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                            namespace:
+                              description: Namespace; default the policy's namespace.
+                              maxLength: 63
+                              minLength: 1
+                              nullable: true
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
                           required:
-                          - configMapRef
+                          - name
                           type: object
                         maxItems: 8
                         nullable: true
@@ -2518,54 +2356,36 @@ spec:
                     type: object
                   virtualPatchRefs:
                     description: |-
-                      CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
-                      stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
-                      unique by `pack`).
+                      CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
+                      virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
+                      them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
                     items:
-                      description: "`virtualPatchRefs[]`: one CVE rule pack."
+                      description: |-
+                        A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+                        needs a ReferenceGrant there.
                       properties:
-                        configMapRef:
-                          description: ConfigMap holding the pack; cross-namespace only with a ReferenceGrant.
-                          properties:
-                            key:
-                              description: Key in `data` or `binaryData`; default `<pack>.yaml`.
-                              maxLength: 253
-                              minLength: 1
-                              nullable: true
-                              pattern: ^[-._a-zA-Z0-9]+$
-                              type: string
-                            name:
-                              description: ConfigMap name.
-                              maxLength: 253
-                              minLength: 1
-                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                              type: string
-                            namespace:
-                              description: Namespace; default the policy's namespace.
-                              maxLength: 63
-                              minLength: 1
-                              nullable: true
-                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                              type: string
-                          required:
-                          - name
-                          type: object
-                        pack:
-                          description: Pack id; must equal the pack document's `metadata.name` (merge key).
+                        name:
+                          description: Object name.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        namespace:
+                          description: Namespace; default the policy's namespace.
                           maxLength: 63
                           minLength: 1
-                          pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                          nullable: true
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                       required:
-                      - configMapRef
-                      - pack
+                      - name
                       type: object
                     maxItems: 16
                     nullable: true
                     type: array
                     x-kubernetes-validations:
-                    - message: virtualPatchRefs must be unique by pack
-                      rule: self.all(a, self.exists_one(b, a.pack == b.pack))
+                    - message: virtualPatchRefs must be unique by name
+                      rule: self.all(a, self.exists_one(b, a.name == b.name))
                   virtualPatches:
                     description: Virtual patches.
                     items:

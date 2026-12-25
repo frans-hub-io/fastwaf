@@ -141,6 +141,7 @@ nav:
       - Conformance: gateway/conformance.md
   - Reference:
       - FastWafPolicy: reference/fastwafpolicy.md
+      - Specs, rule sets and installation: reference/configuration-objects.md
       - OpenAPI extensions: reference/openapi-extensions.md
       - Conditions and reasons: reference/conditions.md
       - Helm values: reference/helm-values.md

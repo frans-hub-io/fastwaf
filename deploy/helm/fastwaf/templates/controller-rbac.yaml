@@ -7,7 +7,7 @@
 {{- $kgOn := include "fastwaf.gatewayOn" (dict "root" . "kind" "kgateway") -}}
 {{- $istioOn := include "fastwaf.gatewayOn" (dict "root" . "kind" "istio") -}}
 {{- $traefikOn := include "fastwaf.gatewayOn" (dict "root" . "kind" "traefik") -}}
-{{- $traefikPatch := and (include "fastwaf.gatewayOn" (dict "root" . "kind" "traefik")) (eq (dig "traefik" "routeAttachment" "manual" $cfg) "patch") -}}
+{{- $traefikPatch := include "fastwaf.routePatch" . -}}
 {{- $glueVerbs := list "get" "list" "watch" "create" "update" "patch" "delete" -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -19,6 +19,12 @@ rules:
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gatewayclasses, referencegrants]
     verbs: [get, list, watch]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafinstallations]
+    verbs: [get, list, watch]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafinstallations/status]
+    verbs: [patch]
   {{- if not $watchNamespaces }}
   {{- if $egOn }}
   - apiGroups: [gateway.envoyproxy.io]
@@ -93,11 +99,23 @@ rules:
     verbs: [list, watch]
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, list, watch, create]
+    verbs: [get, list, create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [fastwaf-controller-state, fastwaf-license-state, fastwaf-entitlements]
+    resourceNames:
+      - fastwaf-controller-state
+      - fastwaf-license-state
+      - fastwaf-entitlements
+      {{- range $i := until 64 }}
+      - fastwaf-last-good-{{ $i }}
+      {{- end }}
     verbs: [update, delete]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafrulesets]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafrulesets/status]
+    verbs: [patch]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [referencegrants]
     verbs: [create]

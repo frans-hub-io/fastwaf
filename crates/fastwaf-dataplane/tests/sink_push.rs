@@ -85,6 +85,7 @@ fn snapshot(sequence: u64, monitor: bool) -> (Manifest, HashMap<Digest, Arc<[u8]
         baseline_policy: baseline,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     })
     .expect("settings");
     let now = chrono::DateTime::<Utc>::from(std::time::SystemTime::now());

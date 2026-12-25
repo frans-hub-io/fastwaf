@@ -150,8 +150,8 @@ pub mod codes {
     /// A `disabledPacks`, `disabledRules` or `virtualPatchDefaults: false` setting names a pack
     /// or pack rule that `enforcedPacks` keeps on (it keeps applying).
     pub const POLICY_PACK_ENFORCED: &str = "policy.packEnforced";
-    /// The installed CVE rule packs could not be read in full (ConfigMap missing or
-    /// unreadable, or a pack document invalid); the last good packs keep applying.
+    /// An installed CVE rule pack could not be read in full (a pack object does not
+    /// load or compile); its last good version keeps applying.
     pub const POLICY_PACK_DEFAULTS_UNAVAILABLE: &str = "policy.packDefaultsUnavailable";
     /// An inline virtual patch or a referenced pack uses the id of an installed pack rule.
     pub const POLICY_PACK_ID_CONFLICT: &str = "policy.packIdConflict";
