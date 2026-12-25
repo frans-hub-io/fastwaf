@@ -1315,7 +1315,7 @@ pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
         Vec::new()
     };
 
-    let delivery = |_: &BTreeSet<Digest>| DeliveryState::Pending {
+    let delivery = |_: &crate::crd::ParentReference, _: &BTreeSet<Digest>| DeliveryState::Pending {
         message: NOT_DELIVERED.to_owned(),
     };
     let status_input = StatusInput {

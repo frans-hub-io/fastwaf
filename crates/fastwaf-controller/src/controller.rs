@@ -65,6 +65,7 @@ use crate::entitlements::{
 use crate::freeze::{
     ACCEPTED_CONFIG_MAP_PREFIX, EnterpriseSubset, MAX_SUBSET_BYTES, RECOVERY_KEY, SUBSET_KEY,
 };
+use crate::gateway_waf::{GatewayPart, GatewayWaf};
 use crate::installation::{
     self, FastWafInstallation, FastWafInstallationSpec, FastWafInstallationStatus, InForce,
 };
@@ -75,7 +76,7 @@ use crate::model::{
     ClassView, GatewayView, NsName, PolicyView, RouteView, World, gateway_api_resource,
 };
 use crate::plan::{
-    Issue, Plan, PlanInput, SnapshotContents, USER_POLICY_KINDS, UserPolicies, plan,
+    Issue, Plan, PlanInput, SnapshotContents, USER_POLICY_KINDS, UserPolicies, plan, plan_gateway,
 };
 use crate::plugin::{ControllerPlugins, ReferenceGrantIndex, SourceLimits};
 use crate::ruleset::{self, FastWafRuleSet};
@@ -120,6 +121,9 @@ pub struct ControllerOptions {
     /// it has seen on the license Secret or the license state ConfigMap; an explicit clock is
     /// passed as is.
     pub clock: Option<ClockFn>,
+    /// Joins the gateway controller of this process: the policies of the Gateways FastWAF
+    /// serves with its own proxy.
+    pub gateway: Option<Arc<GatewayWaf>>,
 }
 
 /// Runs the controller until `shutdown` (contract §2.3 entry point). Uses the in-cluster
@@ -467,6 +471,7 @@ struct Ctl {
     license_state: Option<Arc<dyn LicenseStateStore>>,
     license_state_stored: Option<Option<Vec<u8>>>,
     clock: Option<ClockFn>,
+    gateway: Option<Arc<GatewayWaf>>,
     accepted: Option<HashMap<String, Accepted>>,
     lost: BTreeSet<PolicyKey>,
     entitlement: Option<EntitlementState>,
@@ -1311,9 +1316,14 @@ impl Ctl {
         }
         let user = self.user_policies(&enabled).await;
         let glue: Vec<Arc<dyn GlueGenerator>> = self.plugins.glue.clone();
+        let own = match &self.gateway {
+            Some(_) => world.own_gateways(),
+            None => BTreeSet::new(),
+        };
+        let others = analysis.without(&own);
         let input = PlanInput {
             world: &world,
-            analysis: &analysis,
+            analysis: &others,
             resolutions: &resolutions,
             glue: &glue,
             enabled: &enabled,
@@ -1329,6 +1339,40 @@ impl Ctl {
         let mut plan = plan(&input, &mut self.resolver)
             .instrument(phase_span("fastwaf.reconcile.compile"))
             .await;
+        if let Some(gateway) = self.gateway.clone() {
+            plan.set_ancestors(&world, &analysis);
+            for request in gateway.requests(&world) {
+                let key = request.gateway.clone();
+                if !own.contains(&key) {
+                    continue;
+                }
+                let Some(covers) = request.known(&world) else {
+                    continue;
+                };
+                let routes = covers.iter().map(|r| (r.key.clone(), r.listeners.clone()));
+                let of_gateway = analysis.for_gateway(&key, routes);
+                let input = PlanInput {
+                    analysis: &of_gateway,
+                    ..input.clone()
+                };
+                let made = plan_gateway(&input, &mut self.resolver).await;
+                if lost.is_empty() && self.leading() {
+                    let part = made
+                        .snapshot_contents(
+                            self.resolver.objects(),
+                            self.cfg.unmapped.action,
+                            self.in_force.runtime.clone(),
+                        )
+                        .map(|contents| GatewayPart {
+                            uid: request.uid,
+                            contents,
+                            covers,
+                        });
+                    gateway.answer(&key, part.map_err(|e| e.to_string()));
+                }
+                plan.absorb(&key, made);
+            }
+        }
         self.metrics
             .compile_duration
             .get_or_create(&crate::metrics::KindLabels { kind: "POLICY" })
@@ -1992,7 +2036,23 @@ impl Ctl {
         Ok(())
     }
 
-    fn delivery(&self, contributions: &BTreeSet<Digest>) -> DeliveryState {
+    fn delivery(
+        &self,
+        ancestor: &crd::ParentReference,
+        own: &BTreeSet<NsName>,
+        contributions: &BTreeSet<Digest>,
+    ) -> DeliveryState {
+        if let Some(gateway) = &self.gateway
+            && ancestor.kind.as_deref() == Some("Gateway")
+        {
+            let key = (
+                ancestor.namespace.clone().unwrap_or_default(),
+                ancestor.name.clone(),
+            );
+            if own.contains(&key) {
+                return gateway.delivery(&key, contributions);
+            }
+        }
         let Some(run) = &self.run else {
             return DeliveryState::Pending {
                 message: "not the leader".into(),
@@ -2076,9 +2136,11 @@ impl Ctl {
         self.metrics
             .client_ip_suspect_bindings
             .set(i64::try_from(client_ip.suspect_bindings).unwrap_or(i64::MAX));
+        let own = world.own_gateways();
         for p in &world.policies {
             let status = {
-                let delivery = |c: &BTreeSet<Digest>| self.delivery(c);
+                let delivery =
+                    |a: &crd::ParentReference, c: &BTreeSet<Digest>| self.delivery(a, &own, c);
                 let input = StatusInput {
                     controller_name: &self.cfg.controller_name,
                     analysis: &last.analysis,
@@ -2331,6 +2393,11 @@ impl Ctl {
 
     fn on_leader(&mut self, status: &LeaderStatus) -> anyhow::Result<()> {
         self.metrics.leader.set(i64::from(status.leading));
+        if !status.leading
+            && let Some(g) = &self.gateway
+        {
+            g.lead(status);
+        }
         match (status.leading, &self.run) {
             (true, Some(r)) if r.epoch == status.epoch => {}
             (true, _) => {
@@ -2363,6 +2430,9 @@ impl Ctl {
                 self.accepted = None;
                 self.license_state_stored = None;
                 self.summary_written = None;
+                if let Some(g) = &self.gateway {
+                    g.lead(status);
+                }
                 tracing::info!(epoch = status.epoch, "became leader");
             }
             (false, Some(_)) => {
@@ -2743,6 +2813,7 @@ pub async fn run_controller_with(
         license_state: options.license_state.clone(),
         license_state_stored: None,
         clock: options.clock.clone(),
+        gateway: options.gateway.clone(),
         accepted: None,
         lost: BTreeSet::new(),
         entitlement: None,
@@ -2801,7 +2872,15 @@ pub async fn run_controller_with(
         let wait_full = next_full.saturating_duration_since(Instant::now());
         tokio::select! {
             () = shutdown.cancelled() => break,
-            () = notify.notified() => {
+            () = async {
+                match &options.gateway {
+                    Some(g) => tokio::select! {
+                        () = notify.notified() => {}
+                        () = g.asked() => {}
+                    },
+                    None => notify.notified().await,
+                }
+            } => {
                 tokio::time::sleep(debounce).await;
                 next_full = Instant::now();
             }

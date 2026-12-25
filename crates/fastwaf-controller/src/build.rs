@@ -973,7 +973,12 @@ impl Resolver {
         );
     }
 
-    /// Objects built in this pass.
+    /// Objects built in this pass (see [`Resolver::take_objects`]).
+    pub fn objects(&self) -> &Objects {
+        &self.objects
+    }
+
+    /// Takes the objects built in this pass.
     pub fn take_objects(&mut self) -> Objects {
         std::mem::take(&mut self.objects)
     }

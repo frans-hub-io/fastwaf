@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use fastwaf_core::{Digest, SnapshotError};
+use fastwaf_controller::leader::LeaderStatus;
+use fastwaf_controller::model::RouteKey;
+use fastwaf_controller::{GatewayDelivery, GatewayRequest, GatewayRoute, GatewayWaf};
+use fastwaf_core::{Digest, RouteKind, SnapshotError};
 use fastwaf_gw_model::builder::SnapshotBuilder;
 use fastwaf_gw_model::ir::{RouteKindIr, WafRefIr};
 use fastwaf_snapshot::ObjectKind;
@@ -30,6 +33,84 @@ pub trait WafSource: Debug + Send + Sync {
 
     /// Changes whenever an earlier answer may no longer hold.
     fn changes(&self) -> watch::Receiver<u64>;
+
+    /// The leadership to follow. `None`: this controller elects its own leader.
+    fn leader(&self) -> Option<watch::Receiver<LeaderStatus>> {
+        None
+    }
+
+    /// What the proxies of every Gateway serve, after each pass of the leader.
+    fn report(&self, _delivery: BTreeMap<NsName, GatewayDelivery>) {}
+}
+
+fn controller_name(n: &NsName) -> fastwaf_controller::model::NsName {
+    (n.namespace.clone(), n.name.clone())
+}
+
+impl WafSource for GatewayWaf {
+    fn waf_part(&self, request: &WafRequest) -> Result<Arc<WafPart>, String> {
+        let routes = request.routes.iter().map(|r| GatewayRoute {
+            key: RouteKey {
+                kind: match r.kind {
+                    RouteKindIr::Grpc => RouteKind::GrpcRoute,
+                    _ => RouteKind::HttpRoute,
+                },
+                namespace: r.name.namespace.clone(),
+                name: r.name.name.clone(),
+            },
+            generation: r.generation,
+            rules: r.rules,
+            listeners: r.listeners.clone(),
+        });
+        let part = self.ask(GatewayRequest {
+            gateway: controller_name(&request.gateway),
+            uid: request.gateway_uid.clone(),
+            listeners: request.listeners.clone(),
+            routes: routes.collect(),
+        })?;
+        let objects = part
+            .contents
+            .list
+            .iter()
+            .filter_map(|o| {
+                let object = WafObject {
+                    kind: o.kind,
+                    bytes: Arc::clone(part.contents.objects.get(&o.digest)?),
+                    plugin: o.plugin.clone(),
+                };
+                Some((o.digest, object))
+            })
+            .collect();
+        let covers = part.covers.iter().map(|r| WafRoute {
+            kind: match r.key.kind {
+                RouteKind::GrpcRoute => RouteKindIr::Grpc,
+                _ => RouteKindIr::Http,
+            },
+            name: NsName::new(&r.key.namespace, &r.key.name),
+            generation: r.generation,
+            rules: r.rules,
+            listeners: r.listeners.clone(),
+        });
+        Ok(Arc::new(WafPart {
+            settings: Some(part.contents.settings),
+            bindings: Some(part.contents.bindings),
+            objects,
+            covers: covers.collect(),
+        }))
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        GatewayWaf::changes(self)
+    }
+
+    fn leader(&self) -> Option<watch::Receiver<LeaderStatus>> {
+        Some(GatewayWaf::leader(self))
+    }
+
+    fn report(&self, delivery: BTreeMap<NsName, GatewayDelivery>) {
+        let named = delivery.into_iter().map(|(k, d)| (controller_name(&k), d));
+        GatewayWaf::report(self, named.collect());
+    }
 }
 
 /// What the controller is about to publish for one Gateway.

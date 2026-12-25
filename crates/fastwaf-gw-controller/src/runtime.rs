@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use fastwaf_controller::GatewayDelivery;
 use fastwaf_controller::leader::{
     self, ElectionTiming, Elector, EpochStore, LeaderStatus, SystemClock,
 };
@@ -717,6 +718,7 @@ impl Ctl {
         self.provision(&mut leading, &plans, &held).await;
         self.snapshots(&mut leading, &plans, &held).await;
         self.events(&mut leading, &plans).await;
+        self.report(&leading, &world);
         self.metrics
             .set_overrides(&override_series(plans.iter().map(|(k, p)| (k, p))));
         self.metrics.set_leading(true, plans.len());
@@ -1243,6 +1245,28 @@ impl Ctl {
         }
     }
 
+    /// Tells the WAF source what the proxies serve, for the status of the policies.
+    fn report(&self, leading: &Leading, world: &GwWorld) {
+        let delivery = leading.pushers.iter().map(|(key, gp)| {
+            let mut out = GatewayDelivery {
+                error: gp.error.clone(),
+                ..GatewayDelivery::default()
+            };
+            if let Some(obs) = world.dataplanes.get(key) {
+                out.ready = obs.ready_pods;
+                out.applied = obs.ready_applied.clone();
+            }
+            if out.error.is_none() {
+                out.error = gp.pusher.pods().iter().find_map(|s| {
+                    let e = s.failure.as_ref()?.errors.first()?;
+                    Some(format!("proxy {}: {}: {}", s.name, e.code, e.message))
+                });
+            }
+            (key.clone(), out)
+        });
+        self.waf.0.report(delivery.collect());
+    }
+
     async fn events(&mut self, leading: &mut Leading, plans: &[(NsName, GatewayPlan)]) {
         let mut current = HashSet::new();
         for (_, plan) in plans {
@@ -1554,33 +1578,40 @@ pub(crate) async fn run(
 
     let pod_name = env("POD_NAME").unwrap_or_else(|| "fastwaf-gateway-controller".into());
     let identity = leader::identity_for(&pod_name);
-    let (tx, mut leader_rx) = watch::channel(LeaderStatus::default());
-    let leader_notify = Arc::clone(&notify);
-    let on_change: Arc<dyn Fn(&LeaderStatus) + Send + Sync> = Arc::new(move |st: &LeaderStatus| {
-        tracing::info!(leading = st.leading, epoch = st.epoch, "leadership changed");
-        leader_notify.notify_one();
-    });
     let election_stop = CancellationToken::new();
-    let election = tokio::spawn(leader::run(
-        Api::<Lease>::namespaced(client.clone(), &ns),
-        LEASE.to_owned(),
-        Some(EpochStore::new(
-            Api::<ConfigMap>::namespaced(client.clone(), &ns),
-            STATE_CONFIG_MAP,
-        )),
-        Elector::new(
-            identity.clone(),
-            ElectionTiming {
-                lease_duration: Duration::from_secs(15),
-                renew_deadline: Duration::from_secs(10),
-                retry_period: Duration::from_secs(2),
-            },
-            SystemClock::default(),
-        ),
-        tx,
-        election_stop.clone(),
-        on_change,
-    ));
+    let (mut leader_rx, election) = match waf.0.leader() {
+        Some(rx) => (rx, None),
+        None => {
+            let leader_notify = Arc::clone(&notify);
+            let on_change: Arc<dyn Fn(&LeaderStatus) + Send + Sync> =
+                Arc::new(move |st: &LeaderStatus| {
+                    tracing::info!(leading = st.leading, epoch = st.epoch, "leadership changed");
+                    leader_notify.notify_one();
+                });
+            let (tx, rx) = watch::channel(LeaderStatus::default());
+            let election = tokio::spawn(leader::run(
+                Api::<Lease>::namespaced(client.clone(), &ns),
+                LEASE.to_owned(),
+                Some(EpochStore::new(
+                    Api::<ConfigMap>::namespaced(client.clone(), &ns),
+                    STATE_CONFIG_MAP,
+                )),
+                Elector::new(
+                    identity.clone(),
+                    ElectionTiming {
+                        lease_duration: Duration::from_secs(15),
+                        renew_deadline: Duration::from_secs(10),
+                        retry_period: Duration::from_secs(2),
+                    },
+                    SystemClock::default(),
+                ),
+                tx,
+                election_stop.clone(),
+                on_change,
+            ));
+            (rx, Some(election))
+        }
+    };
     let recorder = Recorder::new(
         client.clone(),
         Reporter {
@@ -1637,7 +1668,9 @@ pub(crate) async fn run(
     }
     ctl.leading = None;
     election_stop.cancel();
-    let _ = election.await;
+    if let Some(election) = election {
+        let _ = election.await;
+    }
     Ok(())
 }
 

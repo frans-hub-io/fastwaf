@@ -1,11 +1,11 @@
 //! `fastwaf controller` and `fastwaf crd` (contract §10.2, §10.4).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Args;
-use fastwaf_controller::{ControllerConfig, ControllerOptions};
+use fastwaf_controller::{ControllerConfig, ControllerOptions, GatewayWaf};
 use fastwaf_dataplane::config::LogFormat;
 use tokio_util::sync::CancellationToken;
 
@@ -34,17 +34,10 @@ pub fn run_controller(args: &ControllerArgs) -> ExitCode {
 
 /// Runs the controller with the plugins and licensing of `wiring`.
 pub fn run_controller_wired(args: &ControllerArgs, wiring: &Wiring) -> ExitCode {
-    let cfg = match ControllerConfig::load(args.config.as_deref()) {
+    let cfg = match load(args.config.as_deref()) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("configuration error: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
-    if let Err(e) = cfg.check_identity() {
-        eprintln!("configuration error: {e}");
-        return ExitCode::from(2);
-    }
     let format = if cfg.log_format == "text" {
         LogFormat::Text
     } else {
@@ -58,23 +51,11 @@ pub fn run_controller_wired(args: &ControllerArgs, wiring: &Wiring) -> ExitCode 
     let code = rt.block_on(async {
         let token = CancellationToken::new();
         tokio::spawn(crate::cli::shutdown_signal(token.clone()));
-        let plugins = (wiring.controller_plugins)(&cfg);
-        let licensing = (wiring.licensing)(&cfg);
-        let options = ControllerOptions {
-            serve_admin: true,
-            edition: Some(wiring.edition),
-            license_state: licensing.state.clone(),
-            ..ControllerOptions::default()
+        let result = match client().await {
+            Ok(client) => run(cfg, wiring, client, None, token).await,
+            Err(e) => Err(e),
         };
-        match fastwaf_controller::run_controller_with_options(
-            plugins,
-            Arc::clone(&licensing.entitlements),
-            cfg,
-            token,
-            options,
-        )
-        .await
-        {
+        match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!(error = %e, "controller failed");
@@ -84,4 +65,53 @@ pub fn run_controller_wired(args: &ControllerArgs, wiring: &Wiring) -> ExitCode 
     });
     telemetry.shutdown();
     code
+}
+
+/// Loads and checks the controller configuration; a problem is printed.
+pub(crate) fn load(path: Option<&Path>) -> Result<ControllerConfig, ExitCode> {
+    let checked = ControllerConfig::load(path)
+        .map_err(|e| e.to_string())
+        .and_then(|c| match c.check_identity() {
+            Ok(()) => Ok(c),
+            Err(e) => Err(e.to_string()),
+        });
+    checked.map_err(|e| {
+        eprintln!("configuration error: {e}");
+        ExitCode::from(2)
+    })
+}
+
+/// An API client from the in-cluster configuration or `KUBECONFIG`.
+pub(crate) async fn client() -> anyhow::Result<kube::Client> {
+    fastwaf_snapshot::tls::ensure_crypto_provider();
+    Ok(kube::Client::try_default().await?)
+}
+
+/// Runs the WAF controller with the plugins and licensing of `wiring`; `gateway` joins the
+/// gateway controller of this process.
+pub(crate) async fn run(
+    cfg: ControllerConfig,
+    wiring: &Wiring,
+    client: kube::Client,
+    gateway: Option<Arc<GatewayWaf>>,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    let plugins = (wiring.controller_plugins)(&cfg);
+    let licensing = (wiring.licensing)(&cfg);
+    let options = ControllerOptions {
+        serve_admin: true,
+        edition: Some(wiring.edition),
+        license_state: licensing.state.clone(),
+        gateway,
+        ..ControllerOptions::default()
+    };
+    fastwaf_controller::run_controller_with(
+        client,
+        plugins,
+        licensing.entitlements,
+        cfg,
+        shutdown,
+        options,
+    )
+    .await
 }

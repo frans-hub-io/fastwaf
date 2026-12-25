@@ -564,7 +564,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),
-        Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd),
+        Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd, wiring),
         Command::Snapshot {
             command: SnapshotCommand::Inspect(args),
         } => crate::inspect::run_inspect(&args),

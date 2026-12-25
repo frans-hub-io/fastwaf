@@ -63,7 +63,7 @@ pub use crate::status::{
 use crate::waf::{WafHandle, WafRequest, WafRoute};
 
 /// The `controllerName` this controller implements.
-pub const CONTROLLER_NAME: &str = "fastwaf.franshub.io/gateway";
+pub const CONTROLLER_NAME: &str = fastwaf_controller::GATEWAY_CONTROLLER_NAME;
 /// `GatewayClass.status.supportedFeatures` (GW-23, plus `TLSRouteModeMixed` after the kind
 /// conformance run of amendment A2), sorted.
 pub const SUPPORTED_FEATURES: [&str; 32] = [

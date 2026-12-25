@@ -324,6 +324,57 @@ pub fn analyze(world: &World) -> Analysis {
 }
 
 impl Analysis {
+    /// The analysis without the Gateways `skip` names: their own policies, and the attachments
+    /// of routes to them.
+    pub fn without(&self, skip: &BTreeSet<NsName>) -> Analysis {
+        if skip.is_empty() {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        out.winners.retain(|k, _| match k {
+            AttachKey::Gateway(g) | AttachKey::Listener(g, _) => !skip.contains(g),
+            AttachKey::Route(_) | AttachKey::Rule(..) => true,
+        });
+        for atts in out.attachments.values_mut() {
+            atts.retain(|x| !skip.contains(&x.gateway));
+        }
+        out.attachments.retain(|_, atts| !atts.is_empty());
+        out.covered.retain(|g| !skip.contains(g));
+        out
+    }
+
+    /// The analysis of the Gateway `gateway` alone, with the listeners each route attaches to
+    /// as its own controller determined them.
+    pub fn for_gateway(
+        &self,
+        gateway: &NsName,
+        routes: impl IntoIterator<Item = (RouteKey, Vec<String>)>,
+    ) -> Analysis {
+        let attachments: BTreeMap<RouteKey, Vec<Attachment>> = routes
+            .into_iter()
+            .map(|(r, listeners)| {
+                let gateway = gateway.clone();
+                (r, vec![Attachment { gateway, listeners }])
+            })
+            .collect();
+        let winners = self
+            .winners
+            .iter()
+            .filter(|(k, _)| match k {
+                AttachKey::Gateway(g) | AttachKey::Listener(g, _) => g == gateway,
+                AttachKey::Route(r) | AttachKey::Rule(r, _) => attachments.contains_key(r),
+            })
+            .map(|(k, p)| (k.clone(), p.clone()))
+            .collect();
+        Analysis {
+            targets: self.targets.clone(),
+            winners,
+            conflicts: BTreeMap::new(),
+            attachments,
+            covered: BTreeSet::from([gateway.clone()]),
+        }
+    }
+
     /// The contributing policies for an anchor, least specific first.
     pub fn chain(&self, anchor: &Anchor) -> Vec<(Level, PolicyKey)> {
         let mut out = Vec::new();

@@ -128,6 +128,7 @@ impl UserPolicies {
 }
 
 /// Inputs of [`plan`].
+#[derive(Clone)]
 pub struct PlanInput<'a> {
     /// Watched objects.
     pub world: &'a World,
@@ -198,6 +199,56 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Recomputes the ancestors of every policy from `analysis`.
+    pub fn set_ancestors(&mut self, world: &World, analysis: &Analysis) {
+        self.ancestors = world
+            .policies
+            .iter()
+            .map(|p| (p.key.clone(), ancestors_of(analysis, &p.key)))
+            .collect();
+    }
+
+    /// Takes over what `own`, the plan of the Gateway `gateway` alone ([`plan_gateway`]), says
+    /// about its policies.
+    pub fn absorb(&mut self, gateway: &NsName, own: Plan) {
+        fn here(anc: &ParentReference, g: &NsName) -> bool {
+            anc.kind.as_deref() == Some("Gateway")
+                && anc.namespace.as_deref() == Some(g.0.as_str())
+                && anc.name == g.1
+        }
+        fn take<T>(
+            to: &mut BTreeMap<PolicyKey, BTreeMap<ParentReference, T>>,
+            from: BTreeMap<PolicyKey, BTreeMap<ParentReference, T>>,
+            g: &NsName,
+        ) {
+            for (p, by_ancestor) in from {
+                let own: Vec<_> = by_ancestor
+                    .into_iter()
+                    .filter(|(a, _)| here(a, g))
+                    .collect();
+                if !own.is_empty() {
+                    to.entry(p).or_default().extend(own);
+                }
+            }
+        }
+        fn add(to: &mut BTreeMap<PolicyKey, Vec<String>>, from: BTreeMap<PolicyKey, Vec<String>>) {
+            for (p, messages) in from {
+                let list = to.entry(p).or_default();
+                for m in messages {
+                    if !list.contains(&m) {
+                        list.push(m);
+                    }
+                }
+            }
+        }
+        take(&mut self.contributions, own.contributions, gateway);
+        take(&mut self.issues, own.issues, gateway);
+        take(&mut self.merge_fallbacks, own.merge_fallbacks, gateway);
+        add(&mut self.merge_errors, own.merge_errors);
+        add(&mut self.warnings, own.warnings);
+        self.effective.extend(own.effective);
+    }
+
     /// A plan with nothing in it.
     pub fn empty() -> Self {
         let placeholder = Digest::sha256(b"");
@@ -395,6 +446,22 @@ struct Planner<'a, 'r> {
     per_gateway: BTreeMap<NsName, Vec<GatewayContribution>>,
     failed: BTreeSet<Vec<(Level, PolicyKey)>>,
     kinds: HashMap<NsName, Result<Arc<dyn GlueGenerator>, Issue>>,
+}
+
+impl<'a, 'r> Planner<'a, 'r> {
+    fn new(input: &'a PlanInput<'a>, resolver: &'r mut Resolver) -> Self {
+        Planner {
+            input,
+            resolver,
+            plan: Plan::empty(),
+            settings: BTreeMap::new(),
+            served: BTreeMap::new(),
+            refused: None,
+            per_gateway: BTreeMap::new(),
+            failed: BTreeSet::new(),
+            kinds: HashMap::new(),
+        }
+    }
 }
 
 impl Planner<'_, '_> {
@@ -1011,30 +1078,11 @@ fn strip_stale_filters(rules: &mut [Value], keep: &BTreeSet<String>) -> bool {
     changed
 }
 
-/// Computes the desired state.
-pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
-    let mut pl = Planner {
-        input,
-        resolver,
-        plan: Plan::empty(),
-        settings: BTreeMap::new(),
-        served: BTreeMap::new(),
-        refused: None,
-        per_gateway: BTreeMap::new(),
-        failed: BTreeSet::new(),
-        kinds: HashMap::new(),
-    };
+/// Computes the effective policy at every place a policy is attached to, and the bindings of the
+/// routes of the covered Gateways.
+async fn bind_routes(pl: &mut Planner<'_, '_>) -> Vec<RouteBindingIr> {
+    let input = pl.input;
     let a = input.analysis;
-    for p in &input.world.policies {
-        pl.plan
-            .ancestors
-            .insert(p.key.clone(), ancestors_of(a, &p.key));
-    }
-    for g in &a.covered {
-        let k = pl.kind_of(g);
-        pl.plan.gateways.insert(g.clone(), k);
-    }
-
     let winners: Vec<(AttachKey, PolicyKey)> = a
         .winners
         .iter()
@@ -1104,20 +1152,20 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             }
         }
         let subject = r.display();
-        let Some(route_eff) = pl.bind(&chains, Some((&subject, &r.namespace))).await else {
-            continue;
-        };
-        if chains.len() > 1 {
-            let gateways: BTreeSet<NsName> = parents.iter().map(|(g, _)| g.clone()).collect();
-            pl.per_route_gateways(&gateways, &route_eff);
+        let route_eff = pl.bind(&chains, Some((&subject, &r.namespace))).await;
+        if let Some(eff) = &route_eff {
+            if chains.len() > 1 {
+                let gateways: BTreeSet<NsName> = parents.iter().map(|(g, _)| g.clone()).collect();
+                pl.per_route_gateways(&gateways, eff);
+            }
+            route_bindings.push(RouteBindingIr {
+                kind: r.kind,
+                namespace: r.namespace.clone(),
+                name: r.name.clone(),
+                rule: None,
+                policy: eff.digest,
+            });
         }
-        route_bindings.push(RouteBindingIr {
-            kind: r.kind,
-            namespace: r.namespace.clone(),
-            name: r.name.clone(),
-            rule: None,
-            policy: route_eff.digest,
-        });
         let rule_count = input.world.routes.get(r).map_or(0, |x| x.rule_names.len());
         for i in 0..rule_count {
             let Ok(i) = u32::try_from(i) else {
@@ -1145,7 +1193,7 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                         parents.iter().map(|(g, _)| g.clone()).collect();
                     pl.per_route_gateways(&gateways, &eff);
                 }
-                if eff.digest != route_eff.digest {
+                if route_eff.as_ref().is_none_or(|e| e.digest != eff.digest) {
                     route_bindings.push(RouteBindingIr {
                         kind: r.kind,
                         namespace: r.namespace.clone(),
@@ -1157,6 +1205,38 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             }
         }
     }
+    route_bindings
+}
+
+/// The plan of one Gateway served by FastWAF's own proxy. `input.analysis` comes from
+/// [`Analysis::for_gateway`]. There is no glue: the proxy asks for a route's policy by its
+/// binding.
+pub async fn plan_gateway(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
+    let mut pl = Planner::new(input, resolver);
+    for p in &input.world.policies {
+        pl.plan
+            .ancestors
+            .insert(p.key.clone(), ancestors_of(input.analysis, &p.key));
+    }
+    let routes = bind_routes(&mut pl).await;
+    finish(pl, routes, Vec::new())
+}
+
+/// Computes the desired state.
+pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
+    let mut pl = Planner::new(input, resolver);
+    let a = input.analysis;
+    for p in &input.world.policies {
+        pl.plan
+            .ancestors
+            .insert(p.key.clone(), ancestors_of(a, &p.key));
+    }
+    for g in &a.covered {
+        let k = pl.kind_of(g);
+        pl.plan.gateways.insert(g.clone(), k);
+    }
+
+    let route_bindings = bind_routes(&mut pl).await;
 
     let mut glue_bindings: Vec<GlueBindingIr> = Vec::new();
     let mut grants: Vec<GrantFrom> = Vec::new();
@@ -1730,6 +1810,15 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
 
     fail_open_extensions(&mut pl).await;
 
+    finish(pl, route_bindings, glue_bindings)
+}
+
+fn finish(
+    mut pl: Planner<'_, '_>,
+    mut route_bindings: Vec<RouteBindingIr>,
+    mut glue_bindings: Vec<GlueBindingIr>,
+) -> Plan {
+    let input = pl.input;
     let baseline = pl.resolver.baseline(input.now);
     pl.plan.baseline = baseline;
     route_bindings.sort_by(|x, y| {
@@ -1918,7 +2007,17 @@ mod tests {
         max_tenant_body_bytes: u64,
         user: &UserPolicies,
     ) -> (Plan, crate::build::Objects) {
-        let a = analyze(w);
+        plan_with(w, &analyze(w), traefik, max_tenant_body_bytes, user, false).await
+    }
+
+    async fn plan_with(
+        w: &World,
+        a: &Analysis,
+        traefik: RouteAttachment,
+        max_tenant_body_bytes: u64,
+        user: &UserPolicies,
+        own: bool,
+    ) -> (Plan, crate::build::Objects) {
         let rules = BuiltinRules::from_rule_set(RuleSet {
             name: "crs".into(),
             version: "0".into(),
@@ -1957,7 +2056,7 @@ mod tests {
         let e = env();
         let input = PlanInput {
             world: w,
-            analysis: &a,
+            analysis: a,
             resolutions: &resolutions,
             glue: &glue,
             enabled: &enabled,
@@ -1969,7 +2068,11 @@ mod tests {
             now: crate::now(),
             max_tenant_body_bytes,
         };
-        let plan = plan(&input, &mut r).await;
+        let plan = if own {
+            plan_gateway(&input, &mut r).await
+        } else {
+            plan(&input, &mut r).await
+        };
         (plan, r.take_objects())
     }
 
@@ -2023,6 +2126,86 @@ mod tests {
             .flatten()
             .find(|i| i.reason == "BufferLimitTooSmall")
             .map(|i| i.message.clone())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_own_gateway_is_planned_from_what_its_controller_publishes() {
+        const OWN: &str = crate::GATEWAY_CONTROLLER_NAME;
+        let mut w = world_with(OWN);
+        add_route(&mut w, "shop", "orders", &[None, Some("pay")], false, OWN);
+        add_route(&mut w, "shop", "other", &[None], false, OWN);
+        w.policies = vec![
+            policy(
+                "infra",
+                "edge",
+                1,
+                vec![target("Gateway", "public", Some("https"))],
+                body("3Mi"),
+            ),
+            policy(
+                "shop",
+                "pay",
+                2,
+                vec![target("HTTPRoute", "orders", Some("pay"))],
+                body("2Mi"),
+            ),
+        ];
+        let gw: NsName = ("infra".into(), "public".into());
+        assert_eq!(w.own_gateways(), BTreeSet::from([gw.clone()]));
+        let full = analyze(&w);
+        let none = UserPolicies::default();
+        let limit = crate::config::DEFAULT_MAX_TENANT_BODY_BYTES;
+        let route = w.routes.keys().find(|r| r.name == "orders").unwrap();
+
+        let others = full.without(&w.own_gateways());
+        let (mut plan, _) =
+            plan_with(&w, &others, RouteAttachment::Manual, limit, &none, false).await;
+        assert!(plan.bindings.routes.is_empty());
+        assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+
+        let https = full.for_gateway(&gw, [(route.clone(), vec!["https".into()])]);
+        let (own, objects) =
+            plan_with(&w, &https, RouteAttachment::Manual, limit, &none, true).await;
+        let sizes: Vec<_> = own
+            .bindings
+            .routes
+            .iter()
+            .map(|b| {
+                (
+                    b.name.as_str(),
+                    b.rule,
+                    ir(&objects, &b.policy).body.max_body_bytes >> 20,
+                )
+            })
+            .collect();
+        assert_eq!(sizes, [("orders", None, 3), ("orders", Some(1), 2)]);
+        assert!(own.bindings.glue.is_empty());
+        assert!(own.issues.is_empty(), "{:?}", own.issues);
+        let contents = own
+            .snapshot_contents(&objects, UnmappedAction::Baseline, None)
+            .unwrap();
+        for b in &own.bindings.routes {
+            assert!(contents.objects.contains_key(&b.policy));
+        }
+
+        plan.set_ancestors(&w, &full);
+        plan.absorb(&gw, own);
+        let edge = &plan.contributions[&PolicyKey::new("infra", "edge")];
+        let https_ref = gateway_ref(&gw, Some("https"));
+        assert_eq!(edge.keys().collect::<Vec<_>>(), [&https_ref]);
+        assert!(
+            plan.contributions
+                .contains_key(&PolicyKey::new("shop", "pay"))
+        );
+
+        let http = full.for_gateway(&gw, [(route.clone(), vec!["http".into()])]);
+        let (own, _) = plan_with(&w, &http, RouteAttachment::Manual, limit, &none, true).await;
+        let rules: Vec<_> = own.bindings.routes.iter().map(|b| b.rule).collect();
+        assert_eq!(
+            rules,
+            [Some(1)],
+            "the listener policy does not reach port 80"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2907,7 +3090,9 @@ mod tests {
         );
         let a = analyze(&w);
         let resolutions = BTreeMap::new();
-        let delivery = |_: &BTreeSet<Digest>| crate::status::DeliveryState::NoDataPlane;
+        let delivery = |_: &crate::crd::ParentReference, _: &BTreeSet<Digest>| {
+            crate::status::DeliveryState::NoDataPlane
+        };
         let input = crate::status::StatusInput {
             controller_name: "c",
             analysis: &a,

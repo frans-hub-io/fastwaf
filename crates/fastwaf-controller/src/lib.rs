@@ -22,6 +22,7 @@ pub mod clientip;
 pub mod config;
 pub mod controller;
 pub mod failopen;
+pub mod gateway_waf;
 pub mod leader;
 pub mod metrics;
 pub mod model;
@@ -41,5 +42,8 @@ pub use crd::{FastWafPolicy, FastWafPolicySpec, FastWafPolicyStatus, crd_yaml, c
 pub use entitlements::{
     ClusterBinding, CommunityEntitlements, Edition, EntitlementState, Entitlements, LicenseDetails,
     LicenseStateStore, LicenseStatus, ProductionClusters,
+};
+pub use gateway_waf::{
+    GATEWAY_CONTROLLER_NAME, GatewayDelivery, GatewayPart, GatewayRequest, GatewayRoute, GatewayWaf,
 };
 pub use plugin::{ControllerPlugins, ExtensionObject, PolicyExtension, PolicySource, SourceKind};

@@ -2,18 +2,23 @@
 //! and the RBAC printer (`rbac` prints `fastwaf_gw_controller::rbac::rbac_yaml`, the RBAC the chart
 //! renders).
 //!
-//! Track B owns this file; track 0 wrote the dispatch. The flags map one to one onto
+//! The gateway controller runs together with the WAF controller, which compiles the policies of the
+//! HTTP routes; `--config` names the WAF controller's configuration. The flags map one to one onto
 //! [`fastwaf_gw_controller::GatewayControllerConfig`] and
 //! [`fastwaf_gw_proxy::GatewayProxyConfig`].
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use fastwaf_controller::{ControllerConfig, GatewayWaf};
 use fastwaf_dataplane::config::LogFormat;
 use fastwaf_snapshot::TlsFiles;
 use tokio_util::sync::CancellationToken;
+
+use crate::wiring::Wiring;
 
 /// Default `service.name` of the gateway controller's OTLP traces and logs.
 pub const GATEWAY_CONTROLLER_SERVICE: &str = "fastwaf-gateway-controller";
@@ -31,8 +36,9 @@ pub struct GatewayCommand {
 /// `fastwaf gateway …` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum GatewaySubcommand {
-    /// Run the gateway controller (leader-elected; implements TLSRoute, TCPRoute and UDPRoute,
-    /// provisions one proxy per Gateway, pushes its snapshots).
+    /// Run the gateway controller together with the WAF controller (leader-elected; implements
+    /// HTTPRoute, GRPCRoute, TLSRoute, TCPRoute and UDPRoute, provisions one proxy per Gateway,
+    /// pushes its snapshots). Replaces `fastwaf controller`.
     Controller(GatewayControllerArgs),
     /// Run the gateway proxy (one Deployment per Gateway, created by the controller).
     Proxy(GatewayProxyArgs),
@@ -63,6 +69,10 @@ impl SnapshotTlsArgs {
 /// `fastwaf gateway controller` flags.
 #[derive(Debug, Args)]
 pub struct GatewayControllerArgs {
+    /// Configuration of the WAF controller (`FASTWAF_CONFIG`, default
+    /// /etc/fastwaf/controller.yaml).
+    #[arg(long, env = "FASTWAF_CONFIG")]
+    pub config: Option<PathBuf>,
     /// Release namespace: data-plane objects live here.
     #[arg(long, env = "POD_NAMESPACE")]
     pub namespace: String,
@@ -106,11 +116,17 @@ pub struct GatewayControllerArgs {
     /// Silent connections one source address may hold per listener and proxy pod.
     #[arg(long, default_value_t = fastwaf_gw_controller::DEFAULT_MAX_SILENT_PER_SOURCE)]
     pub max_silent_connections_per_source: u32,
-    /// Snapshot client certificate (controller SAN).
-    #[command(flatten)]
-    pub tls: SnapshotTlsArgs,
-    /// Admin listen address.
-    #[arg(long, default_value = "0.0.0.0:9090")]
+    /// Client certificate for the proxies (gateway controller SAN).
+    #[arg(long, default_value = "/etc/fastwaf/gateway-tls/tls.crt")]
+    pub snapshot_cert: PathBuf,
+    /// Its private key.
+    #[arg(long, default_value = "/etc/fastwaf/gateway-tls/tls.key")]
+    pub snapshot_key: PathBuf,
+    /// CA of the proxies.
+    #[arg(long, default_value = "/etc/fastwaf/gateway-tls/ca.crt")]
+    pub snapshot_ca: PathBuf,
+    /// Admin listen address; the WAF controller has its own (`listen.admin`).
+    #[arg(long, default_value = "0.0.0.0:9091")]
     pub admin: SocketAddr,
     /// Log format: json or text (`FASTWAF_LOG_FORMAT`).
     #[arg(long, env = "FASTWAF_LOG_FORMAT", default_value = "json")]
@@ -232,24 +248,39 @@ where
     code
 }
 
-/// Runs `fastwaf gateway …`.
-pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
+/// Runs `fastwaf gateway …` with the plugins and licensing of `wiring`.
+pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
     match cmd.command {
         GatewaySubcommand::Controller(args) => {
+            let waf = match crate::controller_cmd::load(args.config.as_deref()) {
+                Ok(c) => c,
+                Err(code) => return code,
+            };
+            if waf.listen.admin == args.admin {
+                eprintln!(
+                    "configuration error: --admin and listen.admin are both {}",
+                    args.admin
+                );
+                return ExitCode::from(2);
+            }
             let dataplane = args.dataplane();
             let cfg = fastwaf_gw_controller::GatewayControllerConfig {
                 namespace: args.namespace,
                 gateway_namespaces: args.gateway_namespaces,
                 class_name: args.class_name,
                 dataplane,
-                snapshot_tls: args.tls.files(),
+                snapshot_tls: TlsFiles::new(
+                    &args.snapshot_cert,
+                    &args.snapshot_key,
+                    &args.snapshot_ca,
+                ),
                 admin: args.admin,
             };
             run_async(
                 log_format(&args.log_format),
                 GATEWAY_CONTROLLER_SERVICE,
                 "gateway controller",
-                async move |token| fastwaf_gw_controller::run(cfg, token).await,
+                async move |token| run_controllers(cfg, waf, wiring, token).await,
             )
         }
         GatewaySubcommand::Proxy(args) => {
@@ -263,7 +294,10 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
                     uid: args.pod_uid,
                 },
                 memory_limit_bytes: args.memory_limit_bytes,
-                waf: fastwaf_gw_proxy::WafOptions::default(),
+                waf: fastwaf_gw_proxy::WafOptions {
+                    plugins: (wiring.registry)(),
+                    ..Default::default()
+                },
                 gateway: Some(fastwaf_gw_proxy::GatewayIdentity {
                     namespace: args.gateway_namespace,
                     name: args.gateway_name,
@@ -285,6 +319,34 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// Runs both controllers until `shutdown`; when one ends, the other is stopped too.
+async fn run_controllers(
+    cfg: fastwaf_gw_controller::GatewayControllerConfig,
+    waf: ControllerConfig,
+    wiring: &Wiring,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    let joined = Arc::new(GatewayWaf::default());
+    let client = crate::controller_cmd::client().await?;
+    let stop = shutdown.child_token();
+    let both = |r| {
+        stop.cancel();
+        r
+    };
+    let policies = crate::controller_cmd::run(
+        waf,
+        wiring,
+        client.clone(),
+        Some(Arc::clone(&joined)),
+        stop.clone(),
+    );
+    let gateways = fastwaf_gw_controller::run_with_waf(cfg, client, joined, stop.clone());
+    let (a, b) = tokio::join!(async { both(policies.await) }, async {
+        both(gateways.await)
+    });
+    a.and(b)
 }
 
 #[cfg(test)]

@@ -44,6 +44,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Fixed
 
+- A policy attached only to one rule of a route (`sectionName`) was not bound when neither the route nor its Gateway had a
+  policy; the rule got the action for requests without a policy.
 - A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart
   of the controller. The last good policies are now stored with their documents and survive a restart.
 
