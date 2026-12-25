@@ -21,10 +21,10 @@ use fastwaf_gw_model::http::{
 use fastwaf_gw_model::ir::ListenerIr;
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
-    CacheOptions, CacheRule, ClaimHeader, Compression, ConnectFuture, Connector, ContentCoding,
-    Cors, Filter, HttpsFetcher, JwtAlgorithm, JwtIssuer, JwtKeys, JwtRule, JwtVerifier,
-    ListenerCache, MemoryBudget, OidcConfig, OidcEndpoints, OidcLogin, RemoteKeys, ResponseCache,
-    TokenSource, WebSocketOptions,
+    CacheOptions, CacheRule, CacheStats, ClaimHeader, Compression, ConnectFuture, Connector,
+    ContentCoding, Cors, Filter, HttpsFetcher, JwtAlgorithm, JwtIssuer, JwtKeys, JwtRule,
+    JwtVerifier, ListenerCache, MemoryBudget, OidcConfig, OidcEndpoints, OidcLogin, RemoteKeys,
+    ResponseCache, TokenSource, WebSocketOptions,
 };
 use http::HeaderName;
 use rustls::RootCertStore;
@@ -61,6 +61,17 @@ struct Stored {
     content: Digest,
     generation: u64,
     cache: Arc<ResponseCache>,
+    /// What the metrics have counted of it.
+    counted: Arc<Mutex<CacheStats>>,
+}
+
+/// What a response cache did since it was asked last.
+pub(crate) struct CacheNews {
+    pub(crate) listener: ListenerId,
+    /// By `result` of the metric.
+    pub(crate) results: [(&'static str, u64); 4],
+    /// The memory in use.
+    pub(crate) bytes: u64,
 }
 
 /// What the current snapshot uses, by configuration.
@@ -253,10 +264,10 @@ impl Features {
                 continue;
             };
             let content = content(snapshot, l);
-            let (generation, cache) = match current.get(&l.id) {
+            let (generation, cache, counted) = match current.get(&l.id) {
                 Some(s) if s.settings == *settings => {
                     let generation = s.generation + u64::from(s.content != content);
-                    (generation, Arc::clone(&s.cache))
+                    (generation, Arc::clone(&s.cache), Arc::clone(&s.counted))
                 }
                 _ => {
                     let options = CacheOptions {
@@ -273,7 +284,7 @@ impl Features {
                         );
                         continue;
                     };
-                    (0, cache)
+                    (0, cache, Arc::default())
                 }
             };
             let stored = Stored {
@@ -281,6 +292,7 @@ impl Features {
                 content,
                 generation,
                 cache,
+                counted,
             };
             next.0.insert(l.id, stored);
         }
@@ -313,13 +325,26 @@ impl Features {
         lock(&self.caches).clear();
     }
 
-    /// The counts of every response cache.
-    pub(crate) fn cache_stats(&self) -> Vec<(ListenerId, fastwaf_http_core::CacheStats)> {
+    /// What every response cache did since the last call, and the memory it uses.
+    pub(crate) fn cache_news(&self) -> Vec<CacheNews> {
         let caches = lock(&self.caches);
-        caches
-            .iter()
-            .map(|(id, s)| (*id, s.cache.stats()))
-            .collect()
+        let mut out = Vec::with_capacity(caches.len());
+        for (id, s) in caches.iter() {
+            let now = s.cache.stats();
+            let old = std::mem::replace(&mut *lock(&s.counted), now);
+            let new = [
+                ("hit", now.hits - old.hits),
+                ("miss", now.misses - old.misses),
+                ("stored", now.stored - old.stored),
+                ("evicted", now.evicted - old.evicted),
+            ];
+            out.push(CacheNews {
+                listener: *id,
+                results: new,
+                bytes: now.bytes,
+            });
+        }
+        out
     }
 }
 

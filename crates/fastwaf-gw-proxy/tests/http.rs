@@ -12,6 +12,7 @@ use fastwaf_core::{Digest, RouteKind};
 use fastwaf_gw_model::http::*;
 use fastwaf_gw_model::ir::*;
 use fastwaf_gw_model::{ListenerId, RouteId};
+use fastwaf_http_core::http3_client::Client;
 use fastwaf_ir::{
     BindingTableIr, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
     UnmappedBindingIr, to_canonical_vec,
@@ -837,4 +838,133 @@ async fn long_websocket_messages_end_the_connection() {
         (close[0], u16::from_be_bytes([close[2], close[3]])),
         (0x88, 1009)
     );
+}
+
+async fn http3(from: u8, port: u16, name: &str, client: Option<&str>) -> Result<Client, String> {
+    let from = SocketAddr::from(([127, 0, 0, from], 0));
+    let to = SocketAddr::new(LOCAL, port);
+    let tls = client_config(client);
+    let connecting = Client::connect(from, to, name, &tls);
+    tokio::time::timeout(Duration::from_secs(10), connecting)
+        .await
+        .unwrap()
+}
+
+/// Two HTTPS listeners on a port, the first one with HTTP/3.
+async fn http3_site(port: u16) -> Site {
+    let (shop, _) = web("shop").await;
+    let mut site = Site::new();
+    for (id, host) in [(1, "a.example.com"), (2, "b.example.com")] {
+        site.http_listener(id, port, L4Protocol::Https, Some(host));
+        let cert = site.world.cert(&host[..1]);
+        site.world.terminate(id, vec![cert]);
+    }
+    site.route(1, "shop", 1, "a.example.com", shop);
+    http3_of(&mut site).max_connections = 3;
+    site
+}
+
+fn http3_of(site: &mut Site) -> &mut Http3Ir {
+    let http = site.world.listener_mut(1).http.as_mut().unwrap();
+    http.http3.get_or_insert_default()
+}
+
+#[tokio::test]
+async fn http3_follows_the_rules_of_its_listener() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut site = http3_site(port).await;
+    site.world.listener_mut(1).limits.max_connections_per_source = 1;
+    site.world.listener_mut(1).limits.deny_cidrs = vec!["127.0.0.9/32".parse().unwrap()];
+    site.apply(&proxy).await;
+
+    let mut tls = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    let head = "GET / HTTP/1.1\r\nhost: a.example.com\r\nconnection: close\r\n\r\n";
+    tls.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let _ = tls.read_to_string(&mut answer).await;
+    let offer = format!("alt-svc: h3=\":{port}\"; ma=86400");
+    assert!(answer.contains(&offer), "{answer}");
+
+    let mut c = http3(1, port, "a.example.com", None).await.unwrap();
+    let (status, _, body) = c.get("https://a.example.com/").await.unwrap();
+    assert_eq!((status, body.as_slice()), (200, b"shop".as_slice()));
+    let attack = c.get(&format!("https://a.example.com{ATTACK}")).await;
+    assert_eq!(attack.unwrap().0, 403);
+    assert_eq!(c.get("https://b.example.com/").await.unwrap().0, 421);
+
+    assert!(http3(1, port, "a.example.com", None).await.is_err());
+    assert!(http3(2, port, "b.example.com", None).await.is_err());
+    assert!(http3(9, port, "a.example.com", None).await.is_err());
+    let m = &proxy.ctx.metrics;
+    for result in ["source_full", "denied"] {
+        assert_eq!(m.connections_value("l1", result), 1, "{result}");
+    }
+    assert_eq!(m.closed_value("l1", "sni"), 1);
+
+    // Another certificate ends the connections made with the old one.
+    let cert = site.world.cert("b");
+    site.world.terminate(1, vec![cert]);
+    site.apply(&proxy).await;
+    let closed = tokio::time::timeout(Duration::from_secs(20), c.closed());
+    closed.await.unwrap();
+    eventually("the close", Duration::from_secs(5), || {
+        proxy.ctx.conns.all().is_empty()
+    })
+    .await;
+
+    // Without http3 the port is closed, and TCP goes on.
+    let cert = site.world.cert("a");
+    site.world.terminate(1, vec![cert]);
+    site.world.listener_mut(1).http.as_mut().unwrap().http3 = None;
+    site.apply(&proxy).await;
+    assert!(http3(1, port, "a.example.com", None).await.is_err());
+    tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn http3_checks_client_certificates_and_ends_with_the_proxy() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let mut site = http3_site(port).await;
+    let ca = site.world.client_ca("client-ca");
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_ca = Some(ca);
+    tls.client_auth = ClientAuth::Required;
+    site.apply(&proxy).await;
+
+    if let Ok(mut c) = http3(1, port, "a.example.com", None).await {
+        assert!(c.get("https://a.example.com/").await.is_err());
+    }
+    let mut c = http3(1, port, "a.example.com", Some("client"))
+        .await
+        .unwrap();
+    assert_eq!(c.get("https://a.example.com/").await.unwrap().0, 200);
+
+    // The client of an open connection is checked against the new rules.
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_sans = vec!["nobody.example.com".into()];
+    site.apply(&proxy).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.closed());
+    closed.await.unwrap();
+    if let Ok(mut c) = http3(1, port, "a.example.com", Some("client")).await {
+        assert!(c.get("https://a.example.com/").await.is_err());
+    }
+
+    let tls = site.world.listener_mut(1).tls.as_mut().unwrap();
+    tls.client_sans.clear();
+    site.world.settings.drain.accept_grace_ms = 0;
+    site.world.settings.drain.window_ms = 100;
+    site.apply(&proxy).await;
+    let mut c = http3(1, port, "a.example.com", Some("client"))
+        .await
+        .unwrap();
+    assert_eq!(c.get("https://a.example.com/").await.unwrap().0, 200);
+    proxy.shutdown().await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.closed());
+    closed.await.unwrap();
 }

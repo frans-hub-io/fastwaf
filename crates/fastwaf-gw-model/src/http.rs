@@ -324,6 +324,9 @@ impl HttpListenerIr {
         }
         if let Some(http3) = &self.http3 {
             http3.problems(&mut out);
+            if c.proxy_protocol {
+                out.push("http.http3 with http.clientAddress.proxyProtocol".to_owned());
+            }
         }
         if let Some(ClientAddressHeader::Custom { name }) = &c.header
             && (!is_lower_token(name)

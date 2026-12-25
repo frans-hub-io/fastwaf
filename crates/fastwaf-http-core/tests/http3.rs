@@ -10,8 +10,9 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use common::*;
 use fastwaf_http_core::{
-    AdmitAll, AltSvc, Backend, ConnectionInfo, HeadLimits, Http3Options, ListenerOptions, Protocol,
-    QuicAdmission, Reservation, Timeouts, TlsScope,
+    AltSvc, Backend, ConnectionInfo, HeadLimits, Http3Options, Listener, ListenerOptions, Protocol,
+    QuicAdmission, QuicDecision, QuicGuest, QuicLimits, QuicSite, QuicTraffic, Reservation,
+    Timeouts, TlsScope,
 };
 use h3::client::{RequestStream, SendRequest};
 use h3_quinn::{BidiStream, OpenStreams};
@@ -48,22 +49,73 @@ struct Quic {
     done: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
+/// Lets everybody in to one listener.
+struct Open {
+    tls: Arc<rustls::ServerConfig>,
+    listener: Arc<Listener>,
+    options: Http3Options,
+    drain: CancellationToken,
+    doorman: Option<Arc<Doorman>>,
+}
+
+impl QuicAdmission for Open {
+    fn accept(&self, _: SocketAddr, validated: bool) -> QuicDecision {
+        let held: Reservation = match &self.doorman {
+            None => Box::new(()),
+            Some(_) if !validated => return QuicDecision::Retry,
+            Some(d) => match d.enter() {
+                Some(guest) => Box::new(guest),
+                None => return QuicDecision::Refuse,
+            },
+        };
+        let (listener, doorman) = (self.listener.clone(), self.doorman.clone());
+        QuicDecision::Serve(Box::new(QuicGuest {
+            tls: self.tls.clone(),
+            options: self.options,
+            drain: self.drain.clone(),
+            kill: CancellationToken::new(),
+            ready: Box::new(move |peer| {
+                let traffic = doorman.clone().map(|d| {
+                    let count = move |rx: u64, tx: u64| {
+                        d.bytes.fetch_add(rx.min(tx) as usize, Ordering::SeqCst);
+                    };
+                    Arc::new(count) as QuicTraffic
+                });
+                let tls_scope = doorman.map(|d| {
+                    d.names.lock().unwrap().push(peer.server_name);
+                    TlsScope::new(|host| host == "a.example")
+                });
+                Some(QuicSite {
+                    listener,
+                    tls_scope,
+                    traffic,
+                    held,
+                })
+            }),
+        }))
+    }
+}
+
 async fn start(
     setup: Setup,
     backend: Arc<Backend>,
     options: Http3Options,
-    admission: Arc<dyn QuicAdmission>,
+    limits: QuicLimits,
+    doorman: Option<Arc<Doorman>>,
 ) -> Quic {
     let p = setup.start(backend).await;
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
     let (config, cert) = tls();
-    let (proxy, listener, drain) = (p.proxy.clone(), p.listener.clone(), p.drain.clone());
-    let done = tokio::spawn(async move {
-        proxy
-            .serve_quic(socket, &config, listener, options, admission, drain)
-            .await
+    let admission = Arc::new(Open {
+        tls: Arc::new(config),
+        listener: p.listener.clone(),
+        options,
+        drain: p.drain.clone(),
+        doorman,
     });
+    let (proxy, stop) = (p.proxy.clone(), p.drain.clone());
+    let done = tokio::spawn(async move { proxy.serve_quic(socket, limits, admission, stop).await });
     Quic {
         p,
         addr,
@@ -74,8 +126,15 @@ async fn start(
 
 async fn simple() -> (Quic, Arc<Seen>) {
     let (backend, seen) = h1_backend(OK).await;
-    let options = Http3Options::default();
-    let q = start(Setup::default(), backend, options, Arc::new(AdmitAll)).await;
+    let limits = QuicLimits::default();
+    let q = start(
+        Setup::default(),
+        backend,
+        Http3Options::default(),
+        limits,
+        None,
+    )
+    .await;
     (q, seen)
 }
 
@@ -223,7 +282,14 @@ async fn requests_take_the_same_way_as_over_tcp() {
 async fn bodies_and_trailers_stream_both_ways() {
     let (backend, socket) = manual_backend().await;
     let options = Http3Options::default();
-    let q = start(Setup::default(), backend, options, Arc::new(AdmitAll)).await;
+    let q = start(
+        Setup::default(),
+        backend,
+        options,
+        QuicLimits::default(),
+        None,
+    )
+    .await;
     let (mut c, _conn) = q.client().await;
     *q.p.hook.script.lock().unwrap() = Script::Streamed;
     let mut s = c.send_request(request(Method::POST, "/")).await.unwrap();
@@ -282,7 +348,14 @@ async fn a_large_response_arrives_whole_and_memory_is_given_back() {
     );
     let (backend, _) = h1_backend(Box::leak(text.into_boxed_str())).await;
     let options = Http3Options::default();
-    let q = start(Setup::default(), backend, options, Arc::new(AdmitAll)).await;
+    let q = start(
+        Setup::default(),
+        backend,
+        options,
+        QuicLimits::default(),
+        None,
+    )
+    .await;
     let (mut c, conn) = q.client().await;
     let got = send(&mut c, request(Method::GET, "/"), b"").await.unwrap();
     assert!(got.body.len() == body.len() && got.trailers.is_none());
@@ -312,9 +385,11 @@ async fn a_large_response_arrives_whole_and_memory_is_given_back() {
     panic!("{:?}", q.p.budget.used);
 }
 
+#[derive(Default)]
 struct Doorman {
     names: Mutex<Vec<Option<String>>>,
     inside: Arc<AtomicUsize>,
+    bytes: AtomicUsize,
 }
 
 struct Guest(Arc<AtomicUsize>);
@@ -325,33 +400,25 @@ impl Drop for Guest {
     }
 }
 
-impl QuicAdmission for Doorman {
-    fn accept(&self, _: SocketAddr) -> Option<Reservation> {
-        if self.inside.fetch_add(1, Ordering::SeqCst) >= 1 {
-            self.inside.fetch_sub(1, Ordering::SeqCst);
-            return None;
-        }
-        Some(Box::new(Guest(self.inside.clone())))
-    }
-
-    fn tls_scope(&self, name: Option<&str>) -> Option<TlsScope> {
-        self.names.lock().unwrap().push(name.map(str::to_owned));
-        Some(TlsScope::new(|host| host == "a.example"))
+impl Doorman {
+    fn enter(&self) -> Option<Guest> {
+        let guest = Guest(self.inside.clone());
+        (self.inside.fetch_add(1, Ordering::SeqCst) == 0).then_some(guest)
     }
 }
 
 #[tokio::test]
 async fn connections_are_admitted_validated_and_scoped() {
     let (backend, _) = h1_backend(OK).await;
-    let options = Http3Options {
-        retry_from: 0,
-        ..Http3Options::default()
-    };
-    let doorman = Arc::new(Doorman {
-        names: Mutex::default(),
-        inside: Arc::default(),
-    });
-    let q = start(Setup::default(), backend, options, doorman.clone()).await;
+    let doorman = Arc::new(Doorman::default());
+    let q = start(
+        Setup::default(),
+        backend,
+        Http3Options::default(),
+        QuicLimits::default(),
+        Some(doorman.clone()),
+    )
+    .await;
     let (mut c, conn) = q.client().await;
     let r = Request::get("https://b.example/").body(()).unwrap();
     let got = send(&mut c, r, b"").await.unwrap();
@@ -360,6 +427,7 @@ async fn connections_are_admitted_validated_and_scoped() {
         *doorman.names.lock().unwrap(),
         [Some("a.example".to_owned())]
     );
+    assert!(doorman.bytes.load(Ordering::SeqCst) > 0);
     assert!(q.connect().await.is_err(), "the second connection");
     conn.close(0_u32.into(), b"");
     for _ in 0..500 {
@@ -403,7 +471,7 @@ async fn hostile_streams_are_bounded() {
         max_client_resets: 3,
         ..Http3Options::default()
     };
-    let q = start(setup, backend, options, Arc::new(AdmitAll)).await;
+    let q = start(setup, backend, options, QuicLimits::default(), None).await;
     let (mut c, conn) = q.client().await;
     let mut r = request(Method::GET, "/");
     let long = "x".repeat(5000);
@@ -443,7 +511,14 @@ async fn hostile_streams_are_bounded() {
 async fn drain_finishes_requests_and_closes() {
     let (backend, socket) = manual_backend().await;
     let options = Http3Options::default();
-    let q = start(Setup::default(), backend, options, Arc::new(AdmitAll)).await;
+    let q = start(
+        Setup::default(),
+        backend,
+        options,
+        QuicLimits::default(),
+        None,
+    )
+    .await;
     let (mut c, conn) = q.client().await;
     let mut s = c.send_request(request(Method::GET, "/")).await.unwrap();
     s.finish().await.unwrap();

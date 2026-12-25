@@ -31,7 +31,7 @@ use fastwaf_gw_model::http::{
 use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, UpstreamIr};
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
-    Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
+    AltSvc, Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
     ClientAddressSource, ConnectFuture, Connector, Filter, FramingOptions, HeadLimits,
     HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, MatchSpec, MemoryBudget,
     Mirror, PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
@@ -46,6 +46,7 @@ use crate::backend_tls::client_config;
 use crate::budget::Budget;
 use crate::conn::{ConnInfo, lock};
 use crate::features::{self, Features, NextCaches};
+use crate::metrics::{Metrics, l1, l2};
 use crate::waf::{WafInspector, route_id};
 
 /// The most a rule buffers of a request body for the inspection. The policy's own limit, which
@@ -131,6 +132,7 @@ impl Served {
 /// What a connection keeps from its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConnectionSettings {
+    port: u16,
     http: HttpListenerIr,
     idle_ms: u32,
     drain_ms: u32,
@@ -257,6 +259,25 @@ impl HttpRuntime {
         lock(&self.served)
             .get(&place)
             .map(|s| Arc::clone(&s.listener))
+    }
+
+    /// Adds what the response caches did since the last call to the metrics.
+    pub fn count_caches(&self, snapshot: &GatewaySnapshot, metrics: &Metrics) {
+        for news in self.features.cache_news() {
+            let Some(l) = snapshot.listener(news.listener) else {
+                continue;
+            };
+            for (result, n) in news.results {
+                metrics
+                    .cache
+                    .get_or_create(&l2("listener", l.ir.name.clone(), "result", result))
+                    .inc_by(n);
+            }
+            metrics
+                .cache_bytes
+                .get_or_create(&l1("listener", l.ir.name.clone()))
+                .set(i64::try_from(news.bytes).unwrap_or(i64::MAX));
+        }
     }
 
     /// The WAF metrics in the text format, without the end marker.
@@ -425,6 +446,7 @@ impl HttpRuntime {
     ) -> Result<(ConnectionSettings, Planned), String> {
         let http = l.http.as_ref().ok_or("no HTTP settings")?;
         let settings = ConnectionSettings {
+            port: l.port,
             http: http.clone(),
             idle_ms: l.limits.idle_timeout_ms,
             drain_ms: snapshot.settings.drain.flush_ms,
@@ -707,6 +729,14 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
             websocket: http.web_socket_over_http2,
             ..Http2Options::default()
         },
+        alt_svc: http
+            .http3
+            .as_ref()
+            .filter(|h| h.advertised_seconds > 0)
+            .map(|h| AltSvc {
+                port: h.advertised_port.unwrap_or(s.port),
+                max_age: Duration::from_secs(u64::from(h.advertised_seconds)),
+            }),
         client_addr: match &a.header {
             None => ClientAddrOptions::default(),
             Some(header) => ClientAddrOptions {

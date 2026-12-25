@@ -50,7 +50,9 @@ The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoring
 | `fastwaf_gw_snapshot_apply_total` | counter | result |
 | `fastwaf_gw_snapshot_age_seconds` | gauge | seconds since a controller last confirmed the current snapshot; -1 before the first apply |
 | `fastwaf_gw_snapshot_generation` | gauge | successful snapshot swaps |
-| `fastwaf_gw_listener_bound` | gauge | listener, protocol; 1 when bound |
+| `fastwaf_gw_listener_bound` | gauge | listener, protocol (`HTTP3` for the UDP port of an HTTPS listener); 1 when bound |
+| `fastwaf_gw_cache_responses_total` | counter | listener, result (`hit`, `miss`, `stored`, `evicted`) of the response cache |
+| `fastwaf_gw_cache_bytes` | gauge | listener; memory of the response cache in use |
 | `fastwaf_gw_override_active` | gauge | listener, mode; 1 while the listener runs under an override |
 | `fastwaf_gw_cert_not_after_seconds` | gauge | listener; the earliest certificate expiry of a Terminate listener |
 | `fastwaf_gw_drain_pending` | gauge | sessions scheduled for a staged drain and not closed yet |

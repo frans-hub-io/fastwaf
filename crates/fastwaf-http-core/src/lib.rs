@@ -56,7 +56,12 @@ pub use fetch::{Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse, Htt
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
 pub use headers::HeaderChanges;
-pub use http3::{AdmitAll, AltSvc, Http3Options, QuicAdmission};
+#[cfg(feature = "test-client")]
+pub use http3::client as http3_client;
+pub use http3::{
+    AltSvc, Http3Options, QuicAdmission, QuicDecision, QuicGuest, QuicLimits, QuicPeer, QuicSite,
+    QuicTraffic,
+};
 pub use inspect::{
     BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HookError, HookFuture, Inspection,
     Inspector, MemoryBudget, RequestEnd, Reservation,
