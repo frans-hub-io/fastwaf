@@ -2,8 +2,8 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
@@ -296,6 +296,16 @@ async fn a_streamed_body_is_decided_part_by_part() {
     );
     assert_eq!(seen.requests().len(), 1);
     assert_eq!(p.hook.log()[1..3], ["body 2 false", "trailers 1"]);
+    for name in [
+        "x-real-ip",
+        "X_Real_IP",
+        "x-fastwaf-score",
+        "content_length",
+    ] {
+        let refused = p.exchange(trailers(name).as_bytes()).await;
+        assert_eq!(status(&refused), "400", "{name}");
+    }
+    assert_eq!(seen.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -434,7 +444,7 @@ async fn only_a_failed_connection_is_retried() {
 }
 
 #[tokio::test]
-async fn backend_connections_are_reused_only_when_asked() {
+async fn backend_connections_are_reused_unless_turned_off() {
     for (reuse_http1, want) in [(false, 3), (true, 1)] {
         let (backend, seen) = h1_backend(OK).await;
         let p = Setup {
@@ -453,6 +463,115 @@ async fn backend_connections_are_reused_only_when_asked() {
         assert_eq!(seen.connections(), want);
         assert_eq!(seen.requests().len(), 3);
     }
+}
+
+/// Serves connections one after another; each gives its answers in turn and then stays open.
+/// The result is how many requests every connection got.
+async fn answers_in_turn(
+    requests: &[&str],
+    answers: &'static [&'static str],
+) -> (Vec<String>, Vec<usize>) {
+    let (backend, socket) = manual_backend().await;
+    let p = Setup::default().start(backend).await;
+    let counts = Arc::<Mutex<Vec<usize>>>::default();
+    let served = counts.clone();
+    let server = tokio::spawn(async move {
+        let mut open = tokio::task::JoinSet::new();
+        while let Ok((mut b, _)) = socket.accept().await {
+            let at = {
+                let mut all = served.lock().unwrap();
+                all.push(0);
+                all.len() - 1
+            };
+            let served = served.clone();
+            open.spawn(async move {
+                let mut head = Vec::new();
+                while let Ok(byte) = b.read_u8().await {
+                    head.push(byte);
+                    if head.ends_with(b"\r\n\r\n") {
+                        head.clear();
+                        let n = {
+                            let mut all = served.lock().unwrap();
+                            all[at] += 1;
+                            all.iter().sum::<usize>()
+                        };
+                        b.write_all(answers[n - 1].as_bytes()).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    let mut got = Vec::new();
+    for r in requests {
+        got.push(p.exchange(r.as_bytes()).await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    server.abort();
+    let counts = counts.lock().unwrap().clone();
+    (got, counts)
+}
+
+#[tokio::test]
+async fn a_backend_connection_is_not_reused_when_another_client_could_be_harmed() {
+    const PLAIN: &str = "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+    const LOGIN: &str =
+        "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nAuthorization: Negotiate YQ==\r\n\r\n";
+    const HEAD: &str = "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+    const EXTRA: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\npoison";
+    const ASKS: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"a\", NTLM\r\nContent-Length: 0\r\n\r\n";
+    const CLOSES: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
+
+    let (_, counts) = answers_in_turn(&[PLAIN, PLAIN, PLAIN], &[OK, OK, OK]).await;
+    assert_eq!(counts, [3]);
+    for (first, answer) in [
+        (PLAIN, EXTRA),
+        (HEAD, OK),
+        (LOGIN, OK),
+        (PLAIN, ASKS),
+        (PLAIN, CLOSES),
+    ] {
+        let answers: &'static [&'static str] = Box::leak(Box::new([answer, OK]));
+        let (got, counts) = answers_in_turn(&[first, PLAIN], answers).await;
+        assert_eq!(counts, [1, 1], "{first}{answer}");
+        assert_eq!(status(&got[1]), "200");
+        assert!(got[1].ends_with("ok"), "{}", got[1]);
+    }
+}
+
+#[tokio::test]
+async fn only_a_safe_request_is_repeated_when_a_kept_connection_closes() {
+    for (method, want) in [("GET", "200"), ("POST", "502")] {
+        let (backend, socket) = manual_backend().await;
+        let p = Setup::default().start(backend).await;
+        let request = format!("{method} / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+        let server = tokio::spawn(async move {
+            let (mut b, _) = socket.accept().await.unwrap();
+            read_until(&mut b, "\r\n\r\n").await;
+            b.write_all(OK.as_bytes()).await.unwrap();
+            // Takes the next request and closes without an answer.
+            read_until(&mut b, "\r\n\r\n").await;
+            drop(b);
+            let (mut b, _) = socket.accept().await.unwrap();
+            read_until(&mut b, "\r\n\r\n").await;
+            b.write_all(OK.as_bytes()).await.unwrap();
+            b
+        });
+        assert_eq!(status(&p.exchange(request.as_bytes()).await), "200");
+        assert_eq!(status(&p.exchange(request.as_bytes()).await), want);
+        assert_eq!(server.is_finished(), method == "GET");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_get_keeps_its_chunked_body() {
+    let (backend, seen) = h1_backend(OK).await;
+    let p = Setup::default().start(backend).await;
+    let request = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
+    assert_eq!(status(&p.exchange(request).await), "200");
+    let got = seen.requests().remove(0);
+    assert!(got.contains("transfer-encoding: chunked\r\n"), "{got}");
+    assert!(got.ends_with("2\r\nhi\r\n0\r\n\r\n"), "{got}");
 }
 
 #[tokio::test]

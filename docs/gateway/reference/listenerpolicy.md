@@ -173,7 +173,7 @@ Without `trustedProxies`, the client address is the peer of the connection and n
 ## Several listeners on one port
 
 HTTP listeners with different hostnames may share a port, and so may HTTPS and TLS listeners. The proxy checks the CIDR lists of the listener the SNI
-or `Host` selects, but the connection caps, the per-source rate and the TLS handshake slots of the port are those of its first
+or `Host` selects (a request from another address gets 403), but the connection caps, the per-source rate and the TLS handshake slots of the port are those of its first
 listener, because they apply before the client hello or request is read. The same holds for `socketBufferBytes`: the accepted
 socket gets the value of the port's first listener. The PROXY protocol setting of the first HTTP or HTTPS listener
 applies to all of them, and so do the request head limits of the first HTTP listener. The first listener is the one with

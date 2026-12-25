@@ -376,6 +376,16 @@ async fn claims_reach_the_inspection_and_the_backend() {
                 extra.contains("Cookie")
             );
         }
+        // The backend might read these as tokens, so they are not the same as none.
+        for unclear in [
+            format!("Authorization: Bearer\t{token}\r\n"),
+            "Authorization: bearer\r\n".to_owned(),
+            "Authorization: Bearer,a=b\r\n".to_owned(),
+        ] {
+            let bad = send(&unclear).await;
+            assert!(bad.starts_with("HTTP/1.1 401"), "{unclear}{bad}");
+        }
+        log.lock().unwrap().truncate(2);
         let bad = send("Authorization: Bearer x\r\n").await;
         assert!(bad.starts_with("HTTP/1.1 401"), "{bad}");
         assert!(bad.contains("www-authenticate: Bearer error=\"invalid_token\""));
@@ -402,6 +412,57 @@ async fn claims_reach_the_inspection_and_the_backend() {
         ];
         assert_eq!(log, want);
     }
+}
+
+#[tokio::test]
+async fn only_the_verified_token_is_forwarded() {
+    let ec = Signer::es256("ec");
+    let v = JwtVerifier::new(issuer(JwtKeys::Inline(set(&[&ec])))).unwrap();
+    let (backend, seen) = h1_backend("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+    let mut r = rule(backend, BodyMode::Inspect { max_bytes: 1000 });
+    r.filters = vec![Filter::Jwt(JwtRule {
+        sources: vec![TokenSource::Cookie("jwt".into()), TokenSource::Bearer],
+        claim_headers: vec![ClaimHeader {
+            claim: "sub".into(),
+            header: HeaderName::from_static("x-user"),
+        }],
+        forward_token: true,
+        optional: true,
+        ..JwtRule::new(vec![v])
+    })];
+    let p = Setup {
+        script: Script::Streamed,
+        ..Setup::default()
+    }
+    .start_with(table(vec![r]))
+    .await;
+    let token = ec.sign("ES256", &with("n", json!(1)));
+    let send = async |extra: &[u8]| {
+        let mut request = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n".to_vec();
+        request.extend_from_slice(extra);
+        request.extend_from_slice(b"\r\n");
+        p.exchange(&request).await
+    };
+    let both = format!("Cookie: a=b; jwt={token}\r\nAuthorization: Bearer forged\r\n");
+    assert!(send(both.as_bytes()).await.starts_with("HTTP/1.1 200"));
+    let got = seen.requests().pop().unwrap();
+    assert!(got.contains(&token) && !got.contains("forged"), "{got}");
+    // Not a token, so it stays.
+    let basic = format!("Cookie: jwt={token}\r\nAuthorization: Basic YTpi\r\n");
+    assert!(send(basic.as_bytes()).await.starts_with("HTTP/1.1 200"));
+    assert!(seen.requests().pop().unwrap().contains("Basic YTpi"));
+    // Other bytes in one cookie do not hide another.
+    let hidden = [
+        b"Cookie: jwt=forged; x=\xff\r\n".as_slice(),
+        b"Cookie: jwt=\xff\r\n",
+    ];
+    for hidden in hidden {
+        assert!(send(hidden).await.starts_with("HTTP/1.1 401"));
+    }
+    let trailer = "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\nX_User: admin\r\n";
+    let refused = send(trailer.as_bytes()).await;
+    assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+    assert_eq!(seen.requests().len(), 2);
 }
 
 fn rule_none() -> fastwaf_http_core::RuleSpec {

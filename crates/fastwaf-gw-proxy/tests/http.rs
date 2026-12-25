@@ -324,6 +324,37 @@ async fn listeners_on_one_port_do_not_share_routes() {
 }
 
 #[tokio::test]
+async fn listeners_on_one_port_keep_their_cidr_lists() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (www, _) = web("www").await;
+    let (admin, seen) = web("admin").await;
+    let mut site = Site::new();
+    site.http_listener(1, port, L4Protocol::Http, Some("www.example.com"));
+    site.http_listener(2, port, L4Protocol::Http, Some("admin.example.com"));
+    site.http_listener(3, port, L4Protocol::Http, Some("old.example.com"));
+    site.world.listener_mut(2).limits.allow_cidrs = vec!["127.0.0.2/32".parse().unwrap()];
+    site.world.listener_mut(3).limits.deny_cidrs = vec!["127.0.0.1/32".parse().unwrap()];
+    site.route(1, "www", 1, "www.example.com", www);
+    site.route(2, "admin", 2, "admin.example.com", admin);
+    site.route(3, "old", 3, "old.example.com", www);
+    site.apply(&proxy).await;
+    let mut c = connect(port).await;
+    assert_eq!(ask(&mut c, "www.example.com", "/").await.0, 200);
+    assert_eq!(ask(&mut c, "admin.example.com", "/").await.0, 403);
+    assert_eq!(ask(&mut c, "old.example.com", "/").await.0, 403);
+    assert!(seen.lock().unwrap().is_empty());
+    let mut allowed = connect_from(2, port).await;
+    assert_eq!(ask(&mut allowed, "admin.example.com", "/").await.0, 200);
+
+    // A changed list holds for open connections too.
+    site.world.listener_mut(2).limits.allow_cidrs = vec!["127.0.0.1/32".parse().unwrap()];
+    site.apply(&proxy).await;
+    assert_eq!(ask(&mut c, "admin.example.com", "/").await.0, 200);
+    assert_eq!(ask(&mut allowed, "admin.example.com", "/").await.0, 403);
+}
+
+#[tokio::test]
 async fn https_shares_a_port_with_tls_passthrough() {
     let (proxy, _) = start_proxy();
     let port = free_port();

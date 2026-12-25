@@ -422,3 +422,81 @@ fn a_remote_key_set_needs_only_its_port() {
     assert_eq!(out["ports"], json!([{"port": 443, "protocol": "TCP"}]));
     sealed_valid(&p);
 }
+
+#[test]
+fn routes_leave_room_for_the_policies_and_rules_of_others() {
+    // 16 rules with about 31 KiB of settings each: nine such routes are over the share of a
+    // namespace, 17 over that of the Gateway.
+    let padded = KEYS.replacen('{', &format!(r#"{{"pad":"{}","#, "x".repeat(31_000)), 1);
+    let mut spec = json!({"authentication": jwt()});
+    spec["authentication"]["jwt"]["issuers"][0]["jwks"]["inline"] = json!(padded);
+    let many = |w: &mut GwWorld, ns: &str, n: usize| {
+        let rules: Vec<Value> = (0..16)
+            .map(|i| json!({"matches": [{"path": {"value": format!("/{i}")}}], "backendRefs": to("echo")}))
+            .collect();
+        for i in 0..n {
+            let name = format!("many-{i}");
+            let spec_ = json!({"parentRefs": [{"name": "gw", "namespace": NS}], "rules": rules});
+            w.routes
+                .push(route(RouteKindIr::Http, ns, &name, OLD, spec_));
+            policy(
+                w,
+                &name,
+                OLD,
+                json!({"kind": "HTTPRoute", "name": name}),
+                spec.clone(),
+            );
+            w.route_policies.last_mut().unwrap().meta.key.namespace = ns.to_owned();
+        }
+    };
+    let own = |w: &mut GwWorld| {
+        let rules = json!([{"backendRefs": to("echo")}]);
+        add_route(w, RouteKindIr::Http, "shop", NEW, json!({"rules": rules}));
+        policy(w, "own", NEW, shop(None), json!({"authentication": jwt()}));
+    };
+
+    // Routes of a namespace that may not attach.
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    many(&mut w, "stranger", 18);
+    own(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    assert!(!refused(&p, 0));
+    assert!(ir(&p, "shop").rules[0].features.is_some());
+
+    // The namespace itself has half of the room.
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    many(&mut w, NS, 9);
+    own(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    assert!(ir(&p, "many-0").rules[15].features.is_some());
+    assert!(ir(&p, "many-8").rules[15].features.is_none());
+    let c = status(&p, "many-8", types::ACCEPTED);
+    assert!(
+        c.message.contains("the namespace's routes"),
+        "{}",
+        c.message
+    );
+
+    // Rules that would not fit the snapshot.
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    let headers: Vec<Value> = (0..16)
+        .map(|i| json!({"name": format!("x-{i}"), "value": "v".repeat(4000)}))
+        .collect();
+    let matches = vec![json!({"headers": headers}); 64];
+    let rules = vec![json!({"matches": matches, "backendRefs": to("echo")}); 4];
+    add_route(
+        &mut w,
+        RouteKindIr::Http,
+        "big",
+        OLD,
+        json!({"rules": rules}),
+    );
+    own(&mut w);
+    let p = plan_gateway(&w, &k, now());
+    let big = cond(&parents(&p, "big")[0].conditions, types::ACCEPTED);
+    assert_eq!((big.status, big.reason.as_str()), (false, "LimitExceeded"));
+    assert!(!refused(&p, 0));
+}

@@ -16,6 +16,10 @@ use h3::quic::{self, ConnectionErrorIncoming, StreamErrorIncoming, StreamId, Wri
 use quinn::{ConnectionError, ReadError, VarInt, WriteError};
 
 const READ: usize = 8 * 1024;
+/// Every read counts as at least this much, since each piece the library keeps costs memory.
+const PIECE_COST: usize = 64;
+/// What the control and QPACK streams of a client may carry during a connection.
+const UNI_BYTES: usize = 256 * 1024;
 
 type Later<T> = Pin<Box<dyn Future<Output = T> + Send + Sync>>;
 type Opened<T> = Later<Result<T, ConnectionError>>;
@@ -30,10 +34,42 @@ pub(crate) enum Delivery {
     Abandoned,
 }
 
+/// The bytes a stream may still deliver before a part of it is used. The HTTP/3 library keeps
+/// the encoded head and trailers until they are complete, and this bounds them.
+#[derive(Clone, Debug)]
+pub(crate) struct Allowance {
+    left: Arc<AtomicUsize>,
+    whole: usize,
+}
+
+impl Allowance {
+    fn new(whole: usize) -> Self {
+        Allowance {
+            left: Arc::new(AtomicUsize::new(whole)),
+            whole,
+        }
+    }
+
+    /// What was read is used up.
+    pub(crate) fn renew(&self) {
+        self.left.store(self.whole, Ordering::Relaxed);
+    }
+
+    fn is_spent(&self) -> bool {
+        self.left.load(Ordering::Relaxed) == 0
+    }
+
+    fn spend(&self, n: usize) {
+        let left = self.left.load(Ordering::Relaxed);
+        let left = left.saturating_sub(n.max(PIECE_COST));
+        self.left.store(left, Ordering::Relaxed);
+    }
+}
+
 /// What belongs to a request stream but is out of reach inside of the HTTP/3 library.
 pub(crate) struct Ticket {
-    /// Bytes the head may still have.
-    head_left: Arc<AtomicUsize>,
+    /// To be renewed after the head and after each part of the body.
+    pub(crate) allowance: Allowance,
     rejected: Arc<AtomicBool>,
     pub(crate) delivery: Later<Delivery>,
 }
@@ -42,11 +78,6 @@ impl Ticket {
     /// Dropping the stream now says that nothing was done for it.
     pub(crate) fn reject(&self) {
         self.rejected.store(true, Ordering::Relaxed);
-    }
-
-    /// The head was read; from here on flow control and the limits of the body count.
-    pub(crate) fn head_done(&self) {
-        self.head_left.store(usize::MAX, Ordering::Relaxed);
     }
 }
 
@@ -120,7 +151,7 @@ impl<B: Buf> quic::Connection<B> for Connection {
         let stream = ready!(accept.as_mut().poll(cx));
         self.uni = None;
         let stream = stream.map_err(connection_error)?;
-        Poll::Ready(Ok(RecvStream::new(stream, None)))
+        Poll::Ready(Ok(RecvStream::new(stream, Allowance::new(UNI_BYTES))))
     }
 
     fn poll_accept_bidi(
@@ -135,11 +166,11 @@ impl<B: Buf> quic::Connection<B> for Connection {
         self.bidi = None;
         let (send, recv) = pair.map_err(connection_error)?;
         let stopped = send.stopped();
-        let head_left = Arc::new(AtomicUsize::new(self.max_head));
+        let allowance = Allowance::new(self.max_head);
         let rejected = Arc::new(AtomicBool::new(false));
         let ticket = Ticket {
             rejected: Arc::clone(&rejected),
-            head_left: Arc::clone(&head_left),
+            allowance: allowance.clone(),
             delivery: Box::pin(async move {
                 match stopped.await {
                     Ok(None) => Delivery::Complete,
@@ -152,7 +183,7 @@ impl<B: Buf> quic::Connection<B> for Connection {
         send.rejected = rejected;
         Poll::Ready(Ok(BidiStream {
             send,
-            recv: RecvStream::new(recv, Some(head_left)),
+            recv: RecvStream::new(recv, allowance),
         }))
     }
 
@@ -212,7 +243,7 @@ impl<B: Buf> quic::OpenStreams<B> for Streams {
         let (send, recv) = pair.map_err(lost)?;
         Poll::Ready(Ok(BidiStream {
             send: SendStream::new(send),
-            recv: RecvStream::new(recv, None),
+            recv: RecvStream::new(recv, Allowance::new(UNI_BYTES)),
         }))
     }
 
@@ -302,16 +333,16 @@ impl<B: Buf> quic::SendStream<B> for BidiStream<B> {
 pub(crate) struct RecvStream {
     stream: quinn::RecvStream,
     buffer: BytesMut,
-    head_left: Option<Arc<AtomicUsize>>,
+    allowance: Allowance,
     ended: bool,
 }
 
 impl RecvStream {
-    fn new(stream: quinn::RecvStream, head_left: Option<Arc<AtomicUsize>>) -> Self {
+    fn new(stream: quinn::RecvStream, allowance: Allowance) -> Self {
         RecvStream {
             stream,
             buffer: BytesMut::new(),
-            head_left,
+            allowance,
             ended: false,
         }
     }
@@ -327,9 +358,7 @@ impl quic::RecvStream for RecvStream {
         if self.ended {
             return Poll::Ready(Ok(None));
         }
-        if let Some(left) = &self.head_left
-            && left.load(Ordering::Relaxed) == 0
-        {
+        if self.allowance.is_spent() {
             return Poll::Ready(Err(StreamErrorIncoming::StreamTerminated {
                 error_code: Code::H3_EXCESSIVE_LOAD.value(),
             }));
@@ -347,13 +376,13 @@ impl quic::RecvStream for RecvStream {
             Err(e) => return Poll::Ready(Err(StreamErrorIncoming::Unknown(Box::new(e)))),
         };
         self.ended = n == 0;
-        if let Some(left) = &self.head_left {
-            let now = left.load(Ordering::Relaxed);
-            if now != usize::MAX {
-                left.store(now.saturating_sub(n), Ordering::Relaxed);
-            }
-        }
-        let data = self.buffer.split_to(n).freeze();
+        self.allowance.spend(n);
+        // A small piece must not hold the whole buffer for as long as it is kept.
+        let data = if n < READ / 2 {
+            Bytes::copy_from_slice(&self.buffer[..n])
+        } else {
+            self.buffer.split_to(n).freeze()
+        };
         Poll::Ready(Ok(Some(data).filter(|d| !d.is_empty())))
     }
 

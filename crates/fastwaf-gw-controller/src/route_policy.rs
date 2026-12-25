@@ -32,6 +32,8 @@ use crate::status::{Condition, reasons, types};
 
 /// JSON bytes the settings of all rules of one Gateway may take in its snapshot.
 const MAX_GATEWAY_POLICY_BYTES: usize = 8 * 1024 * 1024;
+/// How much of it the routes of one namespace may take.
+const MAX_NAMESPACE_POLICY_BYTES: usize = MAX_GATEWAY_POLICY_BYTES / 2;
 /// Largest inline key set.
 pub const MAX_INLINE_JWKS: usize = 32 * 1024;
 const DEFAULT_CLOCK_SKEW_SECONDS: u32 = 30;
@@ -441,6 +443,8 @@ pub(crate) struct RoutePolicies<'a> {
     /// Secrets over the Gateway's limit; they are not read.
     over: BTreeSet<NsName>,
     room: usize,
+    /// What the routes of each namespace took of it.
+    used: BTreeMap<String, usize>,
     read: BTreeMap<NsName, Result<Settings, Fault>>,
     outcomes: BTreeMap<NsName, Outcome>,
     /// Secrets in use that were never read, and why.
@@ -527,6 +531,7 @@ impl<'a> RoutePolicies<'a> {
             fetch: world.dataplane.tenancy.fetch(),
             over: login_secrets(world, gw).1,
             room: MAX_GATEWAY_POLICY_BYTES,
+            used: BTreeMap::new(),
             read: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             unread: BTreeSet::new(),
@@ -701,11 +706,20 @@ impl<'a> RoutePolicies<'a> {
         }
         if refused.is_none() {
             let size = serde_json::to_vec(&out.features).map_or(usize::MAX, |v| v.len());
+            let ns = &route.meta.key.namespace;
+            let own = self.used.get(ns).copied().unwrap_or(0).saturating_add(size);
             match self.room.checked_sub(size) {
-                Some(left) => self.room = left,
-                None => {
+                Some(left) if own <= MAX_NAMESPACE_POLICY_BYTES => {
+                    self.room = left;
+                    self.used.insert(ns.clone(), own);
+                }
+                left => {
+                    let (whose, max) = match left {
+                        Some(_) => ("namespace", MAX_NAMESPACE_POLICY_BYTES),
+                        None => ("Gateway", MAX_GATEWAY_POLICY_BYTES),
+                    };
                     let why = format!(
-                        "{at}: the policies of the Gateway's routes take more than {MAX_GATEWAY_POLICY_BYTES} bytes; older routes keep theirs"
+                        "{at}: the policies of the {whose}'s routes take more than {max} bytes; older routes keep theirs"
                     );
                     self.refuse(route, name, reasons::LIMIT_EXCEEDED, &why);
                     refused = Some(why);
@@ -721,6 +735,16 @@ impl<'a> RoutePolicies<'a> {
                 Ok(out)
             }
         })
+    }
+
+    /// What is taken so far, for [`Self::give_back`].
+    pub(crate) fn taken(&self) -> (usize, BTreeMap<String, usize>) {
+        (self.room, self.used.clone())
+    }
+
+    /// Undoes what was taken since: the route is not served by the Gateway.
+    pub(crate) fn give_back(&mut self, taken: (usize, BTreeMap<String, usize>)) {
+        (self.room, self.used) = taken;
     }
 
     /// Records that a rule is not served although its policies could be read.

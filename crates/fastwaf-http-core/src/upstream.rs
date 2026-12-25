@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use http::header::{self, HeaderMap, HeaderValue};
+use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::body::{BodyError, BodyState, ForwardBody};
+use crate::body::{BodyError, BodyState, ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::strip_hop_by_hop;
 use crate::mirror::MirrorOptions;
@@ -36,6 +36,9 @@ const H1_BUFFER: usize = 64 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 200;
 const H2_STREAM_WINDOW: u32 = 256 * 1024;
 const H2_CONNECTION_WINDOW: u32 = 1024 * 1024;
+/// How long after its last request a kept connection takes one that cannot be repeated. No
+/// common server closes a connection this early.
+const FRESH: Duration = Duration::from_secs(1);
 
 /// A byte stream to a backend.
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
@@ -148,14 +151,18 @@ pub struct UpstreamOptions {
     pub connect_timeout: Duration,
     /// Connection attempts per request. Only a failed attempt is repeated, never a request.
     pub connect_attempts: u32,
-    /// Reuses HTTP/1.1 connections for further requests. Off by default.
+    /// Reuses HTTP/1.1 connections for further requests. Without it every request leaves a
+    /// closed connection behind, which holds a local port for a minute.
     pub reuse_http1: bool,
     /// Idle HTTP/1.1 connections kept per endpoint.
     pub max_idle_http1: usize,
     /// Streams per HTTP/2 connection before another connection is opened.
     pub http2_streams: usize,
-    /// How long an unused connection is kept.
+    /// How long an unused HTTP/2 connection is kept.
     pub idle_timeout: Duration,
+    /// How long an unused HTTP/1.1 connection is kept. Shorter than what common servers allow
+    /// (5 s), so that a request seldom meets a connection the backend is closing.
+    pub idle_timeout_http1: Duration,
     /// Limits of mirrored requests.
     pub mirror: MirrorOptions,
 }
@@ -165,10 +172,11 @@ impl Default for UpstreamOptions {
         UpstreamOptions {
             connect_timeout: Duration::from_secs(5),
             connect_attempts: 3,
-            reuse_http1: false,
-            max_idle_http1: 16,
+            reuse_http1: true,
+            max_idle_http1: 128,
             http2_streams: 100,
             idle_timeout: Duration::from_secs(30),
+            idle_timeout_http1: Duration::from_secs(4),
             mirror: MirrorOptions::default(),
         }
     }
@@ -253,6 +261,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct H1Conn {
     send: http1::SendRequest<ForwardBody>,
+    /// It has served a request, so the backend may be about to close it.
+    used: bool,
     activity: Arc<Activity>,
     task: AbortOnDrop,
 }
@@ -273,9 +283,14 @@ struct Slot {
 }
 
 impl Slot {
-    fn take_h1(&self) -> Option<H1Conn> {
+    /// The connection used last, unless it was longer ago than `within`.
+    fn take_h1(&self, within: Duration) -> Option<H1Conn> {
         let mut idle = lock(&self.idle_h1);
         while let Some(conn) = idle.pop() {
+            if lock(&conn.activity.since).elapsed() > within {
+                idle.push(conn);
+                return None;
+            }
             if conn.send.is_ready() {
                 return Some(conn);
             }
@@ -283,7 +298,8 @@ impl Slot {
         None
     }
 
-    fn put_h1(&self, conn: H1Conn, max: usize) {
+    fn put_h1(&self, mut conn: H1Conn, max: usize) {
+        conn.used = true;
         let mut idle = lock(&self.idle_h1);
         idle.retain(|c| !c.send.is_closed());
         if idle.len() < max && !conn.send.is_closed() {
@@ -434,6 +450,8 @@ impl Upstream {
 
     /// Sends an approved request. The request itself is sent once: only a connection that
     /// could not be opened, or a kept one that closed before it took the request, is replaced.
+    /// The exception is a safe request without a body on a kept HTTP/1.1 connection that closes
+    /// before it answers (RFC 9110 §9.2.2), since the backend closes unused ones at any time.
     pub(crate) async fn send(
         &self,
         request: Outgoing,
@@ -442,30 +460,81 @@ impl Upstream {
         backend: &Backend,
     ) -> Result<Answer, SendError> {
         let websocket = request.head.websocket;
+        // A backend may answer HEAD with a body by mistake, which the next request would get.
+        let single = request.head.method == Method::HEAD
+            || has_connection_login(&request.headers, &header::AUTHORIZATION);
         let attempts = selected.rule.connect_attempts;
         let attempts = attempts.unwrap_or(self.options.connect_attempts).max(1);
         let state = Arc::clone(&request.state);
         let over = CancellationToken::new();
         let mut request = build(request, selected, reference, backend, &over)?;
         let over = over.drop_guard();
-        let mut kept = true;
+        let mut again = (backend.protocol == BackendProtocol::Http1
+            && !websocket
+            && matches!(
+                *request.method(),
+                Method::GET | Method::HEAD | Method::OPTIONS
+            )
+            && request.body().is_end_stream())
+        .then(|| {
+            (
+                request.method().clone(),
+                request.uri().clone(),
+                request.headers().clone(),
+            )
+        });
+        // A request that cannot be repeated gets only a connection the backend just used.
+        let mut kept = Some(match again {
+            Some(_) => Duration::MAX,
+            None => FRESH,
+        });
         loop {
             let error = match self.connection(backend, attempts, kept).await? {
                 Lease::H1 {
                     active,
                     mut conn,
                     reuse,
-                } => match conn.send.try_send_request(request).await {
-                    Ok(response) => {
-                        let lease = Lease::H1 {
-                            active,
-                            conn,
-                            reuse,
-                        };
-                        return answer(response, lease, over, websocket).await;
+                } => {
+                    let used = conn.used;
+                    match conn.send.try_send_request(request).await {
+                        Ok(response) => {
+                            let lease = Lease::H1 {
+                                active,
+                                conn,
+                                reuse: reuse.filter(|_| !single),
+                            };
+                            return answer(response, lease, over, websocket).await;
+                        }
+                        Err(mut e) => {
+                            let closed = |e: &hyper::Error| {
+                                e.is_incomplete_message()
+                                    || e.is_closed()
+                                    || e.is_canceled()
+                                    || std::error::Error::source(e)
+                                        .is_some_and(|s| s.is::<io::Error>())
+                            };
+                            if let Some(unsent) = e.take_message() {
+                                if kept.take().is_none() {
+                                    return Err(failure(&state));
+                                }
+                                request = unsent;
+                                continue;
+                            }
+                            let Some((method, uri, headers)) =
+                                again.take().filter(|_| used && closed(e.error()))
+                            else {
+                                return Err(failure(&state));
+                            };
+                            let body = ForwardBody::new(None, Rest::End, None);
+                            request = Request::new(body);
+                            *request.method_mut() = method;
+                            *request.uri_mut() = uri;
+                            *request.headers_mut() = headers;
+                            kept = None;
+                            continue;
+                        }
                     }
-                    Err(e) => e,
-                },
+                }
                 Lease::H2(active, conn) => {
                     let mut send = conn.send.clone();
                     match send.try_send_request(request).await {
@@ -479,9 +548,9 @@ impl Upstream {
             };
             let mut error = error;
             match error.take_message() {
-                Some(unsent) if kept => {
+                Some(unsent) if kept.is_some() => {
                     request = unsent;
-                    kept = false;
+                    kept = None;
                 }
                 _ => return Err(failure(&state)),
             }
@@ -492,7 +561,7 @@ impl Upstream {
         &self,
         backend: &Backend,
         attempts: u32,
-        kept: bool,
+        kept: Option<Duration>,
     ) -> Result<Lease, SendError> {
         let endpoints = backend.endpoints.load_full();
         if endpoints.is_empty() {
@@ -510,11 +579,16 @@ impl Upstream {
         Err(SendError::Connect)
     }
 
-    async fn open(&self, backend: &Backend, addr: SocketAddr, kept: bool) -> io::Result<Lease> {
+    async fn open(
+        &self,
+        backend: &Backend,
+        addr: SocketAddr,
+        kept: Option<Duration>,
+    ) -> io::Result<Lease> {
         match backend.protocol {
             BackendProtocol::Http1 if self.options.reuse_http1 => {
                 let slot = self.slot(backend.key(addr));
-                let conn = match slot.take_h1().filter(|_| kept) {
+                let conn = match kept.and_then(|within| slot.take_h1(within)) {
                     Some(conn) => conn,
                     None => self.open_h1(backend, addr).await?,
                 };
@@ -535,11 +609,15 @@ impl Upstream {
             BackendProtocol::Http2 => {
                 let slot = self.slot(backend.key(addr));
                 let streams = self.options.http2_streams.max(1);
-                if kept && let Some((conn, active)) = slot.take_h2(streams) {
+                if kept.is_some()
+                    && let Some((conn, active)) = slot.take_h2(streams)
+                {
                     return Ok(Lease::H2(active, conn));
                 }
                 let _one = slot.connecting.lock().await;
-                if kept && let Some((conn, active)) = slot.take_h2(streams) {
+                if kept.is_some()
+                    && let Some((conn, active)) = slot.take_h2(streams)
+                {
                     return Ok(Lease::H2(active, conn));
                 }
                 let conn = Arc::new(self.open_h2(backend, addr).await?);
@@ -580,7 +658,7 @@ impl Upstream {
             .await
             .map_err(io::Error::other)?;
         let activity = Activity::new();
-        let (watch, idle) = (Arc::clone(&activity), self.options.idle_timeout);
+        let (watch, idle) = (Arc::clone(&activity), self.options.idle_timeout_http1);
         let task = tokio::spawn(async move {
             tokio::select! {
                 _ = conn.with_upgrades() => {}
@@ -589,6 +667,7 @@ impl Upstream {
         });
         Ok(H1Conn {
             send,
+            used: false,
             activity,
             task: AbortOnDrop(task),
         })
@@ -621,6 +700,21 @@ impl Upstream {
             _task: AbortOnDrop(task),
         })
     }
+}
+
+/// Whether a header has a login scheme that belongs to the connection instead of the request
+/// (NTLM, Negotiate). Another client must never get such a connection.
+fn has_connection_login(headers: &HeaderMap, name: &HeaderName) -> bool {
+    headers.get_all(name).iter().any(|value| {
+        value.as_bytes().split(|b| *b == b',').any(|part| {
+            let part = part.trim_ascii();
+            let end = part.iter().position(|b| b" \t=".contains(b));
+            let scheme = &part[..end.unwrap_or(part.len())];
+            [&b"ntlm"[..], b"negotiate", b"nego2"]
+                .iter()
+                .any(|s| scheme.eq_ignore_ascii_case(s))
+        })
+    })
 }
 
 fn failure(state: &BodyState) -> SendError {
@@ -657,8 +751,9 @@ async fn answer(
         return Ok(Answer::Upgraded(response.map(|_| ()), upgraded));
     }
     if let Lease::H1 { reuse, .. } = &mut lease
-        && response.headers().contains_key(header::TRANSFER_ENCODING)
-        && response.headers().contains_key(header::CONTENT_LENGTH)
+        && (response.headers().contains_key(header::TRANSFER_ENCODING)
+            && response.headers().contains_key(header::CONTENT_LENGTH)
+            || has_connection_login(response.headers(), &header::WWW_AUTHENTICATE))
     {
         *reuse = None;
     }
@@ -670,8 +765,8 @@ async fn answer(
     })))
 }
 
-/// Builds the backend request. hyper writes the framing header from
-/// the size of the body; only an empty body gets its `Content-Length: 0` here.
+/// Builds the backend request. hyper writes the framing header from the size of the body, except
+/// the `Content-Length: 0` of an empty body and the `Transfer-Encoding` of one without a size.
 fn build(
     request: Outgoing,
     selected: &Selected,
@@ -718,6 +813,15 @@ fn build(
     body.end_with(over.clone().cancelled_owned());
     if declared_empty && body.is_end_stream() {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    } else if backend.protocol == BackendProtocol::Http1
+        && !body.is_end_stream()
+        && body.size_hint().exact().is_none()
+    {
+        // hyper drops the body of a GET without a length unless this is set.
+        headers.insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
     }
     let mut request = Request::builder()
         .method(method)

@@ -46,7 +46,9 @@ mod upstream;
 mod websocket;
 
 pub use cache::{CacheOptions, CacheRule, CacheStats, ListenerCache, ResponseCache};
-pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, TlsScope};
+pub use canonical::{
+    ConnectionInfo, MatchedRoute, RequestHead, RouteContext, SourceFilter, TlsScope,
+};
 pub use client_addr::{
     ClientAddrOptions, ClientAddressSource, ClientSource, is_trusted, read_proxy_header,
 };

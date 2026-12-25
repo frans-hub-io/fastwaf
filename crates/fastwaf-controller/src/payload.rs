@@ -136,22 +136,23 @@ fn invalid(message: String) -> Diagnostic {
 }
 
 impl PayloadKeys {
-    /// Checks a policy's merged settings: with capture on, a named `keyId` must be an
-    /// installation key allowed for the namespace, and without one the active key must be
-    /// allowed for it. Without any installation key the policy is accepted with a warning
+    /// Checks a policy's merged settings: a named `keyId` must be allowed for the
+    /// namespace, and with capture on it must be an installation key; with none named the
+    /// active key must be allowed. Without any installation key the policy is accepted with a warning
     /// (nothing is captured until keys are configured). Returns the warnings.
     pub fn check(
         &self,
         settings: &PolicySettings,
         namespace: &str,
     ) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
-        let Some(pc) = settings
-            .payload_capture
-            .as_ref()
-            .filter(|p| p.enabled == Some(true))
-        else {
+        let Some(pc) = &settings.payload_capture else {
             return Ok(Vec::new());
         };
+        let on = pc.enabled == Some(true);
+        // A key alone also counts: another policy above or below may turn the capture on.
+        if !on && (pc.key_id.is_none() || self.keys.is_empty()) {
+            return Ok(Vec::new());
+        }
         if self.keys.is_empty() {
             return Ok(vec![
                 Diagnostic::warning(
@@ -163,6 +164,7 @@ impl PayloadKeys {
         }
         match &pc.key_id {
             Some(kid) => match self.keys.iter().find(|k| &k.kid == kid) {
+                None if !on => Ok(Vec::new()),
                 None => Err(vec![invalid(format!(
                     "payloadCapture.keyId {kid} is not an installation key"
                 ))]),
@@ -289,6 +291,10 @@ mod tests {
                 .is_empty()
         );
         assert!(keys.check(&policy(true, Some(&shop_key)), "cms").is_err());
+        assert!(
+            keys.check(&policy(false, Some(&shop_key)), "cms").is_err(),
+            "another policy may turn the capture on"
+        );
         assert!(
             keys.check(&policy(true, Some("ffffffffffffffff")), "shop")
                 .is_err()

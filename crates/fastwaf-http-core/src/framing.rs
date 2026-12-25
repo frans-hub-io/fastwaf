@@ -555,6 +555,18 @@ pub(crate) fn forbidden_trailer(name: &HeaderName) -> bool {
         || name.as_str().starts_with("x-forwarded-")
 }
 
+/// Request trailers with a name whose header only the proxy may set, or, spelled with `_`, one
+/// that is never accepted. Some backends merge trailers into the headers.
+pub(crate) fn imitates_header(name: &HeaderName, guarded: &[HeaderName]) -> bool {
+    let plain = name.as_str().replace('_', "-");
+    plain.starts_with("x-fastwaf-")
+        || matches!(plain.as_str(), "x-real-ip" | "x-request-id")
+        || guarded
+            .iter()
+            .any(|g| g.as_str().replace('_', "-") == plain)
+        || HeaderName::from_bytes(plain.as_bytes()).is_ok_and(|n| forbidden_trailer(&n))
+}
+
 fn parse_headers(
     raw: &[u8],
     lines: &[(usize, usize)],

@@ -11,6 +11,12 @@ routes yet, the controller publishes nothing for that Gateway: the proxies keep 
 reports `Programmed=False` with reason `Pending` and a message that says what is missing. This holds for the whole
 Gateway, its other listeners included.
 
+## Connections to backends
+
+Connections to HTTP/1.1 backends are kept for 4 seconds and reused. A connection is not shared after a login that belongs
+to the connection (NTLM, Negotiate). Only a `GET`, `HEAD` or `OPTIONS` without a body is sent again when the backend closes
+a kept connection before it answers.
+
 ## How a policy takes effect
 
 A `FastWafPolicy` can target a Gateway, one listener of it (`sectionName`), an `HTTPRoute` or `GRPCRoute`, or one

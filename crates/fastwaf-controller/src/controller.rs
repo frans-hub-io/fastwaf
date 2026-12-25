@@ -1388,17 +1388,19 @@ impl Ctl {
         }
         self.report_fail_open(&plan).await;
         self.store_last_good().await;
+        let mut published = Ok(());
         if lost.is_empty() {
-            self.publish(&plan)
+            published = self
+                .publish(&plan)
                 .instrument(phase_span("fastwaf.reconcile.publish"))
-                .await?;
+                .await;
         } else {
             tracing::warn!(
                 policies = lost.len(),
                 "publishing held: data-plane pods keep the last snapshot until the frozen Enterprise state is available again"
             );
         }
-        if licensed {
+        if licensed && published.is_ok() {
             self.store_accepted(&world, &resolutions, &mut plan.warnings)
                 .await;
         }
@@ -1413,6 +1415,8 @@ impl Ctl {
         self.target_conditions(&world).await;
         self.write_object_statuses(&env).await;
         self.write_installation_status().await;
+        // The statuses come first: they may name the policy that is in the way.
+        published?;
         self.metrics
             .reconcile_duration
             .get_or_create(&KindResultLabels {

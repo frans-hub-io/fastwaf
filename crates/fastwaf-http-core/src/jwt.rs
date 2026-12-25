@@ -366,12 +366,19 @@ impl JwtRule {
         issuer.ok_or(AuthError::Issuer)?.check(parsed).await
     }
 
-    /// Removes the token from a request that goes to the backend.
+    /// Removes the token from a request that goes to the backend. A forwarded token is the one
+    /// that was verified; those in the other places were not, so they are removed too.
     pub(crate) fn hide_token(&self, headers: &mut HeaderMap) {
-        if self.forward_token {
-            return;
-        }
-        for source in &self.sources {
+        let used = self
+            .sources
+            .iter()
+            .position(|s| !matches!(s.read(headers), Ok(None)))
+            .filter(|_| self.forward_token);
+        for (i, source) in self.sources.iter().enumerate() {
+            let empty = matches!(source.read(headers), Ok(None));
+            if self.forward_token && (Some(i) == used || empty) {
+                continue;
+            }
             match source {
                 TokenSource::Bearer => {
                     headers.remove(header::AUTHORIZATION);
@@ -397,33 +404,52 @@ impl TokenSource {
         };
         match self {
             TokenSource::Bearer => {
-                let value = one(&header::AUTHORIZATION)?;
-                Ok(value.and_then(|v| {
-                    let (scheme, token) = v.split_once(' ')?;
-                    scheme
-                        .eq_ignore_ascii_case("bearer")
-                        .then(|| token.trim_matches(' '))
-                }))
+                let bearer = one(&header::AUTHORIZATION)?.and_then(|v| {
+                    let scheme = v.get(..6)?;
+                    scheme.eq_ignore_ascii_case("bearer").then(|| &v[6..])
+                });
+                match bearer.map(|rest| (rest, rest.as_bytes().first())) {
+                    None => Ok(None),
+                    Some((rest, Some(b' '))) => Ok(Some(rest.trim_matches(' '))),
+                    // Another scheme that starts alike.
+                    Some((_, Some(b))) if b.is_ascii_alphanumeric() || *b == b'-' => Ok(None),
+                    // A lenient backend might find a token here.
+                    Some(_) => Err(AuthError::Malformed),
+                }
             }
             TokenSource::Header(name) => one(name),
             TokenSource::Cookie(name) => {
-                let mut values = cookies(headers).filter(|(n, _)| n == name).map(|(_, v)| v);
+                let own = |(n, v): (&'a [u8], &'a [u8])| (n == name.as_bytes()).then_some(v);
+                let mut values = raw_cookies(headers).filter_map(own);
                 match (values.next(), values.next()) {
                     (_, Some(_)) => Err(AuthError::Malformed),
-                    (first, None) => Ok(first),
+                    (None, None) => Ok(None),
+                    (Some(v), None) => std::str::from_utf8(v)
+                        .map(Some)
+                        .map_err(|_| AuthError::Malformed),
                 }
             }
         }
     }
 }
 
-pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+/// Every cookie by itself, so that one with other bytes does not hide the rest.
+fn raw_cookies(headers: &HeaderMap) -> impl Iterator<Item = (&[u8], &[u8])> {
     headers
         .get_all(header::COOKIE)
         .iter()
-        .flat_map(|v| v.to_str().unwrap_or("").split(';'))
-        .filter_map(|c| c.split_once('='))
-        .map(|(n, v)| (n.trim(), v.trim()))
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
+        .filter_map(|c| {
+            let at = c.iter().position(|b| *b == b'=')?;
+            Some((c[..at].trim_ascii(), c[at + 1..].trim_ascii()))
+        })
+}
+
+pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    raw_cookies(headers).filter_map(|(n, v)| {
+        let text = |b| std::str::from_utf8(b).ok();
+        Some((text(n)?, text(v)?))
+    })
 }
 
 pub(crate) fn remove_cookies(headers: &mut HeaderMap, unwanted: impl Fn(&str) -> bool) {

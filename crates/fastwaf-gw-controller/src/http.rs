@@ -956,6 +956,14 @@ fn app_protocol(kind: RouteKindIr, name: Option<&str>, tls: bool) -> Result<AppP
 
 impl<'a> HttpRoutePlan<'a> {
     /// The snapshot objects the route needs besides the topology.
+    /// About what the rules take in the snapshot.
+    pub(crate) fn bytes(&self) -> usize {
+        let one = |r: &RulePlan<'_>| serde_json::to_vec(&r.ir).map_or(usize::MAX, |v| v.len());
+        self.rules
+            .iter()
+            .fold(0, |sum: usize, r| sum.saturating_add(one(r)))
+    }
+
     pub(crate) fn objects(&self) -> usize {
         let targets: BTreeSet<(&NsName, i64)> =
             self.targets().map(|t| (&t.service.key, t.port)).collect();

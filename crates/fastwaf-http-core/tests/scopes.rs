@@ -11,8 +11,8 @@ use common::*;
 use fastwaf_http_core::{
     Backend, BackendProtocol, BodyMode, ClientAddrOptions, ClientAddressSource, ConnectionInfo,
     HeadLimits, HostScope, Http2Options, Inspection, Inspector, Listener, ListenerOptions,
-    PathOptions, Protocol, Proxy, RequestHead, RouteSpec, RouteTable, TcpConnector, Timeouts,
-    TlsScope, UpstreamOptions,
+    PathOptions, Protocol, Proxy, RequestHead, RouteSpec, RouteTable, SourceFilter, TcpConnector,
+    Timeouts, TlsScope, UpstreamOptions,
 };
 use http::{HeaderName, Request, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -100,6 +100,23 @@ async fn a_host_is_served_by_its_most_specific_scope_only() {
     assert_eq!(status(&p.exchange(&get("b.example", "/")).await), "200");
     p.listener.set_routes(RouteTable::default());
     assert_eq!(status(&p.exchange(&get("b.example", "/")).await), "404");
+}
+
+#[tokio::test]
+async fn each_host_has_its_own_clients() {
+    let (backend, seen) = h1_backend(OK).await;
+    let p = Setup::default().start(backend.clone()).await;
+    let mut admin = scope(Some("admin.example.com"), "admin", &backend);
+    admin.options = Arc::new(ListenerOptions {
+        sources: Some(SourceFilter::new(|ip| !ip.is_loopback())),
+        ..ListenerOptions::default()
+    });
+    let any = scope(None, "any", &backend);
+    p.listener.set_scopes(vec![admin, any]).unwrap();
+    for (host, want) in [("www.example.com", "200"), ("ADMIN.example.com.", "403")] {
+        assert_eq!(status(&p.exchange(&get(host, "/")).await), want, "{host}");
+    }
+    assert_eq!(seen.requests().len(), 1);
 }
 
 /// Records what the inspector gets.

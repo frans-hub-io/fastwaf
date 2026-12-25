@@ -41,7 +41,7 @@ use crate::framing::{Reject, content_length, expects_continue, forbidden_trailer
 use crate::headers::head_size;
 use crate::inspect::Reservation;
 use crate::proxy::{Listener, Outcome, Proxy};
-use crate::quic::{self, Counter, Delivery, RecvStream, SendStream, Ticket};
+use crate::quic::{self, Allowance, Counter, Delivery, RecvStream, SendStream, Ticket};
 
 /// A piece of a response body the client has to take within the time limit.
 const PIECE: usize = 16 * 1024;
@@ -554,10 +554,12 @@ impl Serving {
         let Ok(Ok((request, stream))) = resolved else {
             return StreamEnd::Reset;
         };
-        ticket.head_done();
+        ticket.allowance.renew();
         let target = request.uri().path_and_query();
         let target = target.map_or(0, |p| p.as_str().len());
-        let share = 2 * head_size(request.headers(), target) + PIECE;
+        // The last part is for trailers.
+        let max_head = self.listener.options.limits.max_bytes;
+        let share = 2 * head_size(request.headers(), target) + PIECE + max_head;
         // Less than before, so there is room as soon as the first reservation is gone.
         drop(std::mem::replace(&mut held, Box::new(())));
         let held = self.proxy.budget().try_reserve(share as u64);
@@ -572,7 +574,7 @@ impl Serving {
             };
         };
         let (go, mut wants_continue) = oneshot::channel();
-        let exchange = self.exchange(&conn, request, recv, go);
+        let exchange = self.exchange(&conn, request, recv, ticket.allowance.clone(), go);
         tokio::pin!(exchange);
         let mut waiting = true;
         let response = loop {
@@ -620,6 +622,7 @@ impl Serving {
         conn: &ConnectionInfo,
         request: Request<()>,
         recv: RequestStream<RecvStream, Bytes>,
+        allowance: Allowance,
         go: oneshot::Sender<()>,
     ) -> Response<ReplyBody> {
         let options = &self.listener.options;
@@ -630,7 +633,7 @@ impl Serving {
             Ok(v) => v,
             Err(reject) => return self.proxy.reject(reject),
         };
-        let mut body = RequestBody::new(recv);
+        let mut body = RequestBody::new(recv, allowance);
         // The end of the stream may come in a later packet than the head. Only a request that
         // rarely has a body waits for it.
         let method = request.method();
@@ -680,14 +683,16 @@ impl Serving {
 /// The body of a request as the library delivers it.
 pub(crate) struct RequestBody {
     stream: RequestStream<RecvStream, Bytes>,
+    allowance: Allowance,
     first: Option<Bytes>,
     data_done: bool,
 }
 
 impl RequestBody {
-    fn new(stream: RequestStream<RecvStream, Bytes>) -> Self {
+    fn new(stream: RequestStream<RecvStream, Bytes>, allowance: Allowance) -> Self {
         RequestBody {
             stream,
+            allowance,
             first: None,
             data_done: false,
         }
@@ -731,7 +736,10 @@ impl RequestBody {
         }
         let data = std::task::ready!(self.stream.poll_recv_data(cx));
         Poll::Ready(match data {
-            Ok(Some(mut data)) => Some(Ok(data.copy_to_bytes(data.remaining()))),
+            Ok(Some(mut data)) => {
+                self.allowance.renew();
+                Some(Ok(data.copy_to_bytes(data.remaining())))
+            }
             Ok(None) => {
                 self.data_done = true;
                 None

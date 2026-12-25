@@ -43,6 +43,7 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) -> Result<(), Reject> {
             || name == header::COOKIE
             || name == header::EXPECT
             || name == header::FORWARDED
+            || name == "x-real-ip"
             || name.as_str().starts_with("x-forwarded-")
         {
             return Err(Reject::Connection);

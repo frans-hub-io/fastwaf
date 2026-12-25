@@ -9,7 +9,7 @@ use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Version};
 
 use crate::client_addr::{self, ClientAddrOptions, ClientAddressSource, ClientSource};
-use crate::framing::{Reject, te_trailers};
+use crate::framing::{Reject, te_trailers, tokens};
 use crate::headers::{is_reserved, strip_hop_by_hop};
 use crate::jwt::Authentication;
 use crate::path::{PathOptions, clean_query, normalize_path};
@@ -48,6 +48,28 @@ impl TlsScope {
 impl fmt::Debug for TlsScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("TlsScope")
+    }
+}
+
+/// Which client addresses a listener serves. Listeners that share a port may differ, and the
+/// request says which of them it is for, so this is checked for every request.
+#[derive(Clone)]
+pub struct SourceFilter(Arc<dyn Fn(IpAddr) -> bool + Send + Sync>);
+
+impl SourceFilter {
+    /// `allows` gets [`ConnectionInfo::peer`], IPv4 never as mapped IPv6. It must not block.
+    pub fn new(allows: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Self {
+        SourceFilter(Arc::new(allows))
+    }
+
+    pub(crate) fn allows(&self, ip: IpAddr) -> bool {
+        (self.0)(ip.to_canonical())
+    }
+}
+
+impl fmt::Debug for SourceFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SourceFilter")
     }
 }
 
@@ -257,6 +279,11 @@ pub(crate) fn canonicalize(
     let query = raw_query.map(clean_query).transpose()?;
 
     let te_trailers = te_trailers(&headers);
+    if let ClientAddressSource::Single(name) = &addr.header
+        && tokens(&headers, &header::CONNECTION).any(|t| t.eq_ignore_ascii_case(name.as_str()))
+    {
+        return Err(Reject::Connection);
+    }
     strip_hop_by_hop(&mut headers)?;
     headers.remove(header::HOST);
     headers.remove(header::CONTENT_LENGTH);
@@ -272,10 +299,14 @@ pub(crate) fn canonicalize(
             chain = format!("{}, {peer}", resolved.client);
         }
     } else if resolved.trusted {
+        // Entry by entry: an unreadable one that the client sent must not hide the others.
         let earlier: Vec<&str> = headers
             .get_all(&X_FORWARDED_FOR)
             .iter()
-            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+            .map(<[u8]>::trim_ascii)
+            .filter(|e| !e.is_empty() && e.iter().all(|b| (b' '..=b'~').contains(b)))
+            .filter_map(|e| std::str::from_utf8(e).ok())
             .collect();
         let earlier = earlier.join(", ");
         let last = earlier.rsplit(',').next().unwrap_or_default().trim();
@@ -431,6 +462,51 @@ mod tests {
             PathOptions::default(),
             &ClientAddrOptions::default(),
         )
+    }
+
+    #[test]
+    fn a_client_cannot_hide_its_address_behind_a_trusted_proxy() {
+        let with = |source: ClientAddressSource, headers: &[(&str, &[u8])]| {
+            let headers = headers.iter().map(|(n, v)| {
+                let name = HeaderName::from_bytes(n.as_bytes()).unwrap();
+                (name, HeaderValue::from_bytes(v).unwrap())
+            });
+            let raw = RawRequest {
+                method: Method::GET,
+                target: "/".into(),
+                authority: Some("a.example".into()),
+                version: Version::HTTP_11,
+                headers: headers.collect(),
+                content_length: None,
+                has_body: false,
+                websocket: false,
+            };
+            let conn = ConnectionInfo {
+                peer: "198.51.100.1:9".parse().unwrap(),
+                local_port: 80,
+                tls: false,
+                tls_scope: None,
+            };
+            let options = ClientAddrOptions {
+                trusted_peers: vec!["198.51.100.1/32".parse().unwrap()],
+                header: source,
+                ..ClientAddrOptions::default()
+            };
+            canonicalize(address(raw)?, &conn, PathOptions::default(), &options)
+        };
+        let forwarded: &[(&str, &[u8])] = &[("x-forwarded-for", b"\xff, 203.0.113.9")];
+        let head = with(ClientAddressSource::XForwardedFor, forwarded).unwrap();
+        assert_eq!(head.client.to_string(), "203.0.113.9");
+        let chain = &head.headers[&X_FORWARDED_FOR];
+        assert_eq!(chain, "203.0.113.9, 198.51.100.1");
+
+        let own = || ClientAddressSource::Single(HeaderName::from_static("x-client"));
+        let address = ("x-client", &b"203.0.113.9"[..]);
+        assert!(with(own(), &[address, ("connection", b"close")]).is_ok());
+        for token in [&b"close, X-Client"[..], b"x-real-ip"] {
+            let refused = with(own(), &[address, ("connection", token)]);
+            assert_eq!(refused.err(), Some(Reject::Connection));
+        }
     }
 
     #[test]

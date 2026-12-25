@@ -60,7 +60,7 @@ passes, and a token that is not valid is still refused.
 | `issuers[].clockSkewSeconds` | 30 | 0 to 300 |
 | `tokenSources[].type`, `.name` | `Bearer` | `Bearer`, `Header` or `Cookie`, the last two with a name |
 | `claimHeaders[].claim`, `.header` | | a claim for the backend; the client cannot set the header itself |
-| `forwardToken` | false | whether the backend gets the token |
+| `forwardToken` | false | whether the backend gets the token that was verified; tokens in the other `tokenSources` are removed |
 
 ## Login with OpenID Connect
 

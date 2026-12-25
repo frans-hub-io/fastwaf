@@ -14,8 +14,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::body::{BodyError, ClientBody, ReplyBody};
 use crate::cache::{self, ListenerCache, Lookup};
-use crate::canonical::{ConnectionInfo, RawRequest, RequestHead, address, canonicalize, is_grpc};
-use crate::client_addr::ClientAddrOptions;
+use crate::canonical::{
+    ConnectionInfo, RawRequest, RequestHead, SourceFilter, address, canonicalize, is_grpc,
+};
+use crate::client_addr::{ClientAddrOptions, ClientAddressSource};
 use crate::framing::{FramingOptions, HeadLimits, Reject};
 use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
@@ -83,6 +85,8 @@ pub struct ListenerOptions {
     pub http2: Http2Options,
     /// Whose forwarding header is believed, and which one.
     pub client_addr: ClientAddrOptions,
+    /// Whose requests are answered; others get 403. `None` answers every client.
+    pub sources: Option<SourceFilter>,
     /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
     /// that counts as leaving, and the request is given up at once.
     pub allow_half_close: bool,
@@ -324,6 +328,11 @@ impl Proxy {
             return fail(StatusCode::NOT_FOUND);
         };
         let options = &*scope.options;
+        if let Some(sources) = &options.sources
+            && !sources.allows(conn.peer.ip())
+        {
+            return fail(StatusCode::FORBIDDEN);
+        }
         let stream_idle = options.timeouts.stream_idle;
         body.set_idle(options.timeouts.body_idle.unwrap_or(stream_idle));
         let mut head = match canonicalize(request, conn, options.path, &options.client_addr) {
@@ -337,6 +346,20 @@ impl Proxy {
             return fail(StatusCode::NOT_FOUND);
         };
         let rule = Arc::clone(&selected.rule);
+        let mut guarded = Vec::new();
+        if let ClientAddressSource::Single(name) = &options.client_addr.header {
+            guarded.push(name.clone());
+        }
+        match &rule.auth {
+            Some(Auth::Jwt(jwt)) => {
+                guarded.extend(jwt.claim_headers.iter().map(|c| c.header.clone()))
+            }
+            Some(Auth::Oidc(login)) => {
+                guarded.extend(login.claim_headers().iter().map(|c| c.header.clone()));
+            }
+            None => {}
+        }
+        body.guard_trailers(guarded);
         if !answered && let Some((status, headers)) = selected.redirect(&head, conn) {
             let mut response = plain(status);
             *response.headers_mut() = headers;

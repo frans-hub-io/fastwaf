@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h2::RecvStream;
-use http::HeaderMap;
+use http::header::{HeaderMap, HeaderName};
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, Sleep};
 use tokio_util::sync::WaitForCancellationFutureOwned;
 
-use crate::framing::{Reject, forbidden_trailer};
+use crate::framing::{Reject, forbidden_trailer, imitates_header};
 use crate::h1::Shared;
 use crate::http3::RequestBody;
 use crate::inspect::{Ending, Gated, Refused, RequestEnd};
@@ -123,6 +123,8 @@ pub(crate) struct ClientBody {
     /// Asks the HTTP/2 stream for `100 Continue`; hyper does this itself for HTTP/1.1.
     go_ahead: Option<oneshot::Sender<()>>,
     over: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
+    /// Headers of the route that no trailer may imitate.
+    guarded: Vec<HeaderName>,
 }
 
 impl ClientBody {
@@ -146,6 +148,7 @@ impl ClientBody {
             state,
             go_ahead,
             over: None,
+            guarded: Vec::new(),
         }
     }
 
@@ -169,6 +172,10 @@ impl ClientBody {
 
     pub(crate) fn set_idle(&mut self, idle: Duration) {
         self.idle = idle;
+    }
+
+    pub(crate) fn guard_trailers(&mut self, names: Vec<HeaderName>) {
+        self.guarded = names;
     }
 
     /// Ends the body with an error when `over` resolves.
@@ -246,6 +253,13 @@ impl ClientBody {
         };
         self.timer.reset();
         let result = match result {
+            Some(Ok(frame))
+                if frame
+                    .trailers_ref()
+                    .is_some_and(|t| t.keys().any(|n| imitates_header(n, &self.guarded))) =>
+            {
+                Some(Err(BodyError::Rejected(Reject::Chunk)))
+            }
             Some(Ok(frame)) => {
                 self.seen += frame.data_ref().map_or(0, |d| d.len() as u64);
                 match self.length {

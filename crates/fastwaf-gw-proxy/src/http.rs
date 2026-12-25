@@ -28,14 +28,14 @@ use fastwaf_gw_model::http::{
     ParsingRelaxation, PathChangeIr, RedirectIr, RefuseReason, RuleFeaturesIr, SchemeIr,
     ValueMatchIr,
 };
-use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, UpstreamIr};
+use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode, UpstreamIr};
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
     AltSvc, Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
     ClientAddressSource, ConnectFuture, Connector, Filter, FramingOptions, HeadLimits,
     HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, MatchSpec, MemoryBudget,
     Mirror, PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
-    RuleTimeouts, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
+    RuleTimeouts, SourceFilter, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
 };
 use fastwaf_snapshot::{ConsoleTrust, EngineSnapshot, PeerExtra};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -44,7 +44,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::backend_tls::client_config;
 use crate::budget::Budget;
-use crate::conn::{ConnInfo, lock};
+use crate::conn::{ConnInfo, cidr_allowed, lock};
 use crate::features::{self, Features, NextCaches};
 use crate::metrics::{Metrics, l1, l2};
 use crate::waf::{WafInspector, route_id};
@@ -510,6 +510,7 @@ impl HttpRuntime {
             hostname: l.hostname.clone(),
             options: Arc::new(ListenerOptions {
                 cache: caches.of(l.id),
+                sources: source_filter(&l.limits),
                 ..listener_options(&settings)
             }),
             routes,
@@ -724,6 +725,16 @@ fn connect_attempts(up: &UpstreamIr, retries: Option<u32>) -> u32 {
         .div_ceil(up.connect_timeout_ms.max(1))
         .max(1);
     retries.unwrap_or(up.retries).saturating_add(1).min(fit)
+}
+
+/// The CIDR lists of a listener, for the requests to its hosts: a connection to a shared port is
+/// accepted when any listener of the port allows it.
+fn source_filter(limits: &ListenerLimitsIr) -> Option<SourceFilter> {
+    if limits.allow_cidrs.is_empty() && limits.deny_cidrs.is_empty() {
+        return None;
+    }
+    let limits = limits.clone();
+    Some(SourceFilter::new(move |ip| cidr_allowed(&limits, ip)))
 }
 
 fn listener_options(s: &ConnectionSettings) -> ListenerOptions {

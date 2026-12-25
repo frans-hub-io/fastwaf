@@ -90,7 +90,7 @@ kubectl -n iot get fastwaflistenerpolicy edge-mqtts -o jsonpath='{.status.condit
 | Gateway | Warning | `LimitExceeded` | a listener is over the number of objects a Gateway may reference |
 | Gateway | Warning | `ReferenceOutdated` | a certificate or client CA in use may be older than its object: the new version cannot be read, or does not fit in the namespace's budget |
 | Gateway | Warning | `ListenerOverride` | a listener override is in force |
-| Gateway | Warning | `SnapshotInvalid` | the Gateway's snapshot cannot be built |
+| Gateway | Warning | `SnapshotInvalid` | the Gateway's snapshot cannot be built; the proxies keep the last one |
 | Gateway | Warning | `NameInUse` | a proxy object with the Gateway's name belongs to another Gateway |
 | FastWafBrokerPolicy | Warning | `Invalid` | the policy does not compile |
 | FastWafListenerOverride | Warning | `OverrideExpired` | the override has expired |

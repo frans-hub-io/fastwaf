@@ -58,6 +58,8 @@ Routes are admitted to a Gateway oldest first, and a new route that does not fit
 | `gateway.tenancy.maxRoutesPerNamespace` | `64` | Routes from one namespace attached to one Gateway. |
 | `gateway.tenancy.maxBackendRefsPerRoute` | `16` | backendRefs of one route; for HTTP and gRPC routes, different Service ports. |
 | `gateway.tenancy.maxSnapshotObjects` | `4096` | Objects of one Gateway's snapshot (endpoints, policies, certificates). |
+| (fixed) | 12 MiB, 48 MiB | Rules of the HTTP and gRPC routes of one namespace, and of all routes of one Gateway. |
+| (fixed) | 4 MiB, 8 MiB | Settings from `FastWafRoutePolicy` for the routes of one namespace, and of one Gateway. |
 
 A route over a budget gets `Accepted=False` with reason `LimitExceeded` on that Gateway, and the rest of the Gateway's
 snapshot is built and pushed as usual.

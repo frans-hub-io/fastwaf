@@ -327,6 +327,8 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 | Streams per data-plane pod | 10000 (`grpc.maxStreams`) | more are refused with `RESOURCE_EXHAUSTED` and the gateway applies its fail mode |
 | Concurrent evaluations per pod | CPUs of the pod (`evaluation.maxConcurrent`) | the rest wait in a queue of 256 (`maxQueued`) for up to 100 ms (`queueTimeoutMillis`), then get `overloaded` |
 | OpenAPI sources per policy | 16 | |
+| API model of a policy, all sources together | 24 MiB | also the limit of its rule set |
+| Different API models per namespace | 96 MiB | |
 | Exclusions, static rules, virtual patches per policy | 512, 256, 256 | |
 | Rate limits per policy, keys per limit and pod | 16, 65,536 | the least recently seen keys go first when a table is full |
 | CVE rule packs per policy, rules per pack, pack rules per policy | 16, 256, 1024 | |

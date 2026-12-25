@@ -19,6 +19,7 @@ pub fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
 }
 pub mod analyze;
+mod bounded;
 pub mod build;
 pub mod clientip;
 pub mod config;

@@ -33,6 +33,7 @@ use fastwaf_snapshot::ObjectKind;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::apispec::{self, ApiSpecType, Checked, FastWafApiSpec};
+use crate::bounded::{Bounded, json_size};
 use crate::config::{CvePackSettings, DistributedRateLimits, OnOff};
 use crate::crd::{
     FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchStageSpec,
@@ -364,8 +365,38 @@ pub const MAX_REFRESH: Duration = Duration::from_secs(24 * 3600);
 pub const PASS_FETCH_WAIT: Duration = Duration::from_secs(2);
 /// How long the first pass after start waits for the fetches it started.
 pub const FIRST_PASS_FETCH_WAIT: Duration = Duration::from_secs(30);
-/// Source bytes behind the cached imports before the import cache is cleared.
-const IMPORT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// Memory of the cached imports of OpenAPI documents.
+const IMPORT_CACHE_BYTES: usize = 192 * 1024 * 1024;
+/// Memory of each cache of rule documents, CVE rule packs, combined rule sets and documented
+/// responses.
+const RULE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// About how much memory a parsed document takes for each byte of its JSON form.
+const PARSED_FACTOR: usize = 3;
+/// The most one object of a policy may take in a snapshot: its API model with all sources, its
+/// rule set, its documented responses. A snapshot with an object above
+/// [`fastwaf_snapshot::MAX_OBJECT_BYTES`] is refused as a whole, for every tenant.
+pub const MAX_POLICY_OBJECT_BYTES: usize = 24 * 1024 * 1024;
+/// The most the different API models of one namespace may take together.
+pub const MAX_NAMESPACE_MODEL_BYTES: usize = 96 * 1024 * 1024;
+
+/// The canonical bytes of an object of a policy, unless they would not fit a snapshot.
+fn object_bytes<T: serde::Serialize>(
+    what: &str,
+    value: &T,
+) -> Result<(Digest, Arc<[u8]>), Diagnostic> {
+    let bytes =
+        to_canonical_vec(value).map_err(|e| Diagnostic::error(codes::IR_INVALID, e.to_string()))?;
+    if bytes.len() > MAX_POLICY_OBJECT_BYTES {
+        return Err(Diagnostic::error(
+            codes::IR_INVALID,
+            format!(
+                "{what} takes {} bytes; at most {MAX_POLICY_OBJECT_BYTES} fit",
+                bytes.len()
+            ),
+        ));
+    }
+    Ok((Digest::sha256(&bytes), bytes.into()))
+}
 
 /// Delay before retry number `failures` (1 = first failure).
 pub fn backoff(failures: u32) -> Duration {
@@ -393,7 +424,8 @@ pub fn with_jitter(interval: Duration, seed: &str) -> Duration {
 }
 
 type ImportKey = (Digest, String, Option<String>, bool, bool);
-type ImportResult = Result<Arc<Imported>, Vec<Diagnostic>>;
+/// With the length of the spec as JSON.
+type ImportResult = Result<(Arc<Imported>, usize), Vec<Diagnostic>>;
 type RulesResult = Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>>;
 type CombinedResult = Result<(Digest, Arc<[u8]>), Vec<Diagnostic>>;
 type ResponsesResult = Result<Arc<(ResponseModelIr, Vec<Diagnostic>)>, Vec<Diagnostic>>;
@@ -440,14 +472,14 @@ pub struct Resolver {
     import_limits: ImportLimits,
     builtin: BuiltinRules,
     docs: HashMap<String, CachedDoc>,
-    imports: HashMap<ImportKey, ImportResult>,
+    imports: Bounded<ImportKey, ImportResult>,
     /// Documented responses, for `responseInspection.validation`.
-    responses: HashMap<ImportKey, ResponsesResult>,
+    responses: Bounded<ImportKey, ResponsesResult>,
     /// Packed address sets by the digests of their documents.
     address_sets: HashMap<Vec<Digest>, Result<Arc<IpSetIr>, String>>,
-    rule_docs: HashMap<Digest, RulesResult>,
-    pack_docs: HashMap<Digest, PackResult>,
-    combined: HashMap<Vec<Digest>, CombinedResult>,
+    rule_docs: Bounded<Digest, RulesResult>,
+    pack_docs: Bounded<Digest, PackResult>,
+    combined: Bounded<Vec<Digest>, CombinedResult>,
     compile: Arc<Mutex<CompileState>>,
     compile_limits: CompileLimits,
     last_good: HashMap<String, ResolvedPolicy>,
@@ -484,7 +516,10 @@ pub struct Resolver {
     /// Passes started.
     passes: u64,
     /// Source bytes behind `imports`.
-    import_bytes: usize,
+    /// Byte limits of an API model and of those of one namespace.
+    model_limits: (usize, usize),
+    /// Sizes of the API models built in the current pass, by namespace.
+    model_bytes: HashMap<String, HashMap<Digest, usize>>,
     /// Byte limits of the remote document cache: per namespace and overall.
     remote_quota: (u64, u64),
     /// Installation keys of payload capture (policies' `keyId` is checked against them).
@@ -699,12 +734,12 @@ impl Resolver {
             import_limits,
             builtin,
             docs: HashMap::new(),
-            imports: HashMap::new(),
-            responses: HashMap::new(),
+            imports: Bounded::new(IMPORT_CACHE_BYTES),
+            responses: Bounded::new(RULE_CACHE_BYTES),
             address_sets: HashMap::new(),
-            rule_docs: HashMap::new(),
-            pack_docs: HashMap::new(),
-            combined: HashMap::new(),
+            rule_docs: Bounded::new(RULE_CACHE_BYTES),
+            pack_docs: Bounded::new(RULE_CACHE_BYTES),
+            combined: Bounded::new(RULE_CACHE_BYTES),
             compile: Arc::new(Mutex::new(CompileState {
                 store: ObjectStore::new(),
                 inserted: HashSet::new(),
@@ -728,7 +763,8 @@ impl Resolver {
             pool: FetchPool::new(),
             touched: HashSet::new(),
             passes: 0,
-            import_bytes: 0,
+            model_limits: (MAX_POLICY_OBJECT_BYTES, MAX_NAMESPACE_MODEL_BYTES),
+            model_bytes: HashMap::new(),
             remote_quota,
             payload_keys: crate::payload::PayloadKeys::default(),
             distributed: DistributedRateLimits::default(),
@@ -1022,6 +1058,7 @@ impl Resolver {
     pub fn begin(&mut self, live_uids: &HashSet<String>) {
         self.objects.clear();
         self.built_api.clear();
+        self.model_bytes.clear();
         self.wanted.clear();
         self.last_good.retain(|uid, _| live_uids.contains(uid));
         self.stored.retain(|uid, _| live_uids.contains(uid));
@@ -1315,15 +1352,13 @@ impl Resolver {
     ) -> ResponsesResult {
         let key = import_key(doc, src, strict);
         if let Some(r) = self.responses.get(&key) {
-            return r.clone();
+            return r;
         }
         let r = import_responses(&doc.bytes, &self.import_options(src, strict))
             .map(Arc::new)
             .map_err(|e| e.diagnostics);
-        if self.responses.len() > 64 {
-            self.responses.clear();
-        }
-        self.responses.insert(key, r.clone());
+        let size = r.as_ref().map_or(0, |r| PARSED_FACTOR * json_size(&r.0));
+        self.responses.insert(key, r.clone(), size);
         r
     }
 
@@ -1332,27 +1367,26 @@ impl Resolver {
         doc: &FetchedDocument,
         src: &OpenApiSourceSpec,
         strict: bool,
-    ) -> Result<Arc<Imported>, Vec<Diagnostic>> {
+    ) -> ImportResult {
         let key = import_key(doc, src, strict);
         if let Some(r) = self.imports.get(&key) {
-            return r.clone();
+            return r;
         }
         let opts = self.import_options(src, strict);
         let r = import(&doc.bytes, &opts)
-            .map(Arc::new)
+            .map(|i| {
+                let size = json_size(&i.spec);
+                (Arc::new(i), size)
+            })
             .map_err(|e| e.diagnostics);
-        if self.imports.len() > 512 || self.import_bytes > IMPORT_CACHE_BYTES {
-            self.imports.clear();
-            self.import_bytes = 0;
-        }
-        self.import_bytes += doc.bytes.len();
-        self.imports.insert(key, r.clone());
+        let size = r.as_ref().map_or(0, |r| r.1.saturating_mul(PARSED_FACTOR));
+        self.imports.insert(key, r.clone(), size);
         r
     }
 
     fn load_rules(&mut self, doc: &FetchedDocument) -> Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>> {
         if let Some(r) = self.rule_docs.get(&doc.digest) {
-            return r.clone();
+            return r;
         }
         let r = match load_rule_set_yaml(&doc.bytes, &LoadLimits::default()) {
             Ok(l) => {
@@ -1369,7 +1403,8 @@ impl Resolver {
             }
             Err(e) => Err(e.diagnostics),
         };
-        self.rule_docs.insert(doc.digest, r.clone());
+        let size = PARSED_FACTOR * doc.bytes.len();
+        self.rule_docs.insert(doc.digest, r.clone(), size);
         r
     }
 
@@ -1379,7 +1414,7 @@ impl Resolver {
 
     fn load_pack_bytes(&mut self, digest: Digest, bytes: &[u8]) -> PackResult {
         if let Some(r) = self.pack_docs.get(&digest) {
-            return r.clone();
+            return r;
         }
         let r = match load_virtual_patch_pack_yaml(bytes, &LoadLimits::default()) {
             Ok(l) => {
@@ -1396,10 +1431,8 @@ impl Resolver {
             }
             Err(e) => Err(e.diagnostics),
         };
-        if self.pack_docs.len() > 256 {
-            self.pack_docs.clear();
-        }
-        self.pack_docs.insert(digest, r.clone());
+        self.pack_docs
+            .insert(digest, r.clone(), PARSED_FACTOR * bytes.len());
         r
     }
 
@@ -1599,7 +1632,8 @@ impl Resolver {
         };
         let imported = self
             .import_doc(&doc, &src, false)
-            .map_err(|d| ("Invalid", summarize("the document does not parse", &d)))?;
+            .map_err(|d| ("Invalid", summarize("the document does not parse", &d)))?
+            .0;
         Ok((doc.digest, Checked::Openapi(imported)))
     }
 
@@ -1678,7 +1712,7 @@ impl Resolver {
         }
         let key: Vec<Digest> = user.iter().map(|(d, _)| *d).collect();
         let r = match self.combined.get(&key) {
-            Some(r) => r.clone(),
+            Some(r) => r,
             None => {
                 let mut rules = self.builtin.rule_set.rules.clone();
                 for (_, u) in user {
@@ -1702,13 +1736,12 @@ impl Resolver {
                     .filter(Diagnostic::is_error)
                     .collect();
                 let r = if errors.is_empty() {
-                    to_canonical_vec(&set)
-                        .map(|b| (Digest::sha256(&b), Arc::<[u8]>::from(b)))
-                        .map_err(|e| vec![Diagnostic::error(codes::IR_INVALID, e.to_string())])
+                    object_bytes("the rule set", &set).map_err(|e| vec![e])
                 } else {
                     Err(errors)
                 };
-                self.combined.insert(key, r.clone());
+                let size = r.as_ref().map_or(0, |(_, b)| b.len());
+                self.combined.insert(key, r.clone(), size);
                 r
             }
         };
@@ -1739,6 +1772,7 @@ impl Resolver {
             .unwrap_or_default();
         let key = api_key(&list, strict);
         let mut fetch_failed: Option<Resolution> = None;
+        let mut model_size = 0_usize;
         for src in &list {
             // The API server refuses such an entry, but does not check stored objects again when
             // the CRD changes: a field it no longer knows is just gone.
@@ -1776,12 +1810,24 @@ impl Resolver {
                     break;
                 }
             };
-            let imported =
+            let (imported, size) =
                 self.import_doc(&doc, src, strict)
                     .map_err(|d| Resolution::RefsFailed {
                         reason: "SpecInvalid",
                         message: summarize(&format!("openapi source {}", src.name), &d),
                     })?;
+            // Before the copy of the spec, which is what takes the memory.
+            model_size = model_size.saturating_add(size);
+            let (max, _) = self.model_limits;
+            if model_size > max {
+                return Err(Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: format!(
+                        "openapi source {}: the API model of the policy, all sources together, takes more than {max} bytes",
+                        src.name
+                    ),
+                });
+            }
             warnings.extend(
                 imported
                     .diagnostics
@@ -1895,11 +1941,31 @@ impl Resolver {
             None
         } else {
             let model = ApiModel { specs };
-            let bytes = to_canonical_vec(&model).map_err(|e| Resolution::Invalid {
-                diagnostics: vec![Diagnostic::error(codes::IR_INVALID, e.to_string())],
-            })?;
-            let d = Digest::sha256(&bytes);
-            self.objects.insert(d, (ObjectKind::ApiModel, bytes.into()));
+            let (d, bytes) =
+                object_bytes("the API model", &model).map_err(|e| Resolution::Invalid {
+                    diagnostics: vec![e],
+                })?;
+            let models = self
+                .model_bytes
+                .entry(policy.namespace.clone())
+                .or_default();
+            let others: usize = models
+                .iter()
+                .filter(|(o, _)| **o != d)
+                .map(|(_, n)| n)
+                .sum();
+            let (_, max) = self.model_limits;
+            if others.saturating_add(bytes.len()) > max {
+                return Err(Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: format!(
+                        "the API models of the policies in namespace {} take more than {max} bytes together",
+                        policy.namespace
+                    ),
+                });
+            }
+            models.insert(d, bytes.len());
+            self.objects.insert(d, (ObjectKind::ApiModel, bytes));
             self.built_api.insert(key, (d, list.clone()));
             Some(d)
         };
@@ -2391,17 +2457,15 @@ impl Resolver {
                         obj.ir.plugin
                     ),
                 )),
-                Ok(obj) => match to_canonical_vec(&obj.ir) {
-                    Ok(bytes) => {
-                        let digest = Digest::sha256(&bytes);
-                        self.objects
-                            .insert(digest, (ObjectKind::Extension, bytes.into()));
+                Ok(obj) => match object_bytes(&obj.ir.plugin, &obj.ir) {
+                    Ok((digest, bytes)) => {
+                        self.objects.insert(digest, (ObjectKind::Extension, bytes));
                         refs.push(ExtensionRef {
                             plugin: obj.ir.plugin.clone(),
                             digest,
                         });
                     }
-                    Err(e) => errors.push(Diagnostic::error(codes::IR_INVALID, e.to_string())),
+                    Err(e) => errors.push(e),
                 },
                 Err(ds) => errors.extend(ds),
             }
@@ -2580,11 +2644,8 @@ impl Resolver {
             .collect();
         let lowered = self.lower_policy(&merged, origins, &refs, now)?;
         warnings.extend(lowered.warnings);
-        let bytes = to_canonical_vec(&lowered.ir)
-            .map_err(|e| vec![Diagnostic::error(codes::IR_INVALID, e.to_string())])?;
-        let digest = Digest::sha256(&bytes);
-        self.objects
-            .insert(digest, (ObjectKind::Policy, bytes.into()));
+        let (digest, bytes) = object_bytes("the policy", &lowered.ir).map_err(|e| vec![e])?;
+        self.objects.insert(digest, (ObjectKind::Policy, bytes));
         let glue = glue_settings(&lowered.ir);
         Ok((
             Effective {
@@ -3222,6 +3283,59 @@ mod tests {
         let objects = r.take_objects();
         assert!(objects.contains_key(&eff.digest));
         assert!(objects.values().any(|(k, _)| *k == ObjectKind::ApiModel));
+    }
+
+    #[tokio::test]
+    async fn api_models_too_large_for_a_snapshot_fail_only_their_policy() {
+        let mut r = resolver();
+        r.begin(&HashSet::from(["uid-p".to_owned()]));
+        let with = |n: usize, prefix: &str| {
+            let sources = (0..n).map(|i| OpenApiSourceSpec {
+                name: format!("s{i}"),
+                inline: Some(SPEC.into()),
+                base_path: Some(format!("/{prefix}{i}")),
+                ..Default::default()
+            });
+            let settings = PolicySettings {
+                openapi: Some(OpenApiSpec {
+                    sources: Some(sources.collect()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            policy(
+                "shop",
+                "p",
+                1,
+                vec![target("HTTPRoute", "orders", None)],
+                settings,
+            )
+        };
+        let ent = EntitlementState::community();
+        let resolve = async |r: &mut Resolver, p: &_| {
+            r.resolve_policy(p, &ent, None, &env(), crate::now())
+                .await
+                .current
+        };
+        assert!(matches!(
+            resolve(&mut r, &with(1, "a")).await,
+            Resolution::Ok(_)
+        ));
+        let one = r.model_bytes["shop"].values().sum::<usize>();
+        for (limits, sources, prefix, want) in [
+            ((3 * one, 100 * one), 16, "a", "all sources together"),
+            ((3 * one, one + one / 2), 1, "b", "namespace shop"),
+        ] {
+            r.model_limits = limits;
+            let before = r.objects.len();
+            match resolve(&mut r, &with(sources, prefix)).await {
+                Resolution::RefsFailed { message, .. } => {
+                    assert!(message.contains(want), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(r.objects.len(), before);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

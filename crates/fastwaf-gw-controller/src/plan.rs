@@ -2533,6 +2533,8 @@ pub fn plan_gateway(
     let mut backend_tls = BackendTlsPlans::new(world, gw);
     let mut route_policies = RoutePolicies::new(world, gw);
     let mut budget = RouteBudget::new(world, &listeners);
+    // Routes that cannot attach come last, so that they never take a shared budget from others.
+    routes.sort_by_key(|r| !(accepted.status && may_attach(world, gw, &listeners, r)));
     for route in &routes {
         let refs: Vec<_> = route
             .parent_refs
@@ -2542,6 +2544,7 @@ pub fn plan_gateway(
         if refs.is_empty() {
             continue;
         }
+        let taken = route_policies.taken();
         let rg = route.meta.generation;
         let (resolved, backends) = if route.kind.is_http() {
             let plan = plan_route(world, route, &mut backend_tls, &mut route_policies);
@@ -2694,6 +2697,9 @@ pub fn plan_gateway(
                 }
             }
             attachment.listeners.clear();
+        }
+        if attachment.listeners.is_empty() {
+            route_policies.give_back(taken);
         }
         if let RouteBackends::Http(plan) = &backends
             && let Some(attached) = &plan.policy
@@ -3204,15 +3210,12 @@ pub fn plan_gateway(
                     reason: "SnapshotInvalid".into(),
                     note: problems.join("; "),
                 });
-                egress.clear();
-                let nothing = GwTopologyIr {
-                    listeners: Vec::new(),
-                    routes: Vec::new(),
-                    http_routes: Vec::new(),
-                };
-                invalid = Some(problems.join("; "));
-                settings.waf = None;
-                Objects::default().finish(settings, nothing).ok()
+                // The proxies go on with what they have: an empty snapshot would stop every
+                // route because of one.
+                let why = problems.join("; ");
+                hold.get_or_insert_with(|| why.clone());
+                invalid = Some(why);
+                None
             }
         };
         let serving: Vec<ServingPort> = listeners
@@ -3282,16 +3285,18 @@ pub fn plan_gateway(
         )
     } else if let Some(e) = &obs.owner_unknown {
         Condition::new(types::PROGRAMMED, false, reasons::PENDING, e.clone(), g)
-    } else if let Some(why) = &hold {
-        Condition::new(types::PROGRAMMED, false, reasons::PENDING, why.clone(), g)
     } else if let Some(why) = &invalid {
         Condition::new(
             types::PROGRAMMED,
             false,
             reasons::INVALID,
-            format!("the Gateway's snapshot cannot be built, so no listener is served: {why}"),
+            format!(
+                "the Gateway's snapshot cannot be built; the data plane keeps its last one: {why}"
+            ),
             g,
         )
+    } else if let Some(why) = &hold {
+        Condition::new(types::PROGRAMMED, false, reasons::PENDING, why.clone(), g)
     } else if snapshot
         .as_ref()
         .is_none_or(|s| s.topology.listeners.is_empty())
@@ -3501,6 +3506,42 @@ struct RouteBudget<'w> {
     tenancy: &'w crate::tenancy::TenancyConfig,
     per_namespace: BTreeMap<String, u32>,
     objects: usize,
+    /// Bytes of the routes, by namespace and all together.
+    bytes: (BTreeMap<String, usize>, usize),
+}
+
+/// Bytes the routes of one namespace may take in the snapshot of a Gateway.
+const MAX_NAMESPACE_ROUTE_BYTES: usize = 12 * 1024 * 1024;
+/// Bytes all routes of a Gateway may take. They are one object of the snapshot, whose limit is
+/// 64 MiB.
+const MAX_GATEWAY_ROUTE_BYTES: usize = 48 * 1024 * 1024;
+
+/// Whether a listener of the Gateway may take the route: the checks that decide it do not need
+/// the backends and policies.
+fn may_attach(
+    world: &GwWorld,
+    gw: &GatewayView,
+    listeners: &[ListenerEval<'_>],
+    route: &RouteView,
+) -> bool {
+    let parents = route.parent_refs.iter();
+    let mut parents = parents.filter(|p| p.is_gateway(&gw.meta.key));
+    parents.any(|p| {
+        listeners.iter().any(|l| {
+            let own = l.spec.hostname.as_deref();
+            p.section_name.as_ref().is_none_or(|s| *s == l.spec.name)
+                && p.port.is_none_or(|port| port == l.spec.port)
+                && l.accepted.status
+                && l.kinds.contains(&route.kind)
+                && namespace_allowed(world, gw, l.spec, &route.meta.key.namespace)
+                && (route.hostnames.is_empty()
+                    || !(route.kind == RouteKindIr::Tls || route.kind.is_http())
+                    || route
+                        .hostnames
+                        .iter()
+                        .any(|h| intersect_hostname(own, h).is_some()))
+        })
+    })
 }
 
 impl<'w> RouteBudget<'w> {
@@ -3508,6 +3549,7 @@ impl<'w> RouteBudget<'w> {
         RouteBudget {
             tenancy: &world.dataplane.tenancy,
             per_namespace: BTreeMap::new(),
+            bytes: (BTreeMap::new(), 0),
             objects: 2 + listeners
                 .iter()
                 .map(|l| l.certs.len() + usize::from(l.client_ca.is_some()))
@@ -3552,6 +3594,25 @@ impl<'w> RouteBudget<'w> {
                 "Gateway {gateway} would hold more than {max} snapshot objects; older routes keep their place"
             ));
         }
+        let bytes = match backends {
+            RouteBackends::L4(_) => 0,
+            RouteBackends::Http(p) => p.bytes(),
+        };
+        let own = self.bytes.0.get(ns).copied().unwrap_or(0);
+        let own = own.saturating_add(bytes);
+        let all = self.bytes.1.saturating_add(bytes);
+        for (sum, max, whose) in [
+            (own, MAX_NAMESPACE_ROUTE_BYTES, format!("namespace {ns}")),
+            (all, MAX_GATEWAY_ROUTE_BYTES, format!("Gateway {gateway}")),
+        ] {
+            if sum > max {
+                return Some(format!(
+                    "the routes of {whose} would take more than {max} bytes; older routes keep their place"
+                ));
+            }
+        }
+        self.bytes.0.insert(ns.clone(), own);
+        self.bytes.1 = all;
         self.objects += cost;
         self.per_namespace.insert(ns.clone(), used + 1);
         None
