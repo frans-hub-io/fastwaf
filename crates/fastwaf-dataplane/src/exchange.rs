@@ -408,8 +408,9 @@ impl Exchange {
                 tx.set_wall_ceiling(Duration::from_millis(
                     shared.cfg.evaluation.wall_ceiling_millis,
                 ));
-                if policy.as_ref().is_some_and(|p| !p.limiters.is_empty())
-                    && let Some(key) = binding_ref(r).reference
+                if policy.as_ref().is_some_and(|p| {
+                    !p.limiters.is_empty() || !p.guards.is_empty() || !p.limit_keyers.is_empty()
+                }) && let Some(key) = binding_ref(r).reference
                 {
                     tx.set_route_key(key.into());
                 }

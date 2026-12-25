@@ -523,6 +523,15 @@ impl LimitKey {
         LimitKey(Bytes::from(out))
     }
 
+    /// What an identity key was derived from: `jwtClaim`, `apiKey`; `None` for other keys.
+    pub fn identity_kind(&self) -> Option<&'static str> {
+        match self.0.first() {
+            Some(b'j') => Some("jwtClaim"),
+            Some(b'k') => Some("apiKey"),
+            _ => None,
+        }
+    }
+
     /// `key` counted for one operation (`x-fastwaf-rate-limit`): tag `o`, the operation index
     /// (4 bytes, big-endian), then `key`.
     pub fn for_operation(operation: u32, key: &LimitKey) -> Self {

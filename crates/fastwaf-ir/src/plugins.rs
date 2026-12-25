@@ -244,11 +244,13 @@ pub enum ApiKeyIr {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GraphQlIr {
-    /// Normalized paths of the endpoints. Requests with an `application/graphql` body are
-    /// inspected on every path.
+    /// Normalized paths of the endpoints. A body there must be JSON or `application/graphql`;
+    /// others (`multipart/form-data` uploads) are refused. Requests with an
+    /// `application/graphql` body are inspected on every path.
     pub paths: Vec<String>,
-    /// The schema in SDL. Without it costs come from `defaultListSize` and `fieldCosts` alone
-    /// and unknown fields are not reported.
+    /// The schema in SDL. Without it FastWAF does not know which fields are lists: only their
+    /// `first`, `last` and `limit` arguments multiply costs, and unknown fields are not
+    /// reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     /// Deepest field nesting, fragments expanded.

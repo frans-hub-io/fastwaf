@@ -1,0 +1,361 @@
+//! Step 3: request guards, identity keys and rate limits, local ones and ones that wait for a
+//! network backend through [`Step::Pending`].
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fastwaf_core::{
+    Finding, FindingKind, GuardDecision, GuardHit, HeadFacts, HeaderList, LimitCheck, LimitKey,
+    LimitOutcome, Location, Pending, PendingOutcome, RateLimitKey, Reason, RequestHead, Step,
+    TxView,
+};
+
+use super::{RateLimitHit, Transaction};
+use crate::policy::CompiledPolicy;
+
+/// Where step 3 stands.
+#[derive(Default)]
+pub(super) struct LimitState {
+    /// Limits answered so far, in check order.
+    answered: usize,
+    /// The operation's own limit was answered.
+    operation_answered: bool,
+    waiting: Option<Box<Waiting>>,
+    /// `Retry-After` of a guard's refusal.
+    retry_after: Option<Duration>,
+}
+
+impl LimitState {
+    pub(super) fn guard_retry_after(&self, reason: Reason) -> Option<Duration> {
+        self.retry_after.filter(|_| {
+            matches!(
+                reason,
+                Reason::AdaptiveProtection | Reason::IpReputation | Reason::RateLimited
+            )
+        })
+    }
+}
+
+/// A rate limit whose backend was asked, and the head to go on with.
+struct Waiting {
+    index: usize,
+    key: LimitKey,
+    identity: Option<&'static str>,
+    method: Vec<u8>,
+    path_and_query: Vec<u8>,
+    authority: Vec<u8>,
+    scheme: Vec<u8>,
+    headers: HeaderList,
+    client_ip: Option<std::net::IpAddr>,
+    end_of_stream: bool,
+}
+
+/// What a rate limit did to the request.
+pub(super) enum LimitFlow {
+    Pass,
+    Decided,
+    Pending(Pending),
+}
+
+impl Transaction {
+    /// Calls `f` with the head as guards, limit keys and decoders see it.
+    pub(super) fn with_facts<T>(
+        &self,
+        head: &RequestHead<'_>,
+        f: impl FnOnce(&HeadFacts<'_>) -> T,
+    ) -> T {
+        let query: Vec<(&[u8], &[u8])> = self
+            .query
+            .iter()
+            .map(|a| (&a.name[..], &a.value[..]))
+            .collect();
+        f(&HeadFacts {
+            tx: TxView {
+                request_id: &self.meta.request_id,
+                method: head.method,
+                path: self
+                    .path
+                    .as_ref()
+                    .map_or(&b"/"[..], |p| p.canonical.as_bytes()),
+                authority: head.authority,
+                headers: head.headers,
+                client_ip: head.client_ip,
+                operation_id: self.operation_id(),
+            },
+            query: &query,
+            route: self.route_key.as_deref().unwrap_or(""),
+        })
+    }
+
+    /// Request guards. Returns true when one refused the request.
+    pub(super) fn step3_guards(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
+        if policy.guards.is_empty() {
+            return false;
+        }
+        let skip = self.skip_inspection;
+        let mut decisions: Vec<GuardDecision> = Vec::with_capacity(policy.guards.len());
+        self.with_facts(head, |facts| {
+            for g in &policy.guards {
+                if skip && g.honours_allow() {
+                    continue;
+                }
+                let d = g.check(facts);
+                let stop = matches!(d, GuardDecision::Deny { .. });
+                decisions.push(d);
+                if stop {
+                    break;
+                }
+            }
+        });
+        for d in decisions {
+            match d {
+                GuardDecision::Pass => {}
+                GuardDecision::Note(hit) => self.guard_hit(hit),
+                GuardDecision::Deny {
+                    hit,
+                    reason,
+                    code,
+                    retry_after,
+                } => {
+                    self.guard_hit(hit);
+                    self.limits.retry_after = retry_after;
+                    let status = if retry_after.is_some() {
+                        429
+                    } else {
+                        policy.ir.block_response.status
+                    };
+                    self.set_hard(reason, status, code);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn guard_hit(&mut self, hit: GuardHit) {
+        let mut f = Finding::new(FindingKind::Detector, Location::ClientIp, hit.score);
+        f.rule = Some(hit.rule);
+        f.family = Some(hit.family.to_owned());
+        self.findings.push(f);
+        if let Some(tag) = hit.tag
+            && !self.tags.contains(&tag)
+        {
+            self.tags.push(tag);
+        }
+    }
+
+    /// Step 3 (after protocol checks, header limits and guards): the policy's rate limits. Limits
+    /// keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits,
+    /// each group in policy order; the first that refuses the request decides it
+    /// (`rate_limited`, 429), and the limits after it do not count the request, so a client over
+    /// its own limit does not use up a route's shared budget. Requests without a client address
+    /// share one unknown-client key in each client-keyed limit. Limits an operation names
+    /// (`x-fastwaf-rate-limit`) are not checked here but after route matching
+    /// ([`Self::operation_rate_limit`]).
+    pub(super) fn step3_rate_limits(
+        &mut self,
+        policy: &Arc<CompiledPolicy>,
+        head: &RequestHead<'_>,
+    ) -> LimitFlow {
+        if policy.limiters.is_empty() {
+            return LimitFlow::Pass;
+        }
+        let limits = || {
+            policy
+                .ir
+                .rate_limits
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !policy.op_scoped.get(*i).copied().unwrap_or(false))
+        };
+        let client_first = limits()
+            .filter(|(_, r)| r.key != RateLimitKey::Route)
+            .chain(limits().filter(|(_, r)| r.key == RateLimitKey::Route));
+        for (index, _) in client_first.skip(self.limits.answered) {
+            let (key, identity) = self.limit_key(policy, index, head);
+            self.limits.answered += 1;
+            match self.check_limit(policy, index, key, identity, head) {
+                LimitFlow::Pass => {}
+                other => return other,
+            }
+        }
+        LimitFlow::Pass
+    }
+
+    /// The operation's own rate limit (`x-fastwaf-rate-limit`), after route matching: the
+    /// named limit counted for this operation only.
+    pub(super) fn operation_rate_limit(
+        &mut self,
+        policy: &Arc<CompiledPolicy>,
+        head: &RequestHead<'_>,
+        operation: usize,
+    ) -> LimitFlow {
+        if self.limits.operation_answered {
+            return LimitFlow::Pass;
+        }
+        let Some(index) = policy.op_limits.get(operation).copied().flatten() else {
+            return LimitFlow::Pass;
+        };
+        if policy.ir.rate_limits.get(index).is_none() {
+            return LimitFlow::Pass;
+        }
+        self.limits.operation_answered = true;
+        let (key, identity) = self.limit_key(policy, index, head);
+        let key = LimitKey::for_operation(operation as u32, &key);
+        self.check_limit(policy, index, key, identity, head)
+    }
+
+    /// The key of limit `index`: a verified identity when the limit has one, else its own key.
+    fn limit_key(
+        &self,
+        policy: &CompiledPolicy,
+        index: usize,
+        head: &RequestHead<'_>,
+    ) -> (LimitKey, Option<&'static str>) {
+        let rule = &policy.ir.rate_limits[index];
+        if !policy.limit_keyers.is_empty()
+            && let Some(key) = self.with_facts(head, |facts| {
+                policy
+                    .limit_keyers
+                    .iter()
+                    .find_map(|k| k.key(&rule.name, facts))
+            })
+        {
+            let kind = key.identity_kind();
+            return (key, kind);
+        }
+        let route = self.route_key.as_deref().unwrap_or("");
+        let key = match (rule.key, head.client_ip) {
+            (RateLimitKey::Route, _) => LimitKey::route(route),
+            (RateLimitKey::ClientIp, Some(ip)) => LimitKey::client_ip(ip),
+            (RateLimitKey::ClientIpAndRoute, Some(ip)) => LimitKey::client_ip_and_route(ip, route),
+            (RateLimitKey::ClientIp, None) => {
+                crate::ratelimit::note_no_client();
+                LimitKey::unknown_client()
+            }
+            (RateLimitKey::ClientIpAndRoute, None) => {
+                crate::ratelimit::note_no_client();
+                LimitKey::unknown_client_and_route(route)
+            }
+        };
+        (key, None)
+    }
+
+    /// Counts the request in limit `index` under `key`.
+    fn check_limit(
+        &mut self,
+        policy: &Arc<CompiledPolicy>,
+        index: usize,
+        key: LimitKey,
+        identity: Option<&'static str>,
+        head: &RequestHead<'_>,
+    ) -> LimitFlow {
+        let Some(limiter) = policy.limiters.get(index) else {
+            return LimitFlow::Pass;
+        };
+        let ready = match limiter.check(&key) {
+            LimitCheck::Ready(o) => Some(o),
+            LimitCheck::Pending(_) => None,
+        };
+        if let Some(outcome) = ready {
+            return if self.limit_outcome(index, outcome, identity) {
+                LimitFlow::Decided
+            } else {
+                LimitFlow::Pass
+            };
+        }
+        let deadline = Instant::now() + limiter.timeout();
+        let (policy, asked) = (Arc::clone(policy), key.clone());
+        self.limits.waiting = Some(Box::new(Waiting {
+            index,
+            key,
+            identity,
+            method: head.method.to_vec(),
+            path_and_query: head.path_and_query.to_vec(),
+            authority: head.authority.to_vec(),
+            scheme: head.scheme.to_vec(),
+            headers: head.headers.clone(),
+            client_ip: head.client_ip,
+            end_of_stream: head.end_of_stream,
+        }));
+        LimitFlow::Pending(Pending {
+            work: Box::pin(async move {
+                let Some(limiter) = policy.limiters.get(index) else {
+                    return PendingOutcome::DeadlineExceeded;
+                };
+                PendingOutcome::Limit(match limiter.check(&asked) {
+                    LimitCheck::Ready(o) => o,
+                    LimitCheck::Pending(f) => f.await,
+                })
+            }),
+            deadline,
+        })
+    }
+
+    /// True when the limit refused the request (`rate_limited`, 429) or its backend failed.
+    fn limit_outcome(
+        &mut self,
+        index: usize,
+        outcome: LimitOutcome,
+        identity: Option<&'static str>,
+    ) -> bool {
+        match outcome {
+            LimitOutcome::Allowed => false,
+            LimitOutcome::Limited {
+                retry_after,
+                observed,
+            } => {
+                self.rate_limit = Some(RateLimitHit {
+                    index,
+                    retry_after,
+                    observed,
+                    identity,
+                });
+                self.set_hard(Reason::RateLimited, 429, "rateLimit.exceeded");
+                true
+            }
+            LimitOutcome::BackendError => {
+                self.set_failure(Reason::InternalError, "rateLimit.backend");
+                true
+            }
+        }
+    }
+
+    /// Goes on with the head after a pending limit.
+    pub(super) fn resume_limit(&mut self, outcome: PendingOutcome) -> Step {
+        let Some(w) = self.limits.waiting.take() else {
+            return Step::Continue;
+        };
+        let Some(policy) = self.policy.clone() else {
+            return Step::Continue;
+        };
+        self.enter();
+        let outcome = match outcome {
+            PendingOutcome::Limit(o) => o,
+            _ => policy
+                .limiters
+                .get(w.index)
+                .map_or(LimitOutcome::BackendError, |l| l.fallback(&w.key)),
+        };
+        let step = if self.limit_outcome(w.index, outcome, w.identity) {
+            self.done()
+        } else {
+            self.limits_and_route(
+                &policy,
+                &RequestHead {
+                    method: &w.method,
+                    path_and_query: &w.path_and_query,
+                    authority: &w.authority,
+                    scheme: &w.scheme,
+                    headers: &w.headers,
+                    client_ip: w.client_ip,
+                    gateway_request_id: None,
+                    trace_parent: None,
+                    end_of_stream: w.end_of_stream,
+                },
+            )
+        };
+        self.leave();
+        step
+    }
+}

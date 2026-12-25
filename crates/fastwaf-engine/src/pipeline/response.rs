@@ -434,10 +434,7 @@ impl Transaction {
             Some(s) => s,
             None => Box::new(ResponseState::new(&policy)),
         };
-        self.cpu_spent = std::time::Duration::ZERO;
-        self.wall_spent = std::time::Duration::ZERO;
-        self.budget =
-            fastwaf_rules::ScanBudget::from_cpu_budget_ms(policy.ir.timeouts.request_cpu_budget_ms);
+        self.renew_budget();
         state.changes = ResponseChanges::default();
         self.enter();
         let step = f(self, &mut state);
