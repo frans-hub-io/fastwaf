@@ -70,7 +70,7 @@ pub use plugin::{
 };
 pub use request::{BodyChunk, RequestHead, ResponseHead};
 pub use response::{
-    CompiledResponseProcessor, MAX_RESPONSE_HOLD, ResponseChanges, ResponseNeeds, ResponseOutput,
-    ResponseProcessor, ResponseSession,
+    BodyEdit, CompiledResponseProcessor, MAX_RESPONSE_HOLD, ResponseChanges, ResponseNeeds,
+    ResponseOutput, ResponseProcessor, ResponseSession,
 };
 pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};

@@ -100,10 +100,13 @@ pub struct ResponseOutput {
     pub set_headers: Vec<HeaderPair>,
     /// Headers (trailers) to remove, lowercase.
     pub remove_headers: Vec<String>,
-    edits: Vec<(Range<usize>, Bytes)>,
+    edits: Vec<BodyEdit>,
     whole: Option<Bytes>,
     hold: usize,
 }
+
+/// A range of the window and the bytes that take its place.
+pub type BodyEdit = (Range<usize>, Bytes);
 
 impl ResponseOutput {
     /// Adds a finding.
@@ -142,7 +145,7 @@ impl ResponseOutput {
 
     /// Takes the body changes: the edits, the replacement of the whole body and the held-back
     /// length.
-    pub fn take_body(&mut self) -> (Vec<(Range<usize>, Bytes)>, Option<Bytes>, usize) {
+    pub fn take_body(&mut self) -> (Vec<BodyEdit>, Option<Bytes>, usize) {
         (
             std::mem::take(&mut self.edits),
             self.whole.take(),
