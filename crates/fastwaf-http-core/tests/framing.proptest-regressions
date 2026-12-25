@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 24de526c8b844728ccb66b3d049b8d07a2ba970233ecca56a98d0dd3b9f75241 # shrinks to pieces = ["GET /e HTTP/1.0\r\nHost: a\r\n\r\n", "POST /b HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"], flip = Some((Index(970881267037344822), 91))
