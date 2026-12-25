@@ -86,6 +86,29 @@ pub struct DataPlaneTemplate {
     pub service_account: String,
     /// `nodeSelector`, `affinity` and `tolerations` of the proxy pods, copied as given.
     pub scheduling: serde_json::Map<String, serde_json::Value>,
+    /// The WAF configuration of the proxies and what it needs.
+    pub waf: ProxyWaf,
+}
+
+/// The WAF configuration of the proxy pods and what its plugins need, copied as given into every
+/// Deployment and NetworkPolicy.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ProxyWaf {
+    /// `FASTWAF_CONFIG`: a data-plane configuration file on one of `volume_mounts`.
+    pub config_file: String,
+    /// More environment variables of the container.
+    pub env: Vec<serde_json::Value>,
+    /// Volumes of the pod.
+    pub volumes: Vec<serde_json::Value>,
+    /// Mounts of the container.
+    pub volume_mounts: Vec<serde_json::Value>,
+    /// Annotations of the pod; a changed one replaces the pods.
+    pub pod_annotations: BTreeMap<String, String>,
+    /// NetworkPolicy peers that may call the plugin services on 9444.
+    pub callers: Vec<serde_json::Value>,
+    /// NetworkPolicy egress rules.
+    pub egress: Vec<serde_json::Value>,
 }
 
 impl DataPlaneTemplate {
@@ -157,9 +180,9 @@ pub struct GatewayControllerConfig {
 /// `FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT`, `FASTWAF_GATEWAY_DNS_SELECTOR` (JSON object), `FASTWAF_GATEWAY_PROXY_SCHEDULING` (JSON object with
 /// `nodeSelector`, `affinity`, `tolerations`), `FASTWAF_GATEWAY_TENANCY` and
 /// `FASTWAF_GATEWAY_LIMIT_MAXIMA` (JSON objects, [`tenancy::TenancyConfig`] and
-/// [`tenancy::LimitMaxima`]), `FASTWAF_GATEWAY_CA_CERT`, `FASTWAF_GATEWAY_CA_KEY`,
+/// [`tenancy::LimitMaxima`]), `FASTWAF_GATEWAY_PROXY_WAF` (JSON object, [`ProxyWaf`]), `FASTWAF_GATEWAY_CA_CERT`, `FASTWAF_GATEWAY_CA_KEY`,
 /// `FASTWAF_GATEWAY_PROXY_CERT_DAYS`, `FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS` and `POD_NAME`. A
-/// tenancy or maxima variable that does not parse stops the controller.
+/// tenancy, maxima or WAF variable that does not parse stops the controller.
 ///
 /// This controller has no [`waf::WafSource`]: a Gateway with an HTTP or HTTPS listener is not
 /// published. [`run_with_waf`] takes one.

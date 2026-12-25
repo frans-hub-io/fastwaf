@@ -270,6 +270,19 @@ pub fn render(
         },
         "volumeMounts": [{"name": "snapshot-tls", "mountPath": TLS_MOUNT, "readOnly": true}],
     });
+    let append = |list: &mut Value, more: &[Value]| {
+        if let Value::Array(list) = list {
+            list.extend_from_slice(more);
+        }
+    };
+    if !t.waf.config_file.is_empty() {
+        append(
+            &mut container["env"],
+            &[json!({"name": "FASTWAF_CONFIG", "value": t.waf.config_file})],
+        );
+    }
+    append(&mut container["env"], &t.waf.env);
+    append(&mut container["volumeMounts"], &t.waf.volume_mounts);
     if let Some(r) = &t.resources {
         container["resources"] = serde_json::to_value(r).unwrap_or(Value::Null);
     }
@@ -289,6 +302,7 @@ pub fn render(
         "containers": [container],
         "volumes": [{"name": "snapshot-tls", "secret": {"secretName": crate::identity::secret_name(&name), "defaultMode": 0o440}}],
     });
+    append(&mut pod_spec["volumes"], &t.waf.volumes);
     if !t.service_account.is_empty() {
         pod_spec["serviceAccountName"] = json!(t.service_account);
     }
@@ -307,6 +321,10 @@ pub fn render(
     if label_value_ok(uid) {
         pod_labels.insert(GATEWAY_UID_LABEL.into(), uid.to_owned());
     }
+    let mut pod_metadata = json!({ "labels": pod_labels });
+    if !t.waf.pod_annotations.is_empty() {
+        pod_metadata["annotations"] = json!(t.waf.pod_annotations);
+    }
     let deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -316,7 +334,7 @@ pub fn render(
             "minReadySeconds": min_ready_seconds(t),
             "selector": {"matchLabels": sel},
             "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
-            "template": {"metadata": {"labels": pod_labels}, "spec": pod_spec},
+            "template": {"metadata": pod_metadata, "spec": pod_spec},
         },
     });
     let lb = t.service_type == "LoadBalancer";
@@ -349,6 +367,12 @@ pub fn render(
         }],
         "ports": [{"port": SNAPSHOT_PORT, "protocol": "TCP"}],
     }));
+    if !t.waf.callers.is_empty() {
+        ingress.push(json!({
+            "from": t.waf.callers,
+            "ports": [{"port": SNAPSHOT_PORT, "protocol": "TCP"}],
+        }));
+    }
     if !t.monitoring_selectors.is_empty() {
         ingress.push(json!({
             "from": t.monitoring_selectors,
@@ -384,6 +408,7 @@ pub fn render(
             })
         })
         .chain(fetch_egress(t, fetch_ports))
+        .chain(t.waf.egress.iter().cloned())
         .collect();
     let network_policy = json!({
         "apiVersion": "networking.k8s.io/v1",
@@ -556,6 +581,41 @@ mod tests {
         );
         assert!(p1.pdb.is_none());
         assert!(p1.service["spec"].get("externalTrafficPolicy").is_none());
+    }
+
+    #[test]
+    fn proxy_pods_get_the_waf_configuration_and_what_its_plugins_need() {
+        let mut t = template();
+        t.waf = serde_json::from_value(json!({
+            "configFile": "/etc/fastwaf/config/dataplane.yaml",
+            "env": [{"name": "A", "value": "b"}],
+            "volumes": [{"name": "config", "configMap": {"name": "waf"}}],
+            "volumeMounts": [{"name": "config", "mountPath": "/etc/fastwaf/config", "readOnly": true}],
+            "podAnnotations": {"checksum/config": "1"},
+            "callers": [{"podSelector": {"matchLabels": {"app": "console"}}}],
+            "egress": [{"ports": [{"port": 6379, "protocol": "TCP"}]}],
+        }))
+        .unwrap();
+        let none = BTreeSet::new();
+        let p = render(&gw("a"), "uid-a", "fastwaf-system", &t, &[], &[], &none);
+        let template = &p.deployment["spec"]["template"];
+        assert_eq!(template["metadata"]["annotations"]["checksum/config"], "1");
+        let (pod, container) = (&template["spec"], &template["spec"]["containers"][0]);
+        let env = container["env"].as_array().unwrap();
+        assert!(env.contains(
+            &json!({"name": "FASTWAF_CONFIG", "value": "/etc/fastwaf/config/dataplane.yaml"})
+        ));
+        assert!(env.contains(&json!({"name": "A", "value": "b"})));
+        assert_eq!(pod["volumes"][0]["name"], "snapshot-tls");
+        assert_eq!(pod["volumes"][1], t.waf.volumes[0]);
+        assert_eq!(container["volumeMounts"][1], t.waf.volume_mounts[0]);
+        let policy = &p.network_policy["spec"];
+        assert!(policy["ingress"].as_array().unwrap().contains(&json!({
+            "from": t.waf.callers,
+            "ports": [{"port": SNAPSHOT_PORT, "protocol": "TCP"}],
+        })));
+        assert_eq!(policy["egress"], json!(t.waf.egress));
+        assert!(serde_json::from_value::<crate::ProxyWaf>(json!({"volume": []})).is_err());
     }
 
     #[test]

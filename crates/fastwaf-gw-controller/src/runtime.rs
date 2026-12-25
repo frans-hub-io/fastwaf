@@ -97,6 +97,10 @@ pub(crate) fn with_env_defaults(
         t.limit_maxima = serde_json::from_str(&v)
             .map_err(|e| anyhow::anyhow!("FASTWAF_GATEWAY_LIMIT_MAXIMA: {e}"))?;
     }
+    if let Some(v) = env("FASTWAF_GATEWAY_PROXY_WAF") {
+        t.waf = serde_json::from_str(&v)
+            .map_err(|e| anyhow::anyhow!("FASTWAF_GATEWAY_PROXY_WAF: {e}"))?;
+    }
     if let Some(v) = env("FASTWAF_GATEWAY_CA_CERT") {
         t.issuer.cert = v.into();
     }
