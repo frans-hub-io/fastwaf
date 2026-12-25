@@ -511,6 +511,10 @@ impl Proxy {
                 if let Some(cors) = &rule.cors {
                     cors.apply(&head.headers, &mut reply.headers);
                 }
+                if let Some(compression) = &rule.compression {
+                    let budget = self.budget();
+                    compression.apply(&head.method, &head.headers, &mut reply, budget);
+                }
                 if let Some(length) = reply.length.filter(|_| shape.head_only) {
                     reply.headers.insert(header::CONTENT_LENGTH, length.into());
                 }

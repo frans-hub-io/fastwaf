@@ -27,6 +27,7 @@ use regex::Regex;
 use crate::canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
 };
+use crate::compress::Compression;
 use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
 use crate::mirror::Mirror;
@@ -126,6 +127,8 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Compresses responses. At most one per rule.
+    Compress(Compression),
     /// Checks the frames of WebSockets and bounds their messages. At most one per rule.
     WebSocket(WebSocketOptions),
     /// Sends copies of requests to another backend. May be repeated.
@@ -350,6 +353,7 @@ pub(crate) struct Rule {
     pub(crate) cors: Option<CorsRule>,
     pub(crate) mirrors: Vec<Mirror>,
     pub(crate) websocket: Option<WebSocketOptions>,
+    pub(crate) compression: Option<Compression>,
     pub(crate) body: BodyMode,
 }
 
@@ -488,6 +492,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         cors: None,
         mirrors: Vec::new(),
         websocket: None,
+        compression: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -536,6 +541,12 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
                     return Err(format!("mirror {}/{}", m.numerator, m.denominator));
                 }
                 rule.mirrors.push(m.clone());
+            }
+            Filter::Compress(compression) => {
+                compression.check()?;
+                if rule.compression.replace(compression.clone()).is_some() {
+                    return Err("two compression filters".into());
+                }
             }
             Filter::WebSocket(options) => {
                 if rule.websocket.replace(*options).is_some() {

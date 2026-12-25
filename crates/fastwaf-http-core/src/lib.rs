@@ -18,8 +18,10 @@
 //! (`scripts/ci/check-http-imports.py`).
 
 mod body;
+mod cache_control;
 mod canonical;
 mod client_addr;
+mod compress;
 mod cors;
 pub mod framing;
 mod h1;
@@ -40,6 +42,7 @@ pub use canonical::{ConnectionInfo, MatchedRoute, RequestHead, RouteContext, Tls
 pub use client_addr::{
     ClientAddrOptions, ClientAddressSource, ClientSource, is_trusted, read_proxy_header,
 };
+pub use compress::{Compression, ContentCoding};
 pub use cors::Cors;
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;
