@@ -19,7 +19,9 @@ GATEWAY_API_SHA256=cf9ea2a1d53aec68bacc6cc47985cdd8143b6fb217ef6e6944693555acb67
 if [ "$CLUSTER_MODE" = kind ]; then
 if "$KIND" get clusters 2>/dev/null | grep -qx "$CLUSTER"; then "$KIND" delete cluster --name "$CLUSTER"; fi
 timeout 600 "$KIND" create cluster --name "$CLUSTER" --wait 180s
-"$KIND" get kubeconfig --internal --name "$CLUSTER" > "$KUBECONFIG"
+internal=(--internal)
+[ -z "${KIND_EXTERNAL_KUBECONFIG:-}" ] || internal=()
+"$KIND" get kubeconfig "${internal[@]}" --name "$CLUSTER" > "$KUBECONFIG"
 k version -o json | sed -n 's/.*"gitVersion": "\(.*\)".*/\1/p' | tail -1 > "$WORK/server-version"
 
 if [ "$SERVICE_TYPE" = LoadBalancer ]; then

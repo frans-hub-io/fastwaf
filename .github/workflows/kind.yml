@@ -14,6 +14,7 @@ on:
           - istio
           - traefik
           - fastwaf
+          - gates
   schedule:
     - cron: "37 2 * * *"
 
@@ -93,8 +94,52 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  gates:
+    name: TCP, TLS and MQTT under load
+    needs: build
+    if: ${{ inputs.gateway == 'gates' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v3.22.1
+      - name: tools
+        run: scripts/ci/tools.sh kind
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: kind-dist
+          path: dist
+      - name: run the gates
+        env:
+          FASTWAF_IMAGE: fastwaf.local/fastwaf:kind
+          KIND_EXTERNAL_KUBECONFIG: "1"
+          WORK_DIR: ${{ runner.temp }}/gates-work
+          RESULTS_DIR: ${{ runner.temp }}/gates-results
+          GATES: freshness client-certs pipelining slow-consumer unread-close rolling-restart controller-loss soak
+          SOAK_SECONDS: "1800"
+        run: |
+          chmod +x dist/amd64/fastwaf
+          docker buildx build --load --platform linux/amd64 --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" .
+          pip download -q --no-deps --only-binary :all: -d "$RUNNER_TEMP/paho" paho-mqtt==2.1.0
+          export PAHO_WHEEL=$RUNNER_TEMP/paho/paho_mqtt-2.1.0-py3-none-any.whl
+          tests/kind-gateway/gates/all.sh
+          for g in $GATES; do test -s "$RESULTS_DIR/$g/results.tsv" || { echo "$g has no results" >&2; exit 1; }; done
+          if grep -HP '\tFAIL$' "$RESULTS_DIR"/*/results.tsv; then exit 1; fi
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gates-results
+          path: ${{ runner.temp }}/gates-results
+          retention-days: 14
+          if-no-files-found: warn
+
   kind:
     name: kind (${{ matrix.gateway }})
+    if: ${{ inputs.gateway != 'gates' }}
     needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
