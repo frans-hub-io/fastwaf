@@ -1,10 +1,14 @@
 {{- if .Values.crds.install }}
-{{- $crd := .Files.Get "files/crds/fastwafpolicies.yaml" -}}
+{{- range $name := list "fastwafpolicies" "fastwafapispecs" "fastwafrulesets" "fastwafinstallations" }}
+{{- $file := printf "files/crds/%s.yaml" $name }}
+{{- $crd := $.Files.Get $file -}}
 {{- if not $crd }}
-{{- fail "files/crds/fastwafpolicies.yaml is missing; run scripts/sync-chart-crds.sh" }}
+{{- fail (printf "%s is missing; run scripts/sync-chart-crds.sh" $file) }}
 {{- end }}
-{{- if .Values.crds.keep }}
+{{- if $.Values.crds.keep }}
 {{- $crd = replace "\nmetadata:\n" "\nmetadata:\n  annotations:\n    helm.sh/resource-policy: keep\n" $crd -}}
 {{- end }}
+---
 {{ $crd }}
+{{- end }}
 {{- end }}

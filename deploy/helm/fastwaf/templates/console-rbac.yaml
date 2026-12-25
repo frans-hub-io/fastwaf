@@ -8,7 +8,7 @@ metadata:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
 rules:
   - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies]
+    resources: [fastwafpolicies, fastwafapispecs, fastwafrulesets, fastwafinstallations]
     verbs: [get, list, watch]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gateways, httproutes, grpcroutes, gatewayclasses, referencegrants]

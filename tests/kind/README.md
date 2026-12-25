@@ -14,7 +14,7 @@ protection end to end from pods inside the cluster, writes a results file and de
 Every run uses Gateway API v1.7.0 standard CRDs, the echo backend from the Gateway API
 conformance images, a curl pod and a fortio pod (images pinned by digest), the FastWAF chart from
 `deploy/helm/fastwaf` (Community, NetworkPolicy on, `gatewaySelectors` for that gateway's proxy
-pods) and one `FastWafPolicy`: CRS on, an OpenAPI spec from a ConfigMap for `/api/*` in
+pods) and one `FastWafPolicy`: CRS on, an OpenAPI spec from a FastWafApiSpec for `/api/*` in
 `enforce-known`, a 64 KiB body limit. It targets the HTTPRoute `web` (host `www.example.com`);
 on Istio it targets the Gateway (route-level policies wait for §12 I1).
 

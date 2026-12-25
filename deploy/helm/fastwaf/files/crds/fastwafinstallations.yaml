@@ -1,0 +1,523 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafinstallations.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafInstallation
+    plural: fastwafinstallations
+    shortNames:
+    - fwi
+    singular: fastwafinstallation
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.edition
+      name: Edition
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for FastWafInstallationSpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              `FastWafInstallation` spec. Every field is optional; a field that is not set keeps the Helm
+              value.
+            properties:
+              audit:
+                description: Audit output of the data plane.
+                nullable: true
+                properties:
+                  payloadEnvelopes:
+                    description: Encrypted payload envelopes on the stdout lines too.
+                    nullable: true
+                    type: boolean
+                  stdout:
+                    description: Audit events as JSON lines on stdout.
+                    nullable: true
+                    type: boolean
+                type: object
+              clientIp:
+                description: How the client address is found behind proxies, per gateway kind.
+                nullable: true
+                properties:
+                  default:
+                    description: Rule of gateway kinds without their own rule.
+                    nullable: true
+                    properties:
+                      customHeader:
+                        description: "Header name with `header: custom` (lowercase)."
+                        nullable: true
+                        pattern: ^[a-z0-9-]{1,64}$
+                        type: string
+                      header:
+                        description: "`clientIp.*.header`."
+                        enum:
+                        - xForwardedFor
+                        - forwarded
+                        - xRealIp
+                        - custom
+                        nullable: true
+                        type: string
+                      proxyProtocol:
+                        description: The gateway listener receives PROXY protocol.
+                        nullable: true
+                        type: boolean
+                      trustedHops:
+                        description: Hops trusted by position, counting the gateway's peer as the first.
+                        format: int64
+                        maximum: 16.0
+                        minimum: 0.0
+                        nullable: true
+                        type: integer
+                      trustedProxies:
+                        description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                        items:
+                          maxLength: 64
+                          minLength: 1
+                          type: string
+                        maxItems: 64
+                        type: array
+                    type: object
+                    x-kubernetes-validations:
+                    - message: customHeader is required with header custom and only used with it
+                      rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                  gateways:
+                    description: Rules per gateway kind. One rule applies to every Gateway of the kind.
+                    nullable: true
+                    properties:
+                      envoyGateway:
+                        description: Envoy Gateway.
+                        nullable: true
+                        properties:
+                          customHeader:
+                            description: "Header name with `header: custom` (lowercase)."
+                            nullable: true
+                            pattern: ^[a-z0-9-]{1,64}$
+                            type: string
+                          header:
+                            description: "`clientIp.*.header`."
+                            enum:
+                            - xForwardedFor
+                            - forwarded
+                            - xRealIp
+                            - custom
+                            nullable: true
+                            type: string
+                          proxyProtocol:
+                            description: The gateway listener receives PROXY protocol.
+                            nullable: true
+                            type: boolean
+                          trustedHops:
+                            description: Hops trusted by position, counting the gateway's peer as the first.
+                            format: int64
+                            maximum: 16.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          trustedProxies:
+                            description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                            items:
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: customHeader is required with header custom and only used with it
+                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                      externalAuth:
+                        description: Gateway API `ExternalAuth` over HTTP.
+                        nullable: true
+                        properties:
+                          customHeader:
+                            description: "Header name with `header: custom` (lowercase)."
+                            nullable: true
+                            pattern: ^[a-z0-9-]{1,64}$
+                            type: string
+                          header:
+                            description: "`clientIp.*.header`."
+                            enum:
+                            - xForwardedFor
+                            - forwarded
+                            - xRealIp
+                            - custom
+                            nullable: true
+                            type: string
+                          proxyProtocol:
+                            description: The gateway listener receives PROXY protocol.
+                            nullable: true
+                            type: boolean
+                          trustedHops:
+                            description: Hops trusted by position, counting the gateway's peer as the first.
+                            format: int64
+                            maximum: 16.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          trustedProxies:
+                            description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                            items:
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: customHeader is required with header custom and only used with it
+                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                      istio:
+                        description: Istio.
+                        nullable: true
+                        properties:
+                          customHeader:
+                            description: "Header name with `header: custom` (lowercase)."
+                            nullable: true
+                            pattern: ^[a-z0-9-]{1,64}$
+                            type: string
+                          header:
+                            description: "`clientIp.*.header`."
+                            enum:
+                            - xForwardedFor
+                            - forwarded
+                            - xRealIp
+                            - custom
+                            nullable: true
+                            type: string
+                          proxyProtocol:
+                            description: The gateway listener receives PROXY protocol.
+                            nullable: true
+                            type: boolean
+                          trustedHops:
+                            description: Hops trusted by position, counting the gateway's peer as the first.
+                            format: int64
+                            maximum: 16.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          trustedProxies:
+                            description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                            items:
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: customHeader is required with header custom and only used with it
+                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                      kgateway:
+                        description: kgateway.
+                        nullable: true
+                        properties:
+                          customHeader:
+                            description: "Header name with `header: custom` (lowercase)."
+                            nullable: true
+                            pattern: ^[a-z0-9-]{1,64}$
+                            type: string
+                          header:
+                            description: "`clientIp.*.header`."
+                            enum:
+                            - xForwardedFor
+                            - forwarded
+                            - xRealIp
+                            - custom
+                            nullable: true
+                            type: string
+                          proxyProtocol:
+                            description: The gateway listener receives PROXY protocol.
+                            nullable: true
+                            type: boolean
+                          trustedHops:
+                            description: Hops trusted by position, counting the gateway's peer as the first.
+                            format: int64
+                            maximum: 16.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          trustedProxies:
+                            description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                            items:
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: customHeader is required with header custom and only used with it
+                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                      traefik:
+                        description: Traefik.
+                        nullable: true
+                        properties:
+                          customHeader:
+                            description: "Header name with `header: custom` (lowercase)."
+                            nullable: true
+                            pattern: ^[a-z0-9-]{1,64}$
+                            type: string
+                          header:
+                            description: "`clientIp.*.header`."
+                            enum:
+                            - xForwardedFor
+                            - forwarded
+                            - xRealIp
+                            - custom
+                            nullable: true
+                            type: string
+                          proxyProtocol:
+                            description: The gateway listener receives PROXY protocol.
+                            nullable: true
+                            type: boolean
+                          trustedHops:
+                            description: Hops trusted by position, counting the gateway's peer as the first.
+                            format: int64
+                            maximum: 16.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          trustedProxies:
+                            description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                            items:
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: customHeader is required with header custom and only used with it
+                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                    type: object
+                type: object
+              engine:
+                description: Time limits of the engine.
+                nullable: true
+                properties:
+                  queueTimeoutMillis:
+                    description: Longest wait for an evaluation slot in milliseconds.
+                    format: int64
+                    maximum: 60000.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                  wallCeilingMillis:
+                    description: Wall-clock ceiling of one request's evaluation in milliseconds.
+                    format: int64
+                    maximum: 600000.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                type: object
+              integrations:
+                description: Gateway integrations.
+                nullable: true
+                properties:
+                  envoyGateway:
+                    description: |-
+                      State of one integration. An integration that the Helm values turn off cannot be turned on
+                      here: the controller has no rights for its objects.
+                    enum:
+                    - auto
+                    - enabled
+                    - disabled
+                    nullable: true
+                    type: string
+                  istio:
+                    description: |-
+                      State of one integration. An integration that the Helm values turn off cannot be turned on
+                      here: the controller has no rights for its objects.
+                    enum:
+                    - auto
+                    - enabled
+                    - disabled
+                    nullable: true
+                    type: string
+                  kgateway:
+                    description: |-
+                      State of one integration. An integration that the Helm values turn off cannot be turned on
+                      here: the controller has no rights for its objects.
+                    enum:
+                    - auto
+                    - enabled
+                    - disabled
+                    nullable: true
+                    type: string
+                  traefik:
+                    description: |-
+                      State of one integration. An integration that the Helm values turn off cannot be turned on
+                      here: the controller has no rights for its objects.
+                    enum:
+                    - auto
+                    - enabled
+                    - disabled
+                    nullable: true
+                    type: string
+                type: object
+              istio:
+                description: Istio settings.
+                nullable: true
+                properties:
+                  rootNamespace:
+                    description: The mesh root namespace (`meshConfig.rootNamespace`).
+                    maxLength: 63
+                    minLength: 1
+                    nullable: true
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                type: object
+              tenancy:
+                description: Limits on what namespace policies may ask of a shared gateway.
+                nullable: true
+                properties:
+                  maxTenantBodyBytes:
+                    description: |-
+                      Largest gateway buffer a route-level policy may cause when the Gateway's own policy sets
+                      no `overrides.bodyLimits.maxBodyBytes` (1Ki to 16Mi).
+                    nullable: true
+                    x-kubernetes-int-or-string: true
+                type: object
+              traefik:
+                description: Traefik settings.
+                nullable: true
+                properties:
+                  routeAttachment:
+                    description: "`traefik.routeAttachment`."
+                    enum:
+                    - manual
+                    - patch
+                    nullable: true
+                    type: string
+                type: object
+              unmapped:
+                description: Requests that map to no route with a policy.
+                nullable: true
+                properties:
+                  action:
+                    description: "`unmapped.action`."
+                    enum:
+                    - baseline
+                    - failClosed
+                    - allow
+                    nullable: true
+                    type: string
+                type: object
+            type: object
+          status:
+            description: "`FastWafInstallation` status."
+            nullable: true
+            properties:
+              conditions:
+                default: []
+                description: "`Accepted`: `True` when the settings of this generation are in force."
+                items:
+                  description: "`metav1.Condition`."
+                  properties:
+                    lastTransitionTime:
+                      description: Last status change (RFC 3339).
+                      type: string
+                    message:
+                      default: ""
+                      description: Message.
+                      type: string
+                    observedGeneration:
+                      description: Generation the condition was computed for.
+                      format: int64
+                      nullable: true
+                      type: integer
+                    reason:
+                      description: Reason.
+                      type: string
+                    status:
+                      description: "`True`, `False` or `Unknown`."
+                      type: string
+                    type:
+                      description: Type.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 8
+                type: array
+              edition:
+                description: "`community` or `enterprise`."
+                nullable: true
+                type: string
+              license:
+                description: The license (Enterprise).
+                nullable: true
+                properties:
+                  expiresAt:
+                    description: End of validity (RFC 3339).
+                    nullable: true
+                    type: string
+                  features:
+                    description: Granted features.
+                    items:
+                      type: string
+                    type: array
+                  state:
+                    description: "`Absent`, `NotYetValid`, `Valid`, `Expiring`, `Grace`, `Frozen` or `Invalid`."
+                    type: string
+                required:
+                - state
+                type: object
+              observedGeneration:
+                description: Generation the status was computed for.
+                format: int64
+                nullable: true
+                type: integer
+              settings:
+                description: The settings in force and where each one comes from.
+                items:
+                  description: One `status.settings[]` entry.
+                  properties:
+                    name:
+                      description: Field path in `spec`.
+                      type: string
+                    source:
+                      description: "`crd` (this object) or `helm` (the Helm values)."
+                      enum:
+                      - crd
+                      - helm
+                      type: string
+                    value:
+                      description: The value in force (objects as JSON).
+                      maxLength: 4096
+                      type: string
+                  required:
+                  - name
+                  - source
+                  - value
+                  type: object
+                maxItems: 64
+                type: array
+            type: object
+        required:
+        - spec
+        title: FastWafInstallation
+        type: object
+        x-kubernetes-validations:
+        - message: the installation object must be named default
+          rule: self.metadata.name == 'default'
+    served: true
+    storage: true
+    subresources:
+      status: {}
