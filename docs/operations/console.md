@@ -33,10 +33,12 @@ It is never in the request path. When the console is down, protection and the da
   different snapshots for more than 90 seconds; data taken from a pod names the pod and the snapshot epoch and sequence.
 - **Policies with `FastWafApiSpec`, rule set, file or remote sources.** The console plans such policies with stand-ins for
   the sources it does not read (an empty OpenAPI document under the same name,
-  rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the effective
-  digest is then taken from the pods (marked `approximate`, with the stood-in sources listed), and the pods are
-  compared by contributing policies and generations instead of by digest. The operation table of such a specification
-  comes from the pods' operation catalogue.
+  rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the answer is
+  marked `approximate` and lists the stood-in sources. The operation table of such a specification comes from the pods'
+  operation catalogue.
+- **Policy digests** always come from the pods: rule sets, specifications and the installation's settings enter the digest,
+  and the console does not have all of them. It compares the pods, and an event with the policies it ran under, by
+  contributing policies and generations.
 
 ## The entitlement summary
 

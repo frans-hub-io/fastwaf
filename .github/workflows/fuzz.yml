@@ -90,6 +90,9 @@ jobs:
             target: roundtrip
             dict: ""
             flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+          - crate: fastwaf-gw-proxy
+            target: client_hello
+            dict: ""
           - crate: fastwaf-http-core
             target: framing_vs_hyper
             dict: ""

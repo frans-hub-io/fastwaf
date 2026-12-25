@@ -935,6 +935,15 @@ notAfter.
 {{- if $c.events.maskKey.existingSecret -}}
 {{- $_ := set $events "maskKeyFile" "/etc/fastwaf/mask-key/mask-key" -}}
 {{- end -}}
+{{- if .Values.payloadCapture.enabled -}}
+{{- $active := .Values.payloadCapture.activeKey -}}
+{{- $keys := list -}}
+{{- range $i, $k := .Values.payloadCapture.keys -}}
+{{- $kid := $k.publicKey | b64dec | sha256sum | trunc 16 -}}
+{{- $keys = append $keys (dict "kid" $kid "label" (default "" $k.label) "active" (or (eq $kid $active) (and (not $active) (eq $i 0)))) -}}
+{{- end -}}
+{{- $_ := set $events "payloadKeys" $keys -}}
+{{- end -}}
 {{- $auth := dict "accessNamespace" $c.namespace -}}
 {{- if $c.oidc.issuerUrl -}}
 {{- $_ := set $auth "oidc" (dict "issuerUrl" $c.oidc.issuerUrl "clientId" $c.oidc.clientId "clientSecretFile" "/etc/fastwaf/oidc/client-secret") -}}
