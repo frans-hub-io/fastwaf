@@ -73,6 +73,9 @@ echo "soak_start $t0ms" > "$GOUT/timeline.txt"
 rm -f "$GOUT/samples.jsonl"
 python3 "$G/sampler.py" "$GOUT/samples.jsonl" "$SAMPLE_S" "$SOAK_S" "$label" &
 sampler=$!
+( since=$t0; while true; do k -n "$GNS" logs -f deploy/broker --since-time="$since" 2> /dev/null || true; since=$(date -u +%FT%TZ); sleep 1; done ) > "$WORK/soak-broker.log" &
+broker_log=$!
+trap 'kill "$broker_log" 2> /dev/null || true' EXIT
 end=$(( t0ms + SOAK_S * 1000 ))
 toggles=0
 rotations=0
@@ -93,7 +96,7 @@ while [ "$(now_ms)" -lt "$end" ]; do
 done
 echo "soak_end $(now_ms)" >> "$GOUT/timeline.txt"
 wait "$sampler" || true
-retry 5 k -n "$GNS" logs deploy/broker --since-time="$t0" > "$WORK/soak-broker.log"
+kill "$broker_log" 2> /dev/null || true
 if [ "$load" = fleet ]; then
   for r in sub pub idle idle-tls; do retry 5 hx cat "/h/fleet-$r.jsonl" > "$GOUT/fleet-$r.jsonl" || true; hx cat "/h/fleet-$r.err" > "$GOUT/fleet-$r.err" 2>/dev/null || true; done
   hx pkill -f soak_fleet.py || true

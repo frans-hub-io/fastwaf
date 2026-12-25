@@ -36,6 +36,8 @@ for p in $(proxy_pods gates | awk '{print $1}'); do
   logs+=($!)
   echo "$p $(k -n "$NS" get pod "$p" -o jsonpath='{.status.podIP}')" >> "$GOUT/old-pods.txt"
 done
+k -n "$GNS" logs -f deploy/broker --since-time="$gate_t0" > "$WORK/rr-broker.log" 2> /dev/null &
+logs+=($!)
 sleep 5
 t0=$(date -u +%FT%TZ)
 t0ms=$(now_ms)
@@ -47,7 +49,6 @@ sleep 60
 after=$(open_total)
 wait "$probe" || true
 for l in "${logs[@]}"; do kill "$l" 2> /dev/null || true; done
-retry 5 k -n "$GNS" logs deploy/broker --since-time="$gate_t0" > "$WORK/rr-broker.log"
 for i in $(seq 0 $(( pods - 1 ))); do k -n "$GNS" logs "rr-bench-$i" > "$WORK/rr-bench-$i.log" 2>&1 || true; done
 k -n "$GNS" delete pod -l app=bench --wait=false > /dev/null
 python3 "$G/rr_analyse.py" "$WORK" "$GOUT" "$t0ms" "$t1ms" "$before" "$after" >> "$GOUT/results.tsv"
