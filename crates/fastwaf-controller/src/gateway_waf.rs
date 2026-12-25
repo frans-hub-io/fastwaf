@@ -139,6 +139,8 @@ struct Inner {
 
 /// Joins the WAF controller and the gateway controller of one process.
 pub struct GatewayWaf {
+    /// The namespaces the WAF controller reads; empty: all.
+    watched: Vec<String>,
     inner: Mutex<Inner>,
     asked: Arc<Notify>,
     changes: watch::Sender<u64>,
@@ -148,6 +150,7 @@ pub struct GatewayWaf {
 impl Default for GatewayWaf {
     fn default() -> Self {
         GatewayWaf {
+            watched: Vec::new(),
             inner: Mutex::default(),
             asked: Arc::default(),
             changes: watch::Sender::new(0),
@@ -163,6 +166,14 @@ impl fmt::Debug for GatewayWaf {
 }
 
 impl GatewayWaf {
+    /// For a WAF controller with these `watchNamespaces`.
+    pub fn watching(namespaces: &[String]) -> Self {
+        GatewayWaf {
+            watched: namespaces.to_vec(),
+            ..GatewayWaf::default()
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -170,6 +181,12 @@ impl GatewayWaf {
     /// The latest compiled policies of the Gateway. They may have been made for other routes
     /// than `request` names: compare [`GatewayPart::covers`].
     pub fn ask(&self, request: GatewayRequest) -> Result<Arc<GatewayPart>, String> {
+        let namespace = &request.gateway.0;
+        if !self.watched.is_empty() && !self.watched.contains(namespace) {
+            return Err(format!(
+                "namespace {namespace} is not in controller.config.watchNamespaces, so its FastWafPolicy objects are not read"
+            ));
+        }
         let mut inner = self.lock();
         let key = request.gateway.clone();
         let answer = match (inner.parts.get(&key), inner.problems.get(&key)) {
@@ -308,6 +325,24 @@ mod tests {
     }
 
     #[test]
+    fn a_gateway_outside_the_watched_namespaces_gets_the_reason() {
+        let w = world_with(GATEWAY_CONTROLLER_NAME);
+        let ask = |namespaces: &[String]| {
+            let waf = GatewayWaf::watching(namespaces);
+            let why = waf.ask(request(&w, &["http"])).unwrap_err();
+            (why, waf.requests(&w).len())
+        };
+        let (why, waiting) = ask(&["shop".into()]);
+        assert!(why.contains("infra is not in controller.config.watchNamespaces"));
+        assert_eq!(waiting, 0);
+        for all in [vec![], vec!["infra".to_owned()]] {
+            let (why, waiting) = ask(&all);
+            assert!(why.contains("not compiled yet"), "{why}");
+            assert_eq!(waiting, 1);
+        }
+    }
+
+    #[test]
     fn delivery_counts_every_ready_proxy() {
         let d = Digest::sha256(b"policy");
         let wanted = BTreeSet::from([d]);
@@ -342,7 +377,7 @@ mod tests {
         let waf = GatewayWaf::default();
         let r = request(&w, &["http"]);
         assert!(waf.ask(r.clone()).is_err());
-        assert_eq!(waf.requests(&w), [r.clone()]);
+        assert_eq!(waf.requests(&w), std::slice::from_ref(&r));
         let mut changes = waf.changes();
         waf.answer(&r.gateway, Err("broken".into()));
         assert!(changes.has_changed().unwrap());
