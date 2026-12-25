@@ -621,6 +621,7 @@ pub(crate) fn plan_route<'a>(
             action: HttpActionIr::Refuse {
                 reason: RefuseReason::NoBackend,
             },
+            features: None,
         };
         if !faults.messages.is_empty() {
             out.incompatible |= faults.incompatible;
@@ -635,6 +636,7 @@ pub(crate) fn plan_route<'a>(
                 action: HttpActionIr::Refuse {
                     reason: RefuseReason::Unsupported,
                 },
+                features: None,
                 ..ir
             };
         } else if let Some(redirect) = filters.redirect {

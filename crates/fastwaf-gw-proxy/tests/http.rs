@@ -103,6 +103,7 @@ impl Site {
                 rewrite: None,
                 timeouts: RuleTimeoutsIr::default(),
                 connect_retries: None,
+                features: None,
                 action: HttpActionIr::Forward {
                     backends: vec![HttpBackendIr {
                         weight: 1,

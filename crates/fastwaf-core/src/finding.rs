@@ -22,6 +22,14 @@ pub enum Location {
     /// `"clientIp"`.
     #[serde(rename = "clientIp")]
     ClientIp,
+    /// A response header or the status. Serialized as `"responseHeader"`.
+    #[serde(rename = "responseHeader")]
+    ResponseHeader,
+    /// The response body. Serialized as `"responseBody"`.
+    #[serde(rename = "responseBody")]
+    ResponseBody,
+    /// A message of an upgraded connection.
+    Message,
 }
 
 /// OpenAPI violation class (FW-R13). Also the `class` metric label.

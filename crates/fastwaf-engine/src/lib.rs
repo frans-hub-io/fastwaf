@@ -46,8 +46,8 @@ pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};
 pub use json::{Event, JsonError, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer, SinkStop};
 pub use normalize::{NormalizedPath, PathIssues};
 pub use pipeline::{
-    BODY_NOT_DELIVERED, DEFAULT_WALL_CEILING, DecisionTrace, Engine, HeadField, PolicySelection,
-    PolicySource, Transaction,
+    BODY_NOT_DELIVERED, DEFAULT_WALL_CEILING, DecisionTrace, Engine, HeadField, MessageInspection,
+    MessageVerdict, PolicySelection, PolicySource, Transaction,
 };
 pub use policy::{
     CompileLimits, CompiledPolicy, CompiledRuleSet, CompiledRules, ExclusionIndex, ObjectStore,

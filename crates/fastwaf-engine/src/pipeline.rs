@@ -58,9 +58,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fastwaf_core::{
-    Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, Enforcement, EngineHandle,
-    Finding, FindingKind, Findings, HardContext, HeaderList, LimitCheck, LimitKey, LimitOutcome,
-    Location, Mode, PendingOutcome, Phases, RateLimitContext, RateLimitKey, Reason, RequestHead,
+    Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, BodySession, Enforcement,
+    EngineHandle, Finding, FindingKind, Findings, HardContext, HeaderList, Location, Mode,
+    PendingOutcome, Phases, RateLimitContext, RateLimitKey, Reason, RequestHead, ResponseChanges,
     ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
 };
 use fastwaf_ir::{
@@ -97,9 +97,16 @@ use crate::statics::{StaticOutcome, StaticRequest};
 use crate::vendor_cookies::skips_value;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
+mod decoders;
 mod detail;
+mod limits;
+mod message;
+mod response;
+
+use limits::LimitFlow;
 
 pub use detail::DecisionTrace;
+pub use message::{MessageInspection, MessageVerdict};
 
 /// Chooses the policy for a request from the snapshot (implemented by the snapshot type).
 pub trait PolicySource: Send + Sync + 'static {
@@ -159,6 +166,8 @@ struct RateLimitHit {
     index: usize,
     retry_after: Duration,
     observed: u32,
+    /// What a verified identity key was derived from (`jwtClaim`, `apiKey`).
+    identity: Option<&'static str>,
 }
 
 enum BodyParser {
@@ -336,12 +345,24 @@ const JSON_CASE_VARIANT: &str = "json.caseVariantKey";
 /// Score of [`CT_INVALID`] outside strict parsing (critical).
 const CT_INVALID_SCORE: u32 = 5;
 
-/// Owned head facts kept for body-level detectors ([`TxView`]).
+/// Owned head facts kept for plugins that run after the request headers ([`TxView`]).
+#[derive(Clone)]
 struct ViewFacts {
     method: Vec<u8>,
     authority: Vec<u8>,
     headers: HeaderList,
     client_ip: Option<IpAddr>,
+}
+
+impl ViewFacts {
+    fn of(head: &RequestHead<'_>) -> Self {
+        ViewFacts {
+            method: head.method.to_vec(),
+            authority: head.authority.to_vec(),
+            headers: head.headers.clone(),
+            client_ip: head.client_ip,
+        }
+    }
 }
 
 /// Borrowed head fields for rule evaluation.
@@ -606,6 +627,29 @@ fn eval_rules(
     (out, r)
 }
 
+/// Findings of the policy's own virtual patches, without expired ones, and whether one of them
+/// blocks.
+fn patch_findings(policy: &CompiledPolicy, found: Findings) -> (Vec<Finding>, bool) {
+    let mut out = Vec::new();
+    let mut blocked = false;
+    let mut now = None;
+    for mut f in found.into_vec() {
+        let Some(p) = f.rule.as_deref().and_then(|id| policy.patches.patch(id)) else {
+            continue;
+        };
+        if let Some(exp) = p.expires
+            && *now.get_or_insert_with(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
+                >= exp
+        {
+            continue;
+        }
+        f.counted = false;
+        blocked |= p.stage == PatchStage::Block;
+        out.push(f);
+    }
+    (out, blocked)
+}
+
 /// One request's inspection state.
 pub struct Transaction {
     policy: Option<Arc<CompiledPolicy>>,
@@ -682,6 +726,24 @@ pub struct Transaction {
     cur_step: detail::TraceStep,
     /// The step the failure mode was set in.
     failure_step: Option<detail::TraceStep>,
+    /// Guards and rate limits (step 3): the position in them, across pending checks.
+    limits: limits::LimitState,
+    /// Protocol decoders of the request body.
+    decoders: Vec<Box<dyn BodySession>>,
+    /// The body is a message stream without a total limit, judged part by part.
+    message_stream: bool,
+    /// Findings that were judged with an earlier part of the message stream.
+    scored_until: usize,
+    /// Query values decoders found.
+    decoded_query: Vec<(String, Vec<u8>)>,
+    /// Response phases (policies with a response processor or a guard that learns from
+    /// responses).
+    response: Option<Box<response::ResponseState>>,
+    response_changes: ResponseChanges,
+    response_decided: bool,
+    response_bodyless: bool,
+    /// When the request was decided; set only when the response is wanted.
+    decided_at: Option<Instant>,
 }
 
 impl Transaction {
@@ -742,6 +804,16 @@ impl Transaction {
             body_seen: 0,
             cur_step: detail::TraceStep::Route,
             failure_step: None,
+            limits: limits::LimitState::default(),
+            decoders: Vec::new(),
+            message_stream: false,
+            scored_until: 0,
+            decoded_query: Vec::new(),
+            response: None,
+            response_changes: ResponseChanges::default(),
+            response_decided: false,
+            response_bodyless: false,
+            decided_at: None,
         }
     }
 
@@ -815,9 +887,10 @@ impl Transaction {
         }
         let hit = self.rate_limit?;
         let rule = self.policy.as_ref()?.ir.rate_limits.get(hit.index)?;
-        let key_value = match rule.key {
-            RateLimitKey::ClientIp => None,
-            RateLimitKey::Route | RateLimitKey::ClientIpAndRoute => {
+        let key_value = match (hit.identity, rule.key) {
+            (Some(kind), _) => Some(kind.to_owned()),
+            (None, RateLimitKey::ClientIp) => None,
+            (None, RateLimitKey::Route | RateLimitKey::ClientIpAndRoute) => {
                 Some(self.route_key.as_deref().unwrap_or("").to_owned())
             }
         };
@@ -830,7 +903,12 @@ impl Transaction {
             key_value,
             observed: hit.observed,
             retry_after_seconds: retry_after_seconds(hit.retry_after),
-            scope: RateLimitContext::SCOPE_POD,
+            scope: self
+                .policy
+                .as_ref()?
+                .limiters
+                .get(hit.index)
+                .map_or(RateLimitContext::SCOPE_POD, |l| l.scope()),
         }))
     }
 
@@ -1189,6 +1267,9 @@ impl Transaction {
                     response =
                         response.map(|r| r.with_retry_after(retry_after_seconds(hit.retry_after)));
                 }
+                if let Some(after) = self.limits.guard_retry_after(reason) {
+                    response = response.map(|r| r.with_retry_after(retry_after_seconds(after)));
+                }
                 match response.map(|r| Verdict::block(reason, r, score, threshold)) {
                     Some(Ok(v)) => v,
                     _ => Verdict::suppressed_block(reason, score, threshold),
@@ -1224,6 +1305,13 @@ impl Transaction {
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
         self.body = None;
+        if self
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.needs.response_headers)
+        {
+            self.decided_at = Some(Instant::now());
+        }
         Step::Done(v)
     }
 
@@ -1317,125 +1405,11 @@ impl Transaction {
         }
     }
 
-    /// Step 3 (after protocol checks and header limits): the policy's local rate limits. Limits
-    /// keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits,
-    /// each group in policy order; the first that refuses the request decides it
-    /// (`rate_limited`, 429), and the limits after it do not count the request, so a client over
-    /// its own limit does not use up a route's shared budget. Requests without a client address
-    /// share one unknown-client key in each client-keyed limit. Limits an operation names
-    /// (`x-fastwaf-rate-limit`) are not checked here but after route matching
-    /// ([`Self::operation_rate_limit`]). Returns true when the request is decided.
-    fn step3_rate_limits(&mut self, policy: &CompiledPolicy, head: &RequestHead<'_>) -> bool {
-        if policy.limiters.is_empty() {
-            return false;
-        }
-        let limits = || {
-            policy
-                .ir
-                .rate_limits
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !policy.op_scoped.get(*i).copied().unwrap_or(false))
-        };
-        let client_first = limits()
-            .filter(|(_, r)| r.key != RateLimitKey::Route)
-            .chain(limits().filter(|(_, r)| r.key == RateLimitKey::Route));
-        for (index, rule) in client_first {
-            let key = self.limit_key(rule.key, head);
-            if self.check_limit(policy, index, &key) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// The operation's own rate limit (`x-fastwaf-rate-limit`), after route matching: the
-    /// named limit counted for this operation only. Returns true when the request is decided.
-    fn operation_rate_limit(
-        &mut self,
-        policy: &CompiledPolicy,
-        head: &RequestHead<'_>,
-        operation: usize,
-    ) -> bool {
-        let Some(index) = policy.op_limits.get(operation).copied().flatten() else {
-            return false;
-        };
-        let Some(rule) = policy.ir.rate_limits.get(index) else {
-            return false;
-        };
-        let key = LimitKey::for_operation(operation as u32, &self.limit_key(rule.key, head));
-        self.check_limit(policy, index, &key)
-    }
-
-    fn limit_key(&self, kind: RateLimitKey, head: &RequestHead<'_>) -> LimitKey {
-        let route = self.route_key.as_deref().unwrap_or("");
-        match (kind, head.client_ip) {
-            (RateLimitKey::Route, _) => LimitKey::route(route),
-            (RateLimitKey::ClientIp, Some(ip)) => LimitKey::client_ip(ip),
-            (RateLimitKey::ClientIpAndRoute, Some(ip)) => LimitKey::client_ip_and_route(ip, route),
-            (RateLimitKey::ClientIp, None) => {
-                crate::ratelimit::note_no_client();
-                LimitKey::unknown_client()
-            }
-            (RateLimitKey::ClientIpAndRoute, None) => {
-                crate::ratelimit::note_no_client();
-                LimitKey::unknown_client_and_route(route)
-            }
-        }
-    }
-
-    /// Counts the request in limit `index` under `key`; true when the limit refused it
-    /// (`rate_limited`, 429) or its backend failed.
-    fn check_limit(&mut self, policy: &CompiledPolicy, index: usize, key: &LimitKey) -> bool {
-        let Some(limiter) = policy.limiters.get(index) else {
-            return false;
-        };
-        let outcome = match limiter.check(key) {
-            LimitCheck::Ready(o) => o,
-            LimitCheck::Pending(_) => LimitOutcome::BackendError,
-        };
-        match outcome {
-            LimitOutcome::Allowed => false,
-            LimitOutcome::Limited {
-                retry_after,
-                observed,
-            } => {
-                self.rate_limit = Some(RateLimitHit {
-                    index,
-                    retry_after,
-                    observed,
-                });
-                self.set_hard(Reason::RateLimited, 429, "rateLimit.exceeded");
-                true
-            }
-            LimitOutcome::BackendError => {
-                self.set_failure(Reason::InternalError, "rateLimit.backend");
-                true
-            }
-        }
-    }
-
     /// Takes virtual patch findings: `block` stage patches set the hard reason, `count` stage
     /// patches are logged (not counted). Returns true when a patch blocks.
     fn take_patch_findings(&mut self, policy: &CompiledPolicy, found: Findings) -> bool {
-        let mut blocked = false;
-        let mut now = None;
-        for mut f in found.into_vec() {
-            let Some(p) = f.rule.as_deref().and_then(|id| policy.patches.patch(id)) else {
-                continue;
-            };
-            if let Some(exp) = p.expires
-                && *now.get_or_insert_with(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
-                    >= exp
-            {
-                continue;
-            }
-            f.counted = false;
-            if p.stage == PatchStage::Block {
-                blocked = true;
-            }
-            self.findings.push(f);
-        }
+        let (found, blocked) = patch_findings(policy, found);
+        self.findings.extend(found);
         if blocked {
             let status = policy.ir.block_response.status;
             self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");
@@ -1499,6 +1473,11 @@ impl Transaction {
                 None => all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref()),
             };
             let mut pairs = pairs;
+            pairs.query.extend(
+                self.decoded_query
+                    .iter()
+                    .map(|(n, v)| Pair::new(n.as_bytes(), v)),
+            );
             if !policy.ir.signatures.inspect_vendor_cookies {
                 blank_vendor_cookies(&mut pairs, op);
             }
@@ -1714,15 +1693,7 @@ impl Transaction {
                 break;
             }
             if let Err(e) = r {
-                match e.reason() {
-                    Reason::BudgetExceeded | Reason::InternalError => {
-                        self.set_failure(e.reason(), "detector.failure")
-                    }
-                    Reason::LimitExceeded => {
-                        self.set_hard(Reason::LimitExceeded, 400, "detector.limit")
-                    }
-                    _ => self.set_hard(Reason::ParseError, 400, "detector.parse"),
-                }
+                self.detector_error(e);
                 break;
             }
         }
@@ -1773,6 +1744,9 @@ impl Transaction {
         };
         let ir = &policy.ir;
         self.accept = head.headers.first(b"accept").map(<[u8]>::to_vec);
+        if policy.keep_head {
+            self.view = Some(ViewFacts::of(head));
+        }
 
         let (raw_path, raw_query) = split_path_query(head.path_and_query);
         let np = normalize_path(raw_path);
@@ -1866,8 +1840,23 @@ impl Transaction {
             self.set_hard(Reason::HeaderLimit, 431, issue.code());
             return self.done();
         }
-        if self.step3_rate_limits(&policy, head) {
+        if self.step3_guards(&policy, head) {
             return self.done();
+        }
+        self.limits_and_route(&policy, head)
+    }
+
+    /// The request head from the rate limits on. Entered again after a pending rate limit was
+    /// answered; the limits answered before are not counted twice, and nothing before the last
+    /// pending limit changes the transaction in a way that a second pass would not repeat.
+    fn limits_and_route(&mut self, policy: &Arc<CompiledPolicy>, head: &RequestHead<'_>) -> Step {
+        let ir = &policy.ir;
+        let framing = check_protocol(head).unwrap_or_default();
+        self.cur_step = detail::TraceStep::Limits;
+        match self.step3_rate_limits(policy, head) {
+            LimitFlow::Pass => {}
+            LimitFlow::Decided => return self.done(),
+            LimitFlow::Pending(p) => return Step::Pending(p),
         }
         self.cur_step = detail::TraceStep::Positive;
 
@@ -1894,8 +1883,10 @@ impl Transaction {
                                 };
                             }
                         }
-                        if self.operation_rate_limit(&policy, head, operation) {
-                            return self.done();
+                        match self.operation_rate_limit(policy, head, operation) {
+                            LimitFlow::Pass => {}
+                            LimitFlow::Decided => return self.done(),
+                            LimitFlow::Pending(p) => return Step::Pending(p),
                         }
                         op_ref = Some((api, op));
                         self.validate_params(api, op, head.headers, &path_params);
@@ -1918,9 +1909,12 @@ impl Transaction {
             let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
             if let RouteLookup::Matched { operation, .. } =
                 api.route(head.method, head.authority, canonical)
-                && self.operation_rate_limit(&policy, head, operation)
             {
-                return self.done();
+                match self.operation_rate_limit(policy, head, operation) {
+                    LimitFlow::Pass => {}
+                    LimitFlow::Decided => return self.done(),
+                    LimitFlow::Pending(p) => return Step::Pending(p),
+                }
             }
         }
         if op_ref.is_none() && !self.skip_inspection {
@@ -1933,8 +1927,11 @@ impl Transaction {
             }
         }
 
+        if self.decode_head(policy, head) {
+            return self.done();
+        }
         self.cur_step = detail::TraceStep::Signatures;
-        if self.step5_head_signatures(&policy, head, op_ref.map(|(_, op)| op)) {
+        if self.step5_head_signatures(policy, head, op_ref.map(|(_, op)| op)) {
             return self.done();
         }
         self.cur_step = detail::TraceStep::Limits;
@@ -1967,7 +1964,7 @@ impl Transaction {
             return self.oversize("body.contentLength");
         }
         let media = head.headers.first(b"content-type");
-        if let Some(step) = self.setup_body(&policy, op_ref, media, head, limit) {
+        if let Some(step) = self.setup_body(policy, op_ref, media, head, limit) {
             return step;
         }
         if ir.signatures.early_blocking {
@@ -2036,6 +2033,7 @@ impl Transaction {
                 MediaType::parse_lenient(raw)
             }
         };
+        self.begin_decoders(policy, media.as_ref());
         let declares_types = op_ref
             .and_then(|(_, op)| op.body.as_ref())
             .is_some_and(|b| !b.content.is_empty());
@@ -2044,6 +2042,7 @@ impl Transaction {
                 .as_ref()
                 .is_some_and(|m| m.main == "text" && m.sub == "plain" && m.charset_is_utf8());
         if !declares_types
+            && self.decoders.is_empty()
             && let Some(range) = media.as_ref().and_then(MediaType::as_range)
             && !policy
                 .allowed_content_types
@@ -2157,7 +2156,7 @@ impl Transaction {
         };
         let mut raw_text = false;
         let parser = match kind {
-            _ if opaque => BodyParser::Count,
+            _ if opaque || self.message_stream => BodyParser::Count,
             BodyKind::Json => {
                 let j = &ir.limits.json;
                 let limits = JsonLimits {
@@ -2227,13 +2226,8 @@ impl Transaction {
                         .iter()
                         .any(|d| d.media_types().iter().any(|m| m.matches(&r)))
                 });
-        if wants_tee {
-            self.view = Some(ViewFacts {
-                method: head.method.to_vec(),
-                authority: head.authority.to_vec(),
-                headers: head.headers.clone(),
-                client_ip: head.client_ip,
-            });
+        if wants_tee && self.view.is_none() {
+            self.view = Some(ViewFacts::of(head));
         }
         self.body_media = media;
         self.body = Some(BodyState {
@@ -2520,6 +2514,9 @@ impl Transaction {
         if let Some(t) = body.tee.as_mut() {
             t.extend_from_slice(data);
         }
+        if !self.decoders.is_empty() && !self.feed_decoders(data, false) {
+            return false;
+        }
         match &mut body.parser {
             BodyParser::Json { tok, val, spec } => {
                 let empty = CompiledSchemas::default();
@@ -2742,6 +2739,9 @@ impl Transaction {
             }
         }
         if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
+        if !truncated && !self.decoders.is_empty() && !self.feed_decoders(&[], true) {
             return;
         }
         let empty = CompiledSchemas::default();
@@ -3575,10 +3575,13 @@ impl Transaction {
         body.received = body.received.saturating_add(chunk.data.len() as u64);
         self.body_seen = body.received;
         self.body_limit = body.limit;
-        if body.received > body.limit {
+        if body.received > body.limit && !self.message_stream {
             return self.oversize("body.tooLarge");
         }
         if !self.feed_body(chunk.data) {
+            return self.done();
+        }
+        if self.message_stream && !self.judge_messages() {
             return self.done();
         }
         if chunk.end_of_stream {
@@ -3638,6 +3641,9 @@ impl Phases for Transaction {
         if self.phase != TxPhase::Body {
             return Step::Continue;
         }
+        if self.message_stream {
+            self.renew_budget();
+        }
         self.enter();
         let step = self.body_chunk(chunk);
         self.leave();
@@ -3655,20 +3661,24 @@ impl Phases for Transaction {
         step
     }
 
-    fn on_response_headers(&mut self, _head: &ResponseHead<'_>) -> Step {
-        Step::Continue
+    fn on_response_headers(&mut self, head: &ResponseHead<'_>) -> Step {
+        self.response_call(|tx, state| tx.response_head(state, head))
     }
 
-    fn on_response_body(&mut self, _chunk: BodyChunk<'_>) -> Step {
-        Step::Continue
+    fn on_response_body(&mut self, chunk: BodyChunk<'_>) -> Step {
+        self.response_call(|tx, state| tx.response_part(state, chunk))
     }
 
-    fn on_response_trailers(&mut self, _trailers: &HeaderList) -> Step {
-        Step::Continue
+    fn on_response_trailers(&mut self, trailers: &HeaderList) -> Step {
+        self.response_call(|tx, state| tx.response_end(state, trailers))
     }
 
-    fn resume(&mut self, _outcome: PendingOutcome) -> Step {
-        Step::Continue
+    fn take_response_changes(&mut self) -> ResponseChanges {
+        std::mem::take(&mut self.response_changes)
+    }
+
+    fn resume(&mut self, outcome: PendingOutcome) -> Step {
+        self.resume_limit(outcome)
     }
 
     fn finish(self: Box<Self>, end: StreamEnd) -> TxSummary {

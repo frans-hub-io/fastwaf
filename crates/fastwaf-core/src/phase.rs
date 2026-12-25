@@ -15,6 +15,13 @@
 //! after the headers, and a request whose headers did not end the stream gets
 //! [`Step::NeedBody`] even without `content-length` (HTTP/2, HTTP/3); the adapter then delivers
 //! the body, ending with a chunk (possibly empty) that has `end_of_stream` or `last_delivery`.
+//!
+//! Response phases follow the request's decision and only when the policy has a response
+//! processor. In them [`Step::NeedBody`] asks for the (next part of the) response body,
+//! [`Step::Continue`] ends the inspection of the response, and [`Step::Done`] carries a block:
+//! the client gets the block response, or, when the response head was already sent, the
+//! connection or stream is broken off. After every other step the adapter applies
+//! [`Phases::take_response_changes`].
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -28,6 +35,7 @@ use crate::finding::Findings;
 use crate::ids::{HeaderList, PolicyKey, RequestId};
 use crate::plugin::{BoxFut, LimitOutcome};
 use crate::request::{BodyChunk, RequestHead, ResponseHead};
+use crate::response::ResponseChanges;
 
 /// One per HTTP request (one ext_proc stream, one forward-auth or ext_authz call).
 pub trait Phases: Send {
@@ -43,6 +51,11 @@ pub trait Phases: Send {
     fn on_response_body(&mut self, chunk: BodyChunk<'_>) -> Step;
     /// Response trailers.
     fn on_response_trailers(&mut self, trailers: &HeaderList) -> Step;
+    /// The changes of the last response phase call; the adapter applies them unless the step
+    /// was a block.
+    fn take_response_changes(&mut self) -> ResponseChanges {
+        ResponseChanges::default()
+    }
     /// Called by the adapter after awaiting the future in Step::Pending.
     fn resume(&mut self, outcome: PendingOutcome) -> Step;
     /// Always called exactly once, also on client abort or stream error; emits the audit event.
@@ -55,7 +68,7 @@ pub enum Step {
     Continue,
     /// Inspection needs the body of this direction.
     NeedBody,
-    /// Async work (Enterprise limiter, external classifier). Community never returns it.
+    /// Async work (a network rate limiter). Community never returns it.
     Pending(Pending),
     /// Final verdict for the request.
     Done(Verdict),

@@ -415,6 +415,22 @@ impl PolicyIr {
                 "decompression limits must be at least 1",
             );
         }
+        if let Some(r) = &self.response {
+            if !(1024..=16 * 1024 * 1024).contains(&r.max_body_bytes) {
+                bad("/response/maxBodyBytes", "maxBodyBytes must be 1Ki-16Mi");
+            }
+            if r.max_ratio == 0 {
+                bad("/response/maxRatio", "maxRatio must be at least 1");
+            }
+        }
+        for name in self.rate_limit_options.keys() {
+            if !self.rate_limits.iter().any(|r| r.name == *name) {
+                bad(
+                    "/rateLimitOptions",
+                    "rateLimitOptions names a limit that is not in rateLimits",
+                );
+            }
+        }
         let l = &self.limits;
         let mins = [
             ("/limits/maxHeaders", u64::from(l.max_headers)),

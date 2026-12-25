@@ -24,10 +24,17 @@ use fastwaf_core::{
     Findings, GatewayKind, HardContext, HeaderList, Mode, PendingOutcome, Phases, Reason,
     RequestHead, RequestId, RouteKind, RuleSetRef, SnapshotRef, Step, StreamEnd, TxMeta, Verdict,
 };
-use fastwaf_engine::{CompiledPolicy, DecisionTrace, PolicySelection, PolicySource, Transaction};
+use fastwaf_engine::{
+    CompiledPolicy, DecisionTrace, MessageInspection, PolicySelection, PolicySource, Transaction,
+};
 use fastwaf_ir::FailureMode;
 use fastwaf_snapshot::EngineSnapshot;
 use tokio::task::JoinHandle;
+
+mod messages;
+mod response;
+
+pub use messages::{MessageDecision, MessageStream};
 
 use crate::config::NoSnapshotAction;
 use crate::limiter::Slot as EvalSlot;
@@ -40,7 +47,7 @@ use crate::metrics::{
 use crate::state::Shared;
 
 /// Body chunks at least this large run on the blocking pool under the message deadline.
-const BLOCKING_THRESHOLD: usize = 64 * 1024;
+pub(crate) const BLOCKING_THRESHOLD: usize = 64 * 1024;
 /// Most `Step::Pending` rounds per phase call.
 const MAX_PENDING_ROUNDS: usize = 16;
 /// Message budget when no policy is selected (ms).
@@ -75,6 +82,10 @@ pub trait Inspect: Phases + Send + 'static {
     fn mode(&self) -> Mode;
     /// Stable code of the hard reason or notable condition.
     fn detail(&self) -> Option<&'static str>;
+    /// Message inspection of an upgraded connection.
+    fn message_inspection(&self) -> Option<MessageInspection> {
+        None
+    }
     /// Ids of rules that hit their backtrack limit (counted as no match), each once.
     fn backtrack_limited_rules(&self) -> Vec<String> {
         Vec::new()
@@ -101,9 +112,26 @@ pub trait Inspect: Phases + Send + 'static {
     }
     /// Keep plaintext snippets of at most `max_bytes` for payload capture.
     fn set_capture(&mut self, _max_bytes: usize) {}
+    /// Whether the policy inspects the response of this request.
+    fn wants_response(&self) -> bool {
+        false
+    }
+    /// Whether it inspects the response body.
+    fn wants_response_body(&self) -> bool {
+        false
+    }
+    /// The response has no body whatever its headers say.
+    fn set_response_bodyless(&mut self) {}
+    /// The verdict, when a response phase changed the request's.
+    fn response_verdict(&self) -> Option<Verdict> {
+        None
+    }
 }
 
 impl Inspect for Transaction {
+    fn message_inspection(&self) -> Option<MessageInspection> {
+        self.message_inspection()
+    }
     fn findings(&self) -> &Findings {
         Transaction::findings(self)
     }
@@ -165,6 +193,20 @@ impl Inspect for Transaction {
     }
     fn set_capture(&mut self, max_bytes: usize) {
         Transaction::set_capture(self, max_bytes);
+    }
+    fn wants_response(&self) -> bool {
+        Transaction::wants_response(self)
+    }
+    fn wants_response_body(&self) -> bool {
+        Transaction::wants_response_body(self)
+    }
+    fn set_response_bodyless(&mut self) {
+        Transaction::set_response_bodyless(self);
+    }
+    fn response_verdict(&self) -> Option<Verdict> {
+        self.response_decided()
+            .then(|| self.verdict().cloned())
+            .flatten()
     }
 }
 
@@ -292,6 +334,9 @@ pub struct Exchange {
     message_timeout: Duration,
     gateway_decides: bool,
     otel: Option<Box<fastwaf_observe::RequestSpan>>,
+    /// The response body leaves decoded or edited: once a part of it is out, the rest cannot
+    /// follow as the backend sent it.
+    response_rewritten: bool,
 }
 
 /// The `fastwaf.franshub.io` binding reference written to the audit event.
@@ -379,8 +424,9 @@ impl Exchange {
                 if facts.observe {
                     tx.observe_only();
                 }
-                if policy.as_ref().is_some_and(|p| !p.limiters.is_empty())
-                    && let Some(key) = binding_ref(r).reference
+                if policy.as_ref().is_some_and(|p| {
+                    !p.limiters.is_empty() || !p.guards.is_empty() || !p.limit_keyers.is_empty()
+                }) && let Some(key) = binding_ref(r).reference
                 {
                     tx.set_route_key(key.into());
                 }
@@ -473,6 +519,7 @@ impl Exchange {
             message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
             gateway_decides: false,
             otel,
+            response_rewritten: false,
         };
         if ex.snapshot.is_none() {
             ex.shared
@@ -879,51 +926,43 @@ impl Exchange {
         }
     }
 
-    /// Ends the request: finishes the transaction exactly once (in the background when it is
-    /// still running), then records metrics and the audit event.
-    pub fn finish(self, end: StreamEnd) {
-        let Exchange {
-            shared,
-            adapter,
-            gateway,
-            request_id,
-            snapshot,
-            policy,
-            binding,
-            slot,
-            verdict,
-            facts,
-            waf_time,
-            body_bytes,
-            gateway_decides,
-            otel,
-            ..
-        } = self;
-        let rec = Record {
-            adapter,
-            gateway,
-            request_id,
-            snapshot_ref: snapshot.as_ref().map(|s| SnapshotRef {
+    /// What the metrics and the audit event need besides the transaction.
+    fn record(&self) -> Record {
+        let settings = self.snapshot.as_ref().map(|s| &s.settings);
+        Record {
+            adapter: self.adapter,
+            gateway: self.gateway,
+            request_id: self.request_id.clone(),
+            snapshot_ref: self.snapshot.as_ref().map(|s| SnapshotRef {
                 epoch: s.manifest.epoch,
                 sequence: s.manifest.sequence,
             }),
-            allow_sample_permille: policy
+            allow_sample_permille: self
+                .policy
                 .as_ref()
                 .map(|p| p.ir.audit.allow_sample_permille)
-                .or_else(|| snapshot.as_ref().map(|s| s.settings.allow_sample_permille))
+                .or_else(|| settings.map(|s| s.allow_sample_permille))
                 .unwrap_or(0),
-            test_mode: snapshot
-                .as_ref()
-                .is_some_and(|s| s.settings.test_mode.enabled),
-            policy,
-            binding,
-            verdict,
-            facts,
-            waf_time,
-            body_bytes,
-            gateway_decides,
-            otel,
-        };
+            test_mode: settings.is_some_and(|s| s.test_mode.enabled),
+            policy: self.policy.clone(),
+            binding: self.binding.clone(),
+            verdict: self.verdict.clone(),
+            facts: self.facts.clone(),
+            waf_time: self.waf_time,
+            body_bytes: self.body_bytes,
+            gateway_decides: self.gateway_decides,
+            otel: None,
+            message: false,
+        }
+    }
+
+    /// Ends the request: finishes the transaction exactly once (in the background when it is
+    /// still running), then records metrics and the audit event.
+    pub fn finish(mut self, end: StreamEnd) {
+        let otel = self.otel.take();
+        let mut rec = self.record();
+        rec.otel = otel;
+        let Exchange { shared, slot, .. } = self;
         match slot {
             Slot::Idle(tx) => finish_tx(&shared, rec, tx, end),
             Slot::Gone => rec.emit(&shared, None, end),
@@ -1026,6 +1065,8 @@ struct Record {
     body_bytes: u64,
     gateway_decides: bool,
     otel: Option<Box<fastwaf_observe::RequestSpan>>,
+    /// About a message of an upgraded connection, not a request: it does not count as one.
+    message: bool,
 }
 
 fn end_label(end: StreamEnd) -> &'static str {
@@ -1052,6 +1093,62 @@ fn sampled(id: &RequestId, permille: u16) -> bool {
 }
 
 impl Record {
+    fn clone_for_message(&self) -> Self {
+        Record {
+            request_id: self.request_id.clone(),
+            snapshot_ref: self.snapshot_ref,
+            policy: self.policy.clone(),
+            binding: self.binding.clone(),
+            verdict: None,
+            facts: self.facts.clone(),
+            otel: None,
+            body_bytes: 0,
+            message: true,
+            ..*self
+        }
+    }
+
+    /// The metrics that count requests.
+    fn count_request(
+        &self,
+        metrics: &crate::metrics::Metrics,
+        labels: &RequestLabels,
+        end: StreamEnd,
+        score: u32,
+    ) {
+        metrics.requests.get_or_create(labels).inc();
+        metrics
+            .request_duration
+            .get_or_create(&AdapterGatewayLabels {
+                adapter: self.adapter.as_str(),
+                gateway: self.gateway.as_str(),
+            })
+            .observe(self.waf_time.as_secs_f64());
+        metrics
+            .streams_total
+            .get_or_create(&StreamResultLabels {
+                adapter: self.adapter.as_str(),
+                result: end_label(end),
+            })
+            .inc();
+        if self.body_bytes > 0 {
+            metrics
+                .body_bytes
+                .get_or_create(&AdapterLabels {
+                    adapter: self.adapter.as_str(),
+                })
+                .inc_by(self.body_bytes);
+        }
+        if self.policy.is_some() {
+            metrics
+                .anomaly_score
+                .get_or_create(&PolicyLabels {
+                    policy: labels.policy.clone(),
+                })
+                .observe(f64::from(score));
+        }
+    }
+
     fn emit(mut self, shared: &Shared, tx: Option<TxFacts>, end: StreamEnd) {
         let mut otel = self.otel.take();
         let metrics = &shared.metrics;
@@ -1088,46 +1185,16 @@ impl Record {
                 Some(_) if self.facts.observe => Enforcement::Monitor,
                 _ => Enforcement::Enforced,
             });
-        metrics
-            .requests
-            .get_or_create(&RequestLabels {
-                adapter: self.adapter.as_str(),
-                gateway: self.gateway.as_str(),
-                policy: policy_label.clone(),
-                action: action.as_str(),
-                reason: reason.as_str(),
-                enforcement: enforcement.as_str(),
-            })
-            .inc();
-        metrics
-            .request_duration
-            .get_or_create(&AdapterGatewayLabels {
-                adapter: self.adapter.as_str(),
-                gateway: self.gateway.as_str(),
-            })
-            .observe(self.waf_time.as_secs_f64());
-        metrics
-            .streams_total
-            .get_or_create(&StreamResultLabels {
-                adapter: self.adapter.as_str(),
-                result: end_label(end),
-            })
-            .inc();
-        if self.body_bytes > 0 {
-            metrics
-                .body_bytes
-                .get_or_create(&AdapterLabels {
-                    adapter: self.adapter.as_str(),
-                })
-                .inc_by(self.body_bytes);
-        }
-        if self.policy.is_some() {
-            metrics
-                .anomaly_score
-                .get_or_create(&PolicyLabels {
-                    policy: policy_label.clone(),
-                })
-                .observe(f64::from(score));
+        let request_labels = RequestLabels {
+            adapter: self.adapter.as_str(),
+            gateway: self.gateway.as_str(),
+            policy: policy_label.clone(),
+            action: action.as_str(),
+            reason: reason.as_str(),
+            enforcement: enforcement.as_str(),
+        };
+        if !self.message {
+            self.count_request(metrics, &request_labels, end, score);
         }
         if reason.is_failure_mode() {
             let mode = match self.policy.as_ref().map(|p| p.ir.failure_mode) {
@@ -1284,7 +1351,7 @@ impl Record {
         let audited = action != Action::Allow
             || test_mode
             || sampled(&self.request_id, self.allow_sample_permille);
-        if shared.audit.has_exporters() {
+        if shared.audit.has_exporters() && !self.message {
             shared.audit.observe(&DecisionKey {
                 binding: &self.binding,
                 policy: if self.policy.is_some() {

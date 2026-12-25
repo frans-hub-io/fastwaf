@@ -23,6 +23,7 @@
 pub mod api;
 pub mod canonical;
 pub mod objects;
+pub mod plugins;
 pub mod policy;
 pub mod rules;
 pub mod schema;
@@ -47,9 +48,9 @@ pub use policy::{
     DecompressionMode, ExclusionIr, ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType,
     JsonLimitsIr, Level, LimitsIr, MAX_SCOPE_ENTRIES, MAX_SCOPE_PATH_BYTES, MultipartLimitsIr,
     NormalizationIr, OversizeAction, PatchScopeIr, PatchStage, PathMatchIr, PathMatchType,
-    PayloadCaptureIr, PolicyIr, PolicyOrigin, STATIC_TAG_PATTERN, SignatureIr, StaticAction,
-    StaticMatchIr, StaticRuleIr, TimeoutsIr, ViolationAction, ViolationScoresIr, VirtualPatchIr,
-    is_static_tag, valid_scope_method,
+    PayloadCaptureIr, PolicyIr, PolicyOrigin, RateLimitOptionsIr, ResponseBodyMode, ResponseIr,
+    STATIC_TAG_PATTERN, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
+    ViolationAction, ViolationScoresIr, VirtualPatchIr, is_static_tag, valid_scope_method,
 };
 pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{

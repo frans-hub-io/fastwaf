@@ -536,6 +536,8 @@ pub struct RateLimitContext {
 impl RateLimitContext {
     /// `scope` of a local (per-pod) limit.
     pub const SCOPE_POD: &'static str = "pod";
+    /// `scope` of a limit counted across the data plane.
+    pub const SCOPE_SHARED: &'static str = "shared";
 }
 
 fn millis_as_seconds<S: serde::Serializer>(ms: &u64, s: S) -> Result<S::Ok, S::Error> {

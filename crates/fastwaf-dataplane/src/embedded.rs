@@ -8,6 +8,14 @@
 //! The caller forwards a request only after [`HeadDecision::Allow`] or [`BodyDecision::Allow`]
 //! (or, for a streamed body, forwards each part after [`BodyDecision::Continue`]). Every error
 //! ([`EmbeddedError`]) means no decision, and the request must be refused.
+//!
+//! After an upgrade to WebSocket the caller asks [`Inspection::messages`] and passes every
+//! complete message to the [`MessageStream`] before it forwards it.
+//!
+//! When [`HeadChanges::response`] is set the caller also passes the response:
+//! [`Inspection::response`], then the body as [`ResponseDecision::NeedBody`] asks, then the
+//! trailers, and applies what comes back. An error there means the response must not be sent,
+//! or, after its head was sent, must be broken off.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -17,7 +25,8 @@ use bytes::Bytes;
 use fastwaf_core::names::{RESERVED_HEADER_PREFIX, TAGS_HEADER};
 use fastwaf_core::{
     Action, AdapterKind, BindingKey, BlockResponse, ClientIpSource, GatewayKind, HeaderList,
-    PluginRegistry, RequestHead, RequestId, Step, StreamEnd, Verdict,
+    HeaderPair, PluginRegistry, RequestHead, RequestId, ResponseChanges, ResponseHead, Step,
+    StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
 use fastwaf_snapshot::{EngineSnapshot, EngineStore};
@@ -26,7 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use crate::audit::AuditSink;
 use crate::client_ip::{ClientIpResolver, ClientIpStats};
 use crate::config::DataPlaneConfig;
-use crate::exchange::{Exchange, Facts};
+use crate::exchange::{Exchange, Facts, MessageStream};
 use crate::ext_proc::{ParsedHead, is_bodyless_websocket, note_resolution};
 use crate::limiter::EvalLimiter;
 use crate::mapping::{GlueFilter, lookup};
@@ -92,6 +101,11 @@ pub struct HeadChanges {
     pub remove: Vec<String>,
     /// The value of the tags header, when the policy tagged the request.
     pub tags: Option<Bytes>,
+    /// Headers to set, replacing every value of the same name.
+    pub set: Vec<HeaderPair>,
+    /// The policy inspects the response: pass it with [`Inspection::response`]. Without it
+    /// nothing is kept for the response.
+    pub response: bool,
 }
 
 impl HeadChanges {
@@ -121,7 +135,88 @@ pub enum BodyDecision {
     Deny(BlockResponse),
 }
 
+/// Header changes for the response, or its trailers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResponseEdit {
+    /// Headers to remove; applied first.
+    pub remove: Vec<String>,
+    /// Headers to set, replacing every value of the same name.
+    pub set: Vec<HeaderPair>,
+}
+
+impl ResponseEdit {
+    fn take(changes: &mut ResponseChanges) -> Self {
+        ResponseEdit {
+            remove: std::mem::take(&mut changes.remove_headers),
+            set: std::mem::take(&mut changes.set_headers),
+        }
+    }
+}
+
+/// Decision at the response head.
+#[derive(Clone, Debug)]
+pub enum ResponseDecision {
+    /// Send the response on with these header changes; its body needs no inspection.
+    Allow(ResponseEdit),
+    /// The body is inspected. With [`BodyDelivery::Streamed`] the head leaves now with these
+    /// changes; with [`BodyDelivery::Buffered`] head and body are held back, and these changes
+    /// apply together with the ones of the body decision.
+    NeedBody(ResponseEdit, BodyDelivery),
+    /// Answer with this response instead.
+    Deny(BlockResponse),
+}
+
+/// Decision after a response body part.
+#[derive(Clone, Debug)]
+pub enum ResponseBodyDecision {
+    /// Streamed: send this instead of the part (`None`: the part as it is) and pass the next
+    /// one.
+    Continue(Option<Bytes>),
+    /// The inspection of the body ended: send this instead of the part, or of the whole
+    /// buffered body, and the rest of the body without passing it. The edit applies to a
+    /// head that was held back.
+    Allow(ResponseEdit, Option<Bytes>),
+    /// Answer with this response when the head was held back, otherwise break the response
+    /// off (reset the stream, close the connection) so that the client sees it is incomplete.
+    Deny(BlockResponse),
+}
+
+/// Decision after the response trailers.
+#[derive(Clone, Debug)]
+pub enum ResponseTrailersDecision {
+    /// Send `body` first (what was still held back of a streamed body, or the replacement of a
+    /// buffered one, whose head takes `head`), then the trailers with the changes.
+    Allow {
+        /// Changes to a head that was held back.
+        head: ResponseEdit,
+        /// Body bytes to send before the trailers.
+        body: Option<Bytes>,
+        /// Changes to the trailers.
+        trailers: ResponseEdit,
+    },
+    /// As [`ResponseBodyDecision::Deny`].
+    Deny(BlockResponse),
+}
+
 enum Command {
+    Response {
+        status: u16,
+        headers: HeaderList,
+        end_of_stream: bool,
+        at: Instant,
+        reply: oneshot::Sender<ResponseDecision>,
+    },
+    ResponseBody {
+        data: Bytes,
+        end_of_stream: bool,
+        at: Instant,
+        reply: oneshot::Sender<ResponseBodyDecision>,
+    },
+    ResponseTrailers {
+        trailers: HeaderList,
+        at: Instant,
+        reply: oneshot::Sender<ResponseTrailersDecision>,
+    },
     Body {
         data: Bytes,
         end_of_stream: bool,
@@ -132,6 +227,9 @@ enum Command {
         trailers: HeaderList,
         at: Instant,
         reply: oneshot::Sender<BodyDecision>,
+    },
+    Messages {
+        reply: oneshot::Sender<Option<MessageStream>>,
     },
     Finish(StreamEnd),
 }
@@ -181,11 +279,80 @@ impl Inspection {
         .await
     }
 
-    async fn ask(
+    /// Passes the response head (an interim `1xx` head is not passed). `end_of_stream`: no body
+    /// follows.
+    pub async fn response(
+        &self,
+        status: u16,
+        headers: HeaderList,
+        end_of_stream: bool,
+    ) -> Result<ResponseDecision, EmbeddedError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(
+            Command::Response {
+                status,
+                headers,
+                end_of_stream,
+                at: Instant::now(),
+                reply,
+            },
+            answer,
+        )
+        .await
+    }
+
+    /// Passes a response body part as [`ResponseDecision::NeedBody`] asked for it. A buffered
+    /// body is passed in one call, complete (`end_of_stream`) or as soon as it is longer than
+    /// `max_bytes`.
+    pub async fn response_body(
+        &self,
+        data: Bytes,
+        end_of_stream: bool,
+    ) -> Result<ResponseBodyDecision, EmbeddedError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(
+            Command::ResponseBody {
+                data,
+                end_of_stream,
+                at: Instant::now(),
+                reply,
+            },
+            answer,
+        )
+        .await
+    }
+
+    /// Passes the response trailers. They end the body: no part with `end_of_stream` is needed
+    /// before them.
+    pub async fn response_trailers(
+        &self,
+        trailers: HeaderList,
+    ) -> Result<ResponseTrailersDecision, EmbeddedError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(
+            Command::ResponseTrailers {
+                trailers,
+                at: Instant::now(),
+                reply,
+            },
+            answer,
+        )
+        .await
+    }
+
+    /// The message inspection of a connection that this request upgraded; asked for after the
+    /// backend answered `101`. `None`: forward the connection as bytes. The stream lives on
+    /// after [`Self::finish`].
+    pub async fn messages(&self) -> Result<Option<MessageStream>, EmbeddedError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Command::Messages { reply }, answer).await
+    }
+
+    async fn ask<T>(
         &self,
         command: Command,
-        answer: oneshot::Receiver<BodyDecision>,
-    ) -> Result<BodyDecision, EmbeddedError> {
+        answer: oneshot::Receiver<T>,
+    ) -> Result<T, EmbeddedError> {
         self.commands
             .send(command)
             .await
@@ -361,6 +528,135 @@ fn body_decision(step: &Step) -> Option<BodyDecision> {
     }
 }
 
+/// The response of one request.
+#[derive(Default)]
+struct ResponseSide {
+    streamed: bool,
+    /// The body is still inspected.
+    open: bool,
+}
+
+impl ResponseSide {
+    /// Answers a response command; false when there is no answer.
+    async fn answer(&mut self, ex: &mut Exchange, command: Command) -> bool {
+        match command {
+            Command::Response {
+                status,
+                headers,
+                end_of_stream,
+                at,
+                reply,
+            } => {
+                let deadline = ex.message_deadline(at);
+                let head = ResponseHead {
+                    status,
+                    headers: &headers,
+                };
+                let (step, mut changes) = ex.response_headers(&head, end_of_stream, deadline).await;
+                let decision = match step {
+                    Step::Done(v) if v.action == Action::Block => {
+                        v.block.map(ResponseDecision::Deny)
+                    }
+                    Step::NeedBody => {
+                        self.open = true;
+                        self.streamed = changes.streamed;
+                        let delivery = if self.streamed {
+                            BodyDelivery::Streamed
+                        } else {
+                            BodyDelivery::Buffered {
+                                max_bytes: ex
+                                    .policy()
+                                    .and_then(|p| p.ir.response.as_ref())
+                                    .map_or(0, |r| r.max_body_bytes),
+                            }
+                        };
+                        Some(ResponseDecision::NeedBody(
+                            ResponseEdit::take(&mut changes),
+                            delivery,
+                        ))
+                    }
+                    _ => Some(ResponseDecision::Allow(ResponseEdit::take(&mut changes))),
+                };
+                decision.is_some_and(|d| {
+                    let _ = reply.send(d);
+                    true
+                })
+            }
+            Command::ResponseBody {
+                data,
+                end_of_stream,
+                at,
+                reply,
+            } => {
+                let deadline = ex.message_deadline(at);
+                let decision = self
+                    .body(ex, data, end_of_stream, deadline)
+                    .await
+                    .map(|d| reply.send(d));
+                decision.is_some()
+            }
+            Command::ResponseTrailers {
+                trailers,
+                at,
+                reply,
+            } => {
+                let deadline = ex.message_deadline(at);
+                let (head, body) = if self.open {
+                    match self.body(ex, Bytes::new(), true, deadline).await {
+                        Some(ResponseBodyDecision::Allow(edit, body)) => (edit, body),
+                        Some(ResponseBodyDecision::Deny(r)) => {
+                            let _ = reply.send(ResponseTrailersDecision::Deny(r));
+                            return true;
+                        }
+                        _ => return false,
+                    }
+                } else {
+                    (ResponseEdit::default(), None)
+                };
+                let (step, mut changes) = ex.response_trailers(&trailers, deadline).await;
+                let decision = match step {
+                    Step::Done(v) if v.action == Action::Block => {
+                        v.block.map(ResponseTrailersDecision::Deny)
+                    }
+                    _ => Some(ResponseTrailersDecision::Allow {
+                        head,
+                        body,
+                        trailers: ResponseEdit::take(&mut changes),
+                    }),
+                };
+                decision.is_some_and(|d| {
+                    let _ = reply.send(d);
+                    true
+                })
+            }
+            _ => false,
+        }
+    }
+
+    async fn body(
+        &mut self,
+        ex: &mut Exchange,
+        data: Bytes,
+        end_of_stream: bool,
+        deadline: Instant,
+    ) -> Option<ResponseBodyDecision> {
+        if !self.open {
+            return Some(ResponseBodyDecision::Allow(ResponseEdit::default(), None));
+        }
+        let last = end_of_stream || !self.streamed;
+        let (step, mut changes) = ex.response_body(data, end_of_stream, last, deadline).await;
+        let edit = ResponseEdit::take(&mut changes);
+        let decision = match step {
+            Step::Done(v) if v.action == Action::Block => v.block.map(ResponseBodyDecision::Deny),
+            Step::NeedBody if last => None,
+            Step::NeedBody => return Some(ResponseBodyDecision::Continue(changes.body)),
+            _ => Some(ResponseBodyDecision::Allow(edit, changes.body)),
+        };
+        self.open = false;
+        decision
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     shared: Arc<Shared>,
@@ -428,7 +724,16 @@ async fn run(
     let deadline = ex.message_deadline(at);
     let step = ex.headers(&request, deadline).await;
     let step = ex.settle(step, deadline).await;
-    let mut changes = HeadChanges { remove, tags: None };
+    let response = ex.wants_response();
+    let (more, set) = ex.response_request_headers(&parsed.headers);
+    remove.extend(more);
+    let mut changes = HeadChanges {
+        remove,
+        tags: None,
+        set,
+        response,
+    };
+    let mut response_side = ResponseSide::default();
     let mut decided = true;
     let decision = match &step {
         Step::Done(v) if v.action == Action::Block => v.block.clone().map(HeadDecision::Deny),
@@ -468,6 +773,18 @@ async fn run(
         };
         let (step, reply, last) = match command {
             Command::Finish(end) => break end,
+            Command::Messages { reply } => {
+                let _ = reply.send(if decided { ex.messages() } else { None });
+                continue;
+            }
+            command @ (Command::Response { .. }
+            | Command::ResponseBody { .. }
+            | Command::ResponseTrailers { .. }) => {
+                if response_side.answer(&mut ex, command).await {
+                    continue;
+                }
+                break StreamEnd::GatewayError;
+            }
             Command::Body { reply, .. } | Command::Trailers { reply, .. } if decided => {
                 let _ = reply.send(BodyDecision::Allow(None));
                 continue;
@@ -504,5 +821,9 @@ async fn run(
     ex.finish(end);
 }
 
+#[cfg(test)]
+mod message_tests;
+#[cfg(test)]
+mod response_tests;
 #[cfg(test)]
 mod tests;
