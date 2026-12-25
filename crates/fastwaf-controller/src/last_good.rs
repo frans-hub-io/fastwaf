@@ -586,8 +586,8 @@ impl LastGoodStore {
                 );
                 self.write(i, docs).await?;
             }
-            for i in 0..SLOTS {
-                self.write(i, l.filled[i].clone()).await?;
+            for (i, s) in l.filled.into_iter().enumerate() {
+                self.write(i, s).await?;
             }
         }
         for (i, s) in l.last.into_iter().enumerate() {
