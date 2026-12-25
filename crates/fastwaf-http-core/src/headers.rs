@@ -58,6 +58,14 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) -> Result<(), Reject> {
     Ok(())
 }
 
+/// About the memory a head takes: the text and the entries of the header map.
+pub(crate) fn head_size(headers: &HeaderMap, target: usize) -> usize {
+    const FIELD: usize = 128;
+    let fields = headers.iter();
+    let fields = fields.map(|(n, v)| n.as_str().len() + v.len() + FIELD);
+    fields.sum::<usize>() + target
+}
+
 /// Headers to remove, set and add, in this order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeaderChanges {

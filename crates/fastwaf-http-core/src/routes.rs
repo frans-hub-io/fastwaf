@@ -24,12 +24,19 @@ use http::{HeaderMap, Method, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 
+use crate::cache::CacheRule;
 use crate::canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
 };
+use crate::compress::Compression;
+use crate::cors::{Cors, CorsRule};
 use crate::headers::HeaderChanges;
+use crate::jwt::JwtRule;
+use crate::mirror::Mirror;
+use crate::oidc::OidcLogin;
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
+use crate::websocket::WebSocketOptions;
 
 const REGEX_SIZE: usize = 1 << 20;
 
@@ -123,6 +130,20 @@ pub enum Filter {
         /// The new path.
         path: Option<PathModifier>,
     },
+    /// Demands or reads a JSON Web Token. At most one filter for authentication per rule.
+    Jwt(JwtRule),
+    /// Demands a login at an identity provider. Excludes [`Filter::Jwt`].
+    Oidc(Arc<OidcLogin>),
+    /// Uses the listener's [`ListenerCache`](crate::ListenerCache). At most one per rule.
+    Cache(CacheRule),
+    /// Compresses responses. At most one per rule.
+    Compress(Compression),
+    /// Checks the frames of WebSockets and bounds their messages. At most one per rule.
+    WebSocket(WebSocketOptions),
+    /// Sends copies of requests to another backend. May be repeated.
+    Mirror(Mirror),
+    /// Answers preflights and writes the CORS headers of responses. At most one per rule.
+    Cors(Cors),
 }
 
 /// What a backend reference points to.
@@ -325,6 +346,13 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
 }
 
 /// A compiled rule.
+/// How a rule finds out who sent a request.
+#[derive(Debug)]
+pub(crate) enum Auth {
+    Jwt(JwtRule),
+    Oidc(Arc<OidcLogin>),
+}
+
 #[derive(Debug)]
 pub(crate) struct Rule {
     route: Arc<str>,
@@ -338,6 +366,12 @@ pub(crate) struct Rule {
     total_weight: u64,
     pub(crate) timeouts: RuleTimeouts,
     pub(crate) connect_attempts: Option<u32>,
+    pub(crate) cors: Option<CorsRule>,
+    pub(crate) mirrors: Vec<Mirror>,
+    pub(crate) websocket: Option<WebSocketOptions>,
+    pub(crate) compression: Option<Compression>,
+    pub(crate) cache: Option<CacheRule>,
+    pub(crate) auth: Option<Auth>,
     pub(crate) body: BodyMode,
 }
 
@@ -357,6 +391,8 @@ pub struct RouteTable {
     wildcard: Vec<(String, Vec<Arc<Entry>>)>,
     any: Vec<Arc<Entry>>,
     context: Option<RouteContext>,
+    /// A rule has a CORS filter.
+    cors: bool,
 }
 
 /// Whether a hostname is a wildcard, and its host in lower case without `*.`; `None` when it is
@@ -471,6 +507,12 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         timeouts: spec.timeouts,
         connect_attempts: spec.connect_attempts,
         body: spec.body,
+        cors: None,
+        mirrors: Vec::new(),
+        websocket: None,
+        compression: None,
+        cache: None,
+        auth: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -513,6 +555,44 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
             Filter::Rewrite { hostname, path } => {
                 rule.rewrite_host = host(hostname)?;
                 rule.rewrite_path = check_modifier(path.as_ref(), &spec.matches)?;
+            }
+            Filter::Mirror(m) => {
+                if m.denominator == 0 || m.numerator > m.denominator {
+                    return Err(format!("mirror {}/{}", m.numerator, m.denominator));
+                }
+                rule.mirrors.push(m.clone());
+            }
+            Filter::Jwt(jwt) => {
+                jwt.check()?;
+                if rule.auth.replace(Auth::Jwt(jwt.clone())).is_some() {
+                    return Err("two filters for authentication".into());
+                }
+            }
+            Filter::Oidc(login) => {
+                if rule.auth.replace(Auth::Oidc(Arc::clone(login))).is_some() {
+                    return Err("two filters for authentication".into());
+                }
+            }
+            Filter::Cache(cache) => {
+                if rule.cache.replace(cache.clone()).is_some() {
+                    return Err("two cache filters".into());
+                }
+            }
+            Filter::Compress(compression) => {
+                compression.check()?;
+                if rule.compression.replace(compression.clone()).is_some() {
+                    return Err("two compression filters".into());
+                }
+            }
+            Filter::WebSocket(options) => {
+                if rule.websocket.replace(*options).is_some() {
+                    return Err("two WebSocket filters".into());
+                }
+            }
+            Filter::Cors(cors) => {
+                if rule.cors.replace(CorsRule::compile(cors)?).is_some() {
+                    return Err("two CORS filters".into());
+                }
             }
         }
     }
@@ -557,6 +637,7 @@ impl RouteTable {
         let mut entries = Vec::new();
         for (index, spec) in route.rules.iter().enumerate() {
             let rule = Arc::new(compile_rule(&id, spec.index.unwrap_or(index), spec)?);
+            self.cors |= rule.cors.is_some();
             let all = [MatchSpec::default()];
             let matches = if spec.matches.is_empty() {
                 &all[..]
@@ -617,6 +698,22 @@ impl RouteTable {
             list.extend(entries.iter().cloned());
         }
         Ok(())
+    }
+
+    /// The rule whose CORS filter answers `head`, when that is a preflight.
+    pub(crate) fn preflight(&self, head: &RequestHead) -> Option<Selected> {
+        if !self.cors {
+            return None;
+        }
+        let method = crate::cors::preflight(head)?;
+        let as_sent = |s: &Selected| s.rule.cors.is_some();
+        let announced = RequestHead {
+            method,
+            ..head.clone()
+        };
+        self.select(&announced)
+            .filter(as_sent)
+            .or_else(|| self.select(head).filter(as_sent))
     }
 
     pub(crate) fn select(&self, head: &RequestHead) -> Option<Selected> {
@@ -711,11 +808,17 @@ impl Selected {
         Some((r.status, headers))
     }
 
-    pub(crate) fn request_headers(&self, backend: &WeightedBackend, headers: &mut HeaderMap) {
+    pub(crate) fn request_headers(
+        &self,
+        backend: Option<&WeightedBackend>,
+        headers: &mut HeaderMap,
+    ) {
         for c in &self.rule.request_headers {
             c.apply(headers);
         }
-        backend.request_headers.apply(headers);
+        if let Some(b) = backend {
+            b.request_headers.apply(headers);
+        }
     }
 
     pub(crate) fn response_headers(
@@ -771,6 +874,7 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jwt::Authentication;
     use http::Version;
 
     fn head(method: Method, host: &str, target: &str, headers: &[(&str, &str)]) -> RequestHead {
@@ -802,6 +906,7 @@ mod tests {
             client_source: crate::ClientSource::Peer,
             peer: "198.51.100.1:1".parse().unwrap(),
             matched: None,
+            authentication: Authentication::None,
             te_trailers: false,
         }
     }

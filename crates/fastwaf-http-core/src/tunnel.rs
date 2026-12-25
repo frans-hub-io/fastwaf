@@ -1,15 +1,17 @@
-//! The byte tunnel of an accepted WebSocket.
+//! An accepted WebSocket, and the byte tunnel for one whose messages nobody checks.
 
 use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use bytes::BytesMut;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::inspect::Ending;
+use crate::inspect::{Ending, RequestEnd};
 use crate::upstream::Upgraded;
+use crate::websocket::{self, Messages};
 
 const BUFFER: usize = 8 * 1024;
 
@@ -18,6 +20,38 @@ pub(crate) struct Tunnel {
     pub(crate) backend: Upgraded,
     pub(crate) ending: Ending,
     pub(crate) idle: Duration,
+    /// Set when the messages are checked; otherwise bytes are copied.
+    pub(crate) messages: Option<Messages>,
+}
+
+impl Tunnel {
+    /// Runs until the WebSocket ends. `early` are bytes the client sent already.
+    pub(crate) async fn run<C: AsyncRead + AsyncWrite>(
+        mut self,
+        client: C,
+        early: BytesMut,
+        drain: &CancellationToken,
+        drain_deadline: Duration,
+    ) {
+        let backend = &mut self.backend.io;
+        if let Some(m) = &self.messages {
+            websocket::run(client, backend, early, m, self.idle, drain, drain_deadline).await;
+        } else {
+            run(client, backend, &early, self.idle, drain, drain_deadline).await;
+        }
+        self.ending.set(RequestEnd::Completed);
+    }
+}
+
+/// Resolves when nothing moved for `idle`.
+pub(crate) async fn until_quiet(last: &Mutex<Instant>, idle: Duration) {
+    loop {
+        let at = last.lock().map_or_else(|_| Instant::now(), |l| *l) + idle;
+        if at <= Instant::now() {
+            return;
+        }
+        tokio::time::sleep_until(at).await;
+    }
 }
 
 async fn pump<A: AsyncRead, B: AsyncWrite>(
@@ -48,7 +82,7 @@ async fn pump<A: AsyncRead, B: AsyncWrite>(
 
 /// Copies both ways until both sides closed, one failed, nothing moved for `idle`, or
 /// `drain_deadline` passed after `drain`. `early` are bytes the client sent already.
-pub(crate) async fn run<C, B>(
+async fn run<C, B>(
     client: C,
     backend: B,
     early: &[u8],
@@ -65,22 +99,13 @@ pub(crate) async fn run<C, B>(
     let both = async {
         let _ = tokio::try_join!(pump(cr, bw, early, &last), pump(br, cw, &[], &last));
     };
-    let quiet = async {
-        loop {
-            let at = last.lock().map_or_else(|_| Instant::now(), |l| *l) + idle;
-            if at <= Instant::now() {
-                return;
-            }
-            tokio::time::sleep_until(at).await;
-        }
-    };
     let drained = async {
         drain.cancelled().await;
         tokio::time::sleep(drain_deadline).await;
     };
     tokio::select! {
         () = both => {}
-        () = quiet => {}
+        () = until_quiet(&last, idle) => {}
         () = drained => {}
     }
 }

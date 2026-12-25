@@ -18,7 +18,9 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 
 use crate::framing::{Reject, forbidden_trailer};
 use crate::h1::Shared;
+use crate::http3::RequestBody;
 use crate::inspect::{Ending, Gated, Refused, RequestEnd};
+use crate::mirror::Tap;
 use crate::upstream::BackendBody;
 
 /// Why a body ended early.
@@ -38,6 +40,8 @@ pub(crate) enum BodyError {
     Backend,
     #[error("the inspection refused the rest of the body")]
     Refused,
+    #[error("the inspection failed")]
+    Hook,
 }
 
 /// What became of a request body; outlives the body itself.
@@ -87,6 +91,7 @@ pub(crate) enum Source {
     Empty,
     H1(Incoming, Arc<Shared>),
     H2(RecvStream),
+    H3(Box<RequestBody>),
 }
 
 /// A timer that is armed while its owner waits.
@@ -187,6 +192,7 @@ impl ClientBody {
                     })
                 }))
             }
+            Source::H3(body) => body.poll_next(cx),
             Source::H2(stream) => {
                 if !self.data_done {
                     match ready!(stream.poll_data(cx)) {
@@ -286,6 +292,7 @@ pub(crate) struct ForwardBody {
     first: Option<Bytes>,
     rest: Rest,
     remaining: Option<u64>,
+    tap: Option<Box<Tap>>,
 }
 
 impl ForwardBody {
@@ -294,11 +301,32 @@ impl ForwardBody {
             first,
             rest,
             remaining: length,
+            tap: None,
         }
     }
 
     pub(crate) fn empty() -> Self {
         ForwardBody::new(None, Rest::End, Some(0))
+    }
+
+    /// The number of bytes, when it is known.
+    pub(crate) fn length(&self) -> Option<u64> {
+        self.remaining
+    }
+
+    /// The body and its trailers when all of it was read already.
+    pub(crate) fn whole(&self) -> Option<(Bytes, Option<&HeaderMap>)> {
+        let trailers = match &self.rest {
+            Rest::End => None,
+            Rest::Trailers(t) => Some(t),
+            Rest::Open(_) | Rest::Gated(_) => return None,
+        };
+        Some((self.first.clone().unwrap_or_default(), trailers))
+    }
+
+    /// Copies everything that is read from now on to `tap`.
+    pub(crate) fn tap(&mut self, tap: Tap) {
+        self.tap = Some(Box::new(tap));
     }
 
     /// Ends a body that is still being read when `over` resolves.
@@ -336,6 +364,21 @@ impl Body for ForwardBody {
         if let (Some(Ok(f)), Some(left)) = (&frame, &mut me.remaining) {
             *left = left.saturating_sub(f.data_ref().map_or(0, |d| d.len() as u64));
         }
+        if let Some(tap) = &mut me.tap {
+            let failed = match &frame {
+                Some(Ok(f)) => {
+                    tap.see(f);
+                    false
+                }
+                Some(Err(_)) => true,
+                None => false,
+            };
+            if failed {
+                me.tap = None;
+            } else if frame.is_none() || me.is_end_stream() {
+                me.tap.take().into_iter().for_each(|t| t.complete());
+            }
+        }
         Poll::Ready(frame)
     }
 
@@ -355,10 +398,20 @@ impl Body for ForwardBody {
     }
 }
 
+/// A body made from another one. It keeps the time limits of the body inside.
+pub(crate) trait Layer: Send {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BodyError>>>;
+
+    fn is_end_stream(&self) -> bool;
+
+    fn size_hint(&self) -> SizeHint;
+}
+
 pub(crate) enum ReplySource {
     Full(Option<Bytes>),
     /// Trailers-only or a finished body.
     Backend(Box<BackendBody>),
+    Layer(Box<dyn Layer>),
 }
 
 /// The body of a response to the client.
@@ -405,6 +458,7 @@ impl ReplyBody {
         if let Some(ending) = &mut self.ending {
             ending.set(match error {
                 BodyError::Idle | BodyError::Deadline => RequestEnd::Timeout,
+                BodyError::Refused => RequestEnd::Completed,
                 _ => RequestEnd::GatewayError,
             });
         }
@@ -412,8 +466,16 @@ impl ReplyBody {
     }
 
     pub(crate) fn full(data: Bytes) -> Self {
+        ReplyBody::of(ReplySource::Full(Some(data).filter(|d| !d.is_empty())))
+    }
+
+    pub(crate) fn layer(layer: impl Layer + 'static) -> Self {
+        ReplyBody::of(ReplySource::Layer(Box::new(layer)))
+    }
+
+    fn of(source: ReplySource) -> Self {
         ReplyBody {
-            source: ReplySource::Full(Some(data).filter(|d| !d.is_empty())),
+            source,
             idle: Duration::MAX,
             timer: IdleTimer::default(),
             deadline: None,
@@ -424,15 +486,19 @@ impl ReplyBody {
     }
 
     pub(crate) fn backend(body: BackendBody, idle: Duration, deadline: Option<Instant>) -> Self {
-        ReplyBody {
-            source: ReplySource::Backend(Box::new(body)),
-            idle,
-            timer: IdleTimer::default(),
-            deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(d))),
-            ending: None,
-            stall: None,
-            in_flight: None,
-        }
+        let mut reply = ReplyBody::of(ReplySource::Backend(Box::new(body)));
+        reply.idle = idle;
+        reply.deadline = deadline.map(|d| Box::pin(tokio::time::sleep_until(d)));
+        reply
+    }
+
+    pub(crate) async fn next(&mut self) -> Option<Result<Frame<Bytes>, BodyError>> {
+        std::future::poll_fn(|cx| Pin::new(&mut *self).poll_frame(cx)).await
+    }
+
+    /// All announced bytes were read; trailers may follow.
+    pub(crate) fn at_declared_end(&self) -> bool {
+        self.size_hint().exact() == Some(0)
     }
 }
 
@@ -450,6 +516,12 @@ impl Body for ReplyBody {
                 return Poll::Ready(data.take().map(|d| Ok(Frame::data(d))));
             }
             ReplySource::Backend(body) => body,
+            ReplySource::Layer(layer) => {
+                return match ready!(layer.poll_next(cx)) {
+                    Some(Err(e)) => me.fail(e),
+                    frame => Poll::Ready(frame),
+                };
+            }
         };
         if let Some(d) = &mut me.deadline
             && d.as_mut().poll(cx).is_ready()
@@ -479,6 +551,7 @@ impl Body for ReplyBody {
         match &self.source {
             ReplySource::Full(data) => data.is_none(),
             ReplySource::Backend(body) => body.is_end_stream(),
+            ReplySource::Layer(layer) => layer.is_end_stream(),
         }
     }
 
@@ -486,6 +559,7 @@ impl Body for ReplyBody {
         match &self.source {
             ReplySource::Full(d) => SizeHint::with_exact(d.as_ref().map_or(0, |d| d.len() as u64)),
             ReplySource::Backend(body) => body.size_hint(),
+            ReplySource::Layer(layer) => layer.size_hint(),
         }
     }
 }

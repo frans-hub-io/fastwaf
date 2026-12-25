@@ -299,6 +299,36 @@ impl Setup {
 }
 
 impl Running {
+    /// The same loopback set-up with another proxy and listener.
+    pub async fn with(self, proxy: Proxy, listener: Arc<Listener>) -> Running {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let drain = self.drain.clone();
+        let (p, l) = (proxy.clone(), listener.clone());
+        tokio::spawn(async move {
+            while let Ok((stream, peer)) = socket.accept().await {
+                let (proxy, listener, drain) = (p.clone(), l.clone(), drain.clone());
+                let conn = ConnectionInfo {
+                    peer,
+                    local_port: addr.port(),
+                    tls: false,
+                    tls_scope: None,
+                };
+                tokio::spawn(async move {
+                    proxy
+                        .serve(stream, conn, Protocol::Detect, listener, drain)
+                        .await
+                });
+            }
+        });
+        Running {
+            addr,
+            proxy,
+            listener,
+            ..self
+        }
+    }
+
     pub async fn connect(&self) -> TcpStream {
         TcpStream::connect(self.addr).await.unwrap()
     }
@@ -380,6 +410,12 @@ async fn read_request(c: &mut TcpStream) -> Option<String> {
 /// An HTTP/1.1 backend that answers every complete request with `response`; an empty response
 /// closes the connection instead.
 pub async fn h1_backend(response: &'static str) -> (Arc<Backend>, Arc<Seen>) {
+    let (backend, seen, _) = plain_server(response).await;
+    (backend, seen)
+}
+
+/// The same with its URL.
+pub async fn plain_server(response: &'static str) -> (Arc<Backend>, Arc<Seen>, String) {
     let seen = Arc::new(Seen::default());
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
@@ -398,7 +434,8 @@ pub async fn h1_backend(response: &'static str) -> (Arc<Backend>, Arc<Seen>) {
             });
         }
     });
-    (Backend::new(BackendProtocol::Http1, None, vec![addr]), seen)
+    let backend = Backend::new(BackendProtocol::Http1, None, vec![addr]);
+    (backend, seen, format!("http://{addr}"))
 }
 
 /// A backend whose one connection the test plays itself.

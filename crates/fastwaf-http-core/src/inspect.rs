@@ -1,7 +1,7 @@
 //! The inspection hook, and the proof that it allowed a request.
 //!
-//! The backend side only takes an [`Approved`] request, and only this module can make one,
-//! after an explicit decision to allow. An error, a panic or a timeout of the hook refuses the
+//! Only an [`Approved`] request goes to a backend, and only this module can make one, after an
+//! explicit decision to allow. An error, a panic or a timeout of the hook refuses the
 //! request. When the hook asks for the body part by part, a part goes to the backend after its
 //! own decision, and the end of the body only after the final one.
 
@@ -15,12 +15,16 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use http_body::Frame;
+use tokio::sync::Notify;
 use tokio_util::sync::WaitForCancellationFutureOwned;
 
 use crate::body::{BodyError, BodyState, ClientBody, ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::HeaderChanges;
+use crate::response::{OnFailure, ResponseBodyDecision, ResponseDecision, ResponseHead};
 use crate::routes::BodyMode;
+use crate::upstream::Outgoing;
+use crate::websocket::{MessageDecision, WebSocketMessage};
 
 /// First size of a body buffer.
 const FIRST_BUFFER: usize = 8 * 1024;
@@ -132,6 +136,48 @@ pub trait Inspection: Send {
     /// Decides on the trailers, in place of a last body part when the body is streamed.
     fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision>;
 
+    /// Whether the backend's response is inspected, and what a failure of that means. Asked
+    /// once, when the response arrives; with `None`, the default, the methods below are never
+    /// called. Responses of the proxy itself are not inspected.
+    fn response(&self) -> Option<OnFailure> {
+        None
+    }
+
+    /// Decides on the head of the response, before the client gets anything. The request body
+    /// may still be on its way, and its parts are decided between these calls.
+    fn response_head(&mut self, head: ResponseHead) -> HookFuture<'_, ResponseDecision> {
+        let _ = head;
+        Box::pin(async { Ok(ResponseDecision::Pass(HeaderChanges::default())) })
+    }
+
+    /// Decides on a part of the response body, as asked for with
+    /// [`ResponseDecision::InspectBody`]. `end` is set on the last part, which may be empty; a
+    /// buffered body over its limit comes without it.
+    fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
+        let _ = (data, end);
+        Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+    }
+
+    /// Decides on the trailers of the response, after its last body part.
+    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseBodyDecision> {
+        let _ = t;
+        Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+    }
+
+    /// Whether the messages of an accepted WebSocket are inspected, and what a failure of that
+    /// means. Asked once, before the handshake goes to the backend; with `None`, the default,
+    /// [`Self::websocket_message`] is never called.
+    fn websocket(&self) -> Option<OnFailure> {
+        None
+    }
+
+    /// Decides on a complete text or binary message, which is forwarded after that. Both
+    /// directions take turns.
+    fn websocket_message(&mut self, m: WebSocketMessage) -> HookFuture<'_, MessageDecision> {
+        let _ = m;
+        Box::pin(async { Ok(MessageDecision::Forward) })
+    }
+
     /// Called exactly once, after everything else. It must not block.
     fn finish(self: Box<Self>, end: RequestEnd);
 }
@@ -145,6 +191,7 @@ pub(crate) enum HookFailure {
     ReservedHeader,
     NoFinalDecision,
     BodyNotInspectable,
+    NotReplaceable,
 }
 
 #[derive(Debug)]
@@ -154,6 +201,8 @@ pub(crate) enum Refused {
     TooLarge,
     NoMemory,
     Body(BodyError),
+    /// The backend's response failed before its head was sent.
+    Backend(BodyError),
 }
 
 #[derive(Default)]
@@ -163,11 +212,15 @@ struct Slot {
 }
 
 /// Owns an inspection until the request ended, and tells it so exactly once.
-struct Session(Mutex<Slot>);
+pub(crate) struct Session {
+    slot: Mutex<Slot>,
+    /// The steps of the request and of the response take turns.
+    returned: Notify,
+}
 
 impl Session {
     fn lock(&self) -> MutexGuard<'_, Slot> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn end(&self, end: RequestEnd) {
@@ -182,12 +235,24 @@ impl Session {
         }
     }
 
-    fn checkout(self: &Arc<Self>) -> Option<Checkout> {
-        let inspection = self.lock().inspection.take()?;
-        Some(Checkout {
-            session: Arc::clone(self),
-            inspection: Some(inspection),
-        })
+    /// Waits until no other step runs; `None` after the end of the request.
+    async fn checkout(self: &Arc<Self>) -> Option<Checkout> {
+        loop {
+            let returned = self.returned.notified();
+            {
+                let mut slot = self.lock();
+                if slot.end.is_some() {
+                    return None;
+                }
+                if let Some(inspection) = slot.inspection.take() {
+                    return Some(Checkout {
+                        session: Arc::clone(self),
+                        inspection: Some(inspection),
+                    });
+                }
+            }
+            returned.await;
+        }
     }
 }
 
@@ -210,6 +275,7 @@ impl Drop for Checkout {
             match slot.end {
                 None => {
                     slot.inspection = Some(inspection);
+                    self.session.returned.notify_one();
                     return;
                 }
                 Some(end) => end,
@@ -230,6 +296,10 @@ impl Ending {
     pub(crate) fn set(&mut self, end: RequestEnd) {
         self.end.get_or_insert(end);
     }
+
+    pub(crate) fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
 }
 
 impl Drop for Ending {
@@ -248,59 +318,64 @@ pub(crate) struct Approved {
 }
 
 impl Approved {
-    pub(crate) fn head(&self) -> &Arc<RequestHead> {
-        &self.head
-    }
-
-    /// The inspected headers with the changes of the inspection.
-    pub(crate) fn headers(&self) -> HeaderMap {
+    /// The request with the changes of the inspection.
+    pub(crate) fn into_outgoing(self) -> Outgoing {
         let mut headers = self.head.headers.clone();
         for c in &self.changes {
             c.apply(&mut headers);
         }
-        headers
-    }
-
-    pub(crate) fn body_state(&self) -> &Arc<BodyState> {
-        &self.state
-    }
-
-    pub(crate) fn into_body(self) -> ForwardBody {
-        self.body
+        Outgoing {
+            head: self.head,
+            headers,
+            body: self.body,
+            state: self.state,
+        }
     }
 }
 
 /// Runs one step of the hook with its failures contained.
-async fn ask<T>(
+pub(crate) async fn ask<T>(
     session: &Arc<Session>,
     timeout: Duration,
     start: impl for<'a> FnOnce(&'a mut dyn Inspection) -> HookFuture<'a, T>,
 ) -> Result<T, Refused> {
-    let mut checkout = session
-        .checkout()
-        .ok_or(Refused::Hook(HookFailure::Error))?;
-    let inspection = checkout
-        .inspection
-        .as_deref_mut()
-        .ok_or(Refused::Hook(HookFailure::Error))?;
-    let mut future = catch_unwind(AssertUnwindSafe(|| start(inspection)))
-        .map_err(|_| Refused::Hook(HookFailure::Panic))?;
-    let guarded = std::future::poll_fn(|cx| {
-        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(Ok(decision))) => Poll::Ready(Ok(decision)),
-            Ok(Poll::Ready(Err(_))) => Poll::Ready(Err(HookFailure::Error)),
-            Err(_) => Poll::Ready(Err(HookFailure::Panic)),
-        }
-    });
-    match tokio::time::timeout(timeout, guarded).await {
+    let step = async {
+        let mut checkout = session.checkout().await.ok_or(HookFailure::Error)?;
+        let inspection = checkout.inspection.as_deref_mut();
+        let inspection = inspection.ok_or(HookFailure::Error)?;
+        let mut future =
+            catch_unwind(AssertUnwindSafe(|| start(inspection))).map_err(|_| HookFailure::Panic)?;
+        std::future::poll_fn(|cx| {
+            match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+                Ok(Poll::Pending) => Poll::Pending,
+                Ok(Poll::Ready(Ok(decision))) => Poll::Ready(Ok(decision)),
+                Ok(Poll::Ready(Err(_))) => Poll::Ready(Err(HookFailure::Error)),
+                Err(_) => Poll::Ready(Err(HookFailure::Panic)),
+            }
+        })
+        .await
+    };
+    match tokio::time::timeout(timeout, step).await {
         Err(_) => Err(Refused::Hook(HookFailure::Timeout)),
         Ok(Err(failure)) => Err(Refused::Hook(failure)),
         Ok(Ok(decision)) => Ok(decision),
     }
 }
 
-fn checked(changes: HeaderChanges) -> Result<HeaderChanges, Refused> {
+/// What the hook says about itself. One that fails here fails closed.
+pub(crate) async fn wants(
+    session: &Arc<Session>,
+    timeout: Duration,
+    what: impl FnOnce(&dyn Inspection) -> Option<OnFailure>,
+) -> Result<Option<OnFailure>, Refused> {
+    ask(session, timeout, |i| {
+        let wanted = what(i);
+        Box::pin(async move { Ok(wanted) })
+    })
+    .await
+}
+
+pub(crate) fn checked(changes: HeaderChanges) -> Result<HeaderChanges, Refused> {
     if changes.reserved_header().is_some() {
         return Err(Refused::Hook(HookFailure::ReservedHeader));
     }
@@ -322,10 +397,13 @@ pub(crate) fn open(
 ) -> Result<(Opened, Ending), Refused> {
     let inspection = catch_unwind(AssertUnwindSafe(|| inspector.start(Arc::clone(&head))))
         .map_err(|_| Refused::Hook(HookFailure::Panic))?;
-    let session = Arc::new(Session(Mutex::new(Slot {
-        inspection: Some(inspection),
-        end: None,
-    })));
+    let session = Arc::new(Session {
+        slot: Mutex::new(Slot {
+            inspection: Some(inspection),
+            end: None,
+        }),
+        returned: Notify::new(),
+    });
     let ending = Ending {
         session: Arc::clone(&session),
         end: None,
@@ -461,6 +539,76 @@ impl AsRef<[u8]> for Held {
     }
 }
 
+impl Default for Buffer {
+    fn default() -> Self {
+        Buffer::growing(0)
+    }
+}
+
+/// A growing buffer whose capacity is reserved from the budget.
+pub(crate) struct Buffer {
+    held: Held,
+    /// Growth beyond what is needed stops here.
+    expected: usize,
+}
+
+fn reserve(budget: &dyn MemoryBudget, bytes: usize) -> Result<Reservation, Refused> {
+    budget.try_reserve(bytes as u64).ok_or(Refused::NoMemory)
+}
+
+impl Buffer {
+    /// A buffer that reserves nothing until something is appended.
+    pub(crate) fn growing(expected: usize) -> Self {
+        Buffer {
+            held: Held {
+                data: Vec::new(),
+                _reserved: Box::new(()),
+            },
+            expected,
+        }
+    }
+
+    pub(crate) fn new(expected: usize, budget: &dyn MemoryBudget) -> Result<Self, Refused> {
+        let first = expected.min(FIRST_BUFFER);
+        let held = Held {
+            _reserved: reserve(budget, first)?,
+            data: Vec::with_capacity(first),
+        };
+        Ok(Buffer { held, expected })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.held.data.len()
+    }
+
+    /// Appends `chunk`; on an error the buffer keeps what it had.
+    pub(crate) fn push(&mut self, chunk: &[u8], budget: &dyn MemoryBudget) -> Result<(), Refused> {
+        let need = self.len() + chunk.len();
+        let now = self.held.data.capacity();
+        if need > now {
+            let capacity = need.max((now * 2).min(self.expected));
+            // The old buffer lives until its bytes are copied, so both are reserved.
+            let mut bigger = Held {
+                _reserved: reserve(budget, capacity)?,
+                data: Vec::with_capacity(capacity),
+            };
+            bigger.data.extend_from_slice(&self.held.data);
+            self.held = bigger;
+        }
+        self.held.data.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    /// The bytes; the reservation lives as long as they do.
+    pub(crate) fn finish(self) -> Bytes {
+        if self.held.data.is_empty() {
+            Bytes::new()
+        } else {
+            Bytes::from_owner(self.held)
+        }
+    }
+}
+
 struct Buffered {
     data: Bytes,
     trailers: Option<HeaderMap>,
@@ -478,13 +626,8 @@ async fn buffer(
 ) -> Result<Buffered, Refused> {
     let mut trailers = None;
     let mut more = false;
-    let reserve = |bytes: usize| budget.try_reserve(bytes as u64).ok_or(Refused::NoMemory);
     let expected = length.map_or(max, |n| usize::try_from(n).unwrap_or(max).min(max));
-    let first = expected.min(FIRST_BUFFER);
-    let mut held = Held {
-        _reserved: reserve(first)?,
-        data: Vec::with_capacity(first),
-    };
+    let mut buffer = Buffer::new(expected, budget)?;
     while let Some(frame) = body.next().await {
         let chunk = match frame.map_err(Refused::Body)?.into_data() {
             Ok(chunk) => chunk,
@@ -493,33 +636,17 @@ async fn buffer(
                 break;
             }
         };
-        let need = held.data.len() + chunk.len();
-        if need > max {
+        if buffer.len() + chunk.len() > max {
             return Err(Refused::TooLarge);
         }
-        if need > held.data.capacity() {
-            let capacity = need.max((held.data.capacity() * 2).min(expected));
-            // The old buffer lives until its bytes are copied, so both are reserved.
-            let mut bigger = Held {
-                _reserved: reserve(capacity)?,
-                data: Vec::with_capacity(capacity),
-            };
-            bigger.data.extend_from_slice(&held.data);
-            held = bigger;
-        }
-        held.data.extend_from_slice(&chunk);
-        if held.data.len() > wanted && !body.state().is_complete() {
+        buffer.push(&chunk, budget)?;
+        if buffer.len() > wanted && !body.state().is_complete() {
             more = true;
             break;
         }
     }
-    let data = if held.data.is_empty() {
-        Bytes::new()
-    } else {
-        Bytes::from_owner(held)
-    };
     Ok(Buffered {
-        data,
+        data: buffer.finish(),
         trailers,
         more,
     })

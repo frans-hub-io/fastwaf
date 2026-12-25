@@ -386,6 +386,14 @@ criteria = "safe-to-deploy"
 version = "0.4.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.h3]]
+version = "0.0.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.h3-quinn]]
+version = "0.0.12"
+criteria = "safe-to-run"
+
 [[exemptions.hashbrown]]
 version = "0.16.1"
 criteria = "safe-to-deploy"

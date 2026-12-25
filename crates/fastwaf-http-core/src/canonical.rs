@@ -11,6 +11,7 @@ use http::{Method, Version};
 use crate::client_addr::{self, ClientAddrOptions, ClientAddressSource, ClientSource};
 use crate::framing::{Reject, te_trailers};
 use crate::headers::{is_reserved, strip_hop_by_hop};
+use crate::jwt::Authentication;
 use crate::path::{PathOptions, clean_query, normalize_path};
 
 /// What the caller knows about an accepted connection.
@@ -126,6 +127,8 @@ pub struct RequestHead {
     pub peer: SocketAddr,
     /// The rule the request matched; `None` until it is routed.
     pub matched: Option<MatchedRoute>,
+    /// Who sent the request, when its rule verifies tokens or has a login.
+    pub authentication: Authentication,
     pub(crate) te_trailers: bool,
 }
 
@@ -322,6 +325,7 @@ pub(crate) fn canonicalize(
         client_source: resolved.source,
         peer: conn.peer,
         matched: None,
+        authentication: Authentication::None,
         te_trailers,
     })
 }

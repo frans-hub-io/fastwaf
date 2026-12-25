@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Only fastwaf-http-core may use the HTTP library directly (hyper, hyper-util, h2, httparse).
+"""Only fastwaf-http-core may use the HTTP library directly (hyper, hyper-util, h2, h3, quinn,
+httparse).
 
 Checks the dependency tables of every Cargo.toml, renamed dependencies included, and every
 path to these crates in Rust code. The versions in [workspace.dependencies] are allowed.
@@ -10,7 +11,7 @@ import re
 import sys
 import tomllib
 
-CRATES = ("hyper", "hyper-util", "h2", "httparse")
+CRATES = ("hyper", "hyper-util", "h2", "h3", "h3-quinn", "quinn", "httparse")
 OWNER = "crates/fastwaf-http-core/"
 SKIP = {"target", ".git", "node_modules"}
 KINDS = ("dependencies", "dev-dependencies", "build-dependencies")

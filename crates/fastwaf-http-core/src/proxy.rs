@@ -6,26 +6,32 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use bytes::{Bytes, BytesMut};
 use http::header::{self, HeaderMap, HeaderValue};
-use http::{Method, Response, StatusCode};
+use http::{Method, Response, StatusCode, Version};
 use http_body::Body as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::body::{BodyError, ClientBody, ReplyBody};
-use crate::canonical::{ConnectionInfo, RawRequest, address, canonicalize, is_grpc};
+use crate::cache::{self, ListenerCache, Lookup};
+use crate::canonical::{ConnectionInfo, RawRequest, RequestHead, address, canonicalize, is_grpc};
 use crate::client_addr::ClientAddrOptions;
 use crate::framing::{FramingOptions, HeadLimits, Reject};
 use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
+use crate::http3::AltSvc;
 use crate::inspect::{
-    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
+    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open, wants,
 };
+use crate::jwt::{self, Authentication};
+use crate::mirror::{self, MirrorStats, Mirrors};
 use crate::path::PathOptions;
-use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
+use crate::response::{Inspecting, Reply};
+use crate::routes::{Auth, BackendTarget, BodyMode, Picker, RouteTable, Selected, WeightedBackend};
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
 use crate::upstream::{Answer, BackendProtocol, Connector, SendError, Upstream, UpstreamOptions};
+use crate::websocket::{self, Hook, Messages};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -80,6 +86,10 @@ pub struct ListenerOptions {
     /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
     /// that counts as leaving, and the request is given up at once.
     pub allow_half_close: bool,
+    /// Stored responses, for rules with a [`Filter::Cache`](crate::Filter::Cache).
+    pub cache: Option<ListenerCache>,
+    /// Offers HTTP/3 to clients of this listener that come over TCP and TLS.
+    pub alt_svc: Option<AltSvc>,
 }
 
 /// A listener: its settings and its current routes.
@@ -157,11 +167,12 @@ pub struct ConnectionSummary {
     pub reject: Option<Reject>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     inspector: Arc<dyn Inspector>,
-    budget: Arc<dyn MemoryBudget>,
-    upstream: Upstream,
-    picker: Picker,
+    pub(crate) budget: Arc<dyn MemoryBudget>,
+    pub(crate) upstream: Upstream,
+    pub(crate) picker: Picker,
+    pub(crate) mirrors: Mirrors,
 }
 
 /// The HTTP reverse proxy: backends, inspection and memory budget for any number of
@@ -185,9 +196,15 @@ impl Proxy {
         Proxy(Arc::new(Inner {
             inspector,
             budget,
+            mirrors: Mirrors::new(upstream.mirror),
             upstream: Upstream::new(upstream, connector),
             picker: Picker::new(),
         }))
+    }
+
+    /// Counts of mirrored requests, for metrics.
+    pub fn mirror_stats(&self) -> MirrorStats {
+        self.0.mirrors.stats()
     }
 
     /// Serves one accepted connection, after TLS, until it is closed.
@@ -257,7 +274,31 @@ impl Proxy {
         plain(reject.status())
     }
 
+    pub(crate) fn refuse(&self, status: StatusCode) -> Response<ReplyBody> {
+        plain(status)
+    }
+
     pub(crate) async fn handle(
+        &self,
+        listener: &Listener,
+        conn: &ConnectionInfo,
+        raw: RawRequest,
+        body: ClientBody,
+    ) -> Outcome {
+        let offer = listener.options.alt_svc.as_ref();
+        let offer = offer.filter(|_| conn.tls && raw.version != Version::HTTP_3);
+        let mut outcome = self.route(listener, conn, raw, body).await;
+        if let (Some(offer), Outcome::Reply(response)) = (offer, &mut outcome)
+            && response.status() != StatusCode::MISDIRECTED_REQUEST
+            && let Some(value) = offer.header()
+        {
+            // In place of one from the backend, which cannot know this port.
+            response.headers_mut().insert(header::ALT_SVC, value);
+        }
+        outcome
+    }
+
+    async fn route(
         &self,
         listener: &Listener,
         conn: &ConnectionInfo,
@@ -290,42 +331,84 @@ impl Proxy {
             Err(reject) => return Outcome::Reply(self.reject(reject)),
         };
 
-        let Some(selected) = scope.routes.select(&head) else {
+        let preflight = scope.routes.preflight(&head);
+        let answered = preflight.is_some();
+        let Some(selected) = preflight.or_else(|| scope.routes.select(&head)) else {
             return fail(StatusCode::NOT_FOUND);
         };
-        if let Some((status, headers)) = selected.redirect(&head, conn) {
+        let rule = Arc::clone(&selected.rule);
+        if !answered && let Some((status, headers)) = selected.redirect(&head, conn) {
             let mut response = plain(status);
             *response.headers_mut() = headers;
+            if let Some(cors) = &rule.cors {
+                cors.apply(&head.headers, response.headers_mut());
+            }
             return Outcome::Reply(response);
         }
-        let Some(reference) = selected.pick(self.0.picker.next()) else {
-            return fail(StatusCode::INTERNAL_SERVER_ERROR);
-        };
-        let backend = match &reference.target {
-            BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
-            BackendTarget::Backend(b) if !b.has_endpoints() => {
-                return fail(StatusCode::SERVICE_UNAVAILABLE);
+        let target = if answered {
+            None
+        } else {
+            let Some(reference) = selected.pick(self.0.picker.next()) else {
+                return fail(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let backend = match &reference.target {
+                BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
+                BackendTarget::Backend(b) if !b.has_endpoints() => {
+                    return fail(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                BackendTarget::Backend(b) => b,
+            };
+            if head.websocket && backend.protocol() == BackendProtocol::Http2 {
+                return fail(StatusCode::BAD_GATEWAY);
             }
-            BackendTarget::Backend(b) => b,
+            Some((reference, backend))
         };
-        if head.websocket && backend.protocol() == BackendProtocol::Http2 {
-            return fail(StatusCode::BAD_GATEWAY);
-        }
 
         head.matched = Some(selected.matched());
-        head.body_inspectable =
-            head.has_body && matches!(selected.rule.body, BodyMode::Inspect { .. });
-        let timeouts = selected.rule.timeouts;
+        head.body_inspectable = head.has_body && matches!(rule.body, BodyMode::Inspect { .. });
+        let timeouts = rule.timeouts;
         let deadline = timeouts.request.or(options.timeouts.request);
         let deadline = deadline.and_then(|t| started.checked_add(t));
+        let mut body_mode = rule.body;
+        let mut visit = None;
+        if let Some(auth) = rule.auth.as_ref().filter(|_| !answered) {
+            let (found, claim_headers) = match auth {
+                Auth::Jwt(jwt) => {
+                    let found = by(deadline, jwt.authenticate(&head.headers)).await;
+                    let Some(found) = found else {
+                        return Outcome::Reply(shape.timeout());
+                    };
+                    (found, &jwt.claim_headers[..])
+                }
+                Auth::Oidc(login) => {
+                    let (next, found) = login.visit(&head);
+                    visit = Some((login, next));
+                    (found, login.claim_headers())
+                }
+            };
+            jwt::write_claims(claim_headers, found.claims(), &mut head.headers);
+            if found.claims().is_none()
+                && (visit.is_some() || matches!(found, Authentication::Failed(_)))
+            {
+                // The backend will not get this request, so its body is not worth reading.
+                body_mode = BodyMode::Stream;
+                head.body_inspectable = false;
+            }
+            head.authentication = found;
+        }
+        let head = Arc::new(head);
 
-        let opened = open(&*self.0.inspector, Arc::new(head), options.timeouts.inspect);
+        let opened = open(
+            &*self.0.inspector,
+            Arc::clone(&head),
+            options.timeouts.inspect,
+        );
         let (opened, mut ending) = match opened {
             Ok(v) => v,
             Err(refused) => return Outcome::Reply(shape.refused(refused).0),
         };
         let state = body.state();
-        let inspected = opened.run(body, selected.rule.body, &*self.0.budget);
+        let inspected = opened.run(body, body_mode, &*self.0.budget);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
             Some(Err(refused)) => {
@@ -339,6 +422,36 @@ impl Proxy {
             }
         };
 
+        let mut admitted = None;
+        let refusal = match (visit, &head.authentication) {
+            (Some((login, visit)), _) => match by(deadline, login.proceed(visit, &head)).await {
+                Some(Ok(a)) => {
+                    admitted = Some((login, a));
+                    None
+                }
+                Some(Err(answer)) => Some(*answer),
+                None => {
+                    ending.set(RequestEnd::Timeout);
+                    return Outcome::Reply(finish(shape.timeout(), ending));
+                }
+            },
+            (None, Authentication::Failed(error)) => Some(jwt::refusal(*error)),
+            (None, _) => None,
+        };
+        if let Some(refusal) = refusal {
+            let mut response = shape.respond(refusal, None);
+            if let Some(cors) = &rule.cors {
+                cors.apply(&head.headers, response.headers_mut());
+            }
+            return Outcome::Reply(finish(response, ending));
+        }
+        let Some((reference, backend)) = target else {
+            let answer = rule.cors.as_ref().map(|c| c.answer(&head.headers));
+            let (status, headers) = answer.unwrap_or_default();
+            let mut response = plain(status);
+            *response.headers_mut() = headers;
+            return Outcome::Reply(finish(response, ending));
+        };
         let backend_deadline = timeouts
             .backend_request
             .and_then(|t| Instant::now().checked_add(t));
@@ -356,10 +469,62 @@ impl Proxy {
                 }
             }
         };
-        let sent = self
-            .0
-            .upstream
-            .send(approved, &selected, reference, backend);
+        let mut outgoing = approved.into_outgoing();
+        if let Some(Auth::Jwt(jwt)) = &rule.auth {
+            jwt.hide_token(&mut outgoing.headers);
+        }
+        let mut cookies = Vec::new();
+        if let Some((login, admitted)) = admitted {
+            login.admit(&admitted, &mut outgoing.headers);
+            cookies = admitted.cookies;
+        }
+        let mut messages = None;
+        if head.websocket {
+            let session = ending.session();
+            let timeout = options.timeouts.inspect;
+            let hook = match wants(session, timeout, |i| i.websocket()).await {
+                Ok(on_failure) => on_failure.map(|on_failure| Hook {
+                    session: Arc::clone(session),
+                    timeout,
+                    on_failure,
+                }),
+                Err(refused) => {
+                    let (response, end) = shape.refused(refused);
+                    ending.set(end);
+                    return Outcome::Reply(finish(response, ending));
+                }
+            };
+            if hook.is_some() || rule.websocket.is_some() {
+                let extensions = header::SEC_WEBSOCKET_EXTENSIONS;
+                outgoing.headers.remove(extensions);
+                messages = Some(Messages {
+                    options: rule.websocket.unwrap_or_default(),
+                    hook,
+                    budget: Arc::clone(&self.0.budget),
+                });
+            }
+        }
+        let way = Way {
+            options,
+            selected: &selected,
+            reference,
+            head: &head,
+            shape,
+            stream_idle,
+            cookies,
+        };
+        let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
+        let lookup = lookup.and_then(|(cache, rule)| {
+            Lookup::new(cache, rule, &selected, &head, &outgoing.headers)
+        });
+        if let Some(reply) = lookup.as_ref().and_then(|l| l.find(shape.head_only)) {
+            return way.deliver(self, reply, ending).await;
+        }
+        if !rule.mirrors.is_empty() {
+            mirror::start(&self.0, &selected, &mut outgoing);
+        }
+        let upstream = &self.0.upstream;
+        let sent = upstream.send(outgoing, &selected, Some(reference), backend);
         let sent = async {
             tokio::select! {
                 answer = sent => Some(answer),
@@ -392,31 +557,144 @@ impl Proxy {
         };
         match answer {
             Answer::Upgraded(mut response, upgraded) => {
+                let checked = messages.is_some() || head.version != Version::HTTP_11;
+                let extended = messages.is_some()
+                    && response
+                        .headers()
+                        .contains_key(header::SEC_WEBSOCKET_EXTENSIONS);
+                if extended || checked && !websocket::accepted(&head.headers, response.headers()) {
+                    ending.set(RequestEnd::GatewayError);
+                    let response = shape.status(StatusCode::BAD_GATEWAY);
+                    return Outcome::Reply(finish(response, ending));
+                }
                 clean_response(response.headers_mut());
+                let reply = Reply {
+                    status: response.status(),
+                    headers: std::mem::take(response.headers_mut()),
+                    length: None,
+                    head_only: false,
+                    body: ReplyBody::full(Bytes::new()),
+                };
+                match self.inspect_response(options, &ending, reply).await {
+                    Ok(reply) => *response.headers_mut() = reply.headers,
+                    Err(refused) => {
+                        let (response, end) = shape.refused(refused);
+                        ending.set(end);
+                        return Outcome::Reply(finish(response, ending));
+                    }
+                }
                 selected.response_headers(Some(reference), response.headers_mut());
+                way.add_cookies(response.headers_mut());
                 let tunnel = Tunnel {
                     backend: upgraded,
                     ending,
                     idle: stream_idle,
+                    messages,
                 };
                 Outcome::Tunnel(response, tunnel)
             }
             Answer::Response(response) => {
                 let (mut parts, body) = response.into_parts();
-                let length = content_length_of_head(&parts.headers);
+                let length = crate::framing::content_length(&parts.headers, false);
+                let length = length.ok().flatten();
+                let delimited = length.is_some()
+                    || parts.version == Version::HTTP_2
+                    || parts.headers.contains_key(header::TRANSFER_ENCODING);
                 clean_response(&mut parts.headers);
-                selected.response_headers(Some(reference), &mut parts.headers);
-                let mut body = ReplyBody::backend(body, stream_idle, deadline);
-                body.stall = Some(stream_idle);
-                if let Some(length) = length.filter(|_| shape.head_only) {
-                    parts.headers.insert(header::CONTENT_LENGTH, length);
+                let mut reply = Reply {
+                    status: parts.status,
+                    headers: parts.headers,
+                    length,
+                    head_only: shape.head_only,
+                    body: ReplyBody::backend(body, stream_idle, deadline),
+                };
+                if let Some(cache) = &options.cache {
+                    cache::invalidate(cache, &head, reply.status);
                 }
-                let mut response = Response::new(body.ending(Some(ending)));
-                *response.status_mut() = parts.status;
-                *response.headers_mut() = parts.headers;
-                Outcome::Reply(response)
+                if let Some(lookup) = lookup {
+                    lookup.fill(&mut reply, delimited, &self.0.budget);
+                }
+                way.deliver(self, reply, ending).await
             }
         }
+    }
+
+    async fn inspect_response(
+        &self,
+        options: &ListenerOptions,
+        ending: &Ending,
+        reply: Reply,
+    ) -> Result<Reply, Refused> {
+        let timeout = options.timeouts.inspect;
+        let session = ending.session();
+        let Some(on_failure) = wants(session, timeout, |i| i.response()).await? else {
+            return Ok(reply);
+        };
+        let inspecting = Inspecting {
+            session,
+            timeout,
+            on_failure,
+            budget: self.budget(),
+        };
+        inspecting.run(reply).await
+    }
+}
+
+/// What the way of a response back to the client depends on.
+struct Way<'a> {
+    options: &'a ListenerOptions,
+    selected: &'a Selected,
+    reference: &'a WeightedBackend,
+    head: &'a RequestHead,
+    shape: Shape,
+    stream_idle: Duration,
+    /// Cookies of the proxy itself.
+    cookies: Vec<HeaderValue>,
+}
+
+impl Way<'_> {
+    /// Adds the proxy's cookies. No cache may keep a response with them.
+    fn add_cookies(&self, headers: &mut HeaderMap) {
+        if self.cookies.is_empty() {
+            return;
+        }
+        let no_store = HeaderValue::from_static("no-store");
+        headers.insert(header::CACHE_CONTROL, no_store);
+        for cookie in &self.cookies {
+            headers.append(header::SET_COOKIE, cookie.clone());
+        }
+    }
+
+    /// Inspects a response and applies the rule to it.
+    async fn deliver(&self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
+        let rule = &self.selected.rule;
+        let inspected = proxy.inspect_response(self.options, &ending, reply);
+        let mut reply = match inspected.await {
+            Ok(reply) => reply,
+            Err(refused) => {
+                let (response, end) = self.shape.refused(refused);
+                ending.set(end);
+                return Outcome::Reply(finish(response, ending));
+            }
+        };
+        let request = &self.head.headers;
+        let selected = self.selected;
+        selected.response_headers(Some(self.reference), &mut reply.headers);
+        if let Some(cors) = &rule.cors {
+            cors.apply(request, &mut reply.headers);
+        }
+        if let Some(compression) = &rule.compression {
+            compression.apply(&self.head.method, request, &mut reply, proxy.budget());
+        }
+        if let Some(length) = reply.length.filter(|_| self.shape.head_only) {
+            reply.headers.insert(header::CONTENT_LENGTH, length.into());
+        }
+        self.add_cookies(&mut reply.headers);
+        reply.body.stall = Some(self.stream_idle);
+        let mut response = Response::new(reply.body.ending(Some(ending)));
+        *response.status_mut() = reply.status;
+        *response.headers_mut() = reply.headers;
+        Outcome::Reply(response)
     }
 }
 
@@ -444,11 +722,6 @@ fn clean_response(headers: &mut HeaderMap) {
         let _ = strip_hop_by_hop(headers);
     }
     headers.remove(header::CONTENT_LENGTH);
-}
-
-fn content_length_of_head(headers: &HeaderMap) -> Option<HeaderValue> {
-    let length = crate::framing::content_length(headers, false).ok()??;
-    Some(length.into())
 }
 
 /// How the proxy's own responses to a request look.
@@ -523,7 +796,10 @@ impl Shape {
             Refused::Body(BodyError::Aborted) => {
                 (StatusCode::BAD_REQUEST, RequestEnd::ClientAborted)
             }
-            Refused::Body(_) => (StatusCode::BAD_GATEWAY, failed),
+            Refused::Backend(BodyError::Idle | BodyError::Deadline) => {
+                return (self.timeout(), RequestEnd::Timeout);
+            }
+            Refused::Body(_) | Refused::Backend(_) => (StatusCode::BAD_GATEWAY, failed),
         };
         (self.status(status), end)
     }
