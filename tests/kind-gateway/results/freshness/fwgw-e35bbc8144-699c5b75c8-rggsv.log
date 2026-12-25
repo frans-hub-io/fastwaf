@@ -1,0 +1,53 @@
+{"timestamp":"2026-12-20T02:16:22.617889Z","level":"INFO","fields":{"message":"gateway snapshot applied","epoch":3,"sequence":9,"digest":"sha256:ab65e782bdd6b94ec17e2ad94ad7208902a7be65fffd605bb83a148ce0804444"},"target":"fastwaf_gw_proxy::sink"}
+{"tsMs":1797732982639,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732982739,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732982839,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732982946,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983047,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983147,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983248,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983348,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983449,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983550,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983650,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983750,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983851,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732983951,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984051,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984152,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984252,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984352,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984453,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984553,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984653,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984754,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984854,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732984956,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985057,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985157,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985257,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985359,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985459,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985559,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985660,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985760,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985861,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732985961,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986062,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986164,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986264,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986366,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986466,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986568,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986669,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986769,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986869,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732986970,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732987070,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732987171,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"tsMs":1797732987271,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"publish","topic":"t/a","clientId":"fresh-v5","enforced":true}
+{"timestamp":"2026-12-20T02:16:27.368846Z","level":"INFO","fields":{"message":"gateway snapshot applied","epoch":3,"sequence":10,"digest":"sha256:9d4bb7b5a6b017beb79e65899eaacf6920fd659d7eebe4e0125c319da5863bb8"},"target":"fastwaf_gw_proxy::sink"}
+{"timestamp":"2026-12-20T02:16:33.085004Z","level":"INFO","fields":{"message":"gateway snapshot applied","epoch":3,"sequence":11,"digest":"sha256:1ac44973daf48a22d134c1651ca9303692483b679cf38cb8906723406296312a"},"target":"fastwaf_gw_proxy::sink"}
+{"timestamp":"2026-12-20T02:16:45.835133Z","level":"INFO","fields":{"message":"gateway snapshot applied","epoch":3,"sequence":12,"digest":"sha256:d77698e0f3856e76dd9ede38cb66148a5c3e8ebf6fe73abe113496bb8dd6930d"},"target":"fastwaf_gw_proxy::sink"}
+{"timestamp":"2026-12-20T02:16:51.665725Z","level":"INFO","fields":{"message":"gateway snapshot applied","epoch":3,"sequence":13,"digest":"sha256:9e46c82c4ae6a1fdf87834dbcf7c35404fa44a52857d14532e96499e416da959"},"target":"fastwaf_gw_proxy::sink"}
+{"tsMs":1797733012671,"kind":"mqtt_decision","listener":"mqtt","route":219891166,"source":"198.51.100.20","mode":"deny","op":"connect","clientId":"fresh-revoke","enforced":true}

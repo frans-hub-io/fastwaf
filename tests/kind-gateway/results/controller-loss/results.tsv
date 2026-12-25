@@ -1,0 +1,21 @@
+controller down (scale 0 to the first Ready controller pod)	661 s	>= 600 s	PASS
+surviving proxy pod: samples not Ready during the outage	0 of 66	0	PASS
+surviving proxy pod: samples with fewer than 2 bound listeners during the outage	0	0	PASS
+probe sessions closed by the broker pod deletion	100	recorded	PASS
+probe sessions drained (DISCONNECT 0x8B) by the deleted proxy pod	54	recorded	PASS
+probe sessions closed for any other reason during the outage	0	0 (Ready pods keep their sessions)	PASS
+broker-churn sessions reconnected through the ClusterIP	100 of 100	all	PASS
+longest close-to-reconnect gap after the broker pod deletion	2.0 s	<= 10 s	PASS
+drained sessions reconnected to the surviving pod	54 of 54	all	PASS
+PUBACKs for cl/x after the policy patch while the controller was down: denied (0x87)	0 of 899	0 (no effect until the controller is back)	PASS
+first denied PUBLISH after the controller pods were Ready	0.2 s	<= 10 s	PASS
+first denied PUBLISH after the scale-up command	1.1 s	recorded	PASS
+restarted pod: samples Ready before the controller returned	0 of 39	0	PASS
+restarted pod: samples with a bound listener before the controller returned	0	0	PASS
+restarted pod: metrics scraped while not Ready (readiness gauge 0)	39	39	PASS
+restarted pod Ready after the controller pods were Ready	3 s	recorded (10 s sampling)	PASS
+surviving pod snapshot age at the end of the outage	662 s	> 600 s (grows while no controller confirms)	PASS
+surviving pod snapshot age before the outage (controller up, no change)	12 s	< 60 s (pings confirm the snapshot)	PASS
+surviving pod snapshot age 30 s after the controller is back	13 s	< 60 s	PASS
+first sample of the surviving pod's age above 600 s, after the controller went down	580 s	recorded	PASS
+promtool test rules: FastWafGatewaySnapshotStale on the surviving pod's sampled snapshot age (fires at the first sample above 600 s, not before)	exit 0	exit 0	PASS

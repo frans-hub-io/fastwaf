@@ -1,0 +1,211 @@
+=== RUN   TestConformance
+    conformance.go:113: Running conformance tests with:
+    conformance.go:133:   GatewayClass: fastwaf
+    conformance.go:134:   Cleanup Base Resources: false
+    conformance.go:135:   Cleanup Test Resources: true
+    conformance.go:136:   Debug: false
+    conformance.go:137:   Enable All Features: false
+    conformance.go:138:   Supported Features: []
+    conformance.go:139:   ExemptFeatures: []
+    conformance.go:140:   ConformanceProfiles: [GATEWAY-TLS GATEWAY-TCP GATEWAY-UDP]
+Supported features for GatewayClass fastwaf: [Gateway ReferenceGrant TCPRoute TLSRoute TLSRouteModeTerminate UDPRoute]
+    suite.go:388: 2026-12-19T23:33:00.726153084Z: Test Setup: Ensuring GatewayClass has been accepted
+    suite.go:394: 2026-12-19T23:33:00.729715709Z: Test Setup: Applying base manifests
+    apply.go:302: 2026-12-19T23:33:00.735552667Z: Updating gateway-conformance-infra Namespace
+    apply.go:289: 2026-12-19T23:33:00.743448834Z: Creating same-namespace Gateway
+    apply.go:289: 2026-12-19T23:33:00.75205575Z: Creating same-namespace-with-https-listener Gateway
+    apply.go:289: 2026-12-19T23:33:00.757758917Z: Creating all-namespaces Gateway
+    apply.go:289: 2026-12-19T23:33:00.762232209Z: Creating backend-namespaces Gateway
+    apply.go:289: 2026-12-19T23:33:00.765737875Z: Creating infra-backend-v1 Service
+    apply.go:289: 2026-12-19T23:33:00.772826334Z: Creating infra-backend-v1 Deployment
+    apply.go:289: 2026-12-19T23:33:00.778547834Z: Creating infra-backend-v2 Service
+    apply.go:289: 2026-12-19T23:33:00.787088875Z: Creating infra-backend-v2 Deployment
+    apply.go:289: 2026-12-19T23:33:00.794871667Z: Creating infra-backend-v3 Service
+    apply.go:289: 2026-12-19T23:33:00.805955709Z: Creating infra-backend-v3 Deployment
+    apply.go:289: 2026-12-19T23:33:00.8230105Z: Creating tls-backend Service
+    apply.go:289: 2026-12-19T23:33:00.835091917Z: Creating tls-backend Deployment
+    apply.go:289: 2026-12-19T23:33:00.840996375Z: Creating tls-backend-2 Service
+    apply.go:289: 2026-12-19T23:33:00.851402375Z: Creating tls-backend-2 Deployment
+    apply.go:302: 2026-12-19T23:33:00.869310625Z: Updating gateway-conformance-app-backend Namespace
+    apply.go:289: 2026-12-19T23:33:00.878495334Z: Creating tls-backend Service
+    apply.go:289: 2026-12-19T23:33:00.890165459Z: Creating tls-backend Deployment
+    apply.go:289: 2026-12-19T23:33:00.898086834Z: Creating app-backend-v1 Service
+    apply.go:289: 2026-12-19T23:33:00.905822292Z: Creating app-backend-v1 Deployment
+    apply.go:289: 2026-12-19T23:33:00.913477417Z: Creating app-backend-v2 Service
+    apply.go:289: 2026-12-19T23:33:00.919642001Z: Creating app-backend-v2 Deployment
+    apply.go:302: 2026-12-19T23:33:00.925573167Z: Updating gateway-conformance-web-backend Namespace
+    apply.go:289: 2026-12-19T23:33:00.929128667Z: Creating web-backend Service
+    apply.go:289: 2026-12-19T23:33:00.933935792Z: Creating web-backend Deployment
+    apply.go:289: 2026-12-19T23:33:00.938623376Z: Creating grpc-infra-backend-v1 Service
+    apply.go:289: 2026-12-19T23:33:00.944119126Z: Creating grpc-infra-backend-v1 Deployment
+    apply.go:289: 2026-12-19T23:33:00.948171667Z: Creating grpc-infra-backend-v2 Service
+    apply.go:289: 2026-12-19T23:33:00.953285876Z: Creating grpc-infra-backend-v2 Deployment
+    apply.go:289: 2026-12-19T23:33:00.956641167Z: Creating grpc-infra-backend-v3 Service
+    apply.go:289: 2026-12-19T23:33:00.961868709Z: Creating grpc-infra-backend-v3 Deployment
+    apply.go:289: 2026-12-19T23:33:00.965517126Z: Creating udp-echo Service
+    apply.go:289: 2026-12-19T23:33:00.969934501Z: Creating udp-echo Deployment
+    apply.go:289: 2026-12-19T23:33:00.973144959Z: Creating tcp-backend Service
+    apply.go:289: 2026-12-19T23:33:00.978196584Z: Creating tcp-backend Deployment
+    suite.go:397: 2026-12-19T23:33:00.981601542Z: Test Setup: Applying programmatic resources
+    apply.go:244: 2026-12-19T23:33:01.061495501Z: Creating certificate 
+    apply.go:244: 2026-12-19T23:33:01.113293542Z: Creating tls-validity-checks-certificate 
+    apply.go:244: 2026-12-19T23:33:01.147306501Z: Creating web-backend-cm 
+    apply.go:244: 2026-12-19T23:33:01.176506042Z: Creating tls-validity-checks-ca-certificate 
+    apply.go:244: 2026-12-19T23:33:01.208967709Z: Creating tls-validity-checks-client-certificate 
+    apply.go:244: 2026-12-19T23:33:01.248906459Z: Creating tls-validity-checks-per-port-ca-certificate 
+    apply.go:244: 2026-12-19T23:33:01.275749459Z: Creating tls-validity-checks-per-port-client-certificate 
+    apply.go:244: 2026-12-19T23:33:01.331567751Z: Creating tls-checks-ca-certificate 
+    apply.go:244: 2026-12-19T23:33:01.372842834Z: Creating tls-checks-certificate 
+    apply.go:244: 2026-12-19T23:33:01.427917876Z: Creating tls-checks-client-certificate 
+    apply.go:244: 2026-12-19T23:33:01.500810751Z: Creating tls-passthrough-checks-certificate 
+    apply.go:244: 2026-12-19T23:33:01.535123501Z: Creating tls-passthrough-checks-certificate 
+    apply.go:244: 2026-12-19T23:33:01.584037876Z: Creating tls-terminate-checks-certificate 
+    apply.go:244: 2026-12-19T23:33:01.652440668Z: Creating mismatch-ca-certificate 
+    suite.go:436: 2026-12-19T23:33:01.654950793Z: Test Setup: Ensuring Gateways and Pods from base manifests are ready
+    helpers.go:295: 2026-12-19T23:33:01.657872459Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:01.657926876Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:01.657944834Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:01.757891168Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:01.757930876Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:01.757945293Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:01.858466543Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:01.858513668Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:01.858532334Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:01.959569793Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:01.959604668Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:01.959618543Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.060137793Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.060172793Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.060186751Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.162087626Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.162124209Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.162139084Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.261996834Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.262034418Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.262055043Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.362592626Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.362629501Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.362642168Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.463745335Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.463780251Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.463793251Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.564294335Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.564341918Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.56435746Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.665098168Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.665180918Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.665221876Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.765749501Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.76578621Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.765800335Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.865511626Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.865541335Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.865555251Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:02.965943376Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:02.965978335Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:02.965992126Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.067137085Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.067175877Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.067190127Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.167537918Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.167574085Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.167586752Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.267570585Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.267610335Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.267623168Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.368786627Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.368829252Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.368845668Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.469784293Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.469826127Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.46983996Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.557517418Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.557552502Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.55756571Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.659379835Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.659647252Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.65968521Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.757723419Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.757761127Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.757778085Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.85733496Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.857373002Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.857385794Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:03.95800096Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:03.958033335Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:03.958054335Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:04.057663752Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:04.057699127Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:04.057713169Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:04.157677919Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:04.157716419Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:04.157730877Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:04.258311044Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:04.258348002Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:04.258362877Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:04.358664002Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:04.358711669Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:33:04.358728752Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:33:04.458797627Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:33:04.458842044Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+[... 8863 lines omitted ...]
+    helpers.go:295: 2026-12-19T23:38:00.65709675Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:00.657138667Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:00.65715525Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:00.756953167Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:00.756988959Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:00.757000625Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:00.8573525Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:00.857394417Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:00.857407209Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:00.956896917Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:00.956930334Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:00.956943667Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.057946292Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.057981042Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.057995126Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.157419042Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.157452959Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.157465126Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.257446626Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.257486376Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.257500251Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.357988084Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.358025417Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.358037667Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.457673417Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.457721042Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.457734667Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:295: 2026-12-19T23:38:01.557403376Z: Accepted condition set to Status False with Reason ListenersNotValid, expected Status True
+    helpers.go:295: 2026-12-19T23:38:01.557440542Z: Accepted was not in conditions list [[{Accepted False 1 2026-12-19 23:33:00 +0000 UTC ListenersNotValid no listener is valid} {Programmed False 1 2026-12-19 23:33:00 +0000 UTC Invalid the Gateway is not accepted}]]
+    helpers.go:296: 2026-12-19T23:38:01.557454209Z: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+    helpers.go:280: 2026-12-19T23:38:01.655041543Z: Error listing Gateways: Get "https://kind-api-server/apis/gateway.networking.k8s.io/v1/namespaces/gateway-conformance-infra/gateways": context deadline exceeded
+    suite.go:442: 
+        	Error Trace:	/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/utils/kubernetes/helpers.go:329
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/utils/suite/suite.go:442
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/conformance.go:127
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/conformance.go:98
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/conformance_test.go:26
+        	Error:      	Received unexpected error:
+        	            	context deadline exceeded
+        	Test:       	TestConformance
+        	Messages:   	error waiting for gateway-conformance-infra, gateway-conformance-app-backend, gateway-conformance-web-backend namespaces to be ready
+    conformance.go:154: Conformance report:
+        apiVersion: gateway.networking.k8s.io/v1
+        date: "2026-12-19T23:38:01Z"
+        gatewayAPIChannel: standard
+        gatewayAPIVersion: v1.7.1
+        implementation:
+          contact:
+          - https://github.com/frans-hub-io/fastwaf/issues
+          organization: FransHub
+          project: fastwaf-gateway
+          url: https://github.com/frans-hub-io/fastwaf
+          version: spike-1
+        kind: ConformanceReport
+        mode: default
+        profiles: null
+--- FAIL: TestConformance (301.02s)
+FAIL
+FAIL	sigs.k8s.io/gateway-api/conformance	301.043s
+FAIL

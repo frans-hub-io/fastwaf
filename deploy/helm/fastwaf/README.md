@@ -410,6 +410,57 @@ first reconcile after an upgrade. Glue that is no longer wanted when the upgrade
 starts keeps no label and is not removed automatically; find it with
 `kubectl get <kind> -A -l 'app.kubernetes.io/managed-by=fastwaf,!fastwaf.franshub.io/installation'`.
 
+## Gateway (L4 and MQTT)
+
+`gateway.enabled: true` installs FastWAF Gateway: a second controller (`fastwaf gateway controller`, Deployment
+`fastwaf-gateway-controller`) that implements Gateway API `TCPRoute`, `TLSRoute` and `UDPRoute` with MQTT inspection,
+the GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy` and
+`FastWafListenerOverride`, and their RBAC. The controller provisions one proxy Deployment and Service per Gateway of
+the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
+references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings: [Security model](../../../docs/gateway/security-model.md).
+
+| Key | Default | Description |
+|---|---|---|
+| `gateway.enabled` | `false` | install the gateway controller, its GatewayClass, CRDs and RBAC |
+| `gateway.className` | `fastwaf` | name of the GatewayClass (`controllerName: fastwaf.franshub.io/gateway`) |
+| `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets and client CA ConfigMaps; the controller may `get` Secrets and ConfigMaps by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
+| `gateway.tenancy.namespaceSelector` / `namespaces` / `allNamespaces` | `{}` / `[]` / `false` | namespaces whose Gateways of the class are accepted: those matching the selector (empty: labelled `fastwaf.franshub.io/gateway-class=<className>`), those listed, or every namespace. Others get `Accepted=False` with reason `NamespaceNotAllowed` |
+| `gateway.tenancy.maxGatewaysPerNamespace` | `8` | accepted Gateways of FastWAF classes per namespace, oldest first; the rest get `LimitExceeded` |
+| `gateway.tenancy.maxRoutesPerNamespace` / `maxBackendRefsPerRoute` / `maxSnapshotObjects` | `64` / `16` / `4096` | per-Gateway budgets; a route over one gets `Accepted=False` with reason `LimitExceeded` and the rest of the Gateway still builds |
+| `gateway.tenancy.allowUnmanagedEndpoints` | `false` | accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage |
+| `gateway.crds.install` | `true` | render the three gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
+| `gateway.controller.replicas` | `2` | controller replicas (leader election; a PDB with `minAvailable: 1` from 2 replicas) |
+| `gateway.controller.resources` | 100m/128Mi, 1 CPU/512Mi | |
+| `gateway.controller.podAnnotations` / `podLabels` / `nodeSelector` / `tolerations` / `affinity` | empty | controller pods |
+| `gateway.proxy.replicas` | `2` | proxy replicas per Gateway (rollouts drain one old pod at a time) |
+| `gateway.proxy.serviceType` | `LoadBalancer` | `LoadBalancer` (Gateway address from `status.loadBalancer`) or `ClusterIP` (the ClusterIP becomes the Gateway address) |
+| `gateway.proxy.limits.maxConnections` / `maxConnectionsPerSource` | `10000` / `256` | default connection caps per listener and proxy pod (1 to 1 000 000; per source at most the total); a `FastWafListenerPolicy` overrides them per Gateway or listener |
+| `gateway.proxy.limits.udpMaxSessions` / `udpMaxSessionsPerSource` / `udpIdleTimeoutMs` | `10000` / `64` / `30000` | default UDP session caps per listener and proxy pod, and the idle timeout (1 s to 1 h) |
+| `gateway.proxy.limits.udpMaxUnconfirmedSessions` | `0` | default cap of UDP sessions without a two-way exchange yet, per listener and proxy pod (1 to `udpMaxSessions`); `0` means a quarter of `udpMaxSessions`, at least 1. When full, a new session closes an unconfirmed one of the source that holds the most of them |
+| `gateway.proxy.limits.maxSilentConnectionsPerSource` | `16` | default number of silent connections (no byte in either direction yet) one source (IPv4 address or IPv6 /64) may hold per listener and proxy pod (1 to 1 000 000); a new one beyond it closes the source's oldest silent connection once that has been silent for 2 s. Raise it when many clients share one address |
+| `gateway.proxy.limits.socketBufferBytes` | `32768` | default `SO_SNDBUF` and `SO_RCVBUF` of accepted client sockets and upstream TCP sockets, and `SO_RCVBUF` of UDP session upstream sockets (4096 to 4 194 304); the kernel doubles it, so 32768 gives 64 KiB per buffer. Kernel buffers are bounded, not reserved from the proxy memory budget |
+| `gateway.proxy.limitMaxima.*` | the CRD bounds; `udpReplyRatio` `3`, `udpReplyAllowanceBytes` `4096`, `socketBufferBytes` `32768`, `maxSilentConnectionsPerSource` and `udpMaxUnconfirmedSessions` `1000000` | highest values a `FastWafListenerPolicy` may set (`maxConnections`, `maxConnectionsPerSource`, `idleTimeoutMs`, `writeStallTimeoutMs`, `maxSilentConnectionsPerSource`, `socketBufferBytes`, `udpMaxSessions`, `udpMaxSessionsPerSource`, `udpMaxUnconfirmedSessions`, `udpIdleTimeoutMs`, `udpMaxDatagramBytes`, `udpReplyRatio`, `udpReplyAllowanceBytes`); a policy above one is `Invalid`, with the field and the maximum in the message. Only the platform can allow larger socket buffers or a higher UDP reply ratio and allowance. The `limits` defaults must not exceed them; the chart refuses to render otherwise |
+| `gateway.proxy.resources` | 250m/256Mi, 2 CPU/1Gi | proxy containers; the memory budget for connections is 70 % of the memory limit |
+| `gateway.proxy.nodeSelector` / `tolerations` / `affinity` | empty | proxy pods |
+| `gateway.networkPolicy.monitoringSelectors` | `[]` | NetworkPolicy peers allowed to scrape the proxies on 9090 |
+| `gateway.alerts.snapshotStaleSeconds` | `600` | `FastWafGatewaySnapshotStale` fires when a proxy has had no controller confirmation of its snapshot for this long (at least 60) |
+| `gateway.alerts.certExpiringDays` | `14` | `FastWafGatewayCertificateExpiring` fires when a listener certificate expires within this many days |
+| `gateway.alerts.overrideActiveFor` | `1h` | `FastWafGatewayListenerOverride` fires when a listener has been under a `FastWafListenerOverride` for this long |
+| `gateway.tls.existingSecrets.controller` / `ca` | `""` | the controller's client certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) and the CA Secret (`tls.crt`, `tls.key`) that signs it and each Gateway's proxy certificate, for the mTLS on 9444; set both or neither; empty = generated by Helm |
+| `gateway.tls.proxyCertificates.validityDays` / `renewBeforeDays` | `365` / `30` | the per-Gateway proxy certificates the controller issues (Secret `fwgw-<hash>-tls`) |
+| `gateway.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | generated certificates, reused across upgrades while valid |
+
+The chart binds no role to `FastWafListenerOverride`. It ships the ClusterRole `fastwaf-gateway-override-editor`
+for the people who may switch a listener to `Observe` or `Passthrough`; bind it per namespace:
+
+```sh
+kubectl -n iot create rolebinding gateway-override-editors \
+  --clusterrole=fastwaf-gateway-override-editor --group=platform-admins
+```
+
+The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does not scrape the gateway controller or
+the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a `PodMonitor` for both.
+
 ## Values
 
 | Key | Default | Description |

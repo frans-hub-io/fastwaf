@@ -15,8 +15,13 @@ members = [
     "crates/fastwaf-observe",
     "crates/fastwaf-memcheck",
     "crates/fastwaf",
+    "crates/fastwaf-mqtt",
+    "crates/fastwaf-gw-model",
+    "crates/fastwaf-gw-proxy",
+    "crates/fastwaf-gw-controller",
+    "crates/fastwaf-heapstats",
 ]
-exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz"]
+exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz", "crates/fastwaf-mqtt/fuzz", "crates/fastwaf-gw-model/fuzz", "crates/fastwaf-gw-proxy/fuzz", "crates/fastwaf-gw-controller/fuzz"]
 
 [workspace.package]
 version = "0.1.4"
@@ -39,6 +44,11 @@ fastwaf-crs = { path = "crates/fastwaf-crs" }
 fastwaf-glue = { path = "crates/fastwaf-glue" }
 fastwaf-controller = { path = "crates/fastwaf-controller" }
 fastwaf-observe = { path = "crates/fastwaf-observe" }
+fastwaf-mqtt = { path = "crates/fastwaf-mqtt" }
+fastwaf-gw-model = { path = "crates/fastwaf-gw-model" }
+fastwaf-gw-proxy = { path = "crates/fastwaf-gw-proxy" }
+fastwaf-heapstats = { path = "crates/fastwaf-heapstats" }
+fastwaf-gw-controller = { path = "crates/fastwaf-gw-controller" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"
@@ -47,6 +57,7 @@ envoy-types = "=0.7.7"
 tokio = "=1.54.1"
 tokio-stream = "=0.1.19"
 tokio-util = "=0.7.20"
+socket2 = "=0.6.5"
 hyper = "=1.13.0"
 axum = "=0.8.9"
 rustls = "=0.23.46"

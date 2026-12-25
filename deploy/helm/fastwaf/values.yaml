@@ -380,3 +380,86 @@ console:
   affinity: {}
   topologySpreadConstraints: []
   priorityClassName: ""
+
+gateway:
+  enabled: false
+  className: fastwaf
+  namespaces: []
+  tenancy:
+    allNamespaces: false
+    namespaces: []
+    namespaceSelector: {}
+    maxGatewaysPerNamespace: 8
+    maxRoutesPerNamespace: 64
+    maxBackendRefsPerRoute: 16
+    maxSnapshotObjects: 4096
+    allowUnmanagedEndpoints: false
+  crds:
+    install: true
+  controller:
+    replicas: 2
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    podAnnotations: {}
+    podLabels: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  proxy:
+    replicas: 2
+    serviceType: LoadBalancer
+    limits:
+      maxConnections: 10000
+      maxConnectionsPerSource: 256
+      udpMaxSessions: 10000
+      udpMaxSessionsPerSource: 64
+      udpIdleTimeoutMs: 30000
+      udpMaxUnconfirmedSessions: 0
+      socketBufferBytes: 32768
+      maxSilentConnectionsPerSource: 16
+    limitMaxima:
+      maxConnections: 1000000
+      maxConnectionsPerSource: 1000000
+      idleTimeoutMs: 86400000
+      writeStallTimeoutMs: 600000
+      udpMaxSessions: 1000000
+      udpMaxSessionsPerSource: 1000000
+      udpIdleTimeoutMs: 3600000
+      udpMaxDatagramBytes: 65507
+      udpReplyRatio: 3
+      udpReplyAllowanceBytes: 4096
+      udpMaxUnconfirmedSessions: 1000000
+      socketBufferBytes: 32768
+      maxSilentConnectionsPerSource: 1000000
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "2"
+        memory: 1Gi
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  networkPolicy:
+    monitoringSelectors: []
+  alerts:
+    snapshotStaleSeconds: 600
+    certExpiringDays: 14
+    overrideActiveFor: 1h
+  tls:
+    existingSecrets:
+      controller: ""
+      ca: ""
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 730
+      renewBeforeDays: 180
+    proxyCertificates:
+      validityDays: 365
+      renewBeforeDays: 30

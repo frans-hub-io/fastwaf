@@ -1026,6 +1026,148 @@
         "priorityClassName": {"type": "string"}
       }
     },
+    "gateway": {
+      "type": "object",
+      "description": "FastWAF Gateway: Gateway API TCPRoute, TLSRoute and UDPRoute with MQTT inspection.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "description": "Install the gateway controller, its GatewayClass, CRDs and RBAC."},
+        "className": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "description": "Name of the GatewayClass the chart creates."},
+        "namespaces": {"type": "array", "uniqueItems": true, "description": "Namespaces whose Gateways may reference certificate Secrets; required when enabled.", "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}},
+        "tenancy": {
+          "type": "object",
+          "description": "Which namespaces may own Gateways of the class, and what one Gateway may hold.",
+          "additionalProperties": false,
+          "properties": {
+            "allNamespaces": {"type": "boolean", "description": "Accept Gateways of the class in every namespace."},
+            "namespaces": {"type": "array", "uniqueItems": true, "description": "Namespaces whose Gateways are accepted, in addition to namespaceSelector.", "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}},
+            "namespaceSelector": {"type": "object", "description": "Label selector of the namespaces whose Gateways are accepted; empty: namespaces labelled fastwaf.franshub.io/gateway-class=<class name>.", "additionalProperties": false, "properties": {"matchLabels": {"$ref": "#/definitions/stringMap"}, "matchExpressions": {"type": "array", "items": {"type": "object"}}}},
+            "maxGatewaysPerNamespace": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "maxRoutesPerNamespace": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "maxBackendRefsPerRoute": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "maxSnapshotObjects": {"type": "integer", "minimum": 16, "maximum": 10000},
+            "allowUnmanagedEndpoints": {"type": "boolean", "description": "Accept backend Services without a selector or with EndpointSlices the EndpointSlice controller does not manage."}
+          }
+        },
+        "crds": {
+          "type": "object",
+          "description": "The FastWafBrokerPolicy, FastWafListenerPolicy and FastWafListenerOverride CRDs.",
+          "additionalProperties": false,
+          "properties": {"install": {"type": "boolean"}}
+        },
+        "controller": {
+          "type": "object",
+          "description": "The gateway controller Deployment.",
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {"type": "integer", "minimum": 1, "maximum": 10},
+            "resources": {"$ref": "#/definitions/resources"},
+            "podAnnotations": {"$ref": "#/definitions/stringMap"},
+            "podLabels": {"$ref": "#/definitions/stringMap"},
+            "nodeSelector": {"$ref": "#/definitions/stringMap"},
+            "tolerations": {"type": "array", "maxItems": 64, "items": {"type": "object"}},
+            "affinity": {"type": "object"}
+          }
+        },
+        "proxy": {
+          "type": "object",
+          "description": "The proxy Deployment the controller provisions for each Gateway.",
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {"type": "integer", "minimum": 1, "maximum": 100},
+            "serviceType": {"type": "string", "enum": ["LoadBalancer", "ClusterIP"]},
+            "limits": {
+              "type": "object",
+              "description": "Default limits of every listener; a FastWafListenerPolicy overrides them.",
+              "additionalProperties": false,
+              "properties": {
+                "maxConnections": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "maxConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpMaxSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpMaxSessionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
+                "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
+              }
+            },
+            "limitMaxima": {
+              "type": "object",
+              "description": "Highest values a FastWafListenerPolicy may set; a policy above any of them is Invalid.",
+              "additionalProperties": false,
+              "properties": {
+                "maxConnections": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "maxConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "idleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 86400000},
+                "writeStallTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 600000},
+                "udpMaxSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpMaxSessionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
+                "udpMaxDatagramBytes": {"type": "integer", "minimum": 1, "maximum": 65507},
+                "udpReplyRatio": {"type": "integer", "minimum": 1, "maximum": 100},
+                "udpReplyAllowanceBytes": {"type": "integer", "minimum": 0, "maximum": 1048576},
+                "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
+              }
+            },
+            "resources": {"$ref": "#/definitions/resources"},
+            "nodeSelector": {"$ref": "#/definitions/stringMap"},
+            "tolerations": {"type": "array", "maxItems": 64, "items": {"type": "object"}},
+            "affinity": {"type": "object"}
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "description": "NetworkPolicy of the provisioned proxies.",
+          "additionalProperties": false,
+          "properties": {
+            "monitoringSelectors": {"type": "array", "items": {"$ref": "#/definitions/peer"}}
+          }
+        },
+        "alerts": {
+          "type": "object",
+          "description": "PrometheusRule thresholds (rendered with metrics.prometheusRule.enabled).",
+          "additionalProperties": false,
+          "properties": {
+            "snapshotStaleSeconds": {"type": "integer", "minimum": 60},
+            "certExpiringDays": {"type": "integer", "minimum": 1},
+            "overrideActiveFor": {"$ref": "#/definitions/duration"}
+          }
+        },
+        "tls": {
+          "type": "object",
+          "description": "mTLS between the gateway controller and the proxies on port 9444.",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecrets": {
+              "type": "object",
+              "description": "Secrets you provide instead of chart-generated ones: controller (tls.crt, tls.key, ca.crt) and ca (tls.crt, tls.key of the CA that signs each Gateway's proxy certificate and the controller's).",
+              "additionalProperties": false,
+              "properties": {"controller": {"type": "string"}, "ca": {"type": "string"}}
+            },
+            "proxyCertificates": {
+              "type": "object",
+              "description": "The per-Gateway proxy certificates the controller issues.",
+              "additionalProperties": false,
+              "properties": {
+                "validityDays": {"type": "integer", "minimum": 3, "maximum": 3650},
+                "renewBeforeDays": {"type": "integer", "minimum": 1, "maximum": 3640}
+              }
+            },
+            "helm": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "caValidityDays": {"type": "integer", "minimum": 1},
+                "certValidityDays": {"type": "integer", "minimum": 1},
+                "renewBeforeDays": {"type": "integer", "minimum": 0}
+              }
+            }
+          }
+        }
+      }
+    },
     "global": {"type": "object"}
   }
 }

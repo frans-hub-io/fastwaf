@@ -35,7 +35,7 @@ import yaml
 
 DATAPLANE_SA = "fastwaf-dataplane"
 CONSOLE_SA = "fastwaf-console"
-KEY_SECRETS = ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-console-collector-tls", "fastwaf-console-ca", "fastwaf-dataplane-gateway-tls", "fastwaf-gateway-client", "fastwaf-gateway-ca")
+KEY_SECRETS = ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-console-collector-tls", "fastwaf-console-ca", "fastwaf-dataplane-gateway-tls", "fastwaf-gateway-client", "fastwaf-gateway-ca", "fastwaf-gateway-controller-tls", "fastwaf-gateway-proxy-tls", "fastwaf-gateway-mtls-ca")
 READ_VERBS = {"get", "list", "watch"}
 
 

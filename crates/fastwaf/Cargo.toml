@@ -12,6 +12,9 @@ publish.workspace = true
 name = "fastwaf"
 path = "src/main.rs"
 
+[features]
+heap-stats = ["dep:fastwaf-heapstats"]
+
 [dependencies]
 fastwaf-core.workspace = true
 fastwaf-ir.workspace = true
@@ -24,6 +27,9 @@ fastwaf-snapshot.workspace = true
 fastwaf-glue.workspace = true
 fastwaf-crs.workspace = true
 fastwaf-observe.workspace = true
+fastwaf-gw-controller.workspace = true
+fastwaf-gw-proxy.workspace = true
+fastwaf-heapstats = { workspace = true, optional = true }
 kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"] }
 regex-syntax.workspace = true
 k8s-openapi = { workspace = true, features = ["v1_35"] }

@@ -1,0 +1,2 @@
+198.51.100.23 fastwaf_gw_connections_open{listener="mqtt"} 1006
+198.51.100.24 fastwaf_gw_connections_open{listener="mqtt"} 994

@@ -30,8 +30,9 @@ pub mod tls;
 
 pub use engine::{EngineSnapshot, EngineStore};
 pub use manifest::{
-    MANIFEST_FORMAT, MAX_OBJECT_BYTES, MAX_OBJECTS, Manifest, ObjectKind, ObjectRef,
-    SUPPORTED_MANIFEST_FORMATS, SUPPORTED_OBJECT_FORMATS,
+    GATEWAY_MANIFEST_FORMAT, MANIFEST_FORMAT, MAX_OBJECT_BYTES, MAX_OBJECTS, Manifest, ObjectKind,
+    ObjectRef, SUPPORTED_GATEWAY_MANIFEST_FORMATS, SUPPORTED_MANIFEST_FORMATS,
+    SUPPORTED_OBJECT_FORMATS,
 };
 pub use peer::{
     ConsoleTrust, MethodTable, PeerAuth, PeerIdentity, PeerRpc, PeerRpcObserver, PeerTrust,

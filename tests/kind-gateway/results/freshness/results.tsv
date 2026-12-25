@@ -1,0 +1,21 @@
+MQTT 5 QoS 1: apply latency (policy patch to the pod's apply event), ms	210	recorded	PASS
+MQTT 5 QoS 1: messages delivered to the subscriber before the patch	34	> 0 (baseline)	PASS
+MQTT 5 QoS 1: PUBACK reason of the first PUBLISH sent after the apply	0x87	0x87	PASS
+MQTT 5 QoS 1: PUBLISHes sent after the apply that passed undenied	0	<= 1	PASS
+MQTT 5 QoS 1: PUBLISHes sent after the apply answered with PUBACK 0x87	45 of 45	all but <= 1	PASS
+MQTT 5 QoS 1: messages on t/a delivered to the subscriber after the apply	0	0	PASS
+MQTT 5 QoS 1: client connects (reconnect callbacks) / local ports	1 / 1	1 / 1	PASS
+MQTT 5 QoS 1: server-side closes of the client before the phase ended	0	0	PASS
+MQTT 3.1.1 QoS 0: apply latency (policy patch to the pod's apply event), ms	210	recorded	PASS
+MQTT 3.1.1 QoS 0: messages delivered to the subscriber before the patch	42	> 0 (baseline)	PASS
+MQTT 3.1.1 QoS 0: QoS 0 PUBLISHes sent after the apply	125	> 0	PASS
+MQTT 3.1.1 QoS 0: messages on t/a delivered to the subscriber after the apply	0	0	PASS
+MQTT 3.1.1 QoS 0: client connects (reconnect callbacks) / local ports	1 / 1	1 / 1	PASS
+MQTT 3.1.1 QoS 0: server-side closes of the client before the phase ended	0	0	PASS
+sessions closed by the proxy (any reason but client) during both deny phases	0	0	PASS
+Programmed=True observed after the MQTT 5 patch, ms (controller status poll)	709	recorded	PASS
+Programmed=True observed after the MQTT 3.1.1 patch, ms	705	recorded	PASS
+revoked client id: reason code of the server's DISCONNECT (raw packet)	0x87	0x87	PASS
+revoked client id: PUBLISHes sent between the apply and the close	0	<= 1 (closed at its next message)	PASS
+revoked client id: close after the pod's apply event, ms	5	recorded (publish interval 100 ms)	PASS
+revoked client id: closes counted by the proxy (non-client reasons)	3	>= 1	PASS

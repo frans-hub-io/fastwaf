@@ -1,0 +1,4 @@
+all-namespaces	False/ListenersNotValid	False/Invalid
+backend-namespaces	False/ListenersNotValid	False/Invalid
+same-namespace	False/ListenersNotValid	False/Invalid
+same-namespace-with-https-listener	False/ListenersNotValid	False/Invalid

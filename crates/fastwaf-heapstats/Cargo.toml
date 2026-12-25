@@ -1,0 +1,19 @@
+[package]
+name = "fastwaf-heapstats"
+description = "Counting wrapper around mimalloc for the fastwaf binary's heap-stats feature (diagnostics, not in the default build)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mimalloc.workspace = true
+
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

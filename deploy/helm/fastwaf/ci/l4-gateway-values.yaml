@@ -1,0 +1,13 @@
+edition: community
+networkPolicy:
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+gateway:
+  enabled: true
+  namespaces:
+    - iot
+metrics:
+  prometheusRule:
+    enabled: true

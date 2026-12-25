@@ -146,3 +146,25 @@ fn snapshot_build_with_embedded_crs_and_split_paranoia() {
         "rules and ruleSet are exclusive"
     );
 }
+
+#[test]
+fn gateway_rbac_prints_the_controller_rbac() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fastwaf"))
+        .args([
+            "gateway",
+            "rbac",
+            "--namespace",
+            "fastwaf-system",
+            "--gateway-namespace",
+            "iot",
+        ])
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert_eq!(
+        text,
+        fastwaf_gw_controller::rbac::rbac_yaml("fastwaf-system", &["iot".to_owned()])
+    );
+    assert!(text.contains("\"kind\": \"ClusterRole\""), "{text}");
+}
