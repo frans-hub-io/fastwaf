@@ -412,8 +412,9 @@
     "dataplane": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["replicas", "resources", "autoscaling"],
+      "required": ["enabled", "replicas", "resources", "autoscaling"],
       "properties": {
+        "enabled": {"type": "boolean"},
         "replicas": {"type": "integer", "minimum": 1},
         "resources": {"$ref": "#/definitions/resources"},
         "config": {"$ref": "#/definitions/dataplaneConfig"},
@@ -1074,20 +1075,6 @@
           "description": "The FastWafBrokerPolicy, FastWafListenerPolicy, FastWafListenerOverride and FastWafProxyConfig CRDs.",
           "additionalProperties": false,
           "properties": {"install": {"type": "boolean"}}
-        },
-        "controller": {
-          "type": "object",
-          "description": "The gateway controller Deployment.",
-          "additionalProperties": false,
-          "properties": {
-            "replicas": {"type": "integer", "minimum": 1, "maximum": 10},
-            "resources": {"$ref": "#/definitions/resources"},
-            "podAnnotations": {"$ref": "#/definitions/stringMap"},
-            "podLabels": {"$ref": "#/definitions/stringMap"},
-            "nodeSelector": {"$ref": "#/definitions/stringMap"},
-            "tolerations": {"type": "array", "maxItems": 64, "items": {"type": "object"}},
-            "affinity": {"type": "object"}
-          }
         },
         "proxy": {
           "type": "object",

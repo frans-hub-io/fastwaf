@@ -14,7 +14,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 common=(--namespace "$ns" --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"gw"}}}]')
 only=()
-for t in "$chart"/templates/gateway-*.yaml; do
+for t in "$chart"/templates/gateway-*.yaml "$chart"/templates/{controller-deployment,availability,networkpolicies}.yaml; do
   case "$(basename "$t")" in
     gateway-backend.yaml|gateway-monitoring.yaml) ;;
     *) only+=(--show-only "templates/$(basename "$t")") ;;
@@ -22,7 +22,7 @@ for t in "$chart"/templates/gateway-*.yaml; do
 done
 
 "$HELM" template fastwaf "$chart" "${common[@]}" > "$work/off.yaml"
-if grep -q 'fastwaf-gateway-controller\|fastwafbrokerpolicies' "$work/off.yaml"; then
+if grep -q 'fastwaf-gateway-\|fastwafbrokerpolicies\|gateway-admin' "$work/off.yaml"; then
   fail "gateway objects rendered with gateway.enabled=false"
 fi
 echo "off: no gateway objects"
@@ -47,11 +47,11 @@ done
 grep -q 'controllerName: fastwaf.franshub.io/gateway' "$work/on.yaml" || fail "GatewayClass controllerName"
 echo "on: $(grep -c '^kind:' "$work/on.yaml") objects"
 
-"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' --set gateway.crds.install=false --set gateway.controller.replicas=1 > "$work/min.yaml"
+"$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' --set gateway.crds.install=false --set controller.replicas=1 > "$work/min.yaml"
 if grep -q 'name: fastwafbrokerpolicies.fastwaf.franshub.io' "$work/min.yaml"; then
   fail "gateway CRDs rendered with gateway.crds.install=false"
 fi
-if grep -A3 '^kind: PodDisruptionBudget$' "$work/min.yaml" | grep -q 'name: fastwaf-gateway-controller$'; then
+if grep -A3 '^kind: PodDisruptionBudget$' "$work/min.yaml" | grep -q 'name: fastwaf-controller$'; then
   fail "controller PDB rendered with one replica"
 fi
 echo "min: $(grep -c '^kind:' "$work/min.yaml") objects"
@@ -76,7 +76,7 @@ done
   --set gateway.proxy.limits.udpMaxSessionsPerSource=2500 --set gateway.proxy.limits.udpIdleTimeoutMs=120000 \
   --set gateway.proxy.limits.udpMaxUnconfirmedSessions=500 --set gateway.proxy.limits.socketBufferBytes=16384 \
   --set gateway.proxy.limits.maxSilentConnectionsPerSource=64 \
-  --show-only templates/gateway-controller.yaml > "$work/limits.yaml"
+  --show-only templates/controller-deployment.yaml > "$work/limits.yaml"
 for arg in --max-connections=1000000 --max-connections-per-source=5000 --udp-max-sessions=10000 --udp-max-sessions-per-source=2500 --udp-idle-timeout-ms=120000 --udp-max-unconfirmed-sessions=500 --socket-buffer-bytes=16384 --max-silent-connections-per-source=64; do
   grep -q -- "- $arg\$" "$work/limits.yaml" || fail "limit flag $arg not rendered"
 done
@@ -126,7 +126,7 @@ grep -A1 'name: FASTWAF_GATEWAY_LIMIT_MAXIMA$' "$work/on.yaml" | grep -qF '\"soc
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
   --set gateway.tenancy.allNamespaces=true --set 'gateway.tenancy.namespaces={b,a}' --set-json 'gateway.tenancy.namespaceSelector={"matchLabels":{"team":"iot"}}' \
   --set gateway.tls.existingSecrets.controller=own-ctl --set gateway.tls.existingSecrets.ca=own-ca \
-  --show-only templates/gateway-controller.yaml > "$work/tenancy.yaml"
+  --show-only templates/controller-deployment.yaml > "$work/tenancy.yaml"
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"allNamespaces\":true' || fail "tenancy.allNamespaces not passed"
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaceSelector\":{\"matchLabels\":{\"team\":\"iot\"}}' || fail "tenancy.namespaceSelector not passed"
 grep -A1 'name: FASTWAF_GATEWAY_TENANCY$' "$work/tenancy.yaml" | grep -qF '\"namespaces\":[\"a\",\"b\"]' || fail "tenancy.namespaces not passed"
@@ -144,7 +144,7 @@ grep -A1 'name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT$' "$work/on.yaml" | grep -
 grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/on.yaml" | grep -qF 'value: "{\"affinity\":{},\"nodeSelector\":{},\"tolerations\":[]}"' || fail "default proxy scheduling"
 "$HELM" template fastwaf "$chart" "${common[@]}" --set gateway.enabled=true --set 'gateway.namespaces={app}' \
   --set gateway.proxy.nodeSelector.pool=edge --set-json 'gateway.proxy.tolerations=[{"key":"edge","operator":"Exists"}]' \
-  --show-only templates/gateway-controller.yaml > "$work/scheduling.yaml"
+  --show-only templates/controller-deployment.yaml > "$work/scheduling.yaml"
 grep -A1 'name: FASTWAF_GATEWAY_PROXY_SCHEDULING$' "$work/scheduling.yaml" | grep -qF '\"nodeSelector\":{\"pool\":\"edge\"},\"tolerations\":[{\"key\":\"edge\",\"operator\":\"Exists\"}]' || fail "proxy scheduling values not passed to the controller"
 reject_limits "proxy nodeSelector with a non-string value" --set-json 'gateway.proxy.nodeSelector={"pool":1}'
 echo "proxy: ServiceAccount and scheduling passed to the controller"

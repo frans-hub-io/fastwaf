@@ -96,14 +96,14 @@ nslist=$(IFS=,; echo "${gw_namespaces[*]}")
   --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
   "${only[@]}" > "$work/gateway.yaml"
 "$KUBECTL" apply --server-side -f "$work/gateway.yaml" > /dev/null
-if timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-gateway-controller > /dev/null; then
+if timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-controller > /dev/null; then
   row "controller rollout (2 replicas)" ready ready PASS
 else
   row "controller rollout (2 replicas)" "not ready" ready FAIL
 fi
 holder=""
 for _ in $(seq 1 30); do
-  holder=$(jp lease -n "$NS" fastwaf-gateway-controller -o 'jsonpath={.spec.holderIdentity}')
+  holder=$(jp lease -n "$NS" fastwaf-controller -o 'jsonpath={.spec.holderIdentity}')
   [ -n "$holder" ] && break
   sleep 2
 done
@@ -152,7 +152,7 @@ if [[ " $RUNS " == *" smoke "* ]]; then
     echo >> "$OUT/smoke-$(echo "$r" | tr / -).json"
   done
   "$KUBECTL" -n "$NS" get deployment,service,networkpolicy -l app.kubernetes.io/managed-by=fastwaf-gateway -o yaml > "$OUT/smoke-provisioned.yaml"
-  "$KUBECTL" -n "$NS" logs -l app.kubernetes.io/component=gateway-controller --tail=-1 --prefix > "$work/controller.log" 2>&1 || true
+  "$KUBECTL" -n "$NS" logs -l app.kubernetes.io/component=controller --tail=-1 --prefix > "$work/controller.log" 2>&1 || true
   check "controller logs without key material" "$(grep -c 'PRIVATE KEY' "$work/controller.log" || true)" 0
   "$KUBECTL" -n "$SMOKE" delete gateway smoke --wait=true > /dev/null
   gone=$(wait_for gc "" 30 jp deployments,services,networkpolicies -n "$NS" -l app.kubernetes.io/managed-by=fastwaf-gateway -o name)

@@ -1,3 +1,4 @@
+{{- if .Values.dataplane.enabled }}
 {{- include "fastwaf.autoscaling.validate" . -}}
 {{- $as := .Values.dataplane.autoscaling -}}
 {{- if $as.enabled }}
@@ -137,5 +138,6 @@ spec:
     {{- end }}
   behavior:
     {{- toYaml $as.behavior | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}

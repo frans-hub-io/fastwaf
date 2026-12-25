@@ -312,6 +312,58 @@ if grep -q 'name: cpu$' "$as_out/adapter.yaml"; then fail "mode prometheusAdapte
   || fail "autoscaling.enabled=false does not restore dataplane.replicas"
 echo "autoscaling ok: cpu by default, keda, prometheusAdapter, disabled"
 
+echo "== gateway mode"
+gm_out="$work/gateway-mode"
+mkdir -p "$gm_out"
+gw_on=(--set gateway.enabled=true --set 'gateway.namespaces={app}')
+gw_only=("${gw_on[@]}" --set dataplane.enabled=false)
+gm_render() {
+  local name="$1"
+  shift
+  "$helm" "${render[@]}" "$@" > "$gm_out/$name.yaml"
+}
+gm_render both -f "$chart/ci/default-values.yaml" "${gw_on[@]}"
+gm_render only "${gw_only[@]}"
+gm_render only-default-network-policy "${gw_only[@]}" --set metrics.serviceMonitor.enabled=true --set 'networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus'
+gm_render only-enterprise -f "$chart/ci/default-values.yaml" "${gw_only[@]}" --set edition=enterprise --set networkPolicy.gatewaySelectors=null
+"$python" "$root/scripts/chart-policy-check.py" "$gm_out/both.yaml" || fail "gateway with the data plane"
+"$python" "$root/scripts/chart-policy-check.py" --gateway-only "$gm_out"/only*.yaml || fail "gateway without the data plane"
+for f in "$gm_out/both.yaml" "$gm_out/only.yaml"; do
+  grep -q -- '- --gateway-namespace=app$' "$f" || fail "the controller does not get the gateway namespaces ($(basename "$f"))"
+  grep -q 'app.kubernetes.io/component\\":\\"controller' "$f" || fail "the proxies do not admit the controller pods ($(basename "$f"))"
+  grep -q 'app.kubernetes.io/name: fastwaf-gateway-proxy$' "$f" || fail "the controller NetworkPolicy has no egress to the gateway proxies ($(basename "$f"))"
+done
+[ "$(grep -c '^kind: Deployment$' "$gm_out/both.yaml")" = 2 ] || fail "gateway with the data plane does not render exactly the controller and data-plane Deployments"
+[ "$(grep -c '^kind: Deployment$' "$gm_out/only.yaml")" = 1 ] || fail "gateway without the data plane does not render exactly the controller Deployment"
+if grep -q '^kind: HorizontalPodAutoscaler$' "$gm_out/only.yaml"; then fail "an autoscaler is rendered without the data plane"; fi
+for kind in envoyGateway kgateway istio traefik; do
+  grep -A5 '"gateways": {' "$gm_out/only.yaml" | grep -q "\"$kind\": \"off\"" || fail "the $kind integration is not off without the data plane"
+done
+if grep -q 'envoyextensionpolicies\|trafficpolicies\|envoyfilters\|middlewares' "$gm_out/only.yaml"; then fail "glue rights are granted without the data plane"; fi
+s="$gm_out/only-default-network-policy.yaml"
+grep -q '^        - port: 9091$' "$s" || fail "the controller NetworkPolicy does not admit metrics scrapes on 9091"
+grep -q '^    - port: gateway-admin$' "$s" || fail "the ServiceMonitor does not scrape the gateway controller"
+"$helm" "${render[@]}" "${gw_only[@]}" --set metrics.prometheusRule.enabled=true --show-only templates/monitoring.yaml > "$gm_out/alerts-only.yaml"
+"$python" "$root/scripts/chart-alerts-check.py" "$gm_out/alerts-only.yaml" --gateway-only || fail "alert rules without the data plane"
+reject_gateway() {
+  local why="$1" message="$2"
+  shift 2
+  if "$helm" "${render[@]}" "$@" >/dev/null 2>"$gm_out/reject.err"; then
+    fail "accepted: $why"
+  fi
+  grep -qF "$message" "$gm_out/reject.err" || fail "refused for another reason: $why"
+  echo "rejected: $why"
+}
+reject_gateway "no data plane and no gateway" "dataplane.enabled=false needs gateway.enabled=true" --set dataplane.enabled=false
+reject_gateway "gateway TLS without the data plane" "tls.gateway.enabled needs dataplane.enabled=true" "${gw_only[@]}" --set tls.gateway.enabled=true
+reject_gateway "console without the data plane" "console.enabled needs dataplane.enabled=true" -f "$chart/ci/console-values.yaml" "${gw_only[@]}"
+reject_gateway "payload capture without the data plane" "payloadCapture.enabled needs dataplane.enabled=true" "${gw_only[@]}" --set edition=enterprise --set payloadCapture.enabled=true
+reject_gateway "route patching without the data plane" "controller.allowRoutePatch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.allowRoutePatch=true
+reject_gateway "a gateway integration without the data plane" "controller.config.gateways.istio=on needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.gateways.istio=on
+reject_gateway "Traefik patch mode without the data plane" "routeAttachment=patch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.traefik.routeAttachment=patch
+reject_gateway "removed gateway.controller values" "controller" "${gw_on[@]}" --set gateway.controller.replicas=1
+echo "gateway mode ok: one controller, with and without the data plane"
+
 echo "== values that must be rejected"
 reject() {
   local why="$1"
@@ -458,6 +510,6 @@ echo "== kubeconform (Kubernetes $k8s_version, strict)"
 "$kubeconform" -strict -summary -kubernetes-version "$k8s_version" \
   -schema-location "$k8s_schemas/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
   -schema-location "$crd_schemas/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
-  "$out"/*.yaml
+  "$out"/*.yaml "$gm_out"/both.yaml "$gm_out"/only*.yaml
 
 echo "chart check passed"

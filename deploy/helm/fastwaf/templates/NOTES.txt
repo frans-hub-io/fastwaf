@@ -5,6 +5,7 @@ Internal mTLS: {{ include "fastwaf.tlsMode" . }} (controller SAN {{ include "fas
 
 Check the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-controller
+{{- if .Values.dataplane.enabled }}
   kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-dataplane
 
 Data-plane pods turn Ready only after the leader controller has pushed the first snapshot.
@@ -12,6 +13,10 @@ Data-plane pods turn Ready only after the leader controller has pushed the first
 Gateways reach the data plane at:
   ext_proc / ext_authz (gRPC, h2c): fastwaf-dataplane.{{ .Release.Namespace }}.svc:9002
   forward-auth (HTTP):              fastwaf-dataplane.{{ .Release.Namespace }}.svc:8081
+{{- else }}
+
+dataplane.enabled is false: there is no shared data plane, and only FastWAF's own Gateways are served.
+{{- end }}
 
 Next: create a FastWafPolicy that targets a Gateway or an HTTPRoute, then check
   kubectl get fastwafpolicies -A
@@ -46,7 +51,7 @@ WARNING: metrics.serviceMonitor is enabled but networkPolicy.metricsFrom is empt
 {{- end }}
 {{- else }}
 
-WARNING: networkPolicy.enabled is false. The data plane ports are reachable from any pod.
+WARNING: networkPolicy.enabled is false. The {{ ternary "data plane" "controller" .Values.dataplane.enabled }} ports are reachable from any pod.
 {{- end }}
 {{- if eq (include "fastwaf.tlsMode" .) "helm" }}
 
@@ -60,8 +65,7 @@ They are renewed by any helm upgrade run within {{ .Values.tls.internal.helm.ren
 
 FastWAF Gateway (HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute) is enabled.
   GatewayClass: {{ $g.className }} (controllerName fastwaf.franshub.io/gateway)
-  Controller:   deployment/fastwaf-gateway-controller, {{ $g.controller.replicas }} replica(s)
-  kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-gateway-controller
+  Controller:   deployment/fastwaf-controller runs the WAF controller and the gateway controller
   kubectl get gatewayclass {{ $g.className }}
 
 Each Gateway of the class gets its own proxy Deployment and Service (fwgw-<hash>) in {{ .Release.Namespace }}:

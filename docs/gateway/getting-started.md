@@ -26,13 +26,12 @@ helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version "$VERSI
   --namespace fastwaf-system --create-namespace \
   --set gateway.enabled=true --set 'gateway.namespaces={iot}' \
   --set gateway.proxy.serviceType=ClusterIP --set gateway.proxy.replicas=1 \
-  --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"no-http-gateway"}}}]'
-kubectl -n fastwaf-system rollout status deployment/fastwaf-gateway-controller
+  --set dataplane.enabled=false
+kubectl -n fastwaf-system rollout status deployment/fastwaf-controller
 kubectl get gatewayclass fastwaf
 ```
 
-The chart also installs the HTTP WAF, which needs `networkPolicy.gatewaySelectors`; with no HTTP gateway in this
-cluster, a selector that matches nothing is fine. `gateway.namespaces` lists the namespaces whose Gateways may use
+`dataplane.enabled=false` leaves out the shared data plane, which only other gateways use. `gateway.namespaces` lists the namespaces whose Gateways may use
 certificate Secrets. Gateways of the class are accepted only in namespaces labelled
 `fastwaf.franshub.io/gateway-class=fastwaf` (see [Security model](security-model.md)); the next step labels `iot`.
 

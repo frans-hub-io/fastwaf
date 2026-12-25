@@ -1,26 +1,24 @@
 # Metrics and alerts
 
-The gateway controller and every proxy pod serve Prometheus metrics on port 9090 at `/metrics`, with `/healthz` and
+The gateway controller serves Prometheus metrics on port 9091 and every proxy pod on port 9090, at `/metrics`, with `/healthz` and
 `/readyz`. Label values come from listener names, Gateway names and fixed sets; client addresses, client ids and
 topics are never labels.
 
 ## Scraping
 
-The chart does not scrape the gateway. With the Prometheus Operator, one `PodMonitor` covers the controller and the
-proxies:
+With `metrics.serviceMonitor.enabled` the chart scrapes the controller: the WAF controller on 9090 and the gateway
+controller on 9091. It does not scrape the proxies. With the Prometheus Operator, one `PodMonitor` covers them:
 
 ```yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
-  name: fastwaf-gateway
+  name: fastwaf-gateway-proxy
   namespace: fastwaf-system
 spec:
   selector:
-    matchExpressions:
-      - key: app.kubernetes.io/name
-        operator: In
-        values: [fastwaf, fastwaf-gateway-proxy]
+    matchLabels:
+      app.kubernetes.io/name: fastwaf-gateway-proxy
   podMetricsEndpoints:
     - targetPort: 9090
       path: /metrics
@@ -28,7 +26,7 @@ spec:
 ```
 
 The proxies' NetworkPolicy admits scrapes from `gateway.networkPolicy.monitoringSelectors`; the controller's from
-`networkPolicy.metricsFrom`. The selector above also matches the HTTP WAF pods, which serve the same port.
+`networkPolicy.metricsFrom`.
 
 ## Proxy
 

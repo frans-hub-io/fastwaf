@@ -3,15 +3,25 @@
 | | Gateway controller | Proxy |
 |---|---|---|
 | Command | `fastwaf gateway controller` | `fastwaf gateway proxy` |
-| Deployment | `fastwaf-gateway-controller`, created by the chart | `fwgw-<hash>`, one per Gateway, created by the controller |
-| Replicas | 2 by default, one leader (Lease `fastwaf-gateway-controller`) | `gateway.proxy.replicas` (2 by default), all serve |
-| Kubernetes API | yes (its own ServiceAccount) | no: no service account token, no RBAC |
+| Deployment | `fastwaf-controller`, created by the chart | `fwgw-<hash>`, one per Gateway, created by the controller |
+| Replicas | 2 by default, one leader (Lease `fastwaf-controller`) | `gateway.proxy.replicas` (2 by default), all serve |
+| Kubernetes API | yes (ServiceAccount `fastwaf-controller`) | no: no service account token, no RBAC |
 | Identity | client certificate `fastwaf-gateway-controller.<namespace>.svc` | one server certificate per Gateway, issued by the controller, naming the Gateway's uid |
 | Egress | API server, proxies on 9444 | only the pods behind each backend Service, on their target ports |
 | Job | watches Gateway API objects and the FastWAF gateway kinds, writes status and events, provisions the proxies, pushes snapshots | accepts connections, applies limits and policy, forwards to backends, serves metrics |
 
-Both run from the `fastwaf` image. The controller and data plane of the WAF for other gateways are separate
-Deployments.
+Both run from the `fastwaf` image.
+
+## One controller
+
+The controller Deployment runs one process with two parts. The WAF controller compiles the `FastWafPolicy` objects and
+writes their status. The gateway controller provisions the proxies and pushes their snapshots. The gateway controller
+follows the leader election of the WAF controller, so the leader compiles the policies and publishes the Gateways.
+
+The WAF controller also serves other gateways through the shared data plane, a separate Deployment. An installation
+that only serves FastWAF's own Gateways leaves it out with `dataplane.enabled: false`.
+
+The process has two admin ports: 9090 for the WAF controller and 9091 for the gateway controller.
 
 ## One proxy Deployment per Gateway
 
