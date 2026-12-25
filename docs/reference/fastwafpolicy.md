@@ -178,18 +178,14 @@ Positive model from OpenAPI specs.
 |---|---|---|---|---|---|
 | `openapi` | object |  |  |  |  |
 | `openapi.sources` | []object |  |  | maxItems 16 | Specs (replace the whole list when merged). |
+| `openapi.sources[].apiSpecRef` | object |  |  |  | `FastWafApiSpec` object. Another namespace needs a ReferenceGrant. |
+| `openapi.sources[].apiSpecRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `openapi.sources[].apiSpecRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].basePath` | string |  |  | minLength 1; maxLength 1024; pattern `^/` | Base path override. |
-| `openapi.sources[].configMapRef` | object |  |  |  | ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].file` | object |  |  |  | File under the controller's spec root. |
 | `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. The first segment is the policy's namespace (`<namespace>/<file>`) or a directory shared with every namespace by the controller configuration (`sources.fileSourcesSharedDirs`). |
 | `openapi.sources[].git` | object |  |  |  | Git source (Enterprise). |
-| `openapi.sources[].git.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
-| `openapi.sources[].git.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].git.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].git.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].git.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].git.commit` | string |  |  | pattern `^[a-f0-9]{40}$` | Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without it, the commit is fetched directly. |
 | `openapi.sources[].git.path` | string | yes |  | minLength 1; maxLength 1024 | Path of the document in the repository. |
 | `openapi.sources[].git.ref` | string |  |  | minLength 1; maxLength 255; pattern `^[A-Za-z0-9._/-]+$` | Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`. |
@@ -200,10 +196,7 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].matchHosts` | boolean |  |  |  | Match `:authority` against the spec's server hosts (default false). |
 | `openapi.sources[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Source name (unique in the list). |
 | `openapi.sources[].oci` | object |  |  |  | OCI source (Enterprise). |
-| `openapi.sources[].oci.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
-| `openapi.sources[].oci.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].oci.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].oci.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].oci.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].oci.digest` | string |  |  | pattern `^sha256:[a-f0-9]{64}$` | Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must hash to it (a tag in `reference` is then informational). |
 | `openapi.sources[].oci.file` | string |  |  | minLength 1; maxLength 255 | Layer to read: the one whose `org.opencontainers.image.title` annotation equals this name; default the only layer. |
 | `openapi.sources[].oci.plainHttp` | boolean |  |  |  | Plain HTTP to the registry (only when the controller allows `http`). |
@@ -214,16 +207,10 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].sha256` | string |  |  | pattern `^[a-f0-9]{64}$` | Expected sha256 of the document (hex). |
 | `openapi.sources[].signature` | object |  |  |  | Signature verification of remote sources (Enterprise). |
 | `openapi.sources[].signature.path` | string |  |  | minLength 1; maxLength 1024 | `git` sources: path of the detached signature in the repository (default `<path>.sig`). |
-| `openapi.sources[].signature.publicKeyRef` | object | yes |  |  | Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a ReferenceGrant. |
-| `openapi.sources[].signature.publicKeyRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].signature.publicKeyRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].signature.publicKeyRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].signature.publicKey` | string | yes |  | minLength 1; maxLength 8192 | Public key (PEM, ECDSA P-256 or Ed25519, at most 8 KiB). |
 | `openapi.sources[].signature.url` | string |  |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | `url` sources: URL of the detached signature (default `<url>.sig`). |
 | `openapi.sources[].url` | object |  |  |  | URL source (Enterprise). |
-| `openapi.sources[].url.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a ReferenceGrant. |
-| `openapi.sources[].url.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].url.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].url.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
 | `openapi.sources[].url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `openapi.sources[].url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
@@ -242,10 +229,17 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `openapi.sources` | `self.all(a, self.exists_one(b, a.name == b.name))` | source names must be unique |
-| `openapi.sources[]` | `[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of configMapRef, inline, file, url, git, oci is required |
+| `openapi.sources[]` | `[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of apiSpecRef, inline, file, url, git, oci is required |
 | `openapi.sources[].file.path` | `!self.startsWith('/') && !self.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
 | `openapi.sources[].git` | `!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
+| `openapi.sources[].git` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].git.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
+| `openapi.sources[].oci` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].oci.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `openapi.sources[].refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
+| `openapi.sources[].signature.publicKey` | `self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')` | publicKey must hold a PEM public key |
+| `openapi.sources[].url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
 | `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
@@ -318,11 +312,9 @@ Signature (rule set) settings.
 | `signatures.inboundThreshold` | integer (int64) |  |  | min 1; max 1000 | Inbound anomaly threshold 1–1000 (default 5). |
 | `signatures.inspectVendorCookies` | boolean |  |  |  | Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures unless the operation declares the cookie). |
 | `signatures.ruleSet` | string |  |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Embedded rule set (default `crs-v4`). |
-| `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | User rule sets. |
-| `signatures.ruleSetRefs[].configMapRef` | object | yes |  |  | ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`). |
-| `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | Custom signatures: `FastWafRuleSet` objects of type `signatures`. Another namespace needs a ReferenceGrant. |
+| `signatures.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `signatures.ruleSetRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `signatures.typeAware` | boolean |  |  |  | Type-aware scanning (default true). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -403,24 +395,21 @@ Turns off whole packs or single pack rules (the only way to skip a pack rule).
 
 ### virtualPatchRefs
 
-CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
-stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
-unique by `pack`).
+CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
+virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
+them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `virtualPatchRefs` | []object |  |  | maxItems 16 |  |
-| `virtualPatchRefs[].configMapRef` | object | yes |  |  | ConfigMap holding the pack; cross-namespace only with a ReferenceGrant. |
-| `virtualPatchRefs[].configMapRef.key` | string |  |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData`; default `<pack>.yaml`. |
-| `virtualPatchRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `virtualPatchRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
-| `virtualPatchRefs[].pack` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Pack id; must equal the pack document's `metadata.name` (merge key). |
+| `virtualPatchRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `virtualPatchRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.pack == b.pack))` | virtualPatchRefs must be unique by pack |
+| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.name == b.name))` | virtualPatchRefs must be unique by name |
 
 ### virtualPatches
 

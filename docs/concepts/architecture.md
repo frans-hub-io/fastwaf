@@ -15,7 +15,7 @@ flowchart LR
     GW --> DP2
     CTRL -- "snapshots, mTLS :9444" --> DP1
     CTRL --> DP2
-    CTRL <-- "watch policies, routes, ConfigMaps<br/>write gateway glue, status" --> API
+    CTRL <-- "watch policies, specs, rule sets, routes<br/>write gateway glue, status" --> API
 ```
 
 ## The gateway calls FastWAF
@@ -39,7 +39,7 @@ Both are the same binary and image, started with a different subcommand, and run
 | Replicas | 2 by default, one leader | 2 by default, all serve |
 | Talks to Kubernetes API | yes | no (no service account token) |
 | Egress | API server, DNS, data-plane pods | none |
-| Job | watches `FastWafPolicy`, Gateways, routes, ConfigMaps; resolves OpenAPI sources; merges and compiles policies; writes gateway glue and status; pushes snapshots; evaluates the Enterprise license | inspects requests; applies snapshots atomically; serves metrics and health |
+| Job | watches `FastWafPolicy`, `FastWafApiSpec`, `FastWafRuleSet`, `FastWafInstallation`, Gateways and routes; resolves OpenAPI sources; merges and compiles policies; writes gateway glue and status; pushes snapshots; evaluates the Enterprise license | inspects requests; applies snapshots atomically; serves metrics and health |
 
 Only the leader writes to the API and pushes snapshots; followers keep their caches warm and serve health only.
 
@@ -55,6 +55,9 @@ the objects a data-plane pod does not already have, so changing one exclusion do
   snapshot that was current when it started and keeps it until it ends.
 - A snapshot that fails to apply is rejected and the last good one keeps serving; the controller reports
   `Programmed=False` with reason `ApplyFailed`.
+- The controller stores the last good policies, with the documents they were built from, in its namespace before it
+  publishes them. After a restart it reads them first, so a policy whose specification or rule set has disappeared
+  keeps protecting as before.
 - With the controller unreachable the data plane keeps serving its last snapshot indefinitely. The metric
   `fastwaf_snapshot_age_seconds` grows and a chart alert fires.
 - A data-plane pod is Ready only after its first successful apply. Before the first snapshot, requests get the

@@ -24,11 +24,12 @@ only after the glue is gone, otherwise a closed failure mode makes the gateway a
 helm uninstall fastwaf -n fastwaf-system
 ```
 
-By default (`crds.keep: true`) the CRD carries `helm.sh/resource-policy: keep`, so the CRD and any remaining
-policies stay. To delete them too:
+By default (`crds.keep: true`) the CRDs carry `helm.sh/resource-policy: keep`, so the CRDs and any remaining
+objects stay. To delete them too:
 
 ```sh
-kubectl delete crd fastwafpolicies.fastwaf.franshub.io
+kubectl delete crd fastwafpolicies.fastwaf.franshub.io fastwafapispecs.fastwaf.franshub.io \
+  fastwafrulesets.fastwaf.franshub.io fastwafinstallations.fastwaf.franshub.io
 ```
 
 The controller writes a few objects at run time that Helm does not own, so they stay after `helm uninstall`:
@@ -36,6 +37,8 @@ The controller writes a few objects at run time that Helm does not own, so they 
 | Object | In namespace `fastwaf-system` |
 |---|---|
 | ConfigMap `fastwaf-controller-state` | the controller's persisted state |
+| ConfigMaps `fastwaf-last-good-<n>` | the last good policies and their documents |
+| FastWafRuleSets labelled `app.kubernetes.io/managed-by: fastwaf-controller` | the installed CVE rule packs |
 | ConfigMap `fastwaf-entitlements` | the edition and license state the controller publishes (also in Community) |
 | ConfigMap `fastwaf-license-state` | Enterprise edition only |
 | Lease `fastwaf-controller` | leader election |

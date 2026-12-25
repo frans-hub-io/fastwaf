@@ -30,8 +30,8 @@ It is never in the request path. When the console is down, protection and the da
   with generations) and, once per API model, the operation catalogue (method, path template, operation id). It never
   receives rule bodies or specification documents. The overview shows the per-pod sync state and lists pods that run
   different snapshots for more than 90 seconds; data taken from a pod names the pod and the snapshot epoch and sequence.
-- **Policies with ConfigMap, file or remote sources.** The console reads no ConfigMap except `fastwaf-entitlements`, so
-  it plans such policies with stand-ins for the sources it cannot read (an empty OpenAPI document under the same name,
+- **Policies with `FastWafApiSpec`, rule set, file or remote sources.** The console plans such policies with stand-ins for
+  the sources it does not read (an empty OpenAPI document under the same name,
   rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the effective
   digest is then taken from the pods (marked `approximate`, with the stood-in sources listed), and the pods are
   compared by contributing policies and generations instead of by digest. The operation table of such a specification

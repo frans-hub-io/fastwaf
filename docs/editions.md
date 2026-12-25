@@ -18,7 +18,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
 | CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`); the same rules in both editions, released in signed rule packs | yes | yes |
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
-| Specification sources: ConfigMap, inline, file | yes | yes |
+| Specification sources: `FastWafApiSpec`, inline, file | yes | yes |
 | Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |

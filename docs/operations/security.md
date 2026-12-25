@@ -12,8 +12,11 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
   Limit who may create Gateways of FastWAF-covered classes, and use `allowedRoutes` on platform Gateways.
 - Review changes to `staticRules` with action `allow`, `exclusions` and `oversizeAction: allowUninspected`: they
   reduce protection. All of them require a `comment` so reviewers see the intent.
-- Restrict write access to ConfigMaps that hold specifications and rule sets in the namespaces the controller reads.
-- Install FastWAF in a namespace of its own and keep other workloads' ConfigMaps out of it. With `edition: enterprise`
+- Grant write access to `fastwafapispecs` and `fastwafrulesets` only to the teams that own the policies using them.
+- Only platform administrators may write the cluster-scoped `FastWafInstallation`: it changes the settings of every team.
+  No role in the chart that a tenant could get grants write access to it.
+- Install FastWAF in a namespace of its own and keep other workloads and their users out of it. The controller keeps the last
+  good policies and their specifications there in ConfigMaps. With `edition: enterprise`
   the controller stores the accepted Enterprise settings of each policy in a ConfigMap named after the policy's uid,
   so its Role allows ConfigMap updates and deletes in that namespace.
 

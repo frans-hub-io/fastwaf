@@ -8,7 +8,7 @@ remote file inclusion, protocol attacks, scanners and more.
 | Rule set | Where it comes from |
 |---|---|
 | `crs-v4` (default, built in) | OWASP Core Rule Set v4.31.0 translated to the [native rule format](../reference/rule-format.md); embedded in the binary |
-| your own | native rule files in a ConfigMap, referenced with `signatures.ruleSetRefs` (up to 8) |
+| your own | [`FastWafRuleSet`](../reference/configuration-objects.md#fastwafruleset) objects of type `signatures`, referenced with `signatures.ruleSetRefs` (up to 8) |
 
 Rules for known vulnerabilities in protected products are not signatures: they ship as
 [CVE rule packs](cve-packs.md), which run as virtual patches and are not affected by the tuning on this page.

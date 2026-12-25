@@ -87,8 +87,7 @@ optional Prometheus Operator and Grafana objects.
 
 ## CVE rule packs
 
-The chart renders the shipped CVE rule packs (`files/cve/`, a copy of `rules/cve/` kept in sync by
-`scripts/sync-chart-packs.sh`) into the ConfigMap `cvePacks.configMapName` (`fastwaf-cve-packs`) in
+The controller installs the CVE rule packs of its version as `FastWafRuleSet` objects in
 the release namespace. A pack is a set of virtual patches for one product: its rules run before
 routing, block on a single hit, and are not affected by exclusions, signature families, type-aware
 scanning, the anomaly threshold, `x-fastwaf-skip-signatures` or a static `allow`. Pack rules never
@@ -96,31 +95,29 @@ expire; a pack update replaces them. The documentation page `docs/concepts/cve-p
 them in full.
 
 The packs shipped with FastWAF are on by default and their rules block: every FastWafPolicy and the
-baseline policy for unmapped requests apply every pack of the ConfigMap, with no reference in the
-policy and no ReferenceGrant. The chart passes `cvePacks: {configMap, default}` to the controller
-configuration.
+baseline policy for unmapped requests apply every installed pack, with no reference in the policy and no
+ReferenceGrant.
 
 Turn packs off for the installation:
 
-- `cvePacks.packs.<pack>.enabled: false` leaves one pack out of the ConfigMap;
+- `cvePacks.packs.<pack>.enabled: false` does not install one pack;
 - `cvePacks.packs.<pack>.stage: count` keeps a pack but only logs its hits;
 - `cvePacks.default: false` stops applying the packs by default (policies can still reference
   them with `virtualPatchRefs`);
-- `cvePacks.install: false` renders no ConfigMap and applies no pack by default.
+- `cvePacks.install: false` installs no pack and applies none by default.
 
-To use a newer pack than the chart ships, without upgrading FastWAF, set `cvePacks.source: external`: the chart
-then renders no ConfigMap and the controller reads the one you create under `cvePacks.configMapName`, filled from a
+To use a newer pack than your version ships, set `cvePacks.source: external`: the controller then writes no packs, and
+you keep the labelled `FastWafRuleSet` objects of the release namespace yourself, made from a
 [rule pack release](https://github.com/frans-hub-io/fastwaf/blob/main/docs/operations/releases.md#rule-pack-releases):
 
 ```sh
 tar -xzf fastwaf-rules-1.2.0.tar.gz
-kubectl -n fastwaf-system create configmap fastwaf-cve-packs \
-  --from-file=fastwaf-rules-1.2.0/cve --dry-run=client -o yaml | kubectl apply -f -
+fastwaf migrate config-maps --file fastwaf-rules-1.2.0/cve \
+  --namespace fastwaf-system --default-packs | kubectl apply --server-side --force-conflicts -f -
 ```
 
-Switching from `chart` to `external` makes Helm delete the ConfigMap it rendered before, and no pack applies until
-the new one exists: create it before the upgrade under another name and switch `cvePacks.configMapName` in the same
-upgrade. `cvePacks.source: chart` (the default) renders the shipped packs.
+The packs installed before the switch stay until you replace them. `cvePacks.source: builtin` (the default) lets the
+controller install and update its own packs.
 
 Turn packs off for one policy (a more specific level replaces the value, Gateway `overrides` win):
 
@@ -143,9 +140,9 @@ spec:
 `virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. A Gateway policy keeps a
 pack on for every route with `overrides: {mode: enforce-known, virtualPatchOverrides: {enforcedPacks:
 [strapi]}}`; route policies then cannot turn it off. A policy can also name a
-pack explicitly with `virtualPatchRefs` (for example a pack kept in its own ConfigMap); an explicit
-reference wins over the installed pack with the same name. Policies that reference the chart's
-ConfigMap from other namespaces need a ReferenceGrant; list their namespaces in
+pack explicitly with `virtualPatchRefs` (for example a pack kept in the policy's namespace); an explicit
+reference wins over the installed pack with the same name. Policies that reference the installed
+packs from other namespaces need a ReferenceGrant; list their namespaces in
 `cvePacks.referenceGrantNamespaces` and the chart renders one. The policy status lists the packs that
 apply with their versions and `source: default` or `source: explicit`
 (`status.virtualPatchPacks`) and carries the condition `fastwaf.franshub.io/VirtualPatchPacks`.
@@ -361,11 +358,11 @@ binding. The controller RBAC is the set its envtest exercises:
 
 | Scope | Rules |
 |---|---|
-| ClusterRole | Gateway API gatewayclasses and referencegrants get/list/watch; namespaces get on `kube-system` (cluster id); namespaces get/list/watch (labels for listener `allowedRoutes` selectors; with `watchNamespaces` only those namespaces by name); events.k8s.io events create/patch |
-| ClusterRole, only without `watchNamespaces` | gateways, httproutes, grpcroutes, fastwafpolicies and configmaps get/list/watch; gateways/status and fastwafpolicies/status patch; httproutes patch only with `traefik.routeAttachment: patch`; glue objects (below) |
+| ClusterRole | Gateway API gatewayclasses and referencegrants get/list/watch; namespaces get on `kube-system` (cluster id); namespaces get/list/watch (labels for listener `allowedRoutes` selectors; with `watchNamespaces` only those namespaces by name); events.k8s.io events create/patch; fastwafinstallations get/list/watch and status patch (no role of the chart writes the object) |
+| ClusterRole, only without `watchNamespaces` | gateways, httproutes, grpcroutes, fastwafpolicies, fastwafapispecs and fastwafrulesets get/list/watch; gateways/status and the status of these kinds patch; httproutes patch only with `traefik.routeAttachment: patch` or `controller.allowRoutePatch`; glue objects (below) |
 | Role `fastwaf-controller-watch`, each of `watchNamespaces` | the same read and status rules, per namespace |
 | Role `fastwaf-controller-glue`, each glue namespace (with `watchNamespaces`) | policy and Gateway glue objects (below) without the data-plane kinds; `envoyfilters` is left out in `istio.rootNamespace` unless `glueNamespaces` lists it |
-| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); configmaps get/list/watch/create, update/delete only on `fastwaf-controller-state`, `fastwaf-license-state` and `fastwaf-entitlements`; referencegrants create, update/patch/delete only on `fastwaf-glue`, `fastwaf-glue-2` … `fastwaf-glue-64`; with `watchNamespaces` also the data-plane glue kinds (kgateway backendconfigpolicies, Istio destinationrules) |
+| Role (release namespace) | leases create, get/update on the lease name; pods list/watch (data-plane discovery); configmaps get/list/watch/create, update/delete only on `fastwaf-controller-state`, `fastwaf-license-state`, `fastwaf-entitlements` and `fastwaf-last-good-0` … `fastwaf-last-good-63`; fastwafrulesets get/list/watch/create/patch/delete (the installed CVE rule packs); referencegrants create, update/patch/delete only on `fastwaf-glue`, `fastwaf-glue-2` … `fastwaf-glue-64`; with `watchNamespaces` also the data-plane glue kinds (kgateway backendconfigpolicies, Istio destinationrules) |
 | Role, Enterprise only | secrets get/list/watch on the license Secret name; configmaps update/delete (the accepted Enterprise subsets `fastwaf-ee-accepted-<policy uid>` cannot be named in RBAC; the controller only updates or deletes ConfigMaps it finds by the `fastwaf.franshub.io/state=accepted-subset` label) |
 
 Glue objects are get/list/watch/create/update/patch/delete, per gateway unless
@@ -475,6 +472,7 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
 | `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
 | `controller.config` | `{}` | controller configuration (contract 10.2), validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`, `remote`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
+| `controller.allowRoutePatch` | `false` | grant the controller `patch` on HTTPRoutes, so that a `FastWafInstallation` can choose `traefik.routeAttachment: patch` |
 | `controller.config.glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces that get glue write rights (policy namespaces and the namespaces of their Gateways); rejected without `watchNamespaces` |
 | `controller.config.istio.rootNamespace` | `istio-system` | Istio mesh root namespace; `envoyfilters` rights there only when `glueNamespaces` lists it |
 | `controller.config.installationId` | `""` (= release namespace) | value of the `fastwaf.franshub.io/installation` label on glue; leftover glue is deleted only with this id |
@@ -555,12 +553,12 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `otel.headers.existingSecret` / `key` | `""` / `headers` | Secret key holding `OTEL_EXPORTER_OTLP_HEADERS` (`name=value,name2=value2`, values percent-encoded), for collector credentials |
 | `otel.tls.existingSecret` / `caKey` / `clientCertificate` | `""` / `ca.crt` / `false` | Secret mounted at `/etc/fastwaf/otel-tls` for an `https://` endpoint: `caKey` is trusted in addition to the system roots (`OTEL_EXPORTER_OTLP_CERTIFICATE`); `clientCertificate: true` presents `tls.crt` and `tls.key` (mutual TLS) |
 | `crds.install` / `crds.keep` | `true` / `true` | |
-| `cvePacks.install` | `true` | render the shipped CVE rule packs into a ConfigMap in the release namespace |
-| `cvePacks.configMapName` | `fastwaf-cve-packs` | name of that ConfigMap (`virtualPatchRefs[].configMapRef.name`) |
-| `cvePacks.default` | `true` | apply every pack of the ConfigMap to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
-| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | include the pack (it then applies by default); a name without a shipped file fails the install |
+| `cvePacks.install` | `true` | install CVE rule packs as `FastWafRuleSet` objects in the release namespace |
+| `cvePacks.source` | `builtin` | `builtin`: the controller installs and updates the packs of its version; `external`: you keep the labelled objects yourself |
+| `cvePacks.default` | `true` | apply every installed pack to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
+| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | install the pack (it then applies by default); an unknown name fails the install |
 | `cvePacks.packs.<pack>.stage` | `block` | `count` makes every rule of the pack only log; `block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
-| `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may read the ConfigMap; renders a ReferenceGrant when not empty |
+| `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may reference the installed packs; renders a ReferenceGrant when not empty |
 | `console.enabled` | `false` | Enterprise console (see [Console](#console-enterprise)); needs `edition: enterprise` |
 | `console.namespace` / `createNamespace` | `fastwaf-console` / `false` | the console's own namespace (must differ from the release namespace); `createNamespace` renders it |
 | `console.clusterName` / `environment` / `publicUrl` | `""` / `production` / `""` | cluster name shown in the console and its audit (required); `production` or `nonProduction`; public URL (required with OIDC) |

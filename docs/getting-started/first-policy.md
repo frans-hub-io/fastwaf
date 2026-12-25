@@ -141,12 +141,22 @@ paths:
 YAML
 ```
 
-Store the OpenAPI document in a ConfigMap (at most 1 MiB; use `binaryData` with gzip for larger ones, or the
-`file` source for very large documents: a file under `/etc/fastwaf/specs/<policy namespace>/`, mounted with
-`controller.specVolumes`) and reference it:
+Store the OpenAPI document in a [`FastWafApiSpec`](../reference/configuration-objects.md#fastwafapispec) (text up to
+1 MiB, or gzip for larger ones; the `file` source is for very large documents: a file under
+`/etc/fastwaf/specs/<policy namespace>/`, mounted with `controller.specVolumes`) and reference it:
 
 ```sh
-kubectl -n shop create configmap orders-openapi --from-file=openapi.yaml=./openapi.yaml
+{ cat <<'YAML'; sed 's/^/    /' openapi.yaml; } | kubectl apply --server-side -f -
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafApiSpec
+metadata:
+  name: orders-openapi
+  namespace: shop
+spec:
+  document: |
+YAML
+kubectl -n shop get fastwafapispec orders-openapi
+
 kubectl apply -f - <<'YAML'
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -163,7 +173,7 @@ spec:
     openapi:
       sources:
         - name: orders
-          configMapRef: {name: orders-openapi, key: openapi.yaml}
+          apiSpecRef: {name: orders-openapi}
           basePath: /api
     signatures:
       detectionParanoia: 2
