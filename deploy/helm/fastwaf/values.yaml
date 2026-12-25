@@ -168,6 +168,7 @@ networkPolicy:
         k8s-app: kube-dns
   otelEgress: []
   siemEgress: []
+  feedEgress: []
   controllerExtraEgress: []
 
 license:
@@ -177,6 +178,36 @@ license:
 siem:
   clusterName: ""
   destinations: []
+
+feed:
+  enabled: false
+  schedule: "17 * * * *"
+  source:
+    url: ""
+    oci: ""
+    existingSecret: ""
+    credentials: false
+    customCa: false
+    allowedCIDRs: []
+  publicKey: ""
+  stagingHours: 24
+  virtualPatches:
+    enabled: true
+    packs: {}
+  ipReputation:
+    enabled: false
+    stage: block
+    version: ""
+    except: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
 
 payloadCapture:
   enabled: false

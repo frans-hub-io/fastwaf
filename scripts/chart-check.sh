@@ -17,7 +17,7 @@ k8s_schemas="${K8S_SCHEMA_DIR:-$work/k8s-schemas}"
 crd_schemas="${CRD_SCHEMA_DIR:-$work/crd-schemas}"
 schema_repo="https://raw.githubusercontent.com/yannh/kubernetes-json-schema"
 schema_commit="${K8S_SCHEMA_COMMIT:-8f3a9bddccbbf525cf0ec3580f752659011e1fa8}"
-k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 namespace-v1 job-batch-v1 statefulset-apps-v1"
+k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 namespace-v1 job-batch-v1 cronjob-batch-v1 statefulset-apps-v1"
 k8s_local_kinds="customresourcedefinition-apiextensions-v1 _definitions"
 crd_sources=(
   "cert-manager.crds.yaml|https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml|29810b2a84c8ee0731a79679ee1dfd7e93cd750eb0244542eec47fa8700f2749"

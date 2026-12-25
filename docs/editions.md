@@ -26,7 +26,8 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
 | GraphQL with a schema, gRPC with descriptors | | yes (later release) |
 | Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
-| Signed virtual-patch feed: rules pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback, a response service level; IP reputation | | yes (later release) |
+| [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
+| Response service level for new CVE rules | | yes (later release) |
 | Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
 | Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
@@ -38,7 +39,7 @@ The principle: *protecting traffic is free; managing, scaling, protecting data a
 | Long-term support branches, support with a service level | | yes |
 
 CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The
-Enterprise feed adds delivery (automatic, staged and pinned) and a service level, not different rules. See
+Enterprise feed adds delivery (automatic, staged and pinned), not different rules. See
 [how new rules arrive](operations/releases.md#how-new-cve-rules-arrive).
 
 "Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise

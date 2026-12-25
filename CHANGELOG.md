@@ -19,6 +19,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   requirement 6.4 and the OWASP Top 10, to print or export as signed JSON.
 - SIEM export (Enterprise, `export.siem`): the data plane sends decisions to syslog over TLS, Splunk HEC and HTTPS
   webhooks as ECS or OCSF (`siem.destinations`), through bounded queues that never hold up a request.
+- Rule feed (Enterprise, `feeds.virtualPatches`, `feeds.ipReputation`): `fastwaf feed sync` installs CVE rule packs and
+  an IP reputation list from a signed feed over HTTPS or OCI (`feed`), counts new rules before they block, refuses
+  downgrades, and supports pinning and going back.
 
 ### Changed
 

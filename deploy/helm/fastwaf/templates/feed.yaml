@@ -1,0 +1,189 @@
+{{- if .Values.feed.enabled }}
+{{- $f := .Values.feed -}}
+{{- $config := include "fastwaf.feedConfig" . -}}
+{{- $labels := include "fastwaf.componentLabels" (dict "root" . "component" "feed") -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fastwaf-feed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fastwaf-feed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafrulesets]
+    verbs: [get, list, create, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fastwaf-feed-state]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fastwaf-feed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fastwaf-feed
+subjects:
+  - kind: ServiceAccount
+    name: fastwaf-feed
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-feed-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  feed.yaml: |
+    {{- $config | nindent 4 }}
+  key.pub: |
+    {{- $f.publicKey | trim | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastwaf-feed-state
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fastwaf-feed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  schedule: {{ $f.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- $labels | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: fastwaf-feed
+          automountServiceAccountToken: true
+          enableServiceLinks: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "fastwaf.podSecurityContext" . | nindent 12 }}
+          containers:
+            - name: feed
+              image: {{ include "fastwaf.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args:
+                - feed
+                - sync
+              resources:
+                {{- toYaml $f.resources | nindent 16 }}
+              securityContext:
+                {{- include "fastwaf.containerSecurityContext" . | nindent 16 }}
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/fastwaf/feed
+                  readOnly: true
+                - name: entitlements
+                  mountPath: /etc/fastwaf/entitlements
+                  readOnly: true
+                {{- if $f.source.existingSecret }}
+                - name: source
+                  mountPath: /etc/fastwaf/feed-source
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: config
+              configMap:
+                name: fastwaf-feed-config
+            - name: entitlements
+              configMap:
+                name: fastwaf-entitlements
+                optional: true
+            {{- if $f.source.existingSecret }}
+            - name: source
+              secret:
+                secretName: {{ $f.source.existingSecret }}
+                defaultMode: 0440
+            {{- end }}
+          {{- with $f.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $f.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fastwaf-feed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fastwaf.selectorLabels" (dict "root" . "component" "feed") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        {{- range $np.kubeApiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $np.kubeApiCIDRs }}
+      to:
+        {{- range $np.kubeApiCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    - to:
+        {{- toYaml (list $np.dnsSelector) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- with $np.feedEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

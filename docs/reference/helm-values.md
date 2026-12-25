@@ -86,11 +86,13 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
 | `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, both components (plus DNS for the data plane); needed for OTLP export while `networkPolicy.enabled` |
 | `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
+| `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
 | `siem.destinations` | `[]` | Enterprise: up to 8 SIEM destinations of the data plane; see [SIEM export](../operations/siem-export.md) |
 | `siem.clusterName` | `""` | cluster name in exported events (default `console.clusterName`) |
+| `feed.*` | off | Enterprise: signed CVE rule packs and IP reputation from a feed (`source`, `publicKey`, `schedule`, `stagingHours`, `virtualPatches`, `ipReputation`); see [Rule feed](../operations/rule-feed.md) |
 | `payloadCapture.enabled` | `false` | Enterprise: encrypted payload capture for policies that opt in (`payloadCapture.enabled` in the policy, feature `events.payloadCapture`); needs at least one key |
 | `payloadCapture.keys` | `[]` | up to 8 recipient public keys: `publicKey` (uncompressed P-256 point, base64), `label`, `namespaces` (policies of these namespaces may use the key; empty = all) |
 | `payloadCapture.activeKey` | `""` | key id used when a policy names no `keyId` (default: the first key) |

@@ -239,6 +239,40 @@ true
 {{- toPrettyJson $cfg -}}
 {{- end -}}
 
+{{- define "fastwaf.feedConfig" -}}
+{{- $f := .Values.feed -}}
+{{- if ne .Values.edition "enterprise" -}}
+{{- fail "feed.enabled needs edition: enterprise" -}}
+{{- end -}}
+{{- if not (contains "BEGIN PUBLIC KEY" $f.publicKey) -}}
+{{- fail "feed.publicKey must be the PEM public key the feed is signed with" -}}
+{{- end -}}
+{{- if eq (empty $f.source.url) (empty $f.source.oci) -}}
+{{- fail "feed.source needs url or oci, one of them" -}}
+{{- end -}}
+{{- if and $f.virtualPatches.enabled .Values.cvePacks.install (ne (.Values.cvePacks.source | default "") "external") -}}
+{{- fail "feed.virtualPatches needs cvePacks.source: external, so that one writer owns the packs" -}}
+{{- end -}}
+{{- if and $f.source.customCa (not $f.source.existingSecret) -}}
+{{- fail "feed.source.customCa needs feed.source.existingSecret" -}}
+{{- end -}}
+{{- $s := dict "allowedCIDRs" $f.source.allowedCIDRs -}}
+{{- with $f.source.url -}}{{- $_ := set $s "url" . -}}{{- end -}}
+{{- with $f.source.oci -}}{{- $_ := set $s "oci" . -}}{{- end -}}
+{{- if $f.source.customCa -}}{{- $_ := set $s "caFile" "/etc/fastwaf/feed-source/ca.crt" -}}{{- end -}}
+{{- if and $f.source.existingSecret $f.source.credentials -}}{{- $_ := set $s "credentialsDir" "/etc/fastwaf/feed-source" -}}{{- end -}}
+{{- $ip := pick $f.ipReputation "enabled" "stage" "except" -}}
+{{- with $f.ipReputation.version -}}{{- $_ := set $ip "version" . -}}{{- end -}}
+{{- toYaml (dict
+  "namespace" .Release.Namespace
+  "entitlementsFile" "/etc/fastwaf/entitlements/summary.json"
+  "publicKeyFile" "/etc/fastwaf/feed/key.pub"
+  "source" $s
+  "stagingHours" (int $f.stagingHours)
+  "virtualPatches" $f.virtualPatches
+  "ipReputation" $ip) -}}
+{{- end -}}
+
 {{- define "fastwaf.siemCluster" -}}
 {{- .Values.siem.clusterName | default .Values.console.clusterName -}}
 {{- end -}}

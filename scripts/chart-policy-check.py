@@ -17,7 +17,8 @@ the two leaf certificates have different CAs.
 
 Console (Enterprise, when rendered): the console Deployment and the migration Job meet the same
 Pod fields (the Job without probes); the console ServiceAccount is bound only to read verbs (plus
-its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements);
+its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements, and
+fastwaf-feed-state when the rule feed is rendered); the rule feed Role is fixed;
 the console container never mounts the schema-owner login; besides the two internal leaf
 Secrets, only the console collector certificate and the console CA (cert-manager mode, by
 design) may hold a private key.
@@ -88,6 +89,12 @@ def pod_errors(name, spec, probes=True):
     return errors
 
 
+FEED_RULES = [
+    {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafrulesets"], "verbs": ["get", "list", "create", "update"]},
+    {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["fastwaf-feed-state"], "verbs": ["get", "update"]},
+]
+
+
 def tls_errors(kinds, deployments):
     errors = []
     own = {}
@@ -131,7 +138,20 @@ def tls_errors(kinds, deployments):
     return errors
 
 
+def feed_errors(kinds):
+    errors = []
+    for r in kinds.get("Role", []) + kinds.get("ClusterRole", []):
+        if r["metadata"]["name"] != "fastwaf-feed":
+            continue
+        if r["kind"] != "Role" or r["rules"] != FEED_RULES:
+            errors.append("fastwaf-feed: rights other than its rule sets and its state ConfigMap")
+    return errors
+
+
 def console_errors(kinds, deployments):
+    console_maps = ["fastwaf-entitlements"]
+    if any(j["metadata"]["name"] == "fastwaf-feed" for j in kinds.get("CronJob", [])):
+        console_maps.append("fastwaf-feed-state")
     errors = []
     roles = {(r["kind"], r["metadata"].get("namespace", ""), r["metadata"]["name"]): r
              for r in kinds.get("Role", []) + kinds.get("ClusterRole", [])}
@@ -156,8 +176,8 @@ def console_errors(kinds, deployments):
                 continue
             if verbs - READ_VERBS:
                 errors.append(f"{label}: console grants {sorted(verbs - READ_VERBS)} on {sorted(resources)}")
-            if "configmaps" in resources and r.get("resourceNames") != ["fastwaf-entitlements"]:
-                errors.append(f"{label}: console reads ConfigMaps other than fastwaf-entitlements")
+            if "configmaps" in resources and r.get("resourceNames") != console_maps:
+                errors.append(f"{label}: console reads ConfigMaps other than {', '.join(console_maps)}")
     d = deployments.get("fastwaf-console")
     if d:
         for c in d["spec"]["template"]["spec"]["containers"]:
@@ -206,6 +226,9 @@ def check(path):
         errors += pod_errors(name, d["spec"]["template"]["spec"])
     for j in kinds.get("Job", []):
         errors += pod_errors(j["metadata"]["name"], j["spec"]["template"]["spec"], probes=False)
+    for j in kinds.get("CronJob", []):
+        errors += pod_errors(j["metadata"]["name"], j["spec"]["jobTemplate"]["spec"]["template"]["spec"], probes=False)
+    errors += feed_errors(kinds)
     dp = deployments.get("fastwaf-dataplane")
     if dp:
         spec = dp["spec"]["template"]["spec"]

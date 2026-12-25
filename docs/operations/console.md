@@ -18,8 +18,8 @@ It is never in the request path. When the console is down, protection and the da
 - **Own namespace and identity.** The console runs as its own Deployment (two replicas by default) in
   `console.namespace` (default `fastwaf-console`), with its own ServiceAccount and NetworkPolicy.
 - **Read-only towards Kubernetes.** It reads policies, Gateway API objects and events; in the release namespace it may
-  list pods (to find the data plane) and read one ConfigMap, `fastwaf-entitlements`. It writes nothing to the cluster
-  and never reads the license Secret.
+  list pods (to find the data plane) and read ConfigMap `fastwaf-entitlements`, and `fastwaf-feed-state` when the
+  [rule feed](rule-feed.md) is on. It writes nothing to the cluster and never reads the license Secret.
 - **Event store.** PostgreSQL that you run (`console.database.mode: external`), or a bundled single PostgreSQL for
   trials (`trial`). Raw events can go to a GreptimeDB you run instead (`console.database.events.engine: greptimedb`);
   PostgreSQL then still holds counters, rollups and the console audit.
@@ -31,7 +31,7 @@ It is never in the request path. When the console is down, protection and the da
   with generations) and, once per API model, the operation catalogue (method, path template, operation id). It never
   receives rule bodies or specification documents. The overview shows the per-pod sync state and lists pods that run
   different snapshots for more than 90 seconds; data taken from a pod names the pod and the snapshot epoch and sequence.
-- **Policies with ConfigMap, file or remote sources.** The console reads no ConfigMap except `fastwaf-entitlements`, so
+- **Policies with ConfigMap, file or remote sources.** The console reads no ConfigMap with rules or specifications, so
   it plans such policies with stand-ins for the sources it cannot read (an empty OpenAPI document under the same name,
   rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the effective
   digest is then taken from the pods (marked `approximate`, with the stood-in sources listed), and the pods are
