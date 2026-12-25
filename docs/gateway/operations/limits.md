@@ -32,6 +32,22 @@ A `FastWafListenerPolicy` may not go above the platform maxima in `gateway.proxy
 [Platform maxima](../reference/listenerpolicy.md#platform-maxima). How many Gateways a namespace may own, and how many
 routes and backends one Gateway takes, is set in `gateway.tenancy`; see [Security model](../security-model.md).
 
+## HTTP
+
+CPU per request of one proxy on an x86-64 server, with the default signatures at paranoia 1, browser headers and a backend
+that answers at once:
+
+| Request | CPU | Added latency, p50 | p99 of all requests |
+|---|---|---|---|
+| `GET`, signatures off, 1000 per second | 0.23 ms | 0.5 ms | 2.7 ms |
+| `GET`, 1000 per second | 0.33 ms | 0.6 ms | 2.0 ms |
+| JSON of 4 KiB, 200 per second | 1.0 ms | 1.4 ms | 3.0 ms |
+| JSON of 64 KiB, 50 per second | 7.6 ms | 8.3 ms | 12.3 ms |
+
+One CPU carries about 4000 `GET`, 1180 JSON requests of 4 KiB or 140 of 64 KiB per second. At that load requests wait
+(p99 near 40 ms), so plan for half of it. Working memory stayed below 60 MiB with up to 64 connections. Measure with your own
+requests: the body size and the signatures of a policy decide the cost.
+
 ## Silent connections
 
 A connection is silent until the first byte has passed in either direction. A connection whose backend speaks first, or

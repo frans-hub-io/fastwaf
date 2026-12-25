@@ -338,3 +338,7 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 The controller is not on the request path. Two replicas give fast failover (lease 15 s). Compilation of very large
 specifications is serialized (`sources.maxConcurrentLargeImports: 1`), which bounds memory during reconcile.
 Limit the controller's scope with `controller.config.watchNamespaces` on large shared clusters.
+
+In clusters where teams create their own objects, limit how many each namespace may have with a Kubernetes
+`ResourceQuota`, for example `count/fastwafpolicies.fastwaf.franshub.io` and
+`count/httproutes.gateway.networking.k8s.io`. The controller keeps all of them in memory.

@@ -73,9 +73,14 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - `FastWafInstallation.spec.clientIp.istioGateways`: client address rules of single Istio Gateways.
 - Envoy Gateway, Istio and kgateway: the body of a gRPC call to a `GRPCRoute` is not held back. Calls that no extension
   decodes are forwarded after the inspection of their headers, the messages of the others are passed one by one.
+- Limits on the size of routes, route settings and API models per namespace and Gateway. A route or policy over one is
+  refused with a reason in its status, and the others are not affected.
+- Rule feed (Enterprise): instructions for publishing in the GitHub Container Registry.
 
 ### Changed
 
+- FastWAF's own Gateway keeps and reuses connections to HTTP/1.1 backends.
+- FastWAF's own Gateway keeps its last configuration when a new one cannot be built.
 - With `gateway.enabled`, one controller Deployment (`fastwaf-controller`) runs the WAF controller and the gateway
   controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
   `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
