@@ -12,6 +12,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Added
 
+- Chart value `dataplane.enabled` (default `true`). `false` installs no shared data plane, for installations that only
+  serve FastWAF's own Gateways.
 - Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
   listeners may share a port. A Gateway with HTTP listeners is published only together with the WAF policies of its
   routes, and a rule with an unsupported field answers 500 and is reported in the route's status.
@@ -30,6 +32,10 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Changed
 
+- With `gateway.enabled`, one controller Deployment (`fastwaf-controller`) runs the WAF controller and the gateway
+  controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
+  `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
+  and probes are on port 9091.
 - The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
   Ready.
 - CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,

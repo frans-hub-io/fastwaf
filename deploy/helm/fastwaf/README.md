@@ -3,7 +3,8 @@
 Installs FastWAF, a web application firewall for Kubernetes Gateway API: the leader-elected
 controller and the data plane (ext_proc / ext_authz on 9002, forward-auth on 8081) as two
 Deployments from one image, the `FastWafPolicy` CRD, RBAC, NetworkPolicies, internal mTLS and
-optional Prometheus Operator and Grafana objects.
+optional Prometheus Operator and Grafana objects. An installation that only serves FastWAF's own
+Gateways leaves the data plane out with `dataplane.enabled: false`, see [FastWAF Gateway](#fastwaf-gateway).
 
 | Property | Value |
 |---|---|
@@ -320,7 +321,8 @@ Data plane:
 
 Controller:
 
-- ingress on 9090 only from `networkPolicy.metricsFrom`;
+- ingress on 9090, and with `gateway.enabled` on 9091, only from `networkPolicy.metricsFrom`;
+- egress to the data plane on 9444, and with `gateway.enabled` to the gateway proxies on 9444;
 - egress to the API server on `kubeApiPorts` (443, 6443): to `kubeApiCIDRs` when set, otherwise
   to any address on those ports. Set the CIDRs to the endpoint addresses of the `kubernetes`
   Service (`kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`).
@@ -351,7 +353,8 @@ Both pods run under the restricted Pod Security Standard: `runAsNonRoot: true`, 
 65532, `fsGroup: 65532`, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`,
 `privileged: false`, `capabilities.drop: [ALL]`, `readOnlyRootFilesystem: true`, no host
 namespaces or hostPath volumes, CPU and memory requests and limits, liveness `/healthz` and
-readiness `/readyz` probes on 9090, `enableServiceLinks: false`. These are fixed, not values.
+readiness `/readyz` probes on 9090 (with `gateway.enabled` the controller's readiness probe is on 9091, see
+[FastWAF Gateway](#fastwaf-gateway)), `enableServiceLinks: false`. These are fixed, not values.
 
 The data plane has its own ServiceAccount with `automountServiceAccountToken: false` and no RBAC
 binding. The controller RBAC is the set its envtest exercises:
@@ -379,7 +382,8 @@ leftover glue only when the label carries its own id.
 
 ## Monitoring
 
-`metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services;
+`metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090 of both Services, and with `gateway.enabled` also
+on port 9091 of the controller;
 `metrics.prometheusRule.enabled` adds alerts (no leader, data plane without controller stream,
 snapshot apply failures, data planes out of sync, caught panics, shedding for
 `metrics.prometheusRule.sheddingFor`, gateway extensions that fail open, policies not accepted, policies accepted but
@@ -409,16 +413,17 @@ starts keeps no label and is not removed automatically; find it with
 
 ## FastWAF Gateway
 
-`gateway.enabled: true` installs FastWAF Gateway: a second controller (`fastwaf gateway controller`, Deployment
-`fastwaf-gateway-controller`) that implements Gateway API `HTTPRoute`, `GRPCRoute`, `TLSRoute`,
-`TCPRoute` and `UDPRoute`, the GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`,
-`FastWafListenerPolicy`, `FastWafListenerOverride` and `FastWafProxyConfig`, and their RBAC. The controller provisions one proxy Deployment and Service per Gateway of
-the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
+`gateway.enabled: true` installs FastWAF Gateway: the controller Deployment `fastwaf-controller` then runs
+`fastwaf gateway controller`, which is the WAF controller and the gateway controller in one process. The gateway
+controller implements Gateway API `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute` and `UDPRoute`. The chart adds the
+GatewayClass `gateway.className`, the CRDs `FastWafBrokerPolicy`, `FastWafListenerPolicy`, `FastWafListenerOverride`
+and `FastWafProxyConfig`, and RBAC bound to the controller's ServiceAccount. The controller provisions one proxy
+Deployment and Service per Gateway of the class in the release namespace. Nothing of it is rendered while `gateway.enabled` is false. Concepts and
 references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings: [Security model](../../../docs/gateway/security-model.md).
 
 | Key | Default | Description |
 |---|---|---|
-| `gateway.enabled` | `false` | install the gateway controller, its GatewayClass, CRDs and RBAC |
+| `gateway.enabled` | `false` | run the gateway controller in the controller pods, and install its GatewayClass, CRDs and RBAC |
 | `gateway.className` | `fastwaf` | name of the GatewayClass (`controllerName: fastwaf.franshub.io/gateway`) |
 | `gateway.namespaces` | `[]` (required when enabled) | namespaces whose Gateways may reference certificate Secrets and client CA ConfigMaps; the controller may `get` Secrets and ConfigMaps by name only there (no list or watch). A Gateway in another namespace still works without TLS Terminate listeners |
 | `gateway.tenancy.namespaceSelector` / `namespaces` / `allNamespaces` | `{}` / `[]` / `false` | namespaces whose Gateways of the class are accepted: those matching the selector (empty: labelled `fastwaf.franshub.io/gateway-class=<className>`), those listed, or every namespace. Others get `Accepted=False` with reason `NamespaceNotAllowed` |
@@ -428,9 +433,6 @@ references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings:
 | `gateway.tenancy.proxyMaxima.replicas` / `cpu` / `memory` / `serviceTypes` | `10` / `4` / `4Gi` / `[ClusterIP]` | the most a `FastWafProxyConfig` may ask for; an empty `cpu` or `memory` is no maximum |
 | `gateway.parametersRef.name` / `namespace` | empty | the `FastWafProxyConfig` the GatewayClass names; the namespace defaults to the release namespace |
 | `gateway.crds.install` | `true` | render the four gateway CRDs (with `crds.keep`, they carry `helm.sh/resource-policy: keep`) |
-| `gateway.controller.replicas` | `2` | controller replicas (leader election; a PDB with `minAvailable: 1` from 2 replicas) |
-| `gateway.controller.resources` | 100m/128Mi, 1 CPU/512Mi | |
-| `gateway.controller.podAnnotations` / `podLabels` / `nodeSelector` / `tolerations` / `affinity` | empty | controller pods |
 | `gateway.proxy.replicas` | `2` | proxy replicas per Gateway (rollouts drain one old pod at a time) |
 | `gateway.proxy.serviceType` | `LoadBalancer` | `LoadBalancer` (Gateway address from `status.loadBalancer`) or `ClusterIP` (the ClusterIP becomes the Gateway address) |
 | `gateway.proxy.limits.maxConnections` / `maxConnectionsPerSource` | `10000` / `256` | default connection caps per listener and proxy pod (1 to 1 000 000; per source at most the total); a `FastWafListenerPolicy` overrides them per Gateway or listener |
@@ -449,6 +451,29 @@ references: [FastWAF Gateway](../../../docs/gateway/index.md); tenancy settings:
 | `gateway.tls.proxyCertificates.validityDays` / `renewBeforeDays` | `365` / `30` | the per-Gateway proxy certificates the controller issues (Secret `fwgw-<hash>-tls`) |
 | `gateway.tls.helm.caValidityDays` / `certValidityDays` / `renewBeforeDays` | `3650` / `730` / `180` | generated certificates, reused across upgrades while valid |
 
+### The controller with the gateway
+
+The `controller.*` values apply to the one controller Deployment. Raise `controller.resources` with `gateway.enabled`:
+one process keeps the caches of both controllers. The gateway controller follows the leader election of the WAF
+controller.
+
+| Port | Serves |
+|---|---|
+| 9090 (`admin`) | WAF controller: `/metrics`, `/healthz` (the liveness probe), `/readyz` |
+| 9091 (`gateway-admin`) | gateway controller: `/metrics`, `/healthz`, `/readyz` (the readiness probe: it fails while a CRD the gateway controller needs is missing) |
+
+### Gateways only
+
+`dataplane.enabled: false` is for an installation that only serves FastWAF's own Gateways. It renders no data-plane
+Deployment, Service, ServiceAccount, autoscaler, PodDisruptionBudget, NetworkPolicy, configuration or alerts, and
+`networkPolicy.gatewaySelectors` is not needed. The integrations with other gateways
+(`controller.config.gateways.*`) are turned off. The internal certificate of the data plane is still issued, because
+the controller loads its CA; with `tls.internal.mode: existingSecrets` both Secrets are still required.
+
+The chart refuses to render `dataplane.enabled: false` without `gateway.enabled`, or together with
+`tls.gateway.enabled`, `console.enabled`, `payloadCapture.enabled`, `controller.allowRoutePatch`,
+`controller.config.traefik.routeAttachment: patch` or a `controller.config.gateways.*` set to `on`.
+
 The chart binds no role to `FastWafListenerOverride`. It ships the ClusterRole `fastwaf-gateway-override-editor`
 for the people who may switch a listener to `Observe` or `Passthrough`; bind it per namespace:
 
@@ -457,8 +482,8 @@ kubectl -n iot create rolebinding gateway-override-editors \
   --clusterrole=fastwaf-gateway-override-editor --group=platform-admins
 ```
 
-The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does not scrape the gateway controller or
-the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a `PodMonitor` for both.
+The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does not scrape the proxies;
+[Gateway metrics](../../../docs/gateway/reference/metrics.md) has a `PodMonitor` for them.
 
 ## Values
 
@@ -472,7 +497,7 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `image.pullPolicy` | `IfNotPresent` | |
 | `imagePullSecrets` | `[]` | |
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
-| `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | |
+| `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | with `gateway.enabled` the same pod also runs the gateway controller: allow more memory. The default is not raised for you |
 | `controller.config` | `{}` | controller configuration (contract 10.2), validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`, `remote`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |
 | `controller.allowRoutePatch` | `false` | grant the controller `patch` on HTTPRoutes, so that a `FastWafInstallation` can choose `traefik.routeAttachment: patch` |
 | `controller.config.glueNamespaces` | `[]` (= `watchNamespaces`) | with `watchNamespaces` only: namespaces that get glue write rights (policy namespaces and the namespaces of their Gateways); rejected without `watchNamespaces` |
@@ -485,6 +510,7 @@ the proxies; [Gateway metrics](../../../docs/gateway/reference/metrics.md) has a
 | `controller.extraEnv` | `[]` | extra environment variables (for example `RUST_LOG`) |
 | `controller.podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `serviceAccount.annotations` | empty | |
 | `controller.topologySpreadConstraints` | `[]` | empty = spread over nodes and zones (`ScheduleAnyway`) |
+| `dataplane.enabled` | `true` | `false` installs no shared data plane, for installations that only serve FastWAF's own Gateways; needs `gateway.enabled`, see [FastWAF Gateway](#fastwaf-gateway) |
 | `dataplane.replicas` | `2` | used only with `dataplane.autoscaling.enabled: false`; a PodDisruptionBudget `minAvailable: 1` is rendered from 2 replicas (from `minReplicas` when autoscaling is on) |
 | `dataplane.resources` | 500m/512Mi requests, 2 CPU/1Gi limits | keep the memory limit above `snapshot.objectCacheBytes` (512 MiB by default) plus compiled policies; a pod with the CRS at PL1 and varied real traffic settles at about 300 MiB resident (see docs/operations/sizing.md) |
 | `dataplane.config` | `{}` | data-plane configuration (contract 10.2): `grpc`, `http`, `adapters.order`, `snapshot.{objectCacheBytes,maxObjectBytes,noSnapshotAction}`, `audit`, `testMode`, `shutdown.drainSeconds`, `clientIp`, `rateLimits.{maxKeysPerLimit,maxKeys}`, `logFormat` |

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the PrometheusRule rendered by the chart.
 
-Usage: chart-alerts-check.py RENDERED.yaml [--enterprise]
+Usage: chart-alerts-check.py RENDERED.yaml [--enterprise] [--gateway-only]
 
 promtool is not needed. Per alert: a name from the expected list (no unexpected alert), a
 severity label, a summary and a description (the description of the alerts that need an
@@ -11,7 +11,8 @@ leftover Helm markers, and uses only metric names that are documented in
 docs/reference/metrics.md or come from cAdvisor and kube-state-metrics. Annotation templates
 ({{ $value }}, {{ $labels.x }}) must be balanced and use only $value, $labels and the
 functions humanize, humanizePercentage and humanizeDuration. Every alert must be named in
-docs/operations/observability.md. FastWafLicenseExpiring is expected only with --enterprise.
+docs/operations/observability.md. FastWafLicenseExpiring is expected only with --enterprise. With --gateway-only (dataplane.enabled
+false) the alerts about the data plane must be absent.
 Requires Python 3.9+ and PyYAML.
 """
 
@@ -35,6 +36,10 @@ BASE = [
     "FastWafInternalPanics", "FastWafShedding", "FastWafGatewayFailOpen", "FastWafPoliciesInvalid",
     "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh",
 ]
+DATA_PLANE = {
+    "FastWafDataPlaneDisconnected", "FastWafSnapshotApplyFailed", "FastWafDataPlanesOutOfSync", "FastWafShedding",
+    "FastWafGatewayFailOpen", "FastWafDataPlaneMemoryHigh",
+}
 FUNCS = {"humanize", "humanizePercentage", "humanizeDuration"}
 
 
@@ -69,7 +74,7 @@ def metrics_in(expr):
     return {n for n in names if n.startswith(("fastwaf_", "container_", "kube_"))}
 
 
-def check(path, enterprise):
+def check(path, enterprise, gateway_only):
     docs = [d for d in yaml.safe_load_all(Path(path).read_text(encoding="utf-8")) if isinstance(d, dict)]
     rules = [d for d in docs if d["kind"] == "PrometheusRule"]
     if len(rules) != 1:
@@ -85,7 +90,8 @@ def check(path, enterprise):
                 if rule["alert"] in alerts:
                     errors.append(f"{rule['alert']}: defined twice")
                 alerts[rule["alert"]] = rule
-    want = BASE + (["FastWafLicenseExpiring"] if enterprise else [])
+    base = [n for n in BASE if not (gateway_only and n in DATA_PLANE)]
+    want = base + (["FastWafLicenseExpiring"] if enterprise else [])
     for name in want:
         if name not in alerts:
             errors.append(f"{name}: not rendered")
@@ -131,7 +137,7 @@ def main(argv):
     args = [a for a in argv[1:] if not a.startswith("--")]
     if len(args) != 1:
         sys.exit(__doc__)
-    errors = check(args[0], "--enterprise" in argv)
+    errors = check(args[0], "--enterprise" in argv, "--gateway-only" in argv)
     print(f"{args[0]}: {'ok' if not errors else 'FAIL'}")
     for e in errors:
         print(f"  {e}")

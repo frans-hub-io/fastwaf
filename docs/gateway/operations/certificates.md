@@ -140,7 +140,10 @@ libraries in between allow; copies inside those libraries are freed without it.
 
 ## Controller-to-proxy mTLS
 
-The controller pushes snapshots to the proxies on port 9444 over mutual TLS:
+The controller pushes snapshots to the proxies on port 9444 over mutual TLS. The controller pod holds two client
+certificates: this one for the proxies, and another one for the shared data plane, from another CA. The gateway
+certificate keeps the name `fastwaf-gateway-controller.<namespace>.svc`, although the Deployment is
+`fastwaf-controller`.
 
 - **Controller.** By default the chart generates a CA (Secret `fastwaf-gateway-mtls-ca`) and the controller's client
   certificate `fastwaf-gateway-controller.<namespace>.svc` (Secret `fastwaf-gateway-controller-tls`), and reuses them
