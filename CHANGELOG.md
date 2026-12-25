@@ -45,6 +45,12 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 - Rule feed (Enterprise, `feeds.virtualPatches`, `feeds.ipReputation`): `fastwaf feed sync` installs CVE rule packs and
   an IP reputation list from a signed feed over HTTPS or OCI (`feed`), counts new rules before they block, refuses
   downgrades, and supports pinning and going back.
+- Istio: policies that target an `HTTPRoute`, a `GRPCRoute` or one named rule. Rules on one listener and host that have
+  the same name and different policies are refused and reported as `AmbiguousRoute`.
+- Envoy Gateway: `GRPCRoute` targets are documented and tested.
+- `FastWafInstallation.spec.clientIp.istioGateways`: client address rules of single Istio Gateways.
+- Envoy Gateway, Istio and kgateway: the body of a gRPC call to a `GRPCRoute` is not held back. Calls that no extension
+  decodes are forwarded after the inspection of their headers, the messages of the others are passed one by one.
 
 ### Changed
 
@@ -52,6 +58,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
   controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
   `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
   and probes are on port 9091.
+- Istio: when several listeners share a port, the routes of each listener run that listener's policy.
 - The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
   Ready.
 - CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,
@@ -71,6 +78,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Fixed
 
+- Envoy Gateway: CORS preflight requests of a route with a `CORS` filter run the policy of the route.
 - A policy attached only to one rule of a route (`sectionName`) was not bound when neither the route nor its Gateway had a
   policy; the rule got the action for requests without a policy.
 - A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart

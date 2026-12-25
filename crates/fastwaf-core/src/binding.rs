@@ -74,6 +74,18 @@ pub enum BindingResolution {
         /// Digest of the effective `PolicyIr`.
         policy: Digest,
     },
+    /// The gateway named a known route that no policy covers at any level; the request passes.
+    /// Gateways with one filter for all their routes send such requests too.
+    NoPolicy {
+        /// The route.
+        key: BindingKey,
+    },
+    /// The gateway's mapping data names a route with a policy but cannot be verified; the
+    /// request is refused.
+    Refused {
+        /// Why.
+        reason: UnmappedReason,
+    },
     /// The request runs the installation's unmapped action (ADR-07).
     Unmapped {
         /// Why no binding matched.

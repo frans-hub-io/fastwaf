@@ -146,6 +146,7 @@ spec:
 | `engine.queueTimeoutMillis`, `wallCeilingMillis` | how long an evaluation may wait and run |
 | `audit.stdout`, `payloadEnvelopes` | the audit log on standard output, and encrypted payloads in it |
 | `clientIp.default`, `clientIp.gateways.<kind>` | how the [client address](../concepts/client-ip.md) is found, per gateway kind |
+| `clientIp.istioGateways[]` | the same for one Istio Gateway: `namespace`, `name` and `rule`; replaces the rule of the kind; at most 64 |
 
 What changes the deployment stays in the Helm values: images, replicas, RBAC, the namespace list, TLS, addresses, the log
 format, OTLP, limits tied to pod resources and the restrictions on remote sources. An integration that the Helm values turn

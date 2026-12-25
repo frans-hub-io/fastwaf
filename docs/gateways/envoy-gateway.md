@@ -113,7 +113,6 @@ Envoy Gateway can call the data plane over mutual TLS through a `Backend`; see
 
 ## Limitations
 
-- `GRPCRoute` targets are not supported yet (`GatewayUnsupported`); the route name format for gRPC routes is not confirmed.
 - `shadow` streams the request body.
 - The request id on allowed responses depends on the `lateResponseHeaders` command operator; blocks always carry it.
 - Gateway API `ExternalAuth` filters are not supported by Envoy Gateway 1.10; do not use them with FastWAF there, and
@@ -125,7 +124,6 @@ Envoy Gateway can call the data plane over mutual TLS through a `Backend`; see
 |---|---|
 | Large POST bodies get 413 without an audit event | the gateway buffer is smaller than the body; check `ClientTrafficPolicy.connection.bufferLimit` (a user policy overrides the generated one; condition `BufferLimitTooSmall`) |
 | All requests give 500 or 503 after install | the data plane is not Ready (no snapshot) and the failure mode is closed; `kubectl -n fastwaf-system get pods`, controller logs |
-| Policy `Programmed=False`, `GatewayUnsupported` | a `GRPCRoute` target |
 | Requests are `unmapped` | route not yet reconciled, or the route is not attached to a Gateway that has a policy |
 | `EnvoyExtensionPolicy` not accepted by Envoy Gateway | `kubectl describe envoyextensionpolicy`; usually a missing `ReferenceGrant` for the cross-namespace backend |
 | Data plane receives no calls | `networkPolicy.gatewaySelectors` does not match the proxy pods |

@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use fastwaf_core::{Feature, PluginId, PluginRegistry, RouteKind};
 use fastwaf_engine::CompiledPolicy;
-use fastwaf_ir::UnmappedAction;
+use fastwaf_ir::{RoutePolicyIr, UnmappedAction};
 use fastwaf_snapshot::{EngineStore, PeerExtra};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::registry::Registry;
@@ -308,8 +308,22 @@ impl SnapshotView {
                 )
             })
             .collect();
-        out.extend(s.bindings.glue.iter().map(|g| {
-            mk(
+        out.extend(
+            s.bindings
+                .glue
+                .iter()
+                .flat_map(|g| &g.envoy_routes)
+                .filter_map(|e| match (&e.route, &e.policy) {
+                    (Some(r), RoutePolicyIr::Policy(p)) => Some(mk(
+                        route_ref(r.kind, &r.namespace, &r.name, r.rule),
+                        "route",
+                        p,
+                    )),
+                    _ => None,
+                }),
+        );
+        out.extend(s.bindings.glue.iter().filter_map(|g| {
+            Some(mk(
                 format!(
                     "{}/{}/{}",
                     g.glue_kind.to_ascii_lowercase(),
@@ -317,8 +331,8 @@ impl SnapshotView {
                     g.name
                 ),
                 "glue",
-                &g.policy,
-            )
+                g.policy.as_ref()?,
+            ))
         }));
         out
     }

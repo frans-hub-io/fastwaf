@@ -13,6 +13,10 @@ write yourself: FastWAF then writes no `ClientTrafficPolicy` of its own for that
   `Transfer-Encoding`. HTTP/2 and HTTP/3 bodies without a length are inspected.
 - Pseudo-headers (`:authority`) are mapped to `host` for rules. A request with both `host` and `:authority`
   that differ is a protocol violation.
+- A gRPC call is a request of a `GRPCRoute` with the content type `application/grpc`. On Envoy Gateway, Istio and
+  kgateway its body is not held back at the gateway, so long-lived and server-first streams work: when no plugin decodes
+  the messages, only the headers go to FastWAF; when one does, each part of the body goes on as soon as it is inspected. Any other body on a `GRPCRoute`, and a gRPC content type on an `HTTPRoute`, is inspected as usual.
+  On kgateway this needs a policy that targets only `GRPCRoute` objects.
 - gRPC over HTTP/2 passes through the same pipeline. `GRPCRoute` targets are supported by the policy API; see the
   [gateway pages](../gateways/index.md) for what each gateway supports.
 - gRPC message bodies are length-prefixed binary protobuf and are not decoded in 0.1. A body without a structured

@@ -303,6 +303,74 @@ spec:
                         - message: customHeader is required with header custom and only used with it
                           rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
                     type: object
+                  istioGateways:
+                    description: |-
+                      Rules of single Istio Gateways, before the rule of the kind. Istio is the only gateway
+                      whose requests name their Gateway to the data plane.
+                    items:
+                      description: The client-address rule of one Istio Gateway.
+                      properties:
+                        name:
+                          description: Name of the Gateway.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: Namespace of the Gateway.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        rule:
+                          description: The rule.
+                          properties:
+                            customHeader:
+                              description: "Header name with `header: custom` (lowercase)."
+                              nullable: true
+                              pattern: ^[a-z0-9-]{1,64}$
+                              type: string
+                            header:
+                              description: "`clientIp.*.header`."
+                              enum:
+                              - xForwardedFor
+                              - forwarded
+                              - xRealIp
+                              - custom
+                              nullable: true
+                              type: string
+                            proxyProtocol:
+                              description: The gateway listener receives PROXY protocol.
+                              nullable: true
+                              type: boolean
+                            trustedHops:
+                              description: Hops trusted by position, counting the gateway's peer as the first.
+                              format: int64
+                              maximum: 16.0
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
+                            trustedProxies:
+                              description: CIDRs (or single addresses) of the proxies in front of the gateway.
+                              items:
+                                maxLength: 64
+                                minLength: 1
+                                type: string
+                              maxItems: 64
+                              type: array
+                          type: object
+                          x-kubernetes-validations:
+                          - message: customHeader is required with header custom and only used with it
+                            rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                      required:
+                      - name
+                      - namespace
+                      - rule
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - namespace
+                    - name
+                    x-kubernetes-list-type: map
                 type: object
               engine:
                 description: Time limits of the engine.

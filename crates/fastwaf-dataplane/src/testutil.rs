@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastwaf_core::{
-    AuditEvent, DecisionExporter, Digest, Feature, GatewayKind, PluginRegistry, PolicyKey,
-    RouteKind,
+    AuditEvent, BodySession, CompileError, CompiledDetector, DecisionExporter, Decoded, Detector,
+    Digest, Feature, FieldRef, Findings, GatewayKind, InspectError, PluginRegistry, PolicyKey,
+    RouteKind, TxView,
 };
 use fastwaf_ir::{
     BindingTableIr, FailureMode, ForwardSource, GlueBindingIr, Level, PolicyIr, PolicyOrigin,
@@ -105,12 +106,8 @@ pub(crate) fn snapshot_plugins(
     let glue =
         |name: &str, kind: GatewayKind, glue_kind: &str, fs: Option<ForwardSource>, p: Digest| {
             GlueBindingIr {
-                namespace: "demo".into(),
-                name: name.into(),
-                gateway_kind: kind,
-                glue_kind: glue_kind.into(),
                 forward_source: fs,
-                policy: p,
+                ..GlueBindingIr::new("demo", name, kind, glue_kind, p)
             }
         };
     let table = BindingTableIr {
@@ -450,4 +447,80 @@ pub(crate) fn words_snapshot(
         },
     );
     (registry, snapshot)
+}
+
+/// A gRPC decoder for which every part is one message.
+pub(crate) struct Messages;
+
+impl Detector for Messages {
+    fn id(&self) -> &'static str {
+        fastwaf_ir::plugins::ids::GRPC
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(&self, _: &serde_json::Value) -> Result<Box<dyn CompiledDetector>, CompileError> {
+        Ok(Box::new(Messages))
+    }
+}
+
+impl CompiledDetector for Messages {
+    fn media_types(&self) -> &[fastwaf_ir::MediaRange] {
+        &[]
+    }
+    fn inspect_field(&self, _: &FieldRef<'_>, _: &mut Findings) {}
+    fn inspect_body(&self, _: &[u8], _: &TxView<'_>, _: &mut Findings) -> Result<(), InspectError> {
+        Ok(())
+    }
+    fn decodes_bodies(&self) -> bool {
+        true
+    }
+    fn begin_body(
+        &self,
+        _: &TxView<'_>,
+        _: Option<&fastwaf_ir::MediaRange>,
+    ) -> Option<Box<dyn BodySession>> {
+        Some(Box::new(Messages))
+    }
+}
+
+impl BodySession for Messages {
+    fn feed(&mut self, data: &[u8], _: bool, out: &mut Decoded) -> Result<(), InspectError> {
+        out.field("/message", data.to_vec());
+        Ok(())
+    }
+    fn unbounded_stream(&self) -> bool {
+        true
+    }
+}
+
+/// A registry with [`Messages`] and a snapshot whose `demo/orders-api` policy uses it when
+/// `decode` is set.
+pub(crate) fn grpc_snapshot(decode: bool) -> (PluginRegistry, EngineSnapshot, TestPolicies) {
+    let mut registry = PluginRegistry::new();
+    registry.detectors.push(Arc::new(Messages));
+    let (snapshot, policies) = snapshot_plugins(
+        UnmappedAction::FailClosed,
+        FailureMode::FailClosed,
+        &registry,
+        |b, ir| {
+            assert_eq!(ir.body.mode, fastwaf_ir::BodyMode::BufferedPartial);
+            ir.body.max_body_bytes = 1024;
+            if decode {
+                let plugin = fastwaf_ir::plugins::ids::GRPC;
+                let digest = b
+                    .add_extension(&fastwaf_ir::ExtensionIr {
+                        plugin: plugin.into(),
+                        version: 1,
+                        config: serde_json::json!({}),
+                    })
+                    .expect("extension");
+                ir.extensions.push(fastwaf_ir::ExtensionRef {
+                    plugin: plugin.into(),
+                    digest,
+                });
+            }
+        },
+    );
+    (registry, snapshot, policies)
 }

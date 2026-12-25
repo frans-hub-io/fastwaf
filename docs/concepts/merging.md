@@ -70,6 +70,9 @@ gateway sends each request only through the most specific listener. A route can 
 listener that never carries its traffic. The result fails closed (the route is denied, nothing is let through). Give
 such listeners agreeing `overrides`, or pin the route with `sectionName`.
 
+On Istio the data plane knows the listener of a request, so each listener keeps its own policy for the route and nothing
+is combined; see [Istio](../gateways/istio.md#route-level-policies).
+
 The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
 that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.
 

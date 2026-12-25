@@ -857,6 +857,12 @@ impl Transaction {
         self.parts = true;
     }
 
+    /// Whether a decoder reads the request body as a stream of messages, so that every part is
+    /// decided on its own. Known after the request headers.
+    pub fn reads_body_messages(&self) -> bool {
+        self.message_stream
+    }
+
     /// Sets the wall-clock ceiling of the request's evaluation: the safety net for an
     /// evaluation that makes no CPU progress, never shorter than the CPU budget (default
     /// [`DEFAULT_WALL_CEILING`]). The CPU budget itself (`timeouts.requestCpuBudget`) counts

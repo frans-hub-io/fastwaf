@@ -1,84 +1,14 @@
 //! gRPC streams of a gRPC route.
 
-use std::sync::Arc;
-
-use fastwaf_core::{
-    BodySession, CompileError, CompiledDetector, Decoded, Detector, Feature, FieldRef, Findings,
-    InspectError, RouteKind, TxView,
-};
-use fastwaf_ir::{ExtensionIr, ExtensionRef, FailureMode, MediaRange, UnmappedAction};
+use fastwaf_core::RouteKind;
 
 use super::*;
-use crate::testutil::snapshot_plugins;
-
-/// Every part is one message.
-struct Messages;
-
-impl Detector for Messages {
-    fn id(&self) -> &'static str {
-        GRPC
-    }
-    fn feature(&self) -> Option<Feature> {
-        None
-    }
-    fn compile(&self, _: &serde_json::Value) -> Result<Box<dyn CompiledDetector>, CompileError> {
-        Ok(Box::new(Messages))
-    }
-}
-
-impl CompiledDetector for Messages {
-    fn media_types(&self) -> &[MediaRange] {
-        &[]
-    }
-    fn inspect_field(&self, _: &FieldRef<'_>, _: &mut Findings) {}
-    fn inspect_body(&self, _: &[u8], _: &TxView<'_>, _: &mut Findings) -> Result<(), InspectError> {
-        Ok(())
-    }
-    fn decodes_bodies(&self) -> bool {
-        true
-    }
-    fn begin_body(&self, _: &TxView<'_>, _: Option<&MediaRange>) -> Option<Box<dyn BodySession>> {
-        Some(Box::new(Messages))
-    }
-}
-
-impl BodySession for Messages {
-    fn feed(&mut self, data: &[u8], _: bool, out: &mut Decoded) -> Result<(), InspectError> {
-        out.field("/message", data.to_vec());
-        Ok(())
-    }
-    fn unbounded_stream(&self) -> bool {
-        true
-    }
-}
+use crate::testutil::grpc_snapshot;
 
 async fn call(decode: bool) -> (EmbeddedWaf, Inspection, HeadDecision) {
     let mut cfg = DataPlaneConfig::default();
     cfg.audit.stdout = false;
-    let mut registry = PluginRegistry::new();
-    registry.detectors.push(Arc::new(Messages));
-    let (snapshot, _) = snapshot_plugins(
-        UnmappedAction::FailClosed,
-        FailureMode::FailClosed,
-        &registry,
-        |b, ir| {
-            assert_eq!(ir.body.mode, BodyMode::BufferedPartial);
-            ir.body.max_body_bytes = 1024;
-            if decode {
-                let digest = b
-                    .add_extension(&ExtensionIr {
-                        plugin: GRPC.into(),
-                        version: 1,
-                        config: serde_json::json!({}),
-                    })
-                    .expect("extension");
-                ir.extensions.push(ExtensionRef {
-                    plugin: GRPC.into(),
-                    digest,
-                });
-            }
-        },
-    );
+    let (registry, snapshot, _) = grpc_snapshot(decode);
     let waf = EmbeddedWaf::new(registry, cfg).expect("waf");
     waf.applier().apply(|_| Ok(snapshot)).expect("apply");
     let route = BindingKey::Route {

@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | Envoy Gateway | attribute `xds.route_name` `httproute/<ns>/<name>/rule/<i>/match/<j>/<host>` (or `grpcroute/…`); fallback `xds.route_metadata` `envoy-gateway.resources` | `Route{kind, ns, name, rule: i}`, then without the rule |
 //! | kgateway | attribute `xds.route_metadata` (protobuf text format), else `metadata_context`: `merge.TrafficPolicy.gateway.kgateway.dev.extProc[]` = `gateway.kgateway.dev/TrafficPolicy/<ns>/<name>` | `Glue{ns, name}` (bound ones only; most specific level wins) |
-//! | Istio | gRPC initial metadata `x-fastwaf-binding: <ns>/<name>` | `Glue{ns, name}` |
+//! | Istio | gRPC initial metadata `x-fastwaf-binding: <ns>/<name>`; then `xds.route_name` in the binding's own route table, for the listener and host of `xds.route_metadata` | `Glue{ns, name}`, or the route of the table |
 //! | Traefik, `ExternalAuth` | path `/v1/check/<ns>/<name>` | `Glue{ns, name}` |
 //! | ext_authz | `context_extensions["fastwaf.franshub.io/binding"]` = `<ns>/<name>` | `Glue{ns, name}` |
 
@@ -122,6 +122,16 @@ pub trait GatewayAdapter: Send + Sync + 'static {
     /// Ok(None) = input does not belong to this gateway kind; adapters are tried in configured order.
     fn binding_key(&self, input: &MappingInput<'_>) -> Result<Option<BindingKey>, MappingError> {
         Ok(self.binding_candidates(input)?.into_iter().next())
+    }
+
+    /// Narrows a resolution to a glue binding down to one route of it.
+    fn narrow(
+        &self,
+        _input: &MappingInput<'_>,
+        _table: &BindingTableIr,
+        resolved: Resolved,
+    ) -> Resolved {
+        resolved
     }
 }
 
@@ -265,6 +275,10 @@ pub struct Resolved {
     /// The most specific key the gateway named (the audit reference), e.g. the route with its
     /// rule index even when the route-wide binding matched.
     pub named: Option<BindingKey>,
+    /// Kind of the route, when the gateway's data proves it.
+    pub route_kind: Option<RouteKind>,
+    /// Namespace and name of the Gateway, when the glue binding belongs to exactly one.
+    pub gateway_ref: Option<(String, String)>,
 }
 
 impl Resolved {
@@ -276,6 +290,8 @@ impl Resolved {
             glue_kind: None,
             error,
             named: None,
+            route_kind: None,
+            gateway_ref: None,
         }
     }
 }
@@ -372,7 +388,7 @@ pub fn lookup(
     let mut best: Option<(u8, &BindingKey, &GlueBindingIr)> = None;
     for key in candidates {
         match key {
-            BindingKey::Route { .. } => {
+            BindingKey::Route { kind, .. } => {
                 if let Some(policy) = route_policy(table, key) {
                     return Resolved {
                         resolution: BindingResolution::Bound {
@@ -384,12 +400,14 @@ pub fn lookup(
                         glue_kind: None,
                         error: None,
                         named: candidates.first().cloned(),
+                        route_kind: Some(*kind),
+                        gateway_ref: None,
                     };
                 }
             }
             BindingKey::Glue { .. } => {
                 if let Some(entry) = glue_entry(table, key, filter) {
-                    let rank = level_rank(snapshot, &entry.policy);
+                    let rank = entry.policy.map_or(0, |d| level_rank(snapshot, &d));
                     if best.is_none_or(|(r, _, _)| rank > r) {
                         best = Some((rank, key, entry));
                     }
@@ -399,9 +417,14 @@ pub fn lookup(
     }
     match best {
         Some((_, key, entry)) => Resolved {
-            resolution: BindingResolution::Bound {
-                key: key.clone(),
-                policy: entry.policy,
+            resolution: match entry.policy {
+                Some(policy) => BindingResolution::Bound {
+                    key: key.clone(),
+                    policy,
+                },
+                None => BindingResolution::Unmapped {
+                    reason: UnmappedReason::NotBound,
+                },
             },
             gateway: if gateway == GatewayKind::Unknown {
                 entry.gateway_kind
@@ -412,9 +435,18 @@ pub fn lookup(
             glue_kind: Some(entry.glue_kind.clone()),
             error: None,
             named: Some(key.clone()),
+            route_kind: entry.route_kind,
+            gateway_ref: entry
+                .gateway
+                .as_ref()
+                .map(|g| (entry.namespace.clone(), g.clone())),
         },
         None => Resolved {
             named: candidates.first().cloned(),
+            route_kind: match candidates.first() {
+                Some(BindingKey::Route { kind, .. }) => Some(*kind),
+                _ => None,
+            },
             ..Resolved::unmapped(gateway, UnmappedReason::NotBound, None)
         },
     }
@@ -426,7 +458,12 @@ pub fn resolve(
     input: &MappingInput<'_>,
     snapshot: &EngineSnapshot,
 ) -> Resolved {
-    for adapter in adapters {
+    // Istio's binding is part of the filter configuration. It goes first: on such a gateway the
+    // route names other adapters read may be free text.
+    let (istio, others): (Vec<_>, Vec<_>) = adapters
+        .iter()
+        .partition(|a| a.kind() == GatewayKind::Istio);
+    for adapter in istio.into_iter().chain(others) {
         match adapter.binding_candidates(input) {
             Err(e) => {
                 return Resolved::unmapped(adapter.kind(), UnmappedReason::MappingError, Some(e));
@@ -437,7 +474,8 @@ pub fn resolve(
                     GatewayKind::Unknown => GlueFilter::Any,
                     k => GlueFilter::Gateway(k),
                 };
-                return lookup(snapshot, &c, filter, adapter.kind());
+                let resolved = lookup(snapshot, &c, filter, adapter.kind());
+                return adapter.narrow(input, &snapshot.bindings, resolved);
             }
         }
     }

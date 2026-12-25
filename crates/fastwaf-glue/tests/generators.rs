@@ -298,7 +298,7 @@ fn kgateway_user_listener_policy() {
 }
 
 #[test]
-fn istio_route_targets_are_unsupported_until_i1() {
+fn istio_has_no_filter_of_its_own_for_a_route() {
     let err = IstioGlue
         .generate(&route_level_input(GlueSettings::default()))
         .unwrap_err();

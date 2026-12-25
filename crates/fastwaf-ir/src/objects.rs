@@ -51,6 +51,9 @@ pub struct RuntimeSettingsIr {
     /// `clientIp` rules per gateway kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub client_ip_gateways: BTreeMap<GatewayKind, ClientIpRuleIr>,
+    /// `clientIp` rules of single Istio Gateways, before the rule of the kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_ip_istio_gateways: Vec<ClientIpGatewayIr>,
     /// `evaluation.queueTimeoutMillis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_timeout_millis: Option<u64>,
@@ -63,6 +66,18 @@ pub struct RuntimeSettingsIr {
     /// `audit.payloadEnvelopes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_payload_envelopes: Option<bool>,
+}
+
+/// The client-address rule of one Gateway.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientIpGatewayIr {
+    /// Namespace of the Gateway.
+    pub namespace: String,
+    /// Name of the Gateway.
+    pub name: String,
+    /// The rule.
+    pub rule: ClientIpRuleIr,
 }
 
 /// One client-address rule (`clientIp` in the data-plane configuration and in a
@@ -205,7 +220,7 @@ impl BindingTableIr {
         self.routes
             .iter()
             .map(|r| &r.policy)
-            .chain(self.glue.iter().map(|g| &g.policy))
+            .chain(self.glue.iter().flat_map(GlueBindingIr::policy_digests))
             .chain(self.unmapped.policy.iter())
     }
 }
@@ -240,8 +255,98 @@ pub struct GlueBindingIr {
     pub glue_kind: String,
     /// Where forward-auth takes the original request line from.
     pub forward_source: Option<ForwardSource>,
-    /// Effective policy.
-    pub policy: Digest,
+    /// Effective policy; `None` = the unmapped action. Only a Gateway's own binding
+    /// ([`Self::gateway`]) goes without a policy.
+    pub policy: Option<Digest>,
+    /// The Gateway this binding belongs to, in the binding's namespace, when the glue object
+    /// serves exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    /// The kind of every route the glue object covers, when its targets say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_kind: Option<RouteKind>,
+    /// Istio: what the Envoy route names of this Gateway stand for. A route that is not listed
+    /// runs [`Self::policy`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub envoy_routes: Vec<EnvoyRouteIr>,
+}
+
+impl GlueBindingIr {
+    /// A binding of one policy.
+    pub fn new(
+        namespace: impl Into<String>,
+        name: impl Into<String>,
+        gateway_kind: GatewayKind,
+        glue_kind: impl Into<String>,
+        policy: Digest,
+    ) -> Self {
+        GlueBindingIr {
+            namespace: namespace.into(),
+            name: name.into(),
+            gateway_kind,
+            glue_kind: glue_kind.into(),
+            forward_source: None,
+            policy: Some(policy),
+            gateway: None,
+            route_kind: None,
+            envoy_routes: Vec::new(),
+        }
+    }
+
+    /// Every policy digest the binding references (duplicates kept).
+    pub fn policy_digests(&self) -> impl Iterator<Item = &Digest> {
+        self.policy
+            .iter()
+            .chain(self.envoy_routes.iter().filter_map(|r| match &r.policy {
+                RoutePolicyIr::Policy(d) => Some(d),
+                RoutePolicyIr::Binding | RoutePolicyIr::NoPolicy => None,
+            }))
+    }
+}
+
+/// What one Envoy route name stands for on the listeners and hosts it was looked at for. Route
+/// owners choose the names of their rules, so a name says something only together with the
+/// listener and the host it is served on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvoyRouteIr {
+    /// Envoy route name.
+    pub name: String,
+    /// Gateway listeners.
+    pub listeners: Vec<String>,
+    /// Route hostnames, lowercase; `*` for a route without hostnames.
+    pub hosts: Vec<String>,
+    /// The route rule; `None` when several routes share the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteRefIr>,
+    /// What its requests run.
+    pub policy: RoutePolicyIr,
+}
+
+/// A route, or one of its rules.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRefIr {
+    /// Route kind.
+    pub kind: RouteKind,
+    /// Route namespace.
+    pub namespace: String,
+    /// Route name.
+    pub name: String,
+    /// Rule index; `None` = whole route.
+    pub rule: Option<u32>,
+}
+
+/// The policy of an [`EnvoyRouteIr`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicyIr {
+    /// The policy of the glue binding.
+    Binding,
+    /// No policy applies to the route at any level: its requests pass.
+    NoPolicy,
+    /// This policy.
+    Policy(Digest),
 }
 
 /// Where the forward-auth handler reads the original request line.

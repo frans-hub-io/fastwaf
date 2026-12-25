@@ -342,7 +342,7 @@ mod tests {
         let waf = GatewayWaf::default();
         let r = request(&w, &["http"]);
         assert!(waf.ask(r.clone()).is_err());
-        assert_eq!(waf.requests(&w), [r.clone()]);
+        assert_eq!(waf.requests(&w), std::slice::from_ref(&r));
         let mut changes = waf.changes();
         waf.answer(&r.gateway, Err("broken".into()));
         assert!(changes.has_changed().unwrap());

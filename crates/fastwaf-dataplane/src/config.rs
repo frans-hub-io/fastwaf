@@ -192,11 +192,13 @@ pub struct ClientIpConfig {
     pub default: ClientIpRule,
     /// Rules per gateway kind, replacing the default for that kind.
     pub gateways: BTreeMap<GatewayKind, ClientIpRule>,
+    /// Rules of single Istio Gateways, replacing the rule of the kind.
+    pub istio_gateways: Vec<ClientIpGatewayIr>,
 }
 
 pub use fastwaf_ir::{
-    ClientIpRuleIr as ClientIpRule, ForwardHeaderIr as ForwardHeader, MAX_TRUSTED_HOPS,
-    MAX_TRUSTED_PROXIES, parse_cidr,
+    ClientIpGatewayIr, ClientIpRuleIr as ClientIpRule, ForwardHeaderIr as ForwardHeader,
+    MAX_TRUSTED_HOPS, MAX_TRUSTED_PROXIES, parse_cidr,
 };
 
 fn check_rule(rule: &ClientIpRule, path: &str) -> Result<(), ConfigError> {
@@ -553,6 +555,9 @@ impl DataPlaneConfig {
                 return Err(err("clientIp.gateways", "unknown is not a gateway kind"));
             }
             check_rule(rule, &format!("clientIp.gateways.{}", kind.as_str()))?;
+        }
+        for (i, g) in self.client_ip.istio_gateways.iter().enumerate() {
+            check_rule(&g.rule, &format!("clientIp.istioGateways[{i}].rule"))?;
         }
         if self.grpc.max_message_bytes <= 16 * 1024 * 1024 {
             return Err(err(

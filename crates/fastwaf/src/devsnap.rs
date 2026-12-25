@@ -404,12 +404,8 @@ pub fn build_snapshot(
             .glue
             .iter()
             .map(|g| GlueBindingIr {
-                namespace: g.namespace.clone(),
-                name: g.name.clone(),
-                gateway_kind: g.gateway_kind,
-                glue_kind: g.glue_kind.clone(),
                 forward_source: g.forward_source,
-                policy,
+                ..GlueBindingIr::new(&g.namespace, &g.name, g.gateway_kind, &g.glue_kind, policy)
             })
             .collect(),
         unmapped: UnmappedBindingIr {
