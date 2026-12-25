@@ -3,6 +3,7 @@
 //! The controller publishes what [`SnapshotBuilder::seal`] returns through its own
 //! `SnapshotPusher`; the proxy's tests build snapshots with it in process. Objects are stored
 //! as canonical JSON (`fastwaf_ir::to_canonical_vec`) and keyed by the sha256 of those bytes.
+//! The objects of the WAF part come ready from the WAF compiler ([`SnapshotBuilder::add_waf`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -24,6 +25,7 @@ pub const GATEWAY_OBJECT_FORMAT: u32 = 1;
 #[derive(Clone, Debug, Default)]
 pub struct SnapshotBuilder {
     objects: BTreeMap<Digest, (ObjectKind, Arc<[u8]>)>,
+    plugins: BTreeMap<Digest, String>,
 }
 
 fn format_error(message: String) -> SnapshotError {
@@ -37,7 +39,8 @@ impl SnapshotBuilder {
     }
 
     /// Adds `value` as an object of `kind` and returns its digest. Adding the same value twice
-    /// is a no-op. Only gateway kinds are accepted; the same bytes under two kinds, or an
+    /// is a no-op. Only gateway kinds are accepted ([`SnapshotBuilder::add_waf`] takes the
+    /// others); the same bytes under two kinds, or an
     /// object above `MAX_OBJECT_BYTES`, is an error.
     pub fn add<T: serde::Serialize>(
         &mut self,
@@ -58,6 +61,37 @@ impl SnapshotBuilder {
                 message: format!("{kind:?} object is {} bytes", bytes.len()),
             });
         }
+        self.insert(kind, bytes.into())
+    }
+
+    /// Adds the canonical bytes of a WAF object (not a gateway kind); `plugin` is set exactly
+    /// on an `EXTENSION`. The digest is computed here, so the caller can compare it with the
+    /// one its objects refer to.
+    pub fn add_waf(
+        &mut self,
+        kind: ObjectKind,
+        bytes: Arc<[u8]>,
+        plugin: Option<&str>,
+    ) -> Result<Digest, SnapshotError> {
+        if kind.is_gateway() {
+            return Err(format_error(format!("{kind:?} is not a WAF object kind")));
+        }
+        if (kind == ObjectKind::Extension) != plugin.is_some() {
+            return Err(format_error(format!("{kind:?} object plugin field")));
+        }
+        if bytes.len() as u64 > MAX_OBJECT_BYTES {
+            return Err(SnapshotError::Budget {
+                message: format!("{kind:?} object is {} bytes", bytes.len()),
+            });
+        }
+        let digest = self.insert(kind, bytes)?;
+        if let Some(plugin) = plugin {
+            self.plugins.insert(digest, plugin.to_owned());
+        }
+        Ok(digest)
+    }
+
+    fn insert(&mut self, kind: ObjectKind, bytes: Arc<[u8]>) -> Result<Digest, SnapshotError> {
         let digest = Digest::sha256(&bytes);
         match self.objects.get(&digest) {
             Some((existing, _)) if *existing != kind => Err(format_error(format!(
@@ -65,7 +99,7 @@ impl SnapshotBuilder {
             ))),
             Some(_) => Ok(digest),
             None => {
-                self.objects.insert(digest, (kind, bytes.into()));
+                self.objects.insert(digest, (kind, bytes));
                 Ok(digest)
             }
         }
@@ -140,7 +174,7 @@ impl SnapshotBuilder {
                 kind: *kind,
                 format: GATEWAY_OBJECT_FORMAT,
                 size: bytes.len() as u64,
-                plugin: None,
+                plugin: self.plugins.get(digest).cloned(),
             })
             .collect();
         let manifest = Manifest {
@@ -280,6 +314,7 @@ mod tests {
                     mode: ListenerMode::Enforce,
                     override_until: None,
                     limits: ListenerLimitsIr::default(),
+                    http: None,
                 },
                 ListenerIr {
                     id: ListenerId(2),
@@ -297,6 +332,7 @@ mod tests {
                     mode: ListenerMode::Enforce,
                     override_until: None,
                     limits: ListenerLimitsIr::default(),
+                    http: None,
                 },
                 ListenerIr {
                     id: ListenerId(3),
@@ -308,8 +344,10 @@ mod tests {
                     mode: ListenerMode::Enforce,
                     override_until: None,
                     limits: ListenerLimitsIr::default(),
+                    http: None,
                 },
             ],
+            http_routes: vec![],
             routes: vec![
                 RouteIr {
                     id: RouteId(1),
@@ -577,6 +615,7 @@ mod tests {
             mode: ListenerMode::Enforce,
             override_until: None,
             limits: ListenerLimitsIr::default(),
+            http: None,
         };
         let ok = build(|t, _| {
             t.listeners.push(passthrough(4, Some("other.example.com")));

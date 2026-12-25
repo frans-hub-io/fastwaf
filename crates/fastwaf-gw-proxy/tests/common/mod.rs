@@ -211,6 +211,7 @@ impl World {
             mode: ListenerMode::Enforce,
             override_until: None,
             limits: ListenerLimitsIr::default(),
+            http: None,
         });
         self.listeners.sort_by_key(|l| l.id);
         self.listeners
@@ -314,6 +315,7 @@ impl World {
                 &GwTopologyIr {
                     listeners: self.listeners.clone(),
                     routes: self.routes.clone(),
+                    http_routes: vec![],
                 },
             )
             .unwrap();

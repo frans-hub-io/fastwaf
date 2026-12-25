@@ -9,23 +9,30 @@
 //! | `GW_TOPOLOGY` | 1 | `bindings` | [`GwTopologyIr`] |
 //! | `GW_ENDPOINTS` | per backend Service | - | [`EndpointsIr`] |
 //! | `GW_POLICY` | per attached policy | - | [`GwPolicyIr`] (tagged `protocol: "mqtt"`) |
-//! | `GW_CLIENT_CA` | per CA bundle | - | [`ClientCaIr`] |
+//! | `GW_CLIENT_CA` | per CA bundle | - | [`ClientCaIr`], for client and for backend certificates |
 //! | `GW_TLS_CERT` | per certificate | - | [`TlsCertIr`], secret (GW-18) |
+//!
+//! A gateway manifest may also carry a WAF part: the objects of a WAF snapshot (`SETTINGS`,
+//! `BINDINGS`, `POLICY`, `RULESET`, `API_MODEL`, `EXTENSION`), named by `GwSettingsIr.waf`.
+//! Routes and their policies are then applied together or not at all.
+//! [`crate::waf::waf_manifest`] gives the WAF snapshot's own manifest.
 //!
 //! [`validate`] checks the cross-object rules that the manifest alone cannot: unique ids,
 //! referenced digests listed with the right kind, ports (one listener per transport port,
-//! except that several TLS listeners may share a port when their hostnames differ), TLS
-//! settings, protocol attachment and caps. Any violation fails the whole apply, so the last good snapshot stays.
+//! except that HTTP listeners, and TLS and HTTPS listeners, may share a port when their
+//! hostnames differ), TLS settings, protocol attachment, caps, and that a Gateway with an HTTP
+//! or HTTPS listener has a WAF part. Any violation fails the whole apply, so the last good snapshot stays.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 
-use fastwaf_core::{Diagnostic, Digest, RateLimitIr, RateLimitKey, SnapshotError};
+use fastwaf_core::{Diagnostic, Digest, RateLimitIr, RateLimitKey, RouteKind, SnapshotError};
 use fastwaf_snapshot::{Manifest, ObjectKind};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
+use crate::http::{HttpListenerIr, HttpRouteIr};
 use crate::ids::{ListenerId, RouteId};
 use crate::store::normalize_host;
 
@@ -41,6 +48,8 @@ pub mod codes {
     pub const REFERENCE: &str = "gateway.reference";
     /// MQTT limits above the codec maxima.
     pub const MQTT_LIMITS: &str = "gateway.mqttLimits";
+    /// The WAF part.
+    pub const WAF: &str = "gateway.waf";
 }
 
 /// Largest remaining length of an MQTT fixed header (mirrors `fastwaf_mqtt::MAX_REMAINING_LENGTH`).
@@ -104,6 +113,19 @@ pub struct GwSettingsIr {
     pub udp: UdpDefaultsIr,
     /// Upstream connect and retry (GW-20).
     pub upstream: UpstreamIr,
+    /// The WAF part of this snapshot; required with an HTTP or HTTPS listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waf: Option<WafRefIr>,
+}
+
+/// The WAF objects of a gateway snapshot: what `settings` and `bindings` are in a WAF manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WafRefIr {
+    /// `SETTINGS` digest.
+    pub settings: Digest,
+    /// `BINDINGS` digest.
+    pub bindings: Digest,
 }
 
 impl GwSettingsIr {
@@ -116,6 +138,7 @@ impl GwSettingsIr {
             tls: TlsTimeoutsIr::default(),
             udp: UdpDefaultsIr::default(),
             upstream: UpstreamIr::default(),
+            waf: None,
         }
     }
 }
@@ -321,8 +344,11 @@ impl Default for UpstreamIr {
 pub struct GwTopologyIr {
     /// Listeners, sorted by id.
     pub listeners: Vec<ListenerIr>,
-    /// Routes, sorted by id.
+    /// L4 routes, sorted by id.
     pub routes: Vec<RouteIr>,
+    /// `HTTPRoute`s and `GRPCRoute`s, sorted by id; ids are unique across both lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http_routes: Vec<HttpRouteIr>,
 }
 
 /// Listener protocol.
@@ -335,6 +361,22 @@ pub enum L4Protocol {
     Tls,
     /// `UDP`.
     Udp,
+    /// `HTTP`.
+    Http,
+    /// `HTTPS`.
+    Https,
+}
+
+impl L4Protocol {
+    /// `HTTP` or `HTTPS`.
+    pub fn is_http(self) -> bool {
+        matches!(self, L4Protocol::Http | L4Protocol::Https)
+    }
+
+    /// `TLS` or `HTTPS`: connections start with a TLS hello, and listeners may share a port.
+    pub fn is_tls(self) -> bool {
+        matches!(self, L4Protocol::Tls | L4Protocol::Https)
+    }
 }
 
 /// Listener enforcement mode (GW-15).
@@ -364,7 +406,7 @@ pub struct ListenerIr {
     pub protocol: L4Protocol,
     /// `spec.listeners[].hostname`.
     pub hostname: Option<String>,
-    /// TLS settings; set exactly on `TLS` listeners.
+    /// TLS settings; set exactly on `TLS` and `HTTPS` listeners, `HTTPS` always terminates.
     pub tls: Option<ListenerTlsIr>,
     /// Mode; anything but `ENFORCE` comes from a `FastWafListenerOverride`.
     pub mode: ListenerMode,
@@ -372,6 +414,9 @@ pub struct ListenerIr {
     pub override_until: Option<i64>,
     /// L4 limits.
     pub limits: ListenerLimitsIr,
+    /// HTTP settings; set exactly on `HTTP` and `HTTPS` listeners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpListenerIr>,
 }
 
 impl ListenerIr {
@@ -552,15 +597,34 @@ pub enum RouteKindIr {
     Tcp,
     /// `UDPRoute`.
     Udp,
+    /// `HTTPRoute`, only in `GwTopologyIr.httpRoutes`.
+    Http,
+    /// `GRPCRoute`, only in `GwTopologyIr.httpRoutes`.
+    Grpc,
 }
 
 impl RouteKindIr {
-    /// The listener protocol this route kind attaches to.
-    pub fn listener_protocol(self) -> L4Protocol {
+    /// Whether routes of this kind attach to listeners of `protocol`.
+    pub fn attaches_to(self, protocol: L4Protocol) -> bool {
         match self {
-            RouteKindIr::Tls => L4Protocol::Tls,
-            RouteKindIr::Tcp => L4Protocol::Tcp,
-            RouteKindIr::Udp => L4Protocol::Udp,
+            RouteKindIr::Tls => protocol == L4Protocol::Tls,
+            RouteKindIr::Tcp => protocol == L4Protocol::Tcp,
+            RouteKindIr::Udp => protocol == L4Protocol::Udp,
+            RouteKindIr::Http | RouteKindIr::Grpc => protocol.is_http(),
+        }
+    }
+
+    /// `HTTPRoute` or `GRPCRoute`.
+    pub fn is_http(self) -> bool {
+        matches!(self, RouteKindIr::Http | RouteKindIr::Grpc)
+    }
+
+    /// The kind in WAF binding keys, `None` for an L4 route.
+    pub fn binding_kind(self) -> Option<RouteKind> {
+        match self {
+            RouteKindIr::Http => Some(RouteKind::HttpRoute),
+            RouteKindIr::Grpc => Some(RouteKind::GrpcRoute),
+            RouteKindIr::Tls | RouteKindIr::Tcp | RouteKindIr::Udp => None,
         }
     }
 }
@@ -929,7 +993,7 @@ pub struct AuditIr {
     pub sample_permille: u16,
 }
 
-/// `GW_CLIENT_CA`: one client CA bundle.
+/// `GW_CLIENT_CA`: one CA bundle, for client certificates or for a backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCaIr {
@@ -971,19 +1035,25 @@ impl fmt::Debug for TlsCertIr {
 
 fn transport(p: L4Protocol) -> &'static str {
     match p {
-        L4Protocol::Tcp | L4Protocol::Tls => "tcp",
+        L4Protocol::Tcp | L4Protocol::Tls | L4Protocol::Http | L4Protocol::Https => "tcp",
         L4Protocol::Udp => "udp",
     }
 }
 
-struct Problems(Vec<Diagnostic>);
+pub(crate) struct Problems(Vec<Diagnostic>);
 
 impl Problems {
-    fn push(&mut self, code: &'static str, message: String) {
+    pub(crate) fn push(&mut self, code: &'static str, message: String) {
         self.0.push(Diagnostic::error(code, message));
     }
 
-    fn reference(&mut self, manifest: &Manifest, digest: &Digest, kind: ObjectKind, what: &str) {
+    pub(crate) fn reference(
+        &mut self,
+        manifest: &Manifest,
+        digest: &Digest,
+        kind: ObjectKind,
+        what: &str,
+    ) {
         match manifest.object(digest).map(|o| o.kind) {
             Some(k) if k == kind => {}
             Some(k) => self.push(
@@ -1026,7 +1096,7 @@ pub fn validate(
             let host = l.hostname.as_deref().and_then(normalize_host);
             if sharing
                 .iter()
-                .any(|o| l.protocol != L4Protocol::Tls || o.protocol != L4Protocol::Tls)
+                .any(|o| !crate::http::may_share_port(l.protocol, o.protocol))
             {
                 p.push(
                     codes::LISTENER,
@@ -1061,12 +1131,30 @@ pub fn validate(
         validate_listener_limits(&what, &l.limits, &mut p);
         match (l.protocol, &l.tls) {
             (L4Protocol::Tls, None) => p.push(codes::LISTENER, format!("{what}: TLS without tls")),
-            (L4Protocol::Tcp | L4Protocol::Udp, Some(_)) => p.push(
+            (L4Protocol::Https, None) => {
+                p.push(codes::LISTENER, format!("{what}: HTTPS without tls"));
+            }
+            (L4Protocol::Tcp | L4Protocol::Udp | L4Protocol::Http, Some(_)) => p.push(
                 codes::LISTENER,
                 format!("{what}: tls on a {:?} listener", l.protocol),
             ),
-            (_, Some(tls)) => validate_listener_tls(manifest, &what, tls, &mut p),
+            (_, Some(tls)) => {
+                if l.protocol == L4Protocol::Https && tls.mode != TlsMode::Terminate {
+                    p.push(
+                        codes::LISTENER,
+                        format!("{what}: HTTPS without termination"),
+                    );
+                }
+                validate_listener_tls(manifest, &what, tls, &mut p);
+            }
             (_, None) => {}
+        }
+        crate::http::validate_http_listener(&what, l, &mut p);
+        if l.protocol.is_http() && l.mode == ListenerMode::Passthrough {
+            p.push(
+                codes::LISTENER,
+                format!("{what}: PASSTHROUGH on an HTTP listener"),
+            );
         }
     }
 
@@ -1081,6 +1169,9 @@ pub fn validate(
             );
         }
         previous = Some(r.id);
+        if r.kind.is_http() {
+            p.push(codes::ROUTE, format!("{what}: HTTP route among L4 routes"));
+        }
         if r.kind != RouteKindIr::Tls && !r.hostnames.is_empty() {
             p.push(
                 codes::ROUTE,
@@ -1097,7 +1188,7 @@ pub fn validate(
                 p.push(codes::ROUTE, format!("{what}: listener {} not found", id.0));
                 continue;
             };
-            if l.protocol != r.kind.listener_protocol() {
+            if !r.kind.attaches_to(l.protocol) {
                 p.push(
                     codes::ROUTE,
                     format!(
@@ -1164,6 +1255,16 @@ pub fn validate(
         }
     }
 
+    let l4_routes: HashSet<RouteId> = topology.routes.iter().map(|r| r.id).collect();
+    crate::http::validate_http_routes(
+        manifest,
+        &listeners,
+        &l4_routes,
+        &topology.http_routes,
+        &mut p,
+    );
+    validate_waf(manifest, settings, topology, &mut p);
+
     if p.0.is_empty() {
         Ok(())
     } else {
@@ -1171,6 +1272,41 @@ pub fn validate(
             object: manifest.bindings.to_string(),
             diagnostics: p.0,
         })
+    }
+}
+
+fn validate_waf(
+    manifest: &Manifest,
+    settings: &GwSettingsIr,
+    topology: &GwTopologyIr,
+    p: &mut Problems,
+) {
+    match &settings.waf {
+        Some(waf) => {
+            for (digest, kind) in [
+                (&waf.settings, ObjectKind::Settings),
+                (&waf.bindings, ObjectKind::Bindings),
+            ] {
+                p.reference(manifest, digest, kind, "waf");
+            }
+        }
+        None => {
+            if let Some(l) = topology.listeners.iter().find(|l| l.protocol.is_http()) {
+                p.push(
+                    codes::WAF,
+                    format!(
+                        "listener {} ({}): {:?} without a WAF part",
+                        l.id.0, l.name, l.protocol
+                    ),
+                );
+            }
+            if let Some(o) = manifest.objects.iter().find(|o| !o.kind.is_gateway()) {
+                p.push(
+                    codes::WAF,
+                    format!("{:?} object {} without a WAF part", o.kind, o.digest),
+                );
+            }
+        }
     }
 }
 
@@ -1405,6 +1541,7 @@ mod tests {
             mode: ListenerMode::Observe,
             override_until: Some(1_000),
             limits: ListenerLimitsIr::default(),
+            http: None,
         };
         assert_eq!(l.mode_at(999), ListenerMode::Observe);
         assert_eq!(l.mode_at(1_000), ListenerMode::Enforce);
