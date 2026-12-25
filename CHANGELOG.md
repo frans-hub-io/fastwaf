@@ -12,9 +12,13 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Added
 
+- Chart value `dataplane.enabled` (default `true`). `false` installs no shared data plane, for installations that only
+  serve FastWAF's own Gateways.
 - Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
   listeners may share a port. A Gateway with HTTP listeners is published only together with the WAF policies of its
   routes, and a rule with an unsupported field answers 500 and is reported in the route's status.
+- FastWAF's own Gateway passes responses, WebSocket messages and gRPC messages to the policy extensions that inspect them.
+  gRPC calls stay full duplex, and a call that no extension decodes is forwarded after the inspection of its headers.
 - `FastWafListenerPolicy.spec.http`: timeouts, HTTP/2 and header limits, parsing relaxations and the source of the client
   address, with platform maxima in `gateway.proxy.limitMaxima`.
 - `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
@@ -30,6 +34,10 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Changed
 
+- With `gateway.enabled`, one controller Deployment (`fastwaf-controller`) runs the WAF controller and the gateway
+  controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
+  `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
+  and probes are on port 9091.
 - The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy` and `FastWafProxyConfig` to become
   Ready.
 - CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,

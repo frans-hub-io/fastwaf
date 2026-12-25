@@ -1,6 +1,8 @@
 {{- include "fastwaf.validate" . -}}
 {{- $c := .Values.controller -}}
 {{- $fileRoot := include "fastwaf.fileRoot" . -}}
+{{- $gateway := .Values.gateway.enabled -}}
+{{- $gwTls := .Values.gateway.tls.existingSecrets -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -50,11 +52,18 @@ spec:
           image: {{ include "fastwaf.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
+            {{- if $gateway }}
+            {{- include "fastwaf.gatewayControllerArgs" . | nindent 12 }}
+            {{- else }}
             - controller
+            {{- end }}
           env:
             {{- include "fastwaf.downwardEnv" . | nindent 12 }}
             - name: FASTWAF_CONFIG
               value: /etc/fastwaf/config/controller.yaml
+            {{- if $gateway }}
+            {{- include "fastwaf.gatewayControllerEnv" . | nindent 12 }}
+            {{- end }}
             {{- with (include "fastwaf.otelEnv" . | trim) }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -65,6 +74,11 @@ spec:
             - name: admin
               containerPort: 9090
               protocol: TCP
+            {{- if $gateway }}
+            - name: gateway-admin
+              containerPort: 9091
+              protocol: TCP
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -76,7 +90,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /readyz
-              port: admin
+              port: {{ ternary "gateway-admin" "admin" $gateway }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
@@ -94,6 +108,14 @@ spec:
             - name: peer-ca
               mountPath: /etc/fastwaf/peer-ca
               readOnly: true
+            {{- if $gateway }}
+            - name: gateway-tls
+              mountPath: /etc/fastwaf/gateway-tls
+              readOnly: true
+            - name: gateway-ca
+              mountPath: /etc/fastwaf/gateway-ca
+              readOnly: true
+            {{- end }}
             {{- if include "fastwaf.otelTls" . }}
             - name: otel-tls
               mountPath: /etc/fastwaf/otel-tls
@@ -125,6 +147,21 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- if $gateway }}
+        - name: gateway-tls
+          secret:
+            secretName: {{ $gwTls.controller | default "fastwaf-gateway-controller-tls" }}
+            defaultMode: 0440
+        - name: gateway-ca
+          secret:
+            secretName: {{ $gwTls.ca | default "fastwaf-gateway-mtls-ca" }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
         {{- range $c.specVolumes }}
         - name: spec-{{ .name }}
           {{- toYaml .source | nindent 10 }}

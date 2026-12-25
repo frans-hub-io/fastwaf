@@ -3,18 +3,28 @@
 //!
 //! The engine sees what the backend gets, plus the headers that the core takes out of the
 //! canonical list because only the proxy writes them (`Host`, `Content-Length`, and `Upgrade`
-//! of a WebSocket handshake). Any error means no decision, and the core refuses the request.
+//! of a WebSocket handshake). Any error means no decision, and the core refuses the request, or
+//! the response when it is inspected. The failure mode of a policy is the engine's matter.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use fastwaf_core::names::REQUEST_ID_HEADER;
-use fastwaf_core::{BindingKey, BlockResponse, ClientIpSource, HeaderList, RouteKind, StreamEnd};
-use fastwaf_dataplane::embedded::{self, EmbeddedError, EmbeddedHead, EmbeddedWaf, HeadChanges};
+use fastwaf_core::{
+    BindingKey, BlockResponse, ClientIpSource, HeaderList, HeaderPair, MessageDirection,
+    MessageKind, RouteKind, StreamEnd,
+};
+use fastwaf_dataplane::embedded::{
+    self, EmbeddedError, EmbeddedHead, EmbeddedWaf, HeadChanges, ResponseEdit,
+};
+use fastwaf_dataplane::exchange::{self, MessageStream};
 use fastwaf_http_core::{
     BodyDecision, BodyDelivery, ClientSource, DenyResponse, HeadDecision, HeaderChanges,
-    HookFuture, Inspection, Inspector, RequestEnd, RequestHead,
+    HookFuture, Inspection, Inspector, MessageDecision, MessageInspection, OnFailure, RequestEnd,
+    RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
+    ResponseTrailersDecision, WebSocketMessage,
 };
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 use crate::http::RouteContext;
@@ -72,6 +82,8 @@ impl Inspector for WafInspector {
             waf: Arc::clone(&self.waf),
             head,
             running: None,
+            response: false,
+            messages: None,
         })
     }
 }
@@ -80,6 +92,24 @@ struct WafInspection {
     waf: Arc<EmbeddedWaf>,
     head: Arc<RequestHead>,
     running: Option<embedded::Inspection>,
+    /// The policy inspects the response.
+    response: bool,
+    messages: Option<MessageStream>,
+}
+
+impl WafInspection {
+    fn running(&self) -> Result<&embedded::Inspection, EmbeddedError> {
+        self.running.as_ref().ok_or(EmbeddedError::Lost)
+    }
+}
+
+fn append(list: &mut HeaderList, headers: &HeaderMap) {
+    for (name, value) in headers {
+        list.push(
+            Bytes::copy_from_slice(name.as_str().as_bytes()),
+            Bytes::copy_from_slice(value.as_bytes()),
+        );
+    }
 }
 
 fn client_source(head: &RequestHead, proxied: bool) -> ClientIpSource {
@@ -92,15 +122,24 @@ fn client_source(head: &RequestHead, proxied: bool) -> ClientIpSource {
     }
 }
 
+/// A gRPC call to a GRPCRoute. Any other body there is inspected as usual.
+fn is_grpc(head: &RequestHead) -> bool {
+    let route = head.matched.as_ref().map_or("", |m| &m.route);
+    let media = head.headers.get(CONTENT_TYPE).map(HeaderValue::as_bytes);
+    route.starts_with("GRPCRoute/")
+        && media.is_some_and(|v| {
+            let essence = v.split(|b| *b == b';').next().unwrap_or(v).trim_ascii();
+            essence.eq_ignore_ascii_case(b"application/grpc")
+                || essence
+                    .get(..17)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"application/grpc+"))
+        })
+}
+
 fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
     let mut headers = HeaderList::new();
     headers.push(&b"host"[..], head.authority.clone().into_bytes());
-    for (name, value) in &head.headers {
-        headers.push(
-            Bytes::copy_from_slice(name.as_str().as_bytes()),
-            Bytes::copy_from_slice(value.as_bytes()),
-        );
-    }
+    append(&mut headers, &head.headers);
     if let Some(n) = head.content_length {
         headers.push(&b"content-length"[..], n.to_string().into_bytes());
     }
@@ -116,6 +155,7 @@ fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
         client_ip: Some(head.client),
         client_ip_source: Some(client_source(head, proxied)),
         end_of_stream: !head.body_inspectable,
+        grpc: is_grpc(head),
     }
 }
 
@@ -145,11 +185,34 @@ fn tags(value: Option<Bytes>) -> Result<HeaderChanges, http::Error> {
     Ok(out)
 }
 
-fn head_changes(changes: HeadChanges, request_id: &str) -> Result<HeaderChanges, http::Error> {
-    let mut out = tags(changes.tags)?;
-    for name in &changes.remove {
+fn edit(out: &mut HeaderChanges, remove: &[String], set: &[HeaderPair]) -> Result<(), http::Error> {
+    for name in remove {
         out.remove.push(HeaderName::from_bytes(name.as_bytes())?);
     }
+    for h in set {
+        out.set.push((
+            HeaderName::from_bytes(&h.name)?,
+            HeaderValue::from_bytes(&h.value)?,
+        ));
+    }
+    Ok(())
+}
+
+/// The changes to a response, and whether its length is no longer known. The core writes the
+/// length itself.
+fn response_changes(changes: &ResponseEdit) -> Result<(HeaderChanges, bool), http::Error> {
+    let mut out = HeaderChanges::default();
+    edit(&mut out, &changes.remove, &changes.set)?;
+    let before = out.remove.len();
+    out.remove.retain(|n| n != CONTENT_LENGTH);
+    out.set.retain(|(n, _)| n != CONTENT_LENGTH);
+    let unknown = out.remove.len() < before;
+    Ok((out, unknown))
+}
+
+fn head_changes(changes: HeadChanges, request_id: &str) -> Result<HeaderChanges, http::Error> {
+    let mut out = tags(changes.tags)?;
+    edit(&mut out, &changes.remove, &changes.set)?;
     out.set.push((
         HeaderName::from_static(REQUEST_ID_HEADER),
         HeaderValue::from_str(request_id)?,
@@ -189,6 +252,14 @@ impl Inspection for WafInspection {
                 )
                 .await?;
             let id = running.request_id().as_str().to_owned();
+            if let embedded::HeadDecision::Allow(c) | embedded::HeadDecision::NeedBody(c, _) =
+                &decision
+            {
+                self.response = c.response;
+            }
+            if self.head.websocket && matches!(decision, embedded::HeadDecision::Allow(_)) {
+                self.messages = running.messages().await?;
+            }
             self.running = Some(running);
             Ok(match decision {
                 embedded::HeadDecision::Allow(c) => HeadDecision::Allow(head_changes(c, &id)?),
@@ -197,6 +268,9 @@ impl Inspection for WafInspection {
                     match delivery {
                         embedded::BodyDelivery::Buffered { max_bytes } => {
                             BodyDelivery::Buffered { max_bytes }
+                        }
+                        embedded::BodyDelivery::Streamed if is_grpc(&self.head) => {
+                            BodyDelivery::Duplex
                         }
                         embedded::BodyDelivery::Streamed => BodyDelivery::Streamed,
                     },
@@ -208,22 +282,126 @@ impl Inspection for WafInspection {
 
     fn body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, BodyDecision> {
         Box::pin(async move {
-            let running = self.running.as_ref().ok_or(EmbeddedError::Lost)?;
+            let running = self.running()?;
             Ok(body_decision(running.body(data, end).await?)?)
         })
     }
 
     fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision> {
         Box::pin(async move {
-            let running = self.running.as_ref().ok_or(EmbeddedError::Lost)?;
+            let running = self.running()?;
             let mut list = HeaderList::new();
-            for (name, value) in &trailers {
-                list.push(
-                    Bytes::copy_from_slice(name.as_str().as_bytes()),
-                    Bytes::copy_from_slice(value.as_bytes()),
-                );
-            }
+            append(&mut list, &trailers);
             Ok(body_decision(running.trailers(list).await?)?)
+        })
+    }
+
+    fn response(&self) -> Option<OnFailure> {
+        self.response.then_some(OnFailure::Close)
+    }
+
+    fn response_head(&mut self, head: ResponseHead) -> HookFuture<'_, ResponseDecision> {
+        Box::pin(async move {
+            let mut list = HeaderList::new();
+            append(&mut list, &head.headers);
+            if let Some(n) = head.content_length {
+                list.push(&b"content-length"[..], n.to_string().into_bytes());
+            }
+            let decision = self
+                .running()?
+                .response(head.status.as_u16(), list, !head.has_body)
+                .await?;
+            Ok(match decision {
+                embedded::ResponseDecision::Allow(e) => {
+                    ResponseDecision::Pass(response_changes(&e)?.0)
+                }
+                embedded::ResponseDecision::NeedBody(e, delivery) => {
+                    let (changes, rewrite) = response_changes(&e)?;
+                    let delivery = match delivery {
+                        embedded::BodyDelivery::Buffered { max_bytes } => {
+                            ResponseDelivery::Buffered { max_bytes }
+                        }
+                        embedded::BodyDelivery::Streamed => ResponseDelivery::Streamed {
+                            max_bytes: u64::MAX,
+                            rewrite,
+                        },
+                    };
+                    ResponseDecision::InspectBody(changes, delivery)
+                }
+                embedded::ResponseDecision::Deny(b) => ResponseDecision::Deny(deny(&b)?),
+            })
+        })
+    }
+
+    fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
+        Box::pin(async move {
+            Ok(match self.running()?.response_body(data, end).await? {
+                embedded::ResponseBodyDecision::Continue(None) => ResponseBodyDecision::Continue,
+                embedded::ResponseBodyDecision::Continue(Some(with)) => {
+                    ResponseBodyDecision::Substitute(with)
+                }
+                embedded::ResponseBodyDecision::Allow(e, None) => {
+                    ResponseBodyDecision::Pass(response_changes(&e)?.0)
+                }
+                embedded::ResponseBodyDecision::Allow(e, Some(with)) => {
+                    ResponseBodyDecision::Replace(response_changes(&e)?.0, with)
+                }
+                embedded::ResponseBodyDecision::Deny(b) => ResponseBodyDecision::Deny(deny(&b)?),
+            })
+        })
+    }
+
+    fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseTrailersDecision> {
+        Box::pin(async move {
+            let mut list = HeaderList::new();
+            append(&mut list, &t);
+            Ok(match self.running()?.response_trailers(list).await? {
+                embedded::ResponseTrailersDecision::Allow { body, trailers, .. } => {
+                    ResponseTrailersDecision::Pass {
+                        before: body.unwrap_or_default(),
+                        trailers: response_changes(&trailers)?.0,
+                    }
+                }
+                embedded::ResponseTrailersDecision::Deny(b) => {
+                    ResponseTrailersDecision::Deny(deny(&b)?)
+                }
+            })
+        })
+    }
+
+    fn websocket(&self) -> Option<MessageInspection> {
+        self.messages.as_ref().map(|m| MessageInspection {
+            on_failure: OnFailure::Close,
+            max_message_bytes: usize::try_from(m.max_message_bytes()).unwrap_or(usize::MAX),
+        })
+    }
+
+    fn websocket_message(&mut self, m: WebSocketMessage) -> HookFuture<'_, MessageDecision> {
+        Box::pin(async move {
+            let stream = self.messages.as_mut().ok_or(EmbeddedError::Lost)?;
+            let direction = match m.from_client {
+                true => MessageDirection::ToBackend,
+                false => MessageDirection::ToClient,
+            };
+            if !stream.inspects(direction) {
+                return Ok(MessageDecision::Forward);
+            }
+            let kind = match m.text {
+                true => MessageKind::Text,
+                false => MessageKind::Binary,
+            };
+            let decision = if m.data.len() as u64 > stream.max_message_bytes() {
+                stream.too_large().await
+            } else {
+                stream.message(direction, kind, m.data).await
+            };
+            Ok(match decision {
+                exchange::MessageDecision::Forward => MessageDecision::Forward,
+                exchange::MessageDecision::Close { code } => MessageDecision::Close {
+                    code,
+                    reason: String::new(),
+                },
+            })
         })
     }
 

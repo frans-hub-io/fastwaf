@@ -269,6 +269,26 @@ async fn a_stream_route_refuses_a_hook_that_wants_the_body() {
 }
 
 #[tokio::test]
+async fn an_inspected_call_lets_the_backend_speak_first() {
+    let (backend, _) = h2_backend(None).await;
+    let p = Setup {
+        script: Script::Duplex,
+        ..Setup::default()
+    }
+    .start(backend)
+    .await;
+    let mut c = client(p.addr).await;
+    let (response, mut send) = c.send_request(grpc("/a.S/M"), false).unwrap();
+    let response = tokio::time::timeout(WAIT, response).await.unwrap().unwrap();
+    let mut body = response.into_body();
+    send.send_data(Bytes::from_static(b"one"), false).unwrap();
+    assert_eq!(body.data().await.unwrap().unwrap(), "one");
+    send.send_data(Bytes::from_static(b"attack"), false)
+        .unwrap();
+    assert!(body_of(body).await.is_err());
+}
+
+#[tokio::test]
 async fn a_reset_stream_ends_only_itself() {
     let (backend, _) = h2_backend(None).await;
     let p = stream_rule().start(backend).await;

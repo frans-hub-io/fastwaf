@@ -24,10 +24,10 @@ use fastwaf_dataplane::embedded::EmbeddedWaf;
 use fastwaf_gw_model::apply::ObjectBytes;
 use fastwaf_gw_model::http::{
     AppProtocolIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr, HttpActionIr,
-    HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRouteIr, HttpRuleIr, HttpTargetIr,
+    HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr,
     ParsingRelaxation, PathChangeIr, RedirectIr, SchemeIr, ValueMatchIr,
 };
-use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, RouteKindIr, UpstreamIr};
+use fastwaf_gw_model::ir::{L4Protocol, ListenerIr, ListenerMode, UpstreamIr};
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
     Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
@@ -419,7 +419,7 @@ impl HttpRuntime {
                 .rules
                 .iter()
                 .map(|rule| {
-                    self.rule(snapshot, http, r, rule, used_tls).map_err(|e| {
+                    self.rule(snapshot, http, rule, used_tls).map_err(|e| {
                         format!("route {}/{} rule {}: {e}", r.namespace, r.name, rule.index)
                     })
                 })
@@ -447,7 +447,6 @@ impl HttpRuntime {
         &self,
         snapshot: &GatewaySnapshot,
         listener: &HttpListenerIr,
-        route: &HttpRouteIr,
         rule: &HttpRuleIr,
         used_tls: &mut HashSet<String>,
     ) -> Result<RuleSpec, String> {
@@ -496,12 +495,8 @@ impl HttpRuntime {
                     listener.timeouts.backend_request_ms,
                 ),
             },
-            body: if route.kind == RouteKindIr::Grpc {
-                BodyMode::Stream
-            } else {
-                BodyMode::Inspect {
-                    max_bytes: MAX_INSPECTED_BODY,
-                }
+            body: BodyMode::Inspect {
+                max_bytes: MAX_INSPECTED_BODY,
             },
             index: Some(rule.index as usize),
             connect_attempts: Some(connect_attempts(

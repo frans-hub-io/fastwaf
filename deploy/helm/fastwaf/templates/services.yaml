@@ -1,3 +1,4 @@
+{{- if .Values.dataplane.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -28,6 +29,7 @@ spec:
       targetPort: admin
       protocol: TCP
 ---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -44,3 +46,9 @@ spec:
       port: 9090
       targetPort: admin
       protocol: TCP
+    {{- if .Values.gateway.enabled }}
+    - name: gateway-admin
+      port: 9091
+      targetPort: gateway-admin
+      protocol: TCP
+    {{- end }}

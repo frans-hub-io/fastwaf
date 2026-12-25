@@ -1,10 +1,14 @@
 //! RBAC of the gateway controller (§5.3), printed by `fastwaf gateway rbac` and rendered the
 //! same way by the chart (`templates/gateway-rbac.yaml`).
 //!
+//! The gateway controller runs in the process of the WAF controller, so the bindings name the WAF
+//! controller's ServiceAccount [`SERVICE_ACCOUNT`], which that controller's RBAC creates. Leader
+//! election is the WAF controller's, so nothing here grants a Lease or a state ConfigMap.
+//!
 //! | Object | Scope | What |
 //! |---|---|---|
 //! | ClusterRole `fastwaf-gateway-controller` | cluster | Gateway API kinds (read) and their status, Services, Namespaces and EndpointSlices (read; Namespaces as metadata only), the seven Gateway API CRDs by name (`get`, bundle version), the FastWAF gateway policy and override kinds (read) and their status, `FastWafProxyConfig` (read), events |
-//! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch), the Lease and the state ConfigMap by name (create unrestricted) |
+//! | Role `fastwaf-gateway-controller` | release namespace | Deployments, Services, NetworkPolicies, PodDisruptionBudgets (full), Pods (read), Secrets (`create`, `get`, `patch`: the per-Gateway proxy certificates; no list or watch) |
 //! | Role `fastwaf-gateway-controller-secrets` | each of `gateway.namespaces` | Secrets and ConfigMaps (`get` only: referenced listener certificates and CA bundles are read by name, never listed or watched) |
 //! | ClusterRole `fastwaf-gateway-override-editor` | cluster, not bound | `FastWafListenerOverride` (write), for admins to bind |
 //! | ServiceAccount `fastwaf-gateway-proxy` | release namespace | identity of the data-plane pods, no token, no bindings |
@@ -13,17 +17,19 @@
 
 use serde_json::{Value, json};
 
-/// Name of the ServiceAccount, ClusterRole, Roles and bindings.
+/// Name of the ClusterRole, Role and bindings.
 pub const NAME: &str = "fastwaf-gateway-controller";
+/// ServiceAccount of the controller Deployment, which the bindings name.
+pub const SERVICE_ACCOUNT: &str = "fastwaf-controller";
 /// ServiceAccount of the data-plane pods (no token, no bindings).
 pub const PROXY_SERVICE_ACCOUNT: &str = "fastwaf-gateway-proxy";
 /// Role in each Gateway namespace.
 pub const SECRETS_ROLE: &str = "fastwaf-gateway-controller-secrets";
 /// Unbound ClusterRole for admins who may set listener overrides.
 pub const OVERRIDE_EDITOR: &str = "fastwaf-gateway-override-editor";
-/// The leader Lease.
+/// The leader Lease of a gateway controller that runs without the WAF controller (tests).
 pub const LEASE: &str = "fastwaf-gateway-controller";
-/// The leader state ConfigMap (epoch).
+/// The epoch ConfigMap of a gateway controller that runs without the WAF controller (tests).
 pub const STATE_CONFIG_MAP: &str = "fastwaf-gateway-controller-state";
 /// Gateway API CRDs the controller reads the bundle version from.
 pub const GATEWAY_API_CRDS: [&str; 7] = [
@@ -59,17 +65,12 @@ fn proxy_labels() -> Value {
 }
 
 fn subject(namespace: &str) -> Value {
-    json!([{"kind": "ServiceAccount", "name": NAME, "namespace": namespace}])
+    json!([{"kind": "ServiceAccount", "name": SERVICE_ACCOUNT, "namespace": namespace}])
 }
 
 /// Every RBAC object, in apply order.
 pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value> {
     let mut out = vec![
-        json!({
-            "apiVersion": "v1",
-            "kind": "ServiceAccount",
-            "metadata": {"name": NAME, "namespace": namespace, "labels": labels()},
-        }),
         json!({
             "apiVersion": "v1",
             "kind": "ServiceAccount",
@@ -117,10 +118,6 @@ pub fn rbac_objects(namespace: &str, gateway_namespaces: &[String]) -> Vec<Value
                 {"apiGroups": ["policy"], "resources": ["poddisruptionbudgets"], "verbs": FULL},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": READ},
                 {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create", "get", "patch"]},
-                {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["create"]},
-                {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "resourceNames": [LEASE], "verbs": ["get", "update", "patch"]},
-                {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]},
-                {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [STATE_CONFIG_MAP], "verbs": ["get", "update", "patch"]},
             ],
         }),
         json!({

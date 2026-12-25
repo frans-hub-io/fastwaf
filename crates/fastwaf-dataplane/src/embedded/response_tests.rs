@@ -45,6 +45,7 @@ pub(super) async fn request(
                 client_ip: "203.0.113.5".parse().ok(),
                 client_ip_source: Some(ClientIpSource::Peer),
                 end_of_stream: true,
+                grpc: false,
             },
         )
         .await

@@ -58,7 +58,7 @@ export IMAGE_PULL_POLICY
 affinity() { printf '{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["%s"]}]}]}}}' "$1"; }
 placement=()
 [ -z "${PROXY_NODE:-}" ] || placement+=(--set-json "gateway.proxy.affinity=$(affinity "$PROXY_NODE")")
-[ -z "${LOAD_NODE:-}" ] || placement+=(--set-json "gateway.controller.affinity=$(affinity "$LOAD_NODE")")
+[ -z "${LOAD_NODE:-}" ] || placement+=(--set-json "controller.affinity=$(affinity "$LOAD_NODE")")
 [ -z "${PULL_SECRET:-}" ] || placement+=(--set-json "imagePullSecrets=[{\"name\":\"$PULL_SECRET\"}]")
 chart=$REPO/deploy/helm/fastwaf
 only=()
@@ -79,13 +79,13 @@ read -ra chart_extra <<< "${CHART_EXTRA_ARGS:-}"
   --set gateway.enabled=true --set "gateway.namespaces={$nslist}" \
   "${tenancy[@]}" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy="$IMAGE_PULL_POLICY" \
-  --set gateway.className="$CLASS" --set gateway.controller.replicas="$CONTROLLER_REPLICAS" \
+  --set gateway.className="$CLASS" --set controller.replicas="$CONTROLLER_REPLICAS" \
   --set gateway.proxy.replicas="$PROXY_REPLICAS" --set gateway.proxy.serviceType="$SERVICE_TYPE" \
   --set-json "gateway.networkPolicy.monitoringSelectors=[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$GNS\"}},\"podSelector\":{\"matchLabels\":{\"app\":\"harness\"}}}]" \
   --set-json 'networkPolicy.gatewaySelectors=[{"podSelector":{"matchLabels":{"app":"none"}}}]' \
   "${placement[@]}" "${chart_extra[@]}" "${only[@]}" > "$WORK/gateway.yaml"
 k apply --server-side -f "$WORK/gateway.yaml" > /dev/null
-timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-gateway-controller > /dev/null
+timeout 300 "$KUBECTL" -n "$NS" rollout status deployment/fastwaf-controller > /dev/null
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=mqtt.example.com" \
   -addext "subjectAltName=DNS:mqtt.example.com" -keyout "$WORK/tls.key" -out "$WORK/tls.crt" 2>/dev/null

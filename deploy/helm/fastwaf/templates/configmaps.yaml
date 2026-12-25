@@ -8,6 +8,7 @@ metadata:
 data:
   controller.yaml: |
     {{- include "fastwaf.controllerConfig" . | nindent 4 }}
+{{- if .Values.dataplane.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -19,3 +20,4 @@ metadata:
 data:
   dataplane.yaml: |
     {{- include "fastwaf.dataplaneConfig" . | nindent 4 }}
+{{- end }}

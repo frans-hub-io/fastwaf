@@ -1,17 +1,7 @@
 {{- if .Values.gateway.enabled }}
-{{- if not .Values.gateway.namespaces }}
-{{- fail "gateway.namespaces must list the namespaces whose Gateways may reference certificate Secrets" }}
-{{- end }}
+{{- include "fastwaf.validate" . }}
 {{- $ns := .Release.Namespace }}
 {{- $labels := include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: fastwaf-gateway-controller
-  namespace: {{ $ns }}
-  labels:
-    {{- $labels | nindent 4 }}
----
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -66,7 +56,7 @@ roleRef:
   name: fastwaf-gateway-controller
 subjects:
   - kind: ServiceAccount
-    name: fastwaf-gateway-controller
+    name: {{ include "fastwaf.controllerName" $ }}
     namespace: {{ $ns }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -106,20 +96,6 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "get", "patch"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["create"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    resourceNames: ["fastwaf-gateway-controller"]
-    verbs: ["get", "update", "patch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: ["fastwaf-gateway-controller-state"]
-    verbs: ["get", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -134,7 +110,7 @@ roleRef:
   name: fastwaf-gateway-controller
 subjects:
   - kind: ServiceAccount
-    name: fastwaf-gateway-controller
+    name: {{ include "fastwaf.controllerName" $ }}
     namespace: {{ $ns }}
 {{- range $gns := (uniq .Values.gateway.namespaces | sortAlpha) }}
 ---
@@ -163,7 +139,7 @@ roleRef:
   name: fastwaf-gateway-controller-secrets
 subjects:
   - kind: ServiceAccount
-    name: fastwaf-gateway-controller
+    name: {{ include "fastwaf.controllerName" $ }}
     namespace: {{ $ns }}
 {{- end }}
 {{- end }}

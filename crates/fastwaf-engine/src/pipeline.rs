@@ -732,6 +732,8 @@ pub struct Transaction {
     decoders: Vec<Box<dyn BodySession>>,
     /// The body is a message stream without a total limit, judged part by part.
     message_stream: bool,
+    /// The adapter passes a message stream part by part whatever the policy's body mode is.
+    parts: bool,
     /// Findings that were judged with an earlier part of the message stream.
     scored_until: usize,
     /// Query values decoders found.
@@ -807,6 +809,7 @@ impl Transaction {
             limits: limits::LimitState::default(),
             decoders: Vec::new(),
             message_stream: false,
+            parts: false,
             scored_until: 0,
             decoded_query: Vec::new(),
             response: None,
@@ -845,6 +848,13 @@ impl Transaction {
             self.mode = Mode::Monitor;
             self.enforcement = Enforcement::Monitor;
         }
+    }
+
+    /// A body that a decoder reads as a stream of messages (gRPC) comes part by part, also
+    /// under a policy with a buffered body mode: such a stream may never end, and the client
+    /// may wait for an answer to each message.
+    pub fn pass_messages_in_parts(&mut self) {
+        self.parts = true;
     }
 
     /// Sets the wall-clock ceiling of the request's evaluation: the safety net for an

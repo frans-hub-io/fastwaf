@@ -29,6 +29,7 @@ use fastwaf_core::{
     StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
+use fastwaf_ir::plugins::ids::GRPC;
 use fastwaf_snapshot::{EngineSnapshot, EngineStore};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
@@ -40,6 +41,7 @@ use crate::ext_proc::{ParsedHead, is_bodyless_websocket, note_resolution};
 use crate::limiter::EvalLimiter;
 use crate::mapping::{GlueFilter, lookup};
 use crate::metrics::{ActiveGuard, AdapterLabels, Metrics};
+use crate::runtime::RuntimeApplier;
 use crate::source::SnapshotApplier;
 use crate::state::{Readiness, Shared};
 
@@ -79,6 +81,9 @@ pub struct EmbeddedHead {
     pub client_ip_source: Option<ClientIpSource>,
     /// No body follows.
     pub end_of_stream: bool,
+    /// The body is a gRPC stream of a gRPC route, which cannot be held back: it is passed
+    /// message by message where the policy decodes gRPC, and not inspected otherwise.
+    pub grpc: bool,
 }
 
 /// How the proxy must deliver the body.
@@ -400,7 +405,6 @@ impl EmbeddedWaf {
         let payload = crate::payload::PayloadCapturer::new(&cfg.payload_capture)
             .map_err(|m| anyhow::anyhow!("payloadCapture: {m}"))?
             .map(Arc::new);
-        let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
         let shared = Arc::new(Shared {
             streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
             client_ip: ClientIpResolver::from_config(&cfg.client_ip),
@@ -414,6 +418,12 @@ impl EmbeddedWaf {
             readiness: Readiness::default(),
             payload,
         });
+        let applier = SnapshotApplier::new(
+            Arc::clone(&shared.store),
+            Arc::clone(&shared.metrics),
+            registry,
+        )
+        .with_runtime(Arc::new(RuntimeApplier::new(Arc::clone(&shared))));
         shared
             .metrics
             .eval_slots
@@ -706,6 +716,7 @@ async fn run(
     let mut facts = Facts::from_head(&request, shared.cfg.test_mode.ftw_markers);
     facts.client_ip_source = head.client_ip_source;
     facts.observe = observe;
+    facts.message_parts = head.grpc;
     let mut ex = Exchange::begin(
         Arc::clone(&shared),
         AdapterKind::Embedded,
@@ -714,13 +725,18 @@ async fn run(
         request_id,
         facts,
     );
+    let messages = head.grpc
+        && ex
+            .policy()
+            .is_some_and(|p| p.ir.extensions.iter().any(|e| e.plugin == GRPC));
     let (streamed, max_bytes) = ex.policy().map_or((false, 0), |p| {
         (
-            p.ir.body.mode == BodyMode::Streamed,
+            messages || p.ir.body.mode == BodyMode::Streamed,
             p.ir.body.max_body_bytes,
         )
     });
-    request.end_of_stream = head.end_of_stream || websocket || !ex.needs_body();
+    request.end_of_stream =
+        head.end_of_stream || websocket || !ex.needs_body() || (head.grpc && !messages);
     let deadline = ex.message_deadline(at);
     let step = ex.headers(&request, deadline).await;
     let step = ex.settle(step, deadline).await;
@@ -821,6 +837,8 @@ async fn run(
     ex.finish(end);
 }
 
+#[cfg(test)]
+mod grpc_tests;
 #[cfg(test)]
 mod message_tests;
 #[cfg(test)]

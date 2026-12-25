@@ -11,6 +11,29 @@ routes yet, the controller publishes nothing for that Gateway: the proxies keep 
 reports `Programmed=False` with reason `Pending` and a message that says what is missing. This holds for the whole
 Gateway, its other listeners included.
 
+## How a policy takes effect
+
+A `FastWafPolicy` can target a Gateway, one listener of it (`sectionName`), an `HTTPRoute` or `GRPCRoute`, or one
+named rule of a route (`sectionName`). The levels merge as described in [Policy merging](../concepts/merging.md).
+
+The controller Deployment compiles the policies and publishes the Gateway; one leader does both. Policies and routes
+are switched together, in one snapshot. A proxy therefore applies a new or changed policy at the same moment as the
+routes of that snapshot.
+
+The policy status counts the gateway proxies of each Gateway, not the pods of the shared data plane:
+
+- `Programmed=True` when every Ready proxy has applied the policy;
+- `Programmed=False` with reason `Pending` while some have not; the message gives the count, for example
+  `1/2 gateway proxies`;
+- `NoDataPlane` when the Gateway has no Ready proxy;
+- `ApplyFailed` when a snapshot could not be published or applied.
+
+With `controller.config.watchNamespaces`, the WAF controller reads only those namespaces. A Gateway with HTTP or HTTPS
+listeners outside them is not published.
+
+An installation that only has FastWAF's own Gateways needs no shared data plane: set `dataplane.enabled: false` in the
+chart. The controller then writes no configuration for other gateways.
+
 ## Attachment
 
 - A route without hostnames takes the hostname of the listener. Otherwise the hostnames are intersected; an empty

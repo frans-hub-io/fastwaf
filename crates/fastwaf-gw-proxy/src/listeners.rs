@@ -89,6 +89,9 @@ use crate::tls::{
     client_chain_reserve, client_san_allowed, first_byte, peer_sans, read_client_hello, terminate,
 };
 
+/// The name and the protocol of a listener.
+type Labels = (String, &'static str);
+
 /// Listen backlog.
 pub const BACKLOG: u32 = 1024;
 /// Delay of the first bind retry after a failed bind.
@@ -370,8 +373,7 @@ impl ListenerManager {
             return Vec::new();
         }
         let mut bound = self.bound.lock().await;
-        let mut wanted: HashMap<BindKey, Vec<(ListenerId, (String, &'static str))>> =
-            HashMap::new();
+        let mut wanted: HashMap<BindKey, Vec<(ListenerId, Labels)>> = HashMap::new();
         for l in &snap.listeners {
             wanted
                 .entry(BindKey::of(&l.ir))

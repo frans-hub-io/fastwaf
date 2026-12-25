@@ -457,9 +457,7 @@ mod tests {
         let docs: Vec<Value> = serde_saphyr::from_str_multiple(&text).unwrap();
         let deployment = docs
             .iter()
-            .find(|d| {
-                d["kind"] == "Deployment" && d["metadata"]["name"] == "fastwaf-gateway-controller"
-            })
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "fastwaf-controller")
             .expect("controller Deployment");
         let env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
             .as_array()

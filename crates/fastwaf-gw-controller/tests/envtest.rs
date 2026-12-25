@@ -104,7 +104,10 @@ impl Cluster {
         openssl(&["genrsa", "-out", "sa.key", "2048"], &dir);
         openssl(&["rsa", "-pubout", "-in", "sa.key", "-out", "sa.pub"], &dir);
         let (admin_token, ctl_token) = (token(), token());
-        let sa_user = format!("system:serviceaccount:{CONTROLLER_NS}:{}", rbac::NAME);
+        let sa_user = format!(
+            "system:serviceaccount:{CONTROLLER_NS}:{}",
+            rbac::SERVICE_ACCOUNT
+        );
         std::fs::write(
             dir.join("tokens.csv"),
             format!(
@@ -993,6 +996,31 @@ async fn reference_checks(admin: &Client) {
     .await;
 }
 
+/// The suite runs the gateway controller without the WAF controller, so it elects its own leader
+/// and needs a Lease and an epoch ConfigMap that the shipped RBAC does not grant.
+fn own_election_rbac() -> [Value; 2] {
+    let name = "envtest-gateway-election";
+    let metadata = json!({"name": name, "namespace": CONTROLLER_NS});
+    [
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": metadata,
+            "rules": [
+                {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["create", "get", "update", "patch"]},
+                {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create", "get", "update", "patch"]},
+            ],
+        }),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": metadata,
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name},
+            "subjects": [{"kind": "ServiceAccount", "name": rbac::SERVICE_ACCOUNT, "namespace": CONTROLLER_NS}],
+        }),
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn envtest_suite() {
     let (Some(bin), Some(gateway_api)) = (
@@ -1032,7 +1060,10 @@ async fn envtest_suite() {
         }
         apply(&admin, obj).await;
     }
-    for obj in rbac::rbac_objects(CONTROLLER_NS, &[APP.to_owned()]) {
+    for obj in rbac::rbac_objects(CONTROLLER_NS, &[APP.to_owned()])
+        .into_iter()
+        .chain(own_election_rbac())
+    {
         apply(&admin, obj).await;
     }
     apply(

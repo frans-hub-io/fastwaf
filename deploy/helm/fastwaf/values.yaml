@@ -33,6 +33,7 @@ controller:
   priorityClassName: ""
 
 dataplane:
+  enabled: true
   replicas: 2
   resources:
     requests:
@@ -405,20 +406,6 @@ gateway:
     namespace: ""
   crds:
     install: true
-  controller:
-    replicas: 2
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: "1"
-        memory: 512Mi
-    podAnnotations: {}
-    podLabels: {}
-    nodeSelector: {}
-    tolerations: []
-    affinity: {}
   proxy:
     replicas: 2
     serviceType: LoadBalancer

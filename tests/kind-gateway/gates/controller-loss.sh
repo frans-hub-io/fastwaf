@@ -41,8 +41,8 @@ fi
 before_pods=$(k -n "$NS" get pods -l "$label" -o jsonpath='{.items[*].metadata.name}')
 echo "$before_pods" > "$GOUT/pods-before.txt"
 mark controller_down_start
-k -n "$NS" scale deploy/fastwaf-gateway-controller --replicas=0 > /dev/null
-k -n "$NS" wait --for=delete pod -l app.kubernetes.io/component=gateway-controller --timeout=120s > /dev/null 2>&1 || true
+k -n "$NS" scale deploy/fastwaf-controller --replicas=0 > /dev/null
+k -n "$NS" wait --for=delete pod -l app.kubernetes.io/component=controller --timeout=120s > /dev/null 2>&1 || true
 mark controller_down
 sleep 60
 mark broker_delete
@@ -65,15 +65,15 @@ rest=$(( DOWN_S - (now - start) / 1000 ))
 [ "$rest" -gt 0 ] && sleep "$rest"
 k -n "$NS" get pods -l "$label" -o wide > "$GOUT/pods-before-recovery.txt"
 mark controller_up_start
-k -n "$NS" scale deploy/fastwaf-gateway-controller --replicas=2 > /dev/null
+k -n "$NS" scale deploy/fastwaf-controller --replicas=2 > /dev/null
 for _ in $(seq 1 120); do
-  [ -n "$(k -n "$NS" get pods -l app.kubernetes.io/component=gateway-controller -o name 2>/dev/null)" ] && break
+  [ -n "$(k -n "$NS" get pods -l app.kubernetes.io/component=controller -o name 2>/dev/null)" ] && break
   sleep 0.5
 done
-k -n "$NS" wait --for=condition=Ready pod -l app.kubernetes.io/component=gateway-controller --timeout=180s > /dev/null || true
+k -n "$NS" wait --for=condition=Ready pod -l app.kubernetes.io/component=controller --timeout=180s > /dev/null || true
 mark controller_ready
 for _ in $(seq 1 120); do
-  h=$(k -n "$NS" get lease fastwaf-gateway-controller -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+  h=$(k -n "$NS" get lease fastwaf-controller -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
   if [ -n "$h" ] && k -n "$NS" get pod "$h" > /dev/null 2>&1; then mark controller_leader; break; fi
   sleep 1
 done

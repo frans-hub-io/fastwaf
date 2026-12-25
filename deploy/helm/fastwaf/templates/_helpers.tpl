@@ -163,9 +163,13 @@ true
 {{- if eq $v "true" -}}on{{- else if eq $v "false" -}}off{{- else -}}{{ $v }}{{- end -}}
 {{- end -}}
 
+{{- define "fastwaf.dataplaneOn" -}}
+{{- if .Values.dataplane.enabled -}}true{{- end -}}
+{{- end -}}
+
 {{- define "fastwaf.gatewayOn" -}}
 {{- $switch := include "fastwaf.switch" (dig "gateways" .kind "auto" .root.Values.controller.config) -}}
-{{- if ne $switch "off" -}}true{{- end -}}
+{{- if and .root.Values.dataplane.enabled (ne $switch "off") -}}true{{- end -}}
 {{- end -}}
 
 {{- define "fastwaf.drainSeconds" -}}
@@ -221,6 +225,9 @@ true
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
 {{- end -}}
 {{- $packSource := ternary .Values.cvePacks.source "external" .Values.cvePacks.install -}}
+{{- if not .Values.dataplane.enabled -}}
+{{- $_ := set $forced "gateways" (dict "envoyGateway" "off" "kgateway" "off" "istio" "off" "traefik" "off") -}}
+{{- end -}}
 {{- $_ := set $forced "cvePacks" (dict "default" (ternary "on" "off" $packsOn) "source" $packSource "packs" .Values.cvePacks.packs) -}}
 {{- $_ := set $forced "traefik" (dict "allowPatch" (eq (include "fastwaf.routePatch" .) "true")) -}}
 {{- $_ := set $forced "dataPlaneDefaults" (include "fastwaf.dataPlaneDefaults" . | fromJson) -}}
@@ -345,7 +352,135 @@ seccompProfile:
 {{- end -}}
 {{- end -}}
 
+{{- define "fastwaf.validateDataPlaneOff" -}}
+{{- if not .Values.dataplane.enabled -}}
+{{- if not .Values.gateway.enabled -}}
+{{- fail "dataplane.enabled=false needs gateway.enabled=true: without the shared data plane only FastWAF's own Gateways are served" -}}
+{{- end -}}
+{{- if .Values.tls.gateway.enabled -}}
+{{- fail "tls.gateway.enabled needs dataplane.enabled=true: it is the TLS of the data-plane listeners" -}}
+{{- end -}}
+{{- if .Values.console.enabled -}}
+{{- fail "console.enabled needs dataplane.enabled=true: the console collects from the data plane" -}}
+{{- end -}}
+{{- if .Values.payloadCapture.enabled -}}
+{{- fail "payloadCapture.enabled needs dataplane.enabled=true: the data plane captures the payloads" -}}
+{{- end -}}
+{{- if .Values.controller.allowRoutePatch -}}
+{{- fail "controller.allowRoutePatch needs dataplane.enabled=true: patched routes send traffic to the data plane" -}}
+{{- end -}}
+{{- $cfg := .Values.controller.config | default dict -}}
+{{- range $kind := list "envoyGateway" "kgateway" "istio" "traefik" -}}
+{{- if eq (include "fastwaf.switch" (dig "gateways" $kind "auto" $cfg)) "on" -}}
+{{- fail (printf "controller.config.gateways.%s=on needs dataplane.enabled=true: the integration sends traffic to the data plane" $kind) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (dig "traefik" "routeAttachment" "manual" $cfg) "patch" -}}
+{{- fail "controller.config.traefik.routeAttachment=patch needs dataplane.enabled=true: patched routes send traffic to the data plane" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.validateGateway" -}}
+{{- $g := .Values.gateway -}}
+{{- if not $g.namespaces -}}
+{{- fail "gateway.namespaces must list the namespaces whose Gateways may reference certificate Secrets" -}}
+{{- end -}}
+{{- $lim := $g.proxy.limits -}}
+{{- $max := $g.proxy.limitMaxima -}}
+{{- if gt (int $lim.maxConnectionsPerSource) (int $lim.maxConnections) -}}
+{{- fail "gateway.proxy.limits.maxConnectionsPerSource must not exceed maxConnections" -}}
+{{- end -}}
+{{- if gt (int $lim.udpMaxSessionsPerSource) (int $lim.udpMaxSessions) -}}
+{{- fail "gateway.proxy.limits.udpMaxSessionsPerSource must not exceed udpMaxSessions" -}}
+{{- end -}}
+{{- if gt (int $lim.udpMaxUnconfirmedSessions) (int $lim.udpMaxSessions) -}}
+{{- fail "gateway.proxy.limits.udpMaxUnconfirmedSessions must not exceed udpMaxSessions" -}}
+{{- end -}}
+{{- range $k := list "maxConnections" "maxConnectionsPerSource" "socketBufferBytes" "maxSilentConnectionsPerSource" "udpMaxUnconfirmedSessions" "udpMaxSessions" "udpMaxSessionsPerSource" "udpIdleTimeoutMs" -}}
+{{- if gt (int (index $lim $k)) (int (index $max $k)) -}}
+{{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.gatewayControllerArgs" -}}
+{{- $g := .Values.gateway -}}
+{{- $lim := $g.proxy.limits -}}
+- gateway
+- controller
+- --class-name={{ $g.className }}
+- --replicas={{ $g.proxy.replicas }}
+- --service-type={{ $g.proxy.serviceType }}
+- --max-connections={{ int $lim.maxConnections }}
+- --max-connections-per-source={{ int $lim.maxConnectionsPerSource }}
+- --udp-max-sessions={{ int $lim.udpMaxSessions }}
+- --udp-max-sessions-per-source={{ int $lim.udpMaxSessionsPerSource }}
+- --udp-idle-timeout-ms={{ int $lim.udpIdleTimeoutMs }}
+- --udp-max-unconfirmed-sessions={{ int $lim.udpMaxUnconfirmedSessions }}
+- --socket-buffer-bytes={{ int $lim.socketBufferBytes }}
+- --max-silent-connections-per-source={{ int $lim.maxSilentConnectionsPerSource }}
+{{- range (uniq $g.namespaces | sortAlpha) }}
+- --gateway-namespace={{ . }}
+{{- end }}
+{{- end -}}
+
+{{- define "fastwaf.gatewayControllerEnv" -}}
+{{- $g := .Values.gateway -}}
+{{- $ns := .Release.Namespace -}}
+{{- $tn := $g.tenancy -}}
+{{- $tenancy := dict "allNamespaces" $tn.allNamespaces "namespaces" (uniq ($tn.namespaces | default list) | sortAlpha) "maxGatewaysPerNamespace" (int $tn.maxGatewaysPerNamespace) "maxRoutesPerNamespace" (int $tn.maxRoutesPerNamespace) "maxBackendRefsPerRoute" (int $tn.maxBackendRefsPerRoute) "maxSnapshotObjects" (int $tn.maxSnapshotObjects) "allowUnmanagedEndpoints" $tn.allowUnmanagedEndpoints "proxyMaxima" (dict "replicas" (int $tn.proxyMaxima.replicas) "cpu" (toString $tn.proxyMaxima.cpu) "memory" (toString $tn.proxyMaxima.memory) "serviceTypes" (uniq $tn.proxyMaxima.serviceTypes | sortAlpha)) -}}
+{{- if $tn.namespaceSelector -}}
+{{- $_ := set $tenancy "namespaceSelector" $tn.namespaceSelector -}}
+{{- end -}}
+{{- $maxima := dict -}}
+{{- range $k, $v := $g.proxy.limitMaxima -}}
+{{- $_ := set $maxima $k (int $v) -}}
+{{- end -}}
+{{- $pull := list -}}
+{{- range .Values.imagePullSecrets -}}
+{{- $pull = append $pull .name -}}
+{{- end -}}
+{{- $selector := include "fastwaf.selectorLabels" (dict "root" . "component" "controller") | fromYaml -}}
+- name: FASTWAF_GATEWAY_PROXY_IMAGE
+  value: {{ include "fastwaf.image" . | quote }}
+- name: FASTWAF_GATEWAY_IMAGE_PULL_POLICY
+  value: {{ .Values.image.pullPolicy | quote }}
+- name: FASTWAF_GATEWAY_IMAGE_PULL_SECRETS
+  value: {{ join "," $pull | quote }}
+- name: FASTWAF_GATEWAY_CA_CERT
+  value: /etc/fastwaf/gateway-ca/tls.crt
+- name: FASTWAF_GATEWAY_CA_KEY
+  value: /etc/fastwaf/gateway-ca/tls.key
+- name: FASTWAF_GATEWAY_PROXY_CERT_DAYS
+  value: {{ int $g.tls.proxyCertificates.validityDays | quote }}
+- name: FASTWAF_GATEWAY_PROXY_CERT_RENEW_DAYS
+  value: {{ int $g.tls.proxyCertificates.renewBeforeDays | quote }}
+- name: FASTWAF_GATEWAY_TENANCY
+  value: {{ toJson $tenancy | quote }}
+- name: FASTWAF_GATEWAY_LIMIT_MAXIMA
+  value: {{ toJson $maxima | quote }}
+- name: FASTWAF_CONTROLLER_SAN
+  value: {{ printf "fastwaf-gateway-controller.%s.svc" $ns | quote }}
+- name: FASTWAF_GATEWAY_PROXY_SAN
+  value: {{ printf "fastwaf-gateway-proxy.%s.svc" $ns | quote }}
+- name: FASTWAF_GATEWAY_CONTROLLER_LABELS
+  value: {{ toJson $selector | quote }}
+- name: FASTWAF_GATEWAY_MONITORING_SELECTORS
+  value: {{ toJson $g.networkPolicy.monitoringSelectors | quote }}
+- name: FASTWAF_GATEWAY_PROXY_RESOURCES
+  value: {{ toJson $g.proxy.resources | quote }}
+- name: FASTWAF_GATEWAY_PROXY_SERVICE_ACCOUNT
+  value: fastwaf-gateway-proxy
+- name: FASTWAF_GATEWAY_PROXY_SCHEDULING
+  value: {{ toJson (dict "nodeSelector" ($g.proxy.nodeSelector | default dict) "affinity" ($g.proxy.affinity | default dict) "tolerations" ($g.proxy.tolerations | default list)) | quote }}
+{{- end -}}
+
 {{- define "fastwaf.validate" -}}
+{{- include "fastwaf.validateDataPlaneOff" . -}}
+{{- if .Values.gateway.enabled -}}
+{{- include "fastwaf.validateGateway" . -}}
+{{- end -}}
 {{- $gw := .Values.tls.gateway -}}
 {{- if $gw.enabled -}}
 {{- $gwMode := include "fastwaf.gatewayTlsMode" . -}}
@@ -371,7 +506,7 @@ seccompProfile:
 {{- end -}}
 {{- end -}}
 {{- $as := .Values.dataplane.autoscaling -}}
-{{- if and $as.enabled (gt (int $as.minReplicas) (int $as.maxReplicas)) -}}
+{{- if and .Values.dataplane.enabled $as.enabled (gt (int $as.minReplicas) (int $as.maxReplicas)) -}}
 {{- fail "dataplane.autoscaling.minReplicas must not exceed maxReplicas" -}}
 {{- end -}}
 {{- $ctl := .Values.controller.config | default dict -}}
