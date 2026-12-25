@@ -848,6 +848,37 @@ fn routes_attach_by_section_kind_namespace_and_hostname() {
 }
 
 #[test]
+fn headless_services_are_reached_at_their_endpoints() {
+    let mut w = world();
+    let k = tcp_gateway(&mut w);
+    let key = NsName::new(NS, "headless");
+    let svc = service(NS, "headless", "None", 1883, None);
+    let port = svc.ports[0].name.clone().unwrap_or_default();
+    w.services.insert(key.clone(), svc);
+    w.routes = vec![route(
+        RouteKindIr::Tcp,
+        NS,
+        "r",
+        "2026-01-01T00:00:00Z",
+        json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "headless", "port": 1883}]}]}),
+    )];
+    assert_eq!(w.headless_backends(), BTreeSet::from([key.clone()]));
+    let none = plan_gateway(&w, &k, now());
+    let to: SocketAddr = "203.0.113.7:11883".parse().unwrap();
+    w.headless = BTreeMap::from([(key, BTreeMap::from([(port, BTreeSet::from([to]))]))]);
+    let p = plan_gateway(&w, &k, now());
+    assert!(cond(&parents(&p, "r")[0].conditions, types::RESOLVED_REFS).status);
+    let addresses = |p: &GatewayPlan| {
+        let s = p.snapshot.as_ref().unwrap();
+        let digest = &s.topology.routes[0].backends[0].endpoints;
+        let e: EndpointsIr = serde_json::from_slice(s.object(digest).unwrap().1).unwrap();
+        e.addresses
+    };
+    assert!(addresses(&none).is_empty());
+    assert_eq!(addresses(&p), [to]);
+}
+
+#[test]
 fn backend_references_are_resolved() {
     let mut w = world();
     let k = tcp_gateway(&mut w);
@@ -865,6 +896,10 @@ fn backend_references_are_resolved() {
         NsName::new(NS, "headless"),
         service(NS, "headless", "None", 1883, None),
     );
+    let mut external = service(NS, "external", "", 1883, None);
+    external.type_ = "ExternalName".into();
+    external.cluster_ips.clear();
+    w.services.insert(external.key.clone(), external);
     w.routes = vec![
         r("missing", json!([{"name": "nope", "port": 1}])),
         r(
@@ -876,6 +911,7 @@ fn backend_references_are_resolved() {
             json!([{"group": "example.com", "kind": "Thing", "name": "x"}]),
         ),
         r("headless", json!([{"name": "headless", "port": 1883}])),
+        r("external", json!([{"name": "external", "port": 1883}])),
         r("badport", json!([{"name": "broker", "port": 1}])),
         r(
             "ok",
@@ -887,7 +923,8 @@ fn backend_references_are_resolved() {
     assert_eq!(rr("missing").reason, reasons::BACKEND_NOT_FOUND);
     assert_eq!(rr("cross").reason, reasons::REF_NOT_PERMITTED);
     assert_eq!(rr("kind").reason, reasons::INVALID_KIND);
-    assert_eq!(rr("headless").reason, reasons::UNSUPPORTED_VALUE);
+    assert!(rr("headless").status);
+    assert_eq!(rr("external").reason, reasons::UNSUPPORTED_VALUE);
     assert_eq!(rr("badport").reason, reasons::BACKEND_NOT_FOUND);
     assert!(rr("ok").status);
     assert!(cond(&parents(&p, "missing")[0].conditions, types::ACCEPTED).status);

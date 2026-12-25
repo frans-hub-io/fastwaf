@@ -9,7 +9,7 @@
 //!   policy is not usable, neither is the backend.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use fastwaf_gw_model::http::{
@@ -611,6 +611,7 @@ fn retries(rule: &Value, faults: &mut Faults) -> Option<u32> {
 pub(crate) struct Target<'a> {
     service: &'a ServiceView,
     port: i64,
+    addresses: Vec<SocketAddr>,
     protocol: AppProtocolIr,
     tls: Option<Arc<BackendTls>>,
 }
@@ -923,6 +924,7 @@ fn target<'a>(
     Ok(Target {
         service,
         port,
+        addresses: world.addresses(service, port),
         protocol,
         tls: policy,
     })
@@ -1079,17 +1081,9 @@ impl Target<'_> {
         egress: &mut Vec<EgressTarget>,
     ) -> Result<HttpTargetIr, String> {
         let port = u16::try_from(self.port).map_err(|e| e.to_string())?;
-        let addresses: Vec<SocketAddr> = self
-            .service
-            .cluster_ips
+        if !egress
             .iter()
-            .filter_map(|ip| ip.parse::<IpAddr>().ok())
-            .map(|ip| SocketAddr::new(ip, port))
-            .collect();
-        if !addresses.is_empty()
-            && !egress
-                .iter()
-                .any(|e| e.port == self.port && e.service.key == self.service.key)
+            .any(|e| e.port == self.port && e.service.key == self.service.key)
         {
             egress.push(EgressTarget {
                 service: self.service.clone(),
@@ -1102,7 +1096,7 @@ impl Target<'_> {
                 name: self.service.key.name.clone(),
             },
             port,
-            addresses,
+            addresses: self.addresses.clone(),
         };
         let tls = match &self.tls {
             Some(t) => Some(BackendTlsIr {

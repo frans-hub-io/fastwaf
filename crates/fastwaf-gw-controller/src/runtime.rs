@@ -624,6 +624,11 @@ impl Ctl {
                 .endpoints
                 .check(slices.iter().map(Arc::as_ref), Instant::now());
         }
+        let headless = world.headless_backends();
+        if !headless.is_empty() {
+            let slices = self.watches.endpoint_slices.state();
+            world.headless = endpoints::headless(slices.iter().map(Arc::as_ref), &headless);
+        }
         let refs::Wanted {
             certificates,
             cas,

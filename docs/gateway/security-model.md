@@ -78,6 +78,8 @@ tenants' pods, and objects in one namespace have no effect on the Services of an
 `gateway.tenancy.allowUnmanagedEndpoints: true` only when every route owner on the platform may choose the addresses
 behind their Services, for example to reach a broker outside the cluster.
 
+A headless Service has no address of its own: the proxies connect to its ready endpoints, at most 1000 for each port.
+
 ### Operating requirement: tenants do not write EndpointSlices or Endpoints
 
 The controller relies on EndpointSlices being written by Kubernetes. Tenants must not have write access to

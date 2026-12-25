@@ -708,7 +708,7 @@ impl ServiceView {
 
     /// True for a headless Service.
     pub fn headless(&self) -> bool {
-        self.cluster_ips.is_empty() || self.cluster_ips.iter().any(|ip| ip == "None")
+        self.cluster_ips.iter().any(|ip| ip == "None")
     }
 }
 

@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
 use crate::certs::{ListenerCert, LoginSecret};
+use crate::endpoints::HeadlessEndpoints;
 use crate::http::{BackendTlsPlans, HttpRoutePlan, plan_route};
 use crate::listener_http;
 use crate::model::{
@@ -235,6 +236,8 @@ pub struct GwWorld {
     /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
     /// (contract amendments A26-C and A42-C).
     pub refused_backends: BTreeMap<NsName, String>,
+    /// Endpoints of the headless Services that routes name.
+    pub headless: HeadlessEndpoints,
     /// Gateways this leader has published a snapshot of.
     pub published: BTreeSet<NsName>,
     /// Data-plane observations by Gateway.
@@ -242,6 +245,36 @@ pub struct GwWorld {
 }
 
 impl GwWorld {
+    /// The headless Services that the routes name as a backend.
+    pub(crate) fn headless_backends(&self) -> BTreeSet<NsName> {
+        let named = self.routes.iter().flat_map(|r| &r.backends);
+        named
+            .map(|b| NsName::new(b.namespace.clone(), b.name.clone()))
+            .filter(|k| self.services.get(k).is_some_and(ServiceView::headless))
+            .collect()
+    }
+
+    /// Where the proxies connect to for `port` of `service`: its cluster addresses, or the ready
+    /// endpoints of a headless Service.
+    pub(crate) fn addresses(&self, service: &ServiceView, port: i64) -> Vec<SocketAddr> {
+        if service.headless() {
+            let name = service.ports.iter().find(|p| p.port == port);
+            let name = name.and_then(|p| p.name.as_deref()).unwrap_or_default();
+            let ports = self.headless.get(&service.key);
+            return ports
+                .and_then(|p| p.get(name))
+                .map(|a| a.iter().copied().collect())
+                .unwrap_or_default();
+        }
+        let Ok(port) = u16::try_from(port) else {
+            return Vec::new();
+        };
+        let ips = service.cluster_ips.iter();
+        ips.filter_map(|ip| ip.parse::<IpAddr>().ok())
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect()
+    }
+
     /// Names of the GatewayClasses whose `controllerName` is ours.
     pub fn our_classes(&self) -> Vec<String> {
         self.classes
@@ -1339,10 +1372,13 @@ pub(crate) fn resolve_backend<'a>(
     if !svc.ports.iter().any(|p| p.port == port) {
         return not_found(format!("the Service has no port {port}"));
     }
-    if svc.headless() {
+    if svc.cluster_ips.is_empty() {
         return Err((
             reasons::UNSUPPORTED_VALUE,
-            format!("{shown}: headless Services are not supported"),
+            format!(
+                "{shown}: the Service has no cluster address (type {})",
+                svc.type_
+            ),
         ));
     }
     if !world.dataplane.tenancy.allow_unmanaged_endpoints {
@@ -2864,16 +2900,11 @@ pub fn plan_gateway(
             });
             let mut backend_irs = Vec::new();
             for b in backends {
-                let addresses: Vec<SocketAddr> = b
+                let addresses = b
                     .service
-                    .iter()
-                    .flat_map(|svc| svc.cluster_ips.iter())
-                    .filter_map(|ip| ip.parse::<IpAddr>().ok())
-                    .filter_map(|ip| Some(SocketAddr::new(ip, u16::try_from(b.port).ok()?)))
-                    .collect();
-                if let Some(svc) = b.service
-                    && !addresses.is_empty()
-                {
+                    .map(|svc| world.addresses(svc, b.port))
+                    .unwrap_or_default();
+                if let Some(svc) = b.service {
                     egress.push(EgressTarget {
                         service: svc.clone(),
                         port: b.port,

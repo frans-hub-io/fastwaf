@@ -7,10 +7,12 @@
 //! stays refused for [`HOLD`] after the last such slice is gone, so its connections do not come
 //! and go with the slice. Nothing in one namespace has an effect on a Service of another.
 //!
-//! Slices are judged when they arrive ([`judge`]); only the verdict is cached.
+//! Slices are judged when they arrive ([`judge`]); the verdict is cached, and the ready endpoints
+//! of slices that a headless Service may need: it has no address of its own, so the proxies
+//! connect to its endpoints ([`headless`]).
 
-use std::collections::{BTreeMap, HashMap};
-use std::net::IpAddr;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use k8s_openapi::api::discovery::v1::{Endpoint, EndpointSlice};
@@ -25,6 +27,13 @@ pub(crate) const HOLD: Duration = Duration::from_secs(300);
 /// The verdict on a cached slice: present when the slice is not acceptable, with the reason.
 /// [`judge`] replaces all annotations, so the value is never the one of the object.
 const VERDICT: &str = "fastwaf.franshub.io/refused";
+/// Set by the EndpointSlice controller on the slices of headless Services.
+const HEADLESS_LABEL: &str = "service.kubernetes.io/headless";
+/// Most addresses of one headless Service port that the proxies get.
+const MAX_ADDRESSES: usize = 1000;
+
+/// The ready endpoints of the headless Services, by the name of the port (empty without one).
+pub type HeadlessEndpoints = BTreeMap<NsName, BTreeMap<String, BTreeSet<SocketAddr>>>;
 
 /// Why `slice` is not acceptable for a Service of its namespace.
 fn problem(slice: &EndpointSlice) -> Option<&'static str> {
@@ -48,9 +57,27 @@ fn problem(slice: &EndpointSlice) -> Option<&'static str> {
 }
 
 /// Judges a slice and keeps only its name, its Service and the verdict, so what is cached does
-/// not depend on the endpoints and ports. One look at every address.
+/// not depend on the endpoints and ports. Slices of headless Services, and those that the
+/// EndpointSlice controller does not manage, also keep their ports and ready addresses. One look
+/// at every address.
 pub(crate) fn judge(s: &mut EndpointSlice) {
     let verdict = problem(s);
+    let labels = s.labels();
+    let keep = labels.contains_key(HEADLESS_LABEL)
+        || labels.get(MANAGED_BY_LABEL).map(String::as_str) != Some(ENDPOINTSLICE_CONTROLLER);
+    let (mut endpoints, mut ports) = (Vec::new(), None);
+    if keep {
+        let ready = |e: &Endpoint| e.conditions.as_ref().and_then(|c| c.ready) != Some(false);
+        endpoints = std::mem::take(&mut s.endpoints)
+            .into_iter()
+            .filter(ready)
+            .map(|e| Endpoint {
+                addresses: e.addresses,
+                ..Endpoint::default()
+            })
+            .collect();
+        ports = s.ports.take();
+    }
     let service = s
         .metadata
         .labels
@@ -65,8 +92,46 @@ pub(crate) fn judge(s: &mut EndpointSlice) {
             annotations: verdict.map(|v| BTreeMap::from([(VERDICT.to_owned(), v.to_owned())])),
             ..ObjectMeta::default()
         },
+        endpoints,
+        ports,
         ..EndpointSlice::default()
     };
+}
+
+/// The endpoints of the Services in `wanted` from slices that went through [`judge`].
+pub(crate) fn headless<'s>(
+    slices: impl IntoIterator<Item = &'s EndpointSlice>,
+    wanted: &BTreeSet<NsName>,
+) -> HeadlessEndpoints {
+    let mut out = HeadlessEndpoints::new();
+    for s in slices {
+        let (Some(ns), Some(name)) = (s.namespace(), s.labels().get(SERVICE_NAME_LABEL)) else {
+            continue;
+        };
+        let service = NsName::new(ns, name.clone());
+        if !wanted.contains(&service) {
+            continue;
+        }
+        let by_port = out.entry(service).or_default();
+        for p in s.ports.iter().flatten() {
+            let Some(port) = p.port.and_then(|n| u16::try_from(n).ok()) else {
+                continue;
+            };
+            let to = by_port
+                .entry(p.name.clone().unwrap_or_default())
+                .or_default();
+            // One address per endpoint: the others are the same pod.
+            let ips = s.endpoints.iter().filter_map(|e| e.addresses.first());
+            to.extend(
+                ips.filter_map(|ip| ip.parse::<IpAddr>().ok())
+                    .map(|ip| SocketAddr::new(ip, port)),
+            );
+            while to.len() > MAX_ADDRESSES {
+                to.pop_last();
+            }
+        }
+    }
+    out
 }
 
 /// Services refused for their own slices.
@@ -146,6 +211,31 @@ mod tests {
         let almost = start + HOLD - Duration::from_secs(1);
         assert_eq!(refused(&mut g, &good, almost), [a]);
         assert!(refused(&mut g, &good, start + HOLD).is_empty());
+    }
+
+    #[test]
+    fn ready_endpoints_of_headless_services_are_kept() {
+        let mut a = slice("a", pod("a"));
+        let mut other = a.endpoints[0].clone();
+        other.addresses = vec!["203.0.113.2".into(), "2001:db8::2".into()];
+        a.endpoints.push(other.clone());
+        other.addresses = vec!["203.0.113.3".into()];
+        other.conditions.get_or_insert_default().ready = Some(false);
+        a.endpoints.push(other);
+        let wanted = BTreeSet::from([NsName::new("a", "s")]);
+        let found = |s: &EndpointSlice| {
+            let mut s = s.clone();
+            judge(&mut s);
+            headless([&s], &wanted)
+        };
+        assert!(found(&a)[&NsName::new("a", "s")].is_empty());
+        a.labels_mut().insert(HEADLESS_LABEL.into(), String::new());
+        let expected = ["203.0.113.1:1883", "203.0.113.2:1883"].map(|a| a.parse().unwrap());
+        assert_eq!(
+            found(&a)[&NsName::new("a", "s")]["p"],
+            BTreeSet::from(expected)
+        );
+        assert!(found(&slice("b", pod("b"))).is_empty());
     }
 
     #[test]
