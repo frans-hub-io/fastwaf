@@ -30,6 +30,9 @@ use crate::ids::{ListenerId, RouteId};
 use crate::ir::{L4Protocol, ListenerIr, MAX_WEIGHT, Problems, RouteKindIr, codes};
 use crate::store::{host_score, normalize_host};
 
+mod features;
+pub use features::*;
+
 /// Longest HTTP timeout: one day.
 pub const MAX_HTTP_TIMEOUT_MS: u32 = 86_400_000;
 /// Largest `headers.maxCount`.
@@ -74,6 +77,15 @@ pub struct HttpListenerIr {
     pub relaxations: Vec<ParsingRelaxation>,
     /// How the client address is found.
     pub client_address: ClientAddressIr,
+    /// The response cache; absent keeps nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<ListenerCacheIr>,
+    /// Offers WebSocket over HTTP/2 (RFC 8441).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_socket_over_http2: bool,
+    /// HTTP/3; absent does not serve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http3: Option<Http3Ir>,
 }
 
 /// HTTP timeouts of a listener.
@@ -305,6 +317,12 @@ impl HttpListenerIr {
         if c.trusted_hops > 0 && c.header.is_none() {
             out.push("http.clientAddress.trustedHops needs header".to_owned());
         }
+        if let Some(cache) = &self.cache {
+            cache.problems(&mut out);
+        }
+        if let Some(http3) = &self.http3 {
+            http3.problems(&mut out);
+        }
         if let Some(ClientAddressHeader::Custom { name }) = &c.header
             && (!is_lower_token(name)
                 || name.len() > 64
@@ -377,6 +395,9 @@ pub struct HttpRuleIr {
     /// Further attempts after a failed connect; absent takes `GwSettingsIr.upstream`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_retries: Option<u32>,
+    /// CORS, mirroring, authentication and other optional features.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Box<RuleFeaturesIr>>,
     /// What happens to a request.
     pub action: HttpActionIr,
 }
@@ -743,6 +764,20 @@ pub(crate) fn validate_http_routes(
     routes: &[HttpRouteIr],
     p: &mut Problems,
 ) {
+    for l in listeners.values() {
+        let udp = |o: &&&ListenerIr| o.protocol == L4Protocol::Udp && o.port == l.port;
+        if l.http.as_ref().is_some_and(|h| h.http3.is_some())
+            && let Some(other) = listeners.values().find(udp)
+        {
+            p.push(
+                codes::LISTENER,
+                format!(
+                    "listener {}: http3 on the UDP port of listener {}",
+                    l.id.0, other.id.0
+                ),
+            );
+        }
+    }
     let mut previous: Option<RouteId> = None;
     let mut attached: HashMap<ListenerId, Vec<(&HttpRouteIr, &[String])>> = HashMap::new();
     for r in routes {
@@ -826,13 +861,16 @@ pub(crate) fn validate_http_routes(
             );
         }
         for rule in &r.rules {
-            validate_rule(
-                manifest,
-                &format!("{what} rule {}", rule.index),
-                r.kind,
-                rule,
-                p,
-            );
+            let what = format!("{what} rule {}", rule.index);
+            validate_rule(manifest, &what, r.kind, rule, p);
+            let Some(features) = &rule.features else {
+                continue;
+            };
+            features::validate_credentials(manifest, &what, features, p);
+            for (i, m) in features.mirrors.iter().enumerate() {
+                let what = format!("{what} mirror {i}");
+                validate_target(manifest, &what, r.kind, &m.target, p);
+            }
         }
     }
 }
@@ -976,6 +1014,19 @@ fn validate_rule(
             .is_some_and(|n| n > MAX_CONNECT_RETRIES),
         format!("connectRetries above {MAX_CONNECT_RETRIES}"),
     );
+    if let Some(features) = &rule.features {
+        for problem in features.problems() {
+            bad(true, problem);
+        }
+        if let Some(AuthenticationIr::Oidc(oidc)) = &features.authentication {
+            for path in [&oidc.callback_path, &oidc.logout_path] {
+                bad(
+                    !rule.matches.iter().any(|m| covers_path(&m.path, path)),
+                    format!("no match for {path} of the login"),
+                );
+            }
+        }
+    }
     let HttpActionIr::Forward { backends } = &rule.action else {
         return;
     };
@@ -991,39 +1042,60 @@ fn validate_rule(
                 format!("{what}: weight {} above {MAX_WEIGHT}", b.weight),
             );
         }
-        let HttpTargetIr::Service {
-            endpoints,
-            protocol,
-            tls,
-        } = &b.target
-        else {
-            continue;
-        };
-        p.reference(manifest, endpoints, ObjectKind::GwEndpoints, &what);
-        if kind == RouteKindIr::Grpc && *protocol != AppProtocolIr::H2c {
-            p.push(codes::ROUTE, format!("{what}: gRPC over {protocol:?}"));
-        }
-        let Some(tls) = tls else { continue };
-        p.reference(
-            manifest,
-            &tls.ca,
-            ObjectKind::GwClientCa,
-            &format!("{what} CA"),
+        validate_target(manifest, &what, kind, &b.target, p);
+    }
+}
+
+fn covers_path(own: &HttpPathIr, path: &str) -> bool {
+    match own {
+        HttpPathIr::Exact { value } => value == path,
+        HttpPathIr::Prefix { value } if value == "/" => true,
+        HttpPathIr::Prefix { value } => path
+            .strip_prefix(value.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+        HttpPathIr::Grpc { .. } => false,
+    }
+}
+
+fn validate_target(
+    manifest: &Manifest,
+    what: &str,
+    kind: RouteKindIr,
+    target: &HttpTargetIr,
+    p: &mut Problems,
+) {
+    let HttpTargetIr::Service {
+        endpoints,
+        protocol,
+        tls,
+    } = target
+    else {
+        return;
+    };
+    p.reference(manifest, endpoints, ObjectKind::GwEndpoints, what);
+    if kind == RouteKindIr::Grpc && *protocol != AppProtocolIr::H2c {
+        p.push(codes::ROUTE, format!("{what}: gRPC over {protocol:?}"));
+    }
+    let Some(tls) = tls else { return };
+    p.reference(
+        manifest,
+        &tls.ca,
+        ObjectKind::GwClientCa,
+        &format!("{what} CA"),
+    );
+    if !precise_host(&tls.hostname) {
+        p.push(
+            codes::ROUTE,
+            format!("{what}: TLS hostname {:?}", tls.hostname),
         );
-        if !precise_host(&tls.hostname) {
-            p.push(
-                codes::ROUTE,
-                format!("{what}: TLS hostname {:?}", tls.hostname),
-            );
-        }
-        for san in &tls.sans {
-            let ok = match san {
-                SanIr::Dns { value } => normalize_host(value).as_ref() == Some(value),
-                SanIr::Uri { value } => value.contains(':') && is_header_value(value),
-            };
-            if !ok {
-                p.push(codes::ROUTE, format!("{what}: subject name {san:?}"));
-            }
+    }
+    for san in &tls.sans {
+        let ok = match san {
+            SanIr::Dns { value } => normalize_host(value).as_ref() == Some(value),
+            SanIr::Uri { value } => value.contains(':') && is_header_value(value),
+        };
+        if !ok {
+            p.push(codes::ROUTE, format!("{what}: subject name {san:?}"));
         }
     }
 }
@@ -1041,6 +1113,12 @@ pub(crate) fn validate_http_listener(what: &str, l: &ListenerIr, p: &mut Problem
         (Some(http), true) => {
             for problem in http.problems() {
                 p.push(codes::LISTENER, format!("{what}: {problem}"));
+            }
+            if http.http3.is_some() && l.protocol != L4Protocol::Https {
+                p.push(
+                    codes::LISTENER,
+                    format!("{what}: http3 on a {:?} listener", l.protocol),
+                );
             }
         }
         (None, false) => {}

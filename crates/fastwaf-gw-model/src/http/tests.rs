@@ -94,6 +94,7 @@ fn rule(index: u32, action: HttpActionIr) -> HttpRuleIr {
         rewrite: None,
         timeouts: RuleTimeoutsIr::default(),
         connect_retries: None,
+        features: None,
         action,
     }
 }
@@ -402,4 +403,196 @@ fn hostname_patterns_intersect() {
         assert_eq!(hosts_intersect(Some(b), Some(a)), want, "{b} {a}");
     }
     assert!(hosts_intersect(None, Some("a.example.com")));
+}
+
+fn with_features(features: RuleFeaturesIr) -> Parts {
+    built(|t, _| t.http_routes[0].rules[1].features = Some(Box::new(features)))
+}
+
+#[test]
+fn absent_features_are_not_written() {
+    let p = built(|_, _| {});
+    let text = serde_json::to_string(&p.topology).unwrap();
+    for name in ["features", "cache", "http3", "webSocketOverHttp2"] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+}
+
+#[test]
+fn features_of_a_rule_are_checked() {
+    let cors = CorsIr {
+        allow_origins: vec!["https://*.example.com".into(), "http://a.example:81".into()],
+        allow_credentials: true,
+        allow_methods: vec!["*".into()],
+        allow_headers: vec!["X-One".into()],
+        expose_headers: vec![],
+        max_age: 5,
+    };
+    let jwt = JwtIr {
+        issuers: vec![JwtIssuerIr {
+            issuer: "https://id.example.com".into(),
+            audiences: vec!["shop".into()],
+            algorithms: vec![JwtAlgorithmIr::RS256, JwtAlgorithmIr::EdDSA],
+            keys: JwtKeysIr::Remote {
+                url: "https://id.example.com/keys".into(),
+            },
+            clock_skew_seconds: 60,
+        }],
+        sources: vec![TokenSourceIr::Bearer],
+        optional: false,
+        claim_headers: vec![ClaimHeaderIr {
+            claim: "sub".into(),
+            header: "x-user".into(),
+        }],
+        forward_token: false,
+    };
+    let mirror = MirrorIr {
+        target: HttpTargetIr::Invalid,
+        numerator: 5,
+        denominator: 100,
+    };
+    let good = RuleFeaturesIr {
+        cors: Some(cors.clone()),
+        mirrors: vec![mirror.clone()],
+        web_socket: Some(WebSocketIr::default()),
+        compression: Some(CompressionIr {
+            encodings: vec![ContentCodingIr::Brotli, ContentCodingIr::Gzip],
+            types: vec!["text/*".into()],
+            min_bytes: 1024,
+            sensitive: false,
+        }),
+        cache: Some(CacheRuleIr {
+            key_headers: vec!["accept-language".into()],
+            ignore_headers: vec!["user-agent".into()],
+        }),
+        authentication: Some(AuthenticationIr::Jwt(jwt.clone())),
+    };
+    let p = with_features(good.clone());
+    assert_eq!(problems(&p), Vec::<String>::new());
+    let text = serde_json::to_string(&good).unwrap();
+    assert!(
+        text.contains(r#""authentication":{"type":"JWT","issuers""#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<RuleFeaturesIr>(&text).unwrap(), good);
+
+    let mut bad = good;
+    let c = bad.cors.as_mut().unwrap();
+    c.allow_origins = vec!["*".into(), "https://a.example".into()];
+    c.allow_methods.push("GET".into());
+    c.max_age = 0;
+    bad.mirrors[0].numerator = 101;
+    bad.mirrors[0].target = HttpTargetIr::Service {
+        endpoints: Digest::sha256(b"other"),
+        protocol: AppProtocolIr::Http1,
+        tls: None,
+    };
+    bad.web_socket.as_mut().unwrap().max_message_bytes = 1000;
+    bad.compression.as_mut().unwrap().encodings = vec![];
+    bad.cache.as_mut().unwrap().ignore_headers = vec!["accept-language".into()];
+    let mut jwt = jwt;
+    jwt.issuers[0].keys = JwtKeysIr::Remote {
+        url: "http://id.example.com/keys".into(),
+    };
+    jwt.sources.clear();
+    jwt.claim_headers[0].header = "host".into();
+    bad.authentication = Some(AuthenticationIr::Jwt(jwt));
+    expect(
+        &with_features(bad),
+        &[
+            "cors.allowOrigins",
+            "cors.allowMethods",
+            "cors.maxAge",
+            "mirror 101 of 100",
+            "mirror 0: ",
+            "webSocket",
+            "compression.encodings",
+            "cache.keyHeaders",
+            "jwt issuer",
+            "jwt.sources",
+            "claimHeaders",
+        ],
+    );
+}
+
+#[test]
+fn a_login_needs_its_paths_and_a_secret() {
+    let oidc = OidcIr {
+        issuer: "https://id.example.com".into(),
+        endpoints: None,
+        client_id: "shop".into(),
+        credentials: Digest::sha256(b"other"),
+        scopes: vec!["email".into()],
+        algorithms: vec![JwtAlgorithmIr::RS256],
+        cookie_name: "session".into(),
+        callback_path: "/oauth2/callback".into(),
+        logout_path: "/oauth2/logout".into(),
+        after_logout: None,
+        session_seconds: 28_800,
+        claim_headers: vec![],
+        forward_access_token: false,
+    };
+    let features = |oidc: OidcIr| RuleFeaturesIr {
+        authentication: Some(AuthenticationIr::Oidc(Box::new(oidc))),
+        ..RuleFeaturesIr::default()
+    };
+    expect(
+        &with_features(features(oidc.clone())),
+        &["not a listed secret"],
+    );
+    let p = built(|t, _| {
+        let rule = &mut t.http_routes[0].rules[1];
+        rule.matches = vec![prefix("/oauth2/callback"), prefix("/shop")];
+        rule.features = Some(Box::new(features(OidcIr {
+            issuer: "http://id.example.com".into(),
+            ..oidc
+        })));
+    });
+    expect(
+        &p,
+        &[
+            "not a listed secret",
+            "no match for /oauth2/logout",
+            "not an https URL",
+        ],
+    );
+    let secret = OidcCredentialsIr {
+        salt: "s".into(),
+        client_secret: "hidden".into(),
+        cookie_keys: vec!["hidden".into()],
+    };
+    assert!(!format!("{secret:?}").contains("hidden"));
+}
+
+#[test]
+fn listener_features_are_checked() {
+    let p = built(|t, _| {
+        let http = t.listeners[0].http.as_mut().unwrap();
+        http.cache = Some(ListenerCacheIr::default());
+        http.web_socket_over_http2 = true;
+    });
+    assert_eq!(problems(&p), Vec::<String>::new());
+    let p = built(|t, _| {
+        let http = t.listeners[0].http.as_mut().unwrap();
+        http.cache = Some(ListenerCacheIr {
+            max_bytes: 10,
+            max_entry_bytes: 11,
+            max_ttl_seconds: 0,
+        });
+        http.http3 = Some(Http3Ir {
+            max_connections: 0,
+            ..Http3Ir::default()
+        });
+        t.listeners.push(listener(2, 80, L4Protocol::Udp, None));
+    });
+    expect(
+        &p,
+        &[
+            "http.cache.maxEntryBytes",
+            "http.cache.maxTtlSeconds",
+            "http.http3.maxConnections",
+            "http3 on a Http listener",
+            "UDP port of listener 2",
+        ],
+    );
 }
