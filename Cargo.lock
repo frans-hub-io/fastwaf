@@ -1187,6 +1187,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastwaf-http-core"
+version = "0.1.4"
+dependencies = [
+ "arc-swap",
+ "bytes",
+ "h2",
+ "http",
+ "http-body",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "percent-encoding",
+ "proptest",
+ "rcgen",
+ "regex",
+ "rustls",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
 name = "fastwaf-ir"
 version = "0.1.4"
 dependencies = [

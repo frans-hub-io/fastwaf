@@ -121,6 +121,8 @@ jobs:
         run: cargo audit
       - name: no git or Enterprise dependency in the Community binary
         run: scripts/ci/check-community-deps.sh fastwaf
+      - name: only fastwaf-http-core uses the HTTP library directly
+        run: python3 -I scripts/ci/check-http-imports.py
 
   vet:
     name: cargo vet
@@ -170,6 +172,7 @@ jobs:
           - fastwaf-crs
           - fastwaf-dataplane
           - fastwaf-engine
+          - fastwaf-http-core
           - fastwaf-libinjection
           - fastwaf-mqtt
           - fastwaf-openapi

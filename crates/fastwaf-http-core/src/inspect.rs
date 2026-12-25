@@ -1,0 +1,667 @@
+//! The inspection hook, and the proof that it allowed a request.
+//!
+//! The backend side only takes an [`Approved`] request, and only this module can make one,
+//! after an explicit decision to allow. An error, a panic or a timeout of the hook refuses the
+//! request. When the hook asks for the body part by part, a part goes to the backend after its
+//! own decision, and the end of the body only after the final one.
+
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{HeaderMap, StatusCode};
+use http_body::Frame;
+use tokio_util::sync::WaitForCancellationFutureOwned;
+
+use crate::body::{BodyError, BodyState, ClientBody, ForwardBody, Rest};
+use crate::canonical::RequestHead;
+use crate::headers::HeaderChanges;
+use crate::routes::BodyMode;
+
+/// First size of a body buffer.
+const FIRST_BUFFER: usize = 8 * 1024;
+
+/// Bytes reserved from a [`MemoryBudget`]; dropping the value gives them back.
+pub type Reservation = Box<dyn Send + Sync>;
+
+/// The memory that request bodies may take. Bytes are reserved before they are buffered.
+pub trait MemoryBudget: Send + Sync + 'static {
+    /// Reserves `bytes` now, or returns `None` when they are not available.
+    fn try_reserve(&self, bytes: u64) -> Option<Reservation>;
+}
+
+/// Any error of an inspection.
+pub type HookError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The future of an inspection step.
+pub type HookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, HookError>> + Send + 'a>>;
+
+/// How the body is passed to [`Inspection::body`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyDelivery {
+    /// In one call, once it is complete or longer than `max_bytes`. The backend gets nothing
+    /// before the decision.
+    Buffered {
+        /// The most the hook inspects. The rule's own [`BodyMode::Inspect`] limit still holds.
+        max_bytes: u64,
+    },
+    /// Part by part. A part is forwarded after [`BodyDecision::Continue`].
+    Streamed,
+}
+
+/// The decision on the request head. A change of a header that only the proxy writes counts
+/// as an error of the hook.
+#[derive(Clone, Debug)]
+pub enum HeadDecision {
+    /// Forward the request; its body needs no inspection.
+    Allow(HeaderChanges),
+    /// The body decides. Counts as an error when [`RequestHead::body_inspectable`] is not set
+    /// although there is a body.
+    InspectBody(HeaderChanges, BodyDelivery),
+    /// Answer with this response; the backend gets nothing.
+    Deny(DenyResponse),
+}
+
+/// The decision on a body part or the trailers.
+#[derive(Clone, Debug)]
+pub enum BodyDecision {
+    /// Forward this part; the decision is still open. Counts as an error where a final
+    /// decision is needed: for a buffered body and at the end of a streamed one.
+    Continue,
+    /// Forward everything without further inspection. Header changes take effect when the
+    /// backend has not got the head yet, that is until the first streamed part.
+    Allow(HeaderChanges),
+    /// Answer with this response. A request that is already on its way is broken off.
+    Deny(DenyResponse),
+}
+
+/// The response to a denied request.
+#[derive(Clone, Debug)]
+pub struct DenyResponse {
+    /// The status.
+    pub status: StatusCode,
+    /// The headers; framing headers are ignored.
+    pub headers: HeaderMap,
+    /// The body.
+    pub body: Bytes,
+}
+
+impl DenyResponse {
+    /// An empty response with `status`.
+    pub fn new(status: StatusCode) -> Self {
+        DenyResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        }
+    }
+}
+
+/// How a request ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestEnd {
+    /// The client got a complete response, a denial included.
+    Completed,
+    /// The client went away.
+    ClientAborted,
+    /// The hook or the backend failed.
+    GatewayError,
+    /// A time limit was reached.
+    Timeout,
+}
+
+/// Starts the inspection of requests.
+pub trait Inspector: Send + Sync + 'static {
+    /// Called once for each routed request, with [`RequestHead::matched`] set.
+    fn start(&self, head: Arc<RequestHead>) -> Box<dyn Inspection>;
+}
+
+/// The inspection of one request.
+pub trait Inspection: Send {
+    /// Decides on the head, before any byte of the body is read.
+    fn head(&mut self) -> HookFuture<'_, HeadDecision>;
+
+    /// Decides on a body part, as asked for with [`HeadDecision::InspectBody`]. `end` is set
+    /// on the last part, which may be empty; a buffered body over its limit comes without it.
+    fn body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, BodyDecision>;
+
+    /// Decides on the trailers, in place of a last body part when the body is streamed.
+    fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision>;
+
+    /// Called exactly once, after everything else. It must not block.
+    fn finish(self: Box<Self>, end: RequestEnd);
+}
+
+/// Why a hook gave no usable decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookFailure {
+    Error,
+    Panic,
+    Timeout,
+    ReservedHeader,
+    NoFinalDecision,
+    BodyNotInspectable,
+}
+
+#[derive(Debug)]
+pub(crate) enum Refused {
+    Deny(Box<DenyResponse>),
+    Hook(HookFailure),
+    TooLarge,
+    NoMemory,
+    Body(BodyError),
+}
+
+#[derive(Default)]
+struct Slot {
+    inspection: Option<Box<dyn Inspection>>,
+    end: Option<RequestEnd>,
+}
+
+/// Owns an inspection until the request ended, and tells it so exactly once.
+struct Session(Mutex<Slot>);
+
+impl Session {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn end(&self, end: RequestEnd) {
+        let inspection = {
+            let mut slot = self.lock();
+            slot.end.get_or_insert(end);
+            slot.inspection.take()
+        };
+        // While a step runs its `Checkout` has the inspection and finishes it.
+        if let Some(i) = inspection {
+            finish(i, end);
+        }
+    }
+
+    fn checkout(self: &Arc<Self>) -> Option<Checkout> {
+        let inspection = self.lock().inspection.take()?;
+        Some(Checkout {
+            session: Arc::clone(self),
+            inspection: Some(inspection),
+        })
+    }
+}
+
+fn finish(inspection: Box<dyn Inspection>, end: RequestEnd) {
+    let _ = catch_unwind(AssertUnwindSafe(|| inspection.finish(end)));
+}
+
+struct Checkout {
+    session: Arc<Session>,
+    inspection: Option<Box<dyn Inspection>>,
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let Some(inspection) = self.inspection.take() else {
+            return;
+        };
+        let end = {
+            let mut slot = self.session.lock();
+            match slot.end {
+                None => {
+                    slot.inspection = Some(inspection);
+                    return;
+                }
+                Some(end) => end,
+            }
+        };
+        finish(inspection, end);
+    }
+}
+
+/// Ends the inspection when the exchange does; without another end the client went away.
+pub(crate) struct Ending {
+    session: Arc<Session>,
+    end: Option<RequestEnd>,
+}
+
+impl Ending {
+    /// Sets the end unless one is set.
+    pub(crate) fn set(&mut self, end: RequestEnd) {
+        self.end.get_or_insert(end);
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.session
+            .end(self.end.unwrap_or(RequestEnd::ClientAborted));
+    }
+}
+
+/// A request that the inspection allowed.
+pub(crate) struct Approved {
+    head: Arc<RequestHead>,
+    changes: Vec<HeaderChanges>,
+    body: ForwardBody,
+    state: Arc<BodyState>,
+}
+
+impl Approved {
+    pub(crate) fn head(&self) -> &Arc<RequestHead> {
+        &self.head
+    }
+
+    /// The inspected headers with the changes of the inspection.
+    pub(crate) fn headers(&self) -> HeaderMap {
+        let mut headers = self.head.headers.clone();
+        for c in &self.changes {
+            c.apply(&mut headers);
+        }
+        headers
+    }
+
+    pub(crate) fn body_state(&self) -> &Arc<BodyState> {
+        &self.state
+    }
+
+    pub(crate) fn into_body(self) -> ForwardBody {
+        self.body
+    }
+}
+
+/// Runs one step of the hook with its failures contained.
+async fn ask<T>(
+    session: &Arc<Session>,
+    timeout: Duration,
+    start: impl for<'a> FnOnce(&'a mut dyn Inspection) -> HookFuture<'a, T>,
+) -> Result<T, Refused> {
+    let mut checkout = session
+        .checkout()
+        .ok_or(Refused::Hook(HookFailure::Error))?;
+    let inspection = checkout
+        .inspection
+        .as_deref_mut()
+        .ok_or(Refused::Hook(HookFailure::Error))?;
+    let mut future = catch_unwind(AssertUnwindSafe(|| start(inspection)))
+        .map_err(|_| Refused::Hook(HookFailure::Panic))?;
+    let guarded = std::future::poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(Ok(decision))) => Poll::Ready(Ok(decision)),
+            Ok(Poll::Ready(Err(_))) => Poll::Ready(Err(HookFailure::Error)),
+            Err(_) => Poll::Ready(Err(HookFailure::Panic)),
+        }
+    });
+    match tokio::time::timeout(timeout, guarded).await {
+        Err(_) => Err(Refused::Hook(HookFailure::Timeout)),
+        Ok(Err(failure)) => Err(Refused::Hook(failure)),
+        Ok(Ok(decision)) => Ok(decision),
+    }
+}
+
+fn checked(changes: HeaderChanges) -> Result<HeaderChanges, Refused> {
+    if changes.reserved_header().is_some() {
+        return Err(Refused::Hook(HookFailure::ReservedHeader));
+    }
+    Ok(changes)
+}
+
+/// Opens the inspection of a request.
+pub(crate) struct Opened {
+    session: Arc<Session>,
+    head: Arc<RequestHead>,
+    timeout: Duration,
+}
+
+/// Starts the inspection; the [`Ending`] reports how the request ended.
+pub(crate) fn open(
+    inspector: &dyn Inspector,
+    head: Arc<RequestHead>,
+    timeout: Duration,
+) -> Result<(Opened, Ending), Refused> {
+    let inspection = catch_unwind(AssertUnwindSafe(|| inspector.start(Arc::clone(&head))))
+        .map_err(|_| Refused::Hook(HookFailure::Panic))?;
+    let session = Arc::new(Session(Mutex::new(Slot {
+        inspection: Some(inspection),
+        end: None,
+    })));
+    let ending = Ending {
+        session: Arc::clone(&session),
+        end: None,
+    };
+    Ok((
+        Opened {
+            session,
+            head,
+            timeout,
+        },
+        ending,
+    ))
+}
+
+impl Opened {
+    /// Asks for the decisions that must come before the backend gets anything. The body is
+    /// first polled after the decision on the head, which is also when a waiting client gets
+    /// `100 Continue`.
+    pub(crate) async fn run(
+        self,
+        body: ClientBody,
+        mode: BodyMode,
+        budget: &dyn MemoryBudget,
+    ) -> Result<Approved, Refused> {
+        let state = body.state();
+        let length = self.head.content_length;
+        let decision = ask(&self.session, self.timeout, |i| i.head()).await?;
+        let (first, delivery) = match decision {
+            HeadDecision::Deny(response) => return Err(Refused::Deny(Box::new(response))),
+            HeadDecision::Allow(changes) => (checked(changes)?, None),
+            HeadDecision::InspectBody(changes, d) => (checked(changes)?, Some(d)),
+        };
+        let mut changes = vec![first];
+        let body = match (delivery, mode) {
+            (None, _) if body.is_empty() => ForwardBody::empty(),
+            (None, _) => ForwardBody::new(None, Rest::Open(body), length),
+            (Some(_), _) if body.is_empty() => {
+                changes.push(self.last(Bytes::new(), true).await?);
+                ForwardBody::empty()
+            }
+            (Some(_), BodyMode::Stream) => {
+                return Err(Refused::Hook(HookFailure::BodyNotInspectable));
+            }
+            (
+                Some(BodyDelivery::Buffered { max_bytes: wanted }),
+                BodyMode::Inspect { max_bytes },
+            ) => {
+                self.buffered(body, wanted, max_bytes, budget, &mut changes)
+                    .await?
+            }
+            (Some(BodyDelivery::Streamed), BodyMode::Inspect { .. }) => {
+                let mut gate = Gate {
+                    body,
+                    session: self.session,
+                    timeout: self.timeout,
+                    decided: false,
+                };
+                let part = gate.step().await?;
+                changes.extend(part.changes);
+                let rest = match (part.last, part.trailers) {
+                    (false, _) => Rest::Gated(Gated::new(gate)),
+                    (true, Some(t)) => Rest::Trailers(t),
+                    (true, None) => Rest::End,
+                };
+                ForwardBody::new(part.data, rest, length)
+            }
+        };
+        Ok(Approved {
+            head: self.head,
+            changes,
+            body,
+            state,
+        })
+    }
+
+    /// A body call that needs a final decision.
+    async fn last(&self, data: Bytes, end: bool) -> Result<HeaderChanges, Refused> {
+        final_decision(ask(&self.session, self.timeout, |i| i.body(data, end)).await?)
+    }
+
+    async fn buffered(
+        &self,
+        mut body: ClientBody,
+        wanted: u64,
+        max: usize,
+        budget: &dyn MemoryBudget,
+        changes: &mut Vec<HeaderChanges>,
+    ) -> Result<ForwardBody, Refused> {
+        let length = self.head.content_length;
+        let wanted = usize::try_from(wanted).unwrap_or(usize::MAX);
+        if wanted >= max && length.is_some_and(|n| n > max as u64) {
+            return Err(Refused::TooLarge);
+        }
+        let read = buffer(&mut body, length, wanted, max, budget).await?;
+        changes.push(self.last(read.data.clone(), !read.more).await?);
+        let rest = if read.more {
+            Rest::Open(body)
+        } else if let Some(trailers) = read.trailers {
+            let asked = trailers.clone();
+            let ask = ask(&self.session, self.timeout, |i| i.trailers(asked));
+            changes.push(final_decision(ask.await?)?);
+            Rest::Trailers(trailers)
+        } else {
+            Rest::End
+        };
+        let length = if read.more {
+            length
+        } else {
+            Some(read.data.len() as u64)
+        };
+        let first = Some(read.data).filter(|d| !d.is_empty());
+        Ok(ForwardBody::new(first, rest, length))
+    }
+}
+
+fn final_decision(decision: BodyDecision) -> Result<HeaderChanges, Refused> {
+    match decision {
+        BodyDecision::Allow(changes) => checked(changes),
+        BodyDecision::Continue => Err(Refused::Hook(HookFailure::NoFinalDecision)),
+        BodyDecision::Deny(response) => Err(Refused::Deny(Box::new(response))),
+    }
+}
+
+/// A buffer together with the reservation that covers its capacity.
+struct Held {
+    data: Vec<u8>,
+    _reserved: Reservation,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+struct Buffered {
+    data: Bytes,
+    trailers: Option<HeaderMap>,
+    /// The body goes on; `data` is longer than the hook wanted.
+    more: bool,
+}
+
+/// Reads the body until it ends or is longer than `wanted`; more than `max` bytes are refused.
+async fn buffer(
+    body: &mut ClientBody,
+    length: Option<u64>,
+    wanted: usize,
+    max: usize,
+    budget: &dyn MemoryBudget,
+) -> Result<Buffered, Refused> {
+    let mut trailers = None;
+    let mut more = false;
+    let reserve = |bytes: usize| budget.try_reserve(bytes as u64).ok_or(Refused::NoMemory);
+    let expected = length.map_or(max, |n| usize::try_from(n).unwrap_or(max).min(max));
+    let first = expected.min(FIRST_BUFFER);
+    let mut held = Held {
+        _reserved: reserve(first)?,
+        data: Vec::with_capacity(first),
+    };
+    while let Some(frame) = body.next().await {
+        let chunk = match frame.map_err(Refused::Body)?.into_data() {
+            Ok(chunk) => chunk,
+            Err(frame) => {
+                trailers = frame.into_trailers().ok();
+                break;
+            }
+        };
+        let need = held.data.len() + chunk.len();
+        if need > max {
+            return Err(Refused::TooLarge);
+        }
+        if need > held.data.capacity() {
+            let capacity = need.max((held.data.capacity() * 2).min(expected));
+            // The old buffer lives until its bytes are copied, so both are reserved.
+            let mut bigger = Held {
+                _reserved: reserve(capacity)?,
+                data: Vec::with_capacity(capacity),
+            };
+            bigger.data.extend_from_slice(&held.data);
+            held = bigger;
+        }
+        held.data.extend_from_slice(&chunk);
+        if held.data.len() > wanted && !body.state().is_complete() {
+            more = true;
+            break;
+        }
+    }
+    let data = if held.data.is_empty() {
+        Bytes::new()
+    } else {
+        Bytes::from_owner(held)
+    };
+    Ok(Buffered {
+        data,
+        trailers,
+        more,
+    })
+}
+
+/// Lets a streamed body through part by part.
+struct Gate {
+    body: ClientBody,
+    session: Arc<Session>,
+    timeout: Duration,
+    decided: bool,
+}
+
+struct Part {
+    data: Option<Bytes>,
+    trailers: Option<HeaderMap>,
+    last: bool,
+    changes: Option<HeaderChanges>,
+}
+
+impl Gate {
+    async fn frame(&mut self) -> Result<Option<Frame<Bytes>>, Refused> {
+        self.body.next().await.transpose().map_err(Refused::Body)
+    }
+
+    /// The next part that may be forwarded. The last bytes of a body with a known length are
+    /// held until the final decision, because with them the backend has the whole request.
+    async fn step(&mut self) -> Result<Part, Refused> {
+        let mut part = Part {
+            data: None,
+            trailers: None,
+            last: false,
+            changes: None,
+        };
+        let mut next = self.frame().await?;
+        if let Some(frame) = next.take_if(|f| f.is_data()) {
+            part.data = frame.into_data().ok();
+            if self.body.is_complete() {
+                part.last = true;
+            } else if self.body.at_declared_end() {
+                next = self.frame().await?;
+                part.last = true;
+            }
+        } else {
+            part.last = true;
+        }
+        part.trailers = next.and_then(|f| f.into_trailers().ok());
+        if self.decided {
+            return Ok(part);
+        }
+        let end = part.last && part.trailers.is_none();
+        if part.data.is_some() || end {
+            let data = part.data.clone().unwrap_or_default();
+            let decision = ask(&self.session, self.timeout, |i| i.body(data, end)).await?;
+            self.settle(decision, end, &mut part)?;
+        }
+        if let Some(trailers) = part.trailers.clone().filter(|_| !self.decided) {
+            let decision = ask(&self.session, self.timeout, |i| i.trailers(trailers)).await?;
+            self.settle(decision, true, &mut part)?;
+        }
+        Ok(part)
+    }
+
+    fn settle(&mut self, d: BodyDecision, last: bool, part: &mut Part) -> Result<(), Refused> {
+        if last || !matches!(d, BodyDecision::Continue) {
+            part.changes = Some(final_decision(d)?);
+            self.decided = true;
+        }
+        Ok(())
+    }
+}
+
+type StepFuture = Pin<Box<dyn Future<Output = (Box<Gate>, Result<Part, Refused>)> + Send>>;
+
+enum GateState {
+    Idle(Box<Gate>),
+    Busy(StepFuture),
+    Done,
+}
+
+/// The rest of a body whose parts are decided one by one.
+pub(crate) struct Gated {
+    state: GateState,
+    trailers: Option<HeaderMap>,
+}
+
+impl Gated {
+    fn new(gate: Gate) -> Self {
+        Gated {
+            state: GateState::Idle(Box::new(gate)),
+            trailers: None,
+        }
+    }
+
+    pub(crate) fn end_with(&mut self, over: WaitForCancellationFutureOwned) {
+        if let GateState::Idle(gate) = &mut self.state {
+            gate.body.end_with(over);
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self.state, GateState::Done) && self.trailers.is_none()
+    }
+
+    pub(crate) fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        loop {
+            match std::mem::replace(&mut self.state, GateState::Done) {
+                GateState::Done => {
+                    let trailers = self.trailers.take();
+                    return Poll::Ready(trailers.map(|t| Ok(Frame::trailers(t))));
+                }
+                GateState::Idle(mut gate) => {
+                    self.state = GateState::Busy(Box::pin(async move {
+                        let part = gate.step().await;
+                        (gate, part)
+                    }));
+                }
+                GateState::Busy(mut step) => {
+                    let Poll::Ready((gate, part)) = step.as_mut().poll(cx) else {
+                        self.state = GateState::Busy(step);
+                        return Poll::Pending;
+                    };
+                    let part = match part {
+                        Ok(part) => part,
+                        Err(Refused::Body(e)) => return Poll::Ready(Some(Err(e))),
+                        Err(refused) => {
+                            gate.body.state().refuse(refused);
+                            return Poll::Ready(Some(Err(BodyError::Refused)));
+                        }
+                    };
+                    self.trailers = part.trailers;
+                    if !part.last {
+                        self.state = GateState::Idle(gate);
+                    }
+                    if let Some(data) = part.data {
+                        return Poll::Ready(Some(Ok(Frame::data(data))));
+                    }
+                }
+            }
+        }
+    }
+}

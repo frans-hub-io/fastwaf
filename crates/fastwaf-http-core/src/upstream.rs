@@ -1,0 +1,758 @@
+//! The backend side: connections, the pool and the request written from scratch.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use bytes::Bytes;
+use http::header::{self, HeaderValue};
+use http::{Method, Request, Response, StatusCode, Version};
+use http_body::{Body, Frame, SizeHint};
+use hyper::body::Incoming;
+use hyper::client::conn::{http1, http2};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls::ClientConfig;
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use crate::body::{BodyError, BodyState, ForwardBody};
+use crate::headers::strip_hop_by_hop;
+use crate::inspect::Approved;
+use crate::routes::{Selected, WeightedBackend};
+
+const H1_BUFFER: usize = 64 * 1024;
+const MAX_RESPONSE_HEADERS: usize = 200;
+const H2_STREAM_WINDOW: u32 = 256 * 1024;
+const H2_CONNECTION_WINDOW: u32 = 1024 * 1024;
+
+/// A byte stream to a backend.
+pub trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
+
+/// The future of [`Connector::connect`].
+pub type ConnectFuture = Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send>>;
+
+/// Opens connections to backends, so that the caller controls sockets and their limits.
+pub trait Connector: Send + Sync + 'static {
+    /// Connects to `addr`. The proxy adds the timeout and TLS.
+    fn connect(&self, addr: SocketAddr) -> ConnectFuture;
+}
+
+/// Plain TCP connections with `TCP_NODELAY`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TcpConnector;
+
+impl Connector for TcpConnector {
+    fn connect(&self, addr: SocketAddr) -> ConnectFuture {
+        Box::pin(async move {
+            let stream = tokio::net::TcpStream::connect(addr).await?;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream) as Box<dyn Io>)
+        })
+    }
+}
+
+/// The protocol a backend declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackendProtocol {
+    /// HTTP/1.1.
+    Http1,
+    /// HTTP/2: h2c with prior knowledge, or ALPN `h2` with TLS.
+    Http2,
+}
+
+/// TLS to a backend. The proxy sets the ALPN protocols itself.
+#[derive(Clone, Debug)]
+pub struct BackendTls {
+    /// The client configuration, with the trust anchors.
+    pub config: Arc<ClientConfig>,
+    /// The name sent as SNI and verified.
+    pub server_name: ServerName<'static>,
+}
+
+/// A backend service. Its endpoints may change while routes refer to it.
+#[derive(Debug)]
+pub struct Backend {
+    protocol: BackendProtocol,
+    tls: Option<(BackendTls, Arc<ClientConfig>)>,
+    endpoints: ArcSwap<Vec<SocketAddr>>,
+    next: AtomicUsize,
+}
+
+impl Backend {
+    /// A backend with its first endpoints.
+    pub fn new(
+        protocol: BackendProtocol,
+        tls: Option<BackendTls>,
+        endpoints: Vec<SocketAddr>,
+    ) -> Arc<Self> {
+        let tls = tls.map(|t| {
+            let mut config = ClientConfig::clone(&t.config);
+            config.alpn_protocols = vec![match protocol {
+                BackendProtocol::Http1 => b"http/1.1".to_vec(),
+                BackendProtocol::Http2 => b"h2".to_vec(),
+            }];
+            (t, Arc::new(config))
+        });
+        Arc::new(Backend {
+            protocol,
+            tls,
+            endpoints: ArcSwap::from_pointee(endpoints),
+            next: AtomicUsize::new(0),
+        })
+    }
+
+    /// Replaces the endpoints for new requests.
+    pub fn set_endpoints(&self, endpoints: Vec<SocketAddr>) {
+        self.endpoints.store(Arc::new(endpoints));
+    }
+
+    /// The declared protocol.
+    pub fn protocol(&self) -> BackendProtocol {
+        self.protocol
+    }
+
+    pub(crate) fn has_endpoints(&self) -> bool {
+        !self.endpoints.load().is_empty()
+    }
+
+    fn key(&self, addr: SocketAddr) -> Key {
+        Key {
+            addr,
+            protocol: self.protocol,
+            tls: self
+                .tls
+                .as_ref()
+                .map(|(t, _)| (t.server_name.clone(), ByAddress(Arc::clone(&t.config)))),
+        }
+    }
+}
+
+/// Settings of the backend side.
+#[derive(Clone, Debug)]
+pub struct UpstreamOptions {
+    /// Time for a connection attempt, TLS and the HTTP/2 preface included.
+    pub connect_timeout: Duration,
+    /// Connection attempts per request. Only a failed attempt is repeated, never a request.
+    pub connect_attempts: u32,
+    /// Reuses HTTP/1.1 connections for further requests. Off by default.
+    pub reuse_http1: bool,
+    /// Idle HTTP/1.1 connections kept per endpoint.
+    pub max_idle_http1: usize,
+    /// Streams per HTTP/2 connection before another connection is opened.
+    pub http2_streams: usize,
+    /// How long an unused connection is kept.
+    pub idle_timeout: Duration,
+}
+
+impl Default for UpstreamOptions {
+    fn default() -> Self {
+        UpstreamOptions {
+            connect_timeout: Duration::from_secs(5),
+            connect_attempts: 3,
+            reuse_http1: false,
+            max_idle_http1: 16,
+            http2_streams: 100,
+            idle_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+struct ByAddress(Arc<ClientConfig>);
+
+impl PartialEq for ByAddress {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ByAddress {}
+
+impl Hash for ByAddress {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    addr: SocketAddr,
+    protocol: BackendProtocol,
+    tls: Option<(ServerName<'static>, ByAddress)>,
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How many requests use a connection, and since when none does.
+struct Activity {
+    active: AtomicUsize,
+    since: Mutex<Instant>,
+}
+
+struct Active(Arc<Activity>);
+
+impl Activity {
+    fn new() -> Arc<Self> {
+        Arc::new(Activity {
+            active: AtomicUsize::new(0),
+            since: Mutex::new(Instant::now()),
+        })
+    }
+
+    fn enter(self: &Arc<Self>) -> Active {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        Active(Arc::clone(self))
+    }
+
+    async fn unused_for(&self, idle: Duration) {
+        loop {
+            let until = *lock(&self.since) + idle;
+            if self.active.load(Ordering::Acquire) > 0 {
+                tokio::time::sleep(idle).await;
+            } else if until <= Instant::now() {
+                return;
+            } else {
+                tokio::time::sleep_until(until).await;
+            }
+        }
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        *lock(&self.0.since) = Instant::now();
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct H1Conn {
+    send: http1::SendRequest<ForwardBody>,
+    activity: Arc<Activity>,
+    task: AbortOnDrop,
+}
+
+struct H2Conn {
+    send: http2::SendRequest<ForwardBody>,
+    activity: Arc<Activity>,
+    _tasks: DropGuard,
+    _task: AbortOnDrop,
+}
+
+#[derive(Default)]
+struct Slot {
+    idle_h1: Mutex<Vec<H1Conn>>,
+    h2: Mutex<Vec<Arc<H2Conn>>>,
+    /// Held while an HTTP/2 connection is opened, so that a burst opens one.
+    connecting: tokio::sync::Mutex<()>,
+}
+
+impl Slot {
+    fn take_h1(&self) -> Option<H1Conn> {
+        let mut idle = lock(&self.idle_h1);
+        while let Some(conn) = idle.pop() {
+            if conn.send.is_ready() {
+                return Some(conn);
+            }
+        }
+        None
+    }
+
+    fn put_h1(&self, conn: H1Conn, max: usize) {
+        let mut idle = lock(&self.idle_h1);
+        idle.retain(|c| !c.send.is_closed());
+        if idle.len() < max && !conn.send.is_closed() {
+            idle.push(conn);
+        }
+    }
+
+    fn take_h2(&self, streams: usize) -> Option<(Arc<H2Conn>, Active)> {
+        let mut conns = lock(&self.h2);
+        conns.retain(|c| !c.send.is_closed());
+        conns
+            .iter()
+            .find(|c| c.activity.active.load(Ordering::Acquire) < streams)
+            .map(|c| (Arc::clone(c), c.activity.enter()))
+    }
+
+    fn is_unused(&self) -> bool {
+        lock(&self.idle_h1).iter().all(|c| c.send.is_closed())
+            && lock(&self.h2).iter().all(|c| c.send.is_closed())
+    }
+}
+
+/// Runs the helper tasks of one HTTP/2 connection until its token is cancelled.
+#[derive(Clone)]
+struct Tasks(CancellationToken);
+
+impl<F> hyper::rt::Executor<F> for Tasks
+where
+    F: Future + Send + 'static,
+    F::Output: Send,
+{
+    fn execute(&self, future: F) {
+        let token = self.0.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = token.cancelled() => {}
+                _ = future => {}
+            }
+        });
+    }
+}
+
+/// Why a request got no response from the backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendError {
+    NoEndpoints,
+    Connect,
+    /// The client's body failed first.
+    Client(BodyError),
+    /// The backend broke the connection or the protocol.
+    Backend,
+}
+
+enum Lease {
+    H1 {
+        active: Active,
+        conn: H1Conn,
+        reuse: Option<(Arc<Slot>, usize)>,
+    },
+    H2(#[allow(dead_code)] Active, #[allow(dead_code)] Arc<H2Conn>),
+}
+
+/// The backend's response body. Dropping it ends the exchange: the connection closes, or the
+/// stream is reset, unless the response was complete.
+pub(crate) struct BackendBody {
+    incoming: Incoming,
+    ended: bool,
+    lease: Option<Lease>,
+    /// Ends a request body that is still being sent.
+    _over: DropGuard,
+}
+
+impl BackendBody {
+    pub(crate) fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        let frame = std::task::ready!(Pin::new(&mut self.incoming).poll_frame(cx));
+        self.ended = frame.is_none();
+        Poll::Ready(frame.map(|f| f.map_err(|_| BodyError::Backend)))
+    }
+
+    pub(crate) fn is_end_stream(&self) -> bool {
+        self.incoming.is_end_stream()
+    }
+
+    pub(crate) fn size_hint(&self) -> SizeHint {
+        self.incoming.size_hint()
+    }
+}
+
+impl Drop for BackendBody {
+    fn drop(&mut self) {
+        if let Some(Lease::H1 {
+            active,
+            conn,
+            reuse: Some((slot, max)),
+        }) = self.lease.take()
+            && (self.ended || self.incoming.is_end_stream())
+        {
+            drop(active);
+            slot.put_h1(conn, max);
+        }
+    }
+}
+
+/// The backend's side of an accepted WebSocket.
+pub(crate) struct Upgraded {
+    pub(crate) io: TokioIo<hyper::upgrade::Upgraded>,
+    _task: AbortOnDrop,
+}
+
+pub(crate) enum Answer {
+    Response(Response<BackendBody>),
+    Upgraded(Response<()>, Upgraded),
+}
+
+pub(crate) struct Upstream {
+    options: UpstreamOptions,
+    connector: Arc<dyn Connector>,
+    slots: Mutex<HashMap<Key, Arc<Slot>>>,
+}
+
+impl Upstream {
+    pub(crate) fn new(options: UpstreamOptions, connector: Arc<dyn Connector>) -> Self {
+        Upstream {
+            options,
+            connector,
+            slots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn slot(&self, key: Key) -> Arc<Slot> {
+        let mut slots = lock(&self.slots);
+        if slots.len() >= 64 && !slots.contains_key(&key) {
+            slots.retain(|_, s| Arc::strong_count(s) > 1 || !s.is_unused());
+        }
+        Arc::clone(slots.entry(key).or_default())
+    }
+
+    /// Sends an approved request. The request itself is sent once: only a connection that
+    /// could not be opened, or a kept one that closed before it took the request, is replaced.
+    pub(crate) async fn send(
+        &self,
+        approved: Approved,
+        selected: &Selected,
+        reference: &WeightedBackend,
+        backend: &Backend,
+    ) -> Result<Answer, SendError> {
+        let websocket = approved.head().websocket;
+        let state = Arc::clone(approved.body_state());
+        let over = CancellationToken::new();
+        let mut request = build(approved, selected, reference, backend, &over)?;
+        let over = over.drop_guard();
+        let mut kept = true;
+        loop {
+            let error = match self.connection(backend, kept).await? {
+                Lease::H1 {
+                    active,
+                    mut conn,
+                    reuse,
+                } => match conn.send.try_send_request(request).await {
+                    Ok(response) => {
+                        let lease = Lease::H1 {
+                            active,
+                            conn,
+                            reuse,
+                        };
+                        return answer(response, lease, over, websocket).await;
+                    }
+                    Err(e) => e,
+                },
+                Lease::H2(active, conn) => {
+                    let mut send = conn.send.clone();
+                    match send.try_send_request(request).await {
+                        Ok(response) => {
+                            let lease = Lease::H2(active, conn);
+                            return answer(response, lease, over, websocket).await;
+                        }
+                        Err(e) => e,
+                    }
+                }
+            };
+            let mut error = error;
+            match error.take_message() {
+                Some(unsent) if kept => {
+                    request = unsent;
+                    kept = false;
+                }
+                _ => return Err(failure(&state)),
+            }
+        }
+    }
+
+    async fn connection(&self, backend: &Backend, kept: bool) -> Result<Lease, SendError> {
+        let endpoints = backend.endpoints.load_full();
+        if endpoints.is_empty() {
+            return Err(SendError::NoEndpoints);
+        }
+        let start = backend.next.fetch_add(1, Ordering::Relaxed);
+        for attempt in 0..self.options.connect_attempts.max(1) as usize {
+            let addr = endpoints[start.wrapping_add(attempt) % endpoints.len()];
+            let opened =
+                tokio::time::timeout(self.options.connect_timeout, self.open(backend, addr, kept));
+            if let Ok(Ok(lease)) = opened.await {
+                return Ok(lease);
+            }
+        }
+        Err(SendError::Connect)
+    }
+
+    async fn open(&self, backend: &Backend, addr: SocketAddr, kept: bool) -> io::Result<Lease> {
+        match backend.protocol {
+            BackendProtocol::Http1 if self.options.reuse_http1 => {
+                let slot = self.slot(backend.key(addr));
+                let conn = match slot.take_h1().filter(|_| kept) {
+                    Some(conn) => conn,
+                    None => self.open_h1(backend, addr).await?,
+                };
+                Ok(Lease::H1 {
+                    active: conn.activity.enter(),
+                    conn,
+                    reuse: Some((slot, self.options.max_idle_http1)),
+                })
+            }
+            BackendProtocol::Http1 => {
+                let conn = self.open_h1(backend, addr).await?;
+                Ok(Lease::H1 {
+                    active: conn.activity.enter(),
+                    conn,
+                    reuse: None,
+                })
+            }
+            BackendProtocol::Http2 => {
+                let slot = self.slot(backend.key(addr));
+                let streams = self.options.http2_streams.max(1);
+                if kept && let Some((conn, active)) = slot.take_h2(streams) {
+                    return Ok(Lease::H2(active, conn));
+                }
+                let _one = slot.connecting.lock().await;
+                if kept && let Some((conn, active)) = slot.take_h2(streams) {
+                    return Ok(Lease::H2(active, conn));
+                }
+                let conn = Arc::new(self.open_h2(backend, addr).await?);
+                lock(&slot.h2).push(Arc::clone(&conn));
+                Ok(Lease::H2(conn.activity.enter(), conn))
+            }
+        }
+    }
+
+    async fn stream(&self, backend: &Backend, addr: SocketAddr) -> io::Result<Box<dyn Io>> {
+        let stream = self.connector.connect(addr).await?;
+        let Some((tls, config)) = &backend.tls else {
+            return Ok(stream);
+        };
+        let stream = tokio_rustls::TlsConnector::from(Arc::clone(config))
+            .connect(tls.server_name.clone(), stream)
+            .await?;
+        let chosen = stream.get_ref().1.alpn_protocol();
+        let fits = match backend.protocol {
+            BackendProtocol::Http1 => chosen.is_none_or(|p| p == b"http/1.1"),
+            BackendProtocol::Http2 => chosen == Some(b"h2"),
+        };
+        if !fits {
+            return Err(io::Error::other("the backend chose another protocol"));
+        }
+        Ok(Box::new(stream))
+    }
+
+    async fn open_h1(&self, backend: &Backend, addr: SocketAddr) -> io::Result<H1Conn> {
+        let io = HalfDead {
+            io: self.stream(backend, addr).await?,
+            write_failed: false,
+        };
+        let (send, conn) = http1::Builder::new()
+            .max_buf_size(H1_BUFFER)
+            .max_headers(MAX_RESPONSE_HEADERS)
+            .handshake(TokioIo::new(io))
+            .await
+            .map_err(io::Error::other)?;
+        let activity = Activity::new();
+        let (watch, idle) = (Arc::clone(&activity), self.options.idle_timeout);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = conn.with_upgrades() => {}
+                () = watch.unused_for(idle) => {}
+            }
+        });
+        Ok(H1Conn {
+            send,
+            activity,
+            task: AbortOnDrop(task),
+        })
+    }
+
+    async fn open_h2(&self, backend: &Backend, addr: SocketAddr) -> io::Result<H2Conn> {
+        let io = self.stream(backend, addr).await?;
+        let token = CancellationToken::new();
+        let (send, conn) = http2::Builder::new(Tasks(token.clone()))
+            .timer(TokioTimer::new())
+            .initial_stream_window_size(H2_STREAM_WINDOW)
+            .initial_connection_window_size(H2_CONNECTION_WINDOW)
+            .keep_alive_interval(Duration::from_secs(20))
+            .keep_alive_timeout(Duration::from_secs(10))
+            .handshake(TokioIo::new(io))
+            .await
+            .map_err(io::Error::other)?;
+        let activity = Activity::new();
+        let (watch, idle) = (Arc::clone(&activity), self.options.idle_timeout);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = conn => {}
+                () = watch.unused_for(idle) => {}
+            }
+        });
+        Ok(H2Conn {
+            send,
+            activity,
+            _tasks: token.drop_guard(),
+            _task: AbortOnDrop(task),
+        })
+    }
+}
+
+fn failure(state: &BodyState) -> SendError {
+    match state.failure() {
+        Some(e) => SendError::Client(e),
+        None => SendError::Backend,
+    }
+}
+
+async fn answer(
+    mut response: Response<Incoming>,
+    mut lease: Lease,
+    over: DropGuard,
+    websocket: bool,
+) -> Result<Answer, SendError> {
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let accepted = response
+            .headers()
+            .get(header::UPGRADE)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+        let Lease::H1 { conn, .. } = lease else {
+            return Err(SendError::Backend);
+        };
+        if !websocket || !accepted {
+            return Err(SendError::Backend);
+        }
+        let io = hyper::upgrade::on(&mut response)
+            .await
+            .map_err(|_| SendError::Backend)?;
+        let upgraded = Upgraded {
+            io: TokioIo::new(io),
+            _task: conn.task,
+        };
+        return Ok(Answer::Upgraded(response.map(|_| ()), upgraded));
+    }
+    if let Lease::H1 { reuse, .. } = &mut lease
+        && response.headers().contains_key(header::TRANSFER_ENCODING)
+        && response.headers().contains_key(header::CONTENT_LENGTH)
+    {
+        *reuse = None;
+    }
+    Ok(Answer::Response(response.map(|incoming| BackendBody {
+        incoming,
+        ended: false,
+        lease: Some(lease),
+        _over: over,
+    })))
+}
+
+/// Builds the backend request from the approved one. hyper writes the framing header from
+/// the size of the body; only an empty body gets its `Content-Length: 0` here.
+fn build(
+    approved: Approved,
+    selected: &Selected,
+    reference: &WeightedBackend,
+    backend: &Backend,
+    over: &CancellationToken,
+) -> Result<Request<ForwardBody>, SendError> {
+    let head = approved.head();
+    let (authority, target) = selected.backend_target(head);
+    let mut headers = approved.headers();
+    selected.request_headers(reference, &mut headers);
+    // Nothing above can add these; a second pass keeps that true if it ever changes.
+    strip_hop_by_hop(&mut headers).map_err(|_| SendError::Backend)?;
+    headers.remove(header::CONTENT_LENGTH);
+    headers.remove(header::EXPECT);
+    let method = head.method.clone();
+    let uri = match backend.protocol {
+        BackendProtocol::Http1 => target,
+        BackendProtocol::Http2 => {
+            let scheme = if backend.tls.is_some() {
+                "https"
+            } else {
+                "http"
+            };
+            format!("{scheme}://{authority}{target}")
+        }
+    };
+    if backend.protocol == BackendProtocol::Http1 {
+        let host = HeaderValue::from_str(&authority).map_err(|_| SendError::Backend)?;
+        headers.insert(header::HOST, host);
+        if head.websocket {
+            headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+            headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        }
+    } else if head.te_trailers {
+        headers.insert(header::TE, HeaderValue::from_static("trailers"));
+    }
+    let declared_empty = head.content_length == Some(0)
+        || matches!(method, Method::POST | Method::PUT | Method::PATCH);
+    let mut body = approved.into_body();
+    body.end_with(over.clone().cancelled_owned());
+    if declared_empty && body.is_end_stream() {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    }
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .version(match backend.protocol {
+            BackendProtocol::Http1 => Version::HTTP_11,
+            BackendProtocol::Http2 => Version::HTTP_2,
+        })
+        .body(body)
+        .map_err(|_| SendError::Backend)?;
+    *request.headers_mut() = headers;
+    Ok(request)
+}
+
+/// Keeps a response readable after the backend stopped reading the request: once a write
+/// failed, further output is thrown away and only the read side decides.
+struct HalfDead {
+    io: Box<dyn Io>,
+    write_failed: bool,
+}
+
+impl AsyncRead for HalfDead {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for HalfDead {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if !self.write_failed {
+            match std::task::ready!(Pin::new(&mut self.io).poll_write(cx, buf)) {
+                Ok(n) if n > 0 => return Poll::Ready(Ok(n)),
+                _ => self.write_failed = true,
+            }
+        }
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.write_failed && std::task::ready!(Pin::new(&mut self.io).poll_flush(cx)).is_err() {
+            self.write_failed = true;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_failed {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
