@@ -10,7 +10,8 @@
 //! 3. the [`RouteTable`] picks a rule and a backend;
 //! 4. the caller's [`Inspector`] decides; without its explicit permission nothing reaches a
 //!    backend;
-//! 5. a new request is written to the backend, and the response is streamed back.
+//! 5. a new request is written to the backend, and the response is streamed back, after the
+//!    [`Inspector`] has seen it when it asks for that.
 //!
 //! Nothing here knows Kubernetes or the WAF engine. No type of the HTTP library appears in the
 //! public API, and no other crate of the workspace may use that library directly
@@ -26,6 +27,7 @@ mod headers;
 mod inspect;
 pub mod path;
 mod proxy;
+mod response;
 mod routes;
 mod scopes;
 mod tunnel;
@@ -44,6 +46,9 @@ pub use inspect::{
 };
 pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};
+pub use response::{
+    ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseFailure, ResponseHead,
+};
 pub use routes::{
     BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
     RouteSpec, RouteTable, RuleSpec, RuleTimeouts, StringMatch, WeightedBackend,

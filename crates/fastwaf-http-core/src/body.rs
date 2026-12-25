@@ -38,6 +38,8 @@ pub(crate) enum BodyError {
     Backend,
     #[error("the inspection refused the rest of the body")]
     Refused,
+    #[error("the inspection failed")]
+    Hook,
 }
 
 /// What became of a request body; outlives the body itself.
@@ -355,10 +357,20 @@ impl Body for ForwardBody {
     }
 }
 
+/// A body made from another one. It keeps the time limits of the body inside.
+pub(crate) trait Layer: Send {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BodyError>>>;
+
+    fn is_end_stream(&self) -> bool;
+
+    fn size_hint(&self) -> SizeHint;
+}
+
 pub(crate) enum ReplySource {
     Full(Option<Bytes>),
     /// Trailers-only or a finished body.
     Backend(Box<BackendBody>),
+    Layer(Box<dyn Layer>),
 }
 
 /// The body of a response to the client.
@@ -405,6 +417,7 @@ impl ReplyBody {
         if let Some(ending) = &mut self.ending {
             ending.set(match error {
                 BodyError::Idle | BodyError::Deadline => RequestEnd::Timeout,
+                BodyError::Refused => RequestEnd::Completed,
                 _ => RequestEnd::GatewayError,
             });
         }
@@ -412,8 +425,16 @@ impl ReplyBody {
     }
 
     pub(crate) fn full(data: Bytes) -> Self {
+        ReplyBody::of(ReplySource::Full(Some(data).filter(|d| !d.is_empty())))
+    }
+
+    pub(crate) fn layer(layer: impl Layer + 'static) -> Self {
+        ReplyBody::of(ReplySource::Layer(Box::new(layer)))
+    }
+
+    fn of(source: ReplySource) -> Self {
         ReplyBody {
-            source: ReplySource::Full(Some(data).filter(|d| !d.is_empty())),
+            source,
             idle: Duration::MAX,
             timer: IdleTimer::default(),
             deadline: None,
@@ -424,15 +445,19 @@ impl ReplyBody {
     }
 
     pub(crate) fn backend(body: BackendBody, idle: Duration, deadline: Option<Instant>) -> Self {
-        ReplyBody {
-            source: ReplySource::Backend(Box::new(body)),
-            idle,
-            timer: IdleTimer::default(),
-            deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(d))),
-            ending: None,
-            stall: None,
-            in_flight: None,
-        }
+        let mut reply = ReplyBody::of(ReplySource::Backend(Box::new(body)));
+        reply.idle = idle;
+        reply.deadline = deadline.map(|d| Box::pin(tokio::time::sleep_until(d)));
+        reply
+    }
+
+    pub(crate) async fn next(&mut self) -> Option<Result<Frame<Bytes>, BodyError>> {
+        std::future::poll_fn(|cx| Pin::new(&mut *self).poll_frame(cx)).await
+    }
+
+    /// All announced bytes were read; trailers may follow.
+    pub(crate) fn at_declared_end(&self) -> bool {
+        self.size_hint().exact() == Some(0)
     }
 }
 
@@ -450,6 +475,12 @@ impl Body for ReplyBody {
                 return Poll::Ready(data.take().map(|d| Ok(Frame::data(d))));
             }
             ReplySource::Backend(body) => body,
+            ReplySource::Layer(layer) => {
+                return match ready!(layer.poll_next(cx)) {
+                    Some(Err(e)) => me.fail(e),
+                    frame => Poll::Ready(frame),
+                };
+            }
         };
         if let Some(d) = &mut me.deadline
             && d.as_mut().poll(cx).is_ready()
@@ -479,6 +510,7 @@ impl Body for ReplyBody {
         match &self.source {
             ReplySource::Full(data) => data.is_none(),
             ReplySource::Backend(body) => body.is_end_stream(),
+            ReplySource::Layer(layer) => layer.is_end_stream(),
         }
     }
 
@@ -486,6 +518,7 @@ impl Body for ReplyBody {
         match &self.source {
             ReplySource::Full(d) => SizeHint::with_exact(d.as_ref().map_or(0, |d| d.len() as u64)),
             ReplySource::Backend(body) => body.size_hint(),
+            ReplySource::Layer(layer) => layer.size_hint(),
         }
     }
 }

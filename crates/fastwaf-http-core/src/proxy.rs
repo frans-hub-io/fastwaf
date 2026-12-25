@@ -20,8 +20,10 @@ use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
 use crate::inspect::{
     DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open,
+    wants_response,
 };
 use crate::path::PathOptions;
+use crate::response::{Inspecting, Reply};
 use crate::routes::{BackendTarget, BodyMode, Picker, RouteTable};
 use crate::scopes::{HostScope, ScopeError, Scopes};
 use crate::tunnel::Tunnel;
@@ -393,6 +395,21 @@ impl Proxy {
         match answer {
             Answer::Upgraded(mut response, upgraded) => {
                 clean_response(response.headers_mut());
+                let reply = Reply {
+                    status: response.status(),
+                    headers: std::mem::take(response.headers_mut()),
+                    length: None,
+                    head_only: false,
+                    body: ReplyBody::full(Bytes::new()),
+                };
+                match self.inspect_response(options, &ending, reply).await {
+                    Ok(reply) => *response.headers_mut() = reply.headers,
+                    Err(refused) => {
+                        let (response, end) = shape.refused(refused);
+                        ending.set(end);
+                        return Outcome::Reply(finish(response, ending));
+                    }
+                }
                 selected.response_headers(Some(reference), response.headers_mut());
                 let tunnel = Tunnel {
                     backend: upgraded,
@@ -403,20 +420,55 @@ impl Proxy {
             }
             Answer::Response(response) => {
                 let (mut parts, body) = response.into_parts();
-                let length = content_length_of_head(&parts.headers);
+                let length = crate::framing::content_length(&parts.headers, false);
+                let length = length.ok().flatten();
                 clean_response(&mut parts.headers);
-                selected.response_headers(Some(reference), &mut parts.headers);
-                let mut body = ReplyBody::backend(body, stream_idle, deadline);
-                body.stall = Some(stream_idle);
-                if let Some(length) = length.filter(|_| shape.head_only) {
-                    parts.headers.insert(header::CONTENT_LENGTH, length);
+                let reply = Reply {
+                    status: parts.status,
+                    headers: parts.headers,
+                    length,
+                    head_only: shape.head_only,
+                    body: ReplyBody::backend(body, stream_idle, deadline),
+                };
+                let mut reply = match self.inspect_response(options, &ending, reply).await {
+                    Ok(reply) => reply,
+                    Err(refused) => {
+                        let (response, end) = shape.refused(refused);
+                        ending.set(end);
+                        return Outcome::Reply(finish(response, ending));
+                    }
+                };
+                selected.response_headers(Some(reference), &mut reply.headers);
+                if let Some(length) = reply.length.filter(|_| shape.head_only) {
+                    reply.headers.insert(header::CONTENT_LENGTH, length.into());
                 }
-                let mut response = Response::new(body.ending(Some(ending)));
-                *response.status_mut() = parts.status;
-                *response.headers_mut() = parts.headers;
+                reply.body.stall = Some(stream_idle);
+                let mut response = Response::new(reply.body.ending(Some(ending)));
+                *response.status_mut() = reply.status;
+                *response.headers_mut() = reply.headers;
                 Outcome::Reply(response)
             }
         }
+    }
+
+    async fn inspect_response(
+        &self,
+        options: &ListenerOptions,
+        ending: &Ending,
+        reply: Reply,
+    ) -> Result<Reply, Refused> {
+        let timeout = options.timeouts.inspect;
+        let session = ending.session();
+        let Some(on_failure) = wants_response(session, timeout).await? else {
+            return Ok(reply);
+        };
+        let inspecting = Inspecting {
+            session,
+            timeout,
+            on_failure,
+            budget: self.budget(),
+        };
+        inspecting.run(reply).await
     }
 }
 
@@ -444,11 +496,6 @@ fn clean_response(headers: &mut HeaderMap) {
         let _ = strip_hop_by_hop(headers);
     }
     headers.remove(header::CONTENT_LENGTH);
-}
-
-fn content_length_of_head(headers: &HeaderMap) -> Option<HeaderValue> {
-    let length = crate::framing::content_length(headers, false).ok()??;
-    Some(length.into())
 }
 
 /// How the proxy's own responses to a request look.
@@ -523,7 +570,10 @@ impl Shape {
             Refused::Body(BodyError::Aborted) => {
                 (StatusCode::BAD_REQUEST, RequestEnd::ClientAborted)
             }
-            Refused::Body(_) => (StatusCode::BAD_GATEWAY, failed),
+            Refused::Backend(BodyError::Idle | BodyError::Deadline) => {
+                return (self.timeout(), RequestEnd::Timeout);
+            }
+            Refused::Body(_) | Refused::Backend(_) => (StatusCode::BAD_GATEWAY, failed),
         };
         (self.status(status), end)
     }
