@@ -5,7 +5,6 @@
 //! canonical list because only the proxy writes them (`Host`, `Content-Length`, and `Upgrade`
 //! of a WebSocket handshake). Any error means no decision, and the core refuses the request.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -13,8 +12,8 @@ use fastwaf_core::names::REQUEST_ID_HEADER;
 use fastwaf_core::{BindingKey, BlockResponse, ClientIpSource, HeaderList, RouteKind, StreamEnd};
 use fastwaf_dataplane::embedded::{self, EmbeddedError, EmbeddedHead, EmbeddedWaf, HeadChanges};
 use fastwaf_http_core::{
-    BodyDecision, BodyDelivery, DenyResponse, HeadDecision, HeaderChanges, HookFuture, Inspection,
-    Inspector, RequestEnd, RequestHead,
+    BodyDecision, BodyDelivery, ClientSource, DenyResponse, HeadDecision, HeaderChanges,
+    HookFuture, Inspection, Inspector, RequestEnd, RequestHead,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
@@ -83,22 +82,17 @@ struct WafInspection {
     running: Option<embedded::Inspection>,
 }
 
-/// How many hops left of the peer the client is in `X-Forwarded-For`, whose last entry is the
-/// peer.
-fn hops(head: &RequestHead) -> u8 {
-    if head.client == head.peer.ip().to_canonical() {
-        return 0;
+fn client_source(head: &RequestHead, proxied: bool) -> ClientIpSource {
+    match &head.client_source {
+        ClientSource::Peer if proxied => ClientIpSource::ProxyProtocol,
+        ClientSource::Peer => ClientIpSource::Peer,
+        ClientSource::XForwardedFor(n) => ClientIpSource::XForwardedFor(*n),
+        ClientSource::Forwarded(n) => ClientIpSource::Forwarded(*n),
+        ClientSource::Header(name) => ClientIpSource::Header(name.as_str().into()),
     }
-    let chain = head.header("x-forwarded-for").unwrap_or_default();
-    let position = chain.rsplit(',').position(|e| {
-        e.trim()
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical() == head.client)
-    });
-    position.map_or(1, |p| u8::try_from(p).unwrap_or(u8::MAX).max(1))
 }
 
-fn engine_head(head: &RequestHead) -> EmbeddedHead {
+fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
     let mut headers = HeaderList::new();
     headers.push(&b"host"[..], head.authority.clone().into_bytes());
     for (name, value) in &head.headers {
@@ -120,10 +114,7 @@ fn engine_head(head: &RequestHead) -> EmbeddedHead {
         scheme: Bytes::from_static(head.scheme.as_bytes()),
         headers,
         client_ip: Some(head.client),
-        client_ip_source: Some(match hops(head) {
-            0 => ClientIpSource::Peer,
-            n => ClientIpSource::XForwardedFor(n),
-        }),
+        client_ip_source: Some(client_source(head, proxied)),
         end_of_stream: !head.body_inspectable,
     }
 }
@@ -194,7 +185,7 @@ impl Inspection for WafInspection {
                     Some(Arc::clone(&context.policies)),
                     context.observes(),
                     keys,
-                    engine_head(&self.head),
+                    engine_head(&self.head, context.proxied),
                 )
                 .await?;
             let id = running.request_id().as_str().to_owned();

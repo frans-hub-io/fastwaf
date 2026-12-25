@@ -7,7 +7,7 @@ use crate::proxy::ListenerOptions;
 use crate::routes::{RouteTable, parse_hostname};
 
 /// The part of a [`Listener`](crate::Listener) that serves some hosts, with its own routes.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HostScope {
     /// An exact hostname or `*.suffix`; `None` serves the hosts no other scope serves.
     pub hostname: Option<String>,

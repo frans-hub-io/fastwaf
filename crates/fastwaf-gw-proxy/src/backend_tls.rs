@@ -92,9 +92,8 @@ impl ServerCertVerifier for SubjectNames {
                 SanIr::Dns { value } if value.starts_with("*.") => {
                     names.dns.iter().any(|d| d.eq_ignore_ascii_case(value))
                 }
-                SanIr::Dns { value } => ServerName::try_from(value.as_str()).is_ok_and(|name| {
-                    self.verify(leaf, intermediates, &name, ocsp, now).is_ok()
-                }),
+                SanIr::Dns { value } => ServerName::try_from(value.as_str())
+                    .is_ok_and(|name| self.verify(leaf, intermediates, &name, ocsp, now).is_ok()),
             };
             if found {
                 return Ok(ServerCertVerified::assertion());

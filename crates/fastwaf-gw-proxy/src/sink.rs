@@ -35,8 +35,8 @@ use std::time::Duration;
 
 use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_gw_model::apply::{CertMap, ObjectBytes, build_gateway_snapshot};
-use fastwaf_gw_model::{GatewaySnapshot, GatewayStore};
 use fastwaf_gw_model::ir::GwSettingsIr;
+use fastwaf_gw_model::{GatewaySnapshot, GatewayStore};
 use fastwaf_snapshot::apply::{MAX_APPLY_ERRORS, apply_error, apply_error_code};
 use fastwaf_snapshot::cache::ObjectCache;
 use fastwaf_snapshot::codec::{

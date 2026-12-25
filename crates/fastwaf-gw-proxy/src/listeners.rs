@@ -65,7 +65,7 @@ use std::time::Duration;
 
 use fastwaf_gw_model::ir::{ClientAuth, L4Protocol, ListenerMode, TlsMode};
 use fastwaf_gw_model::{CompiledListener, GatewaySnapshot, ListenerId};
-use fastwaf_http_core::{ConnectionInfo, Protocol, is_trusted, read_proxy_header};
+use fastwaf_http_core::{ConnectionInfo, Protocol, TlsScope, is_trusted, read_proxy_header};
 use fastwaf_snapshot::proto::ApplyError;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::watch;
@@ -370,7 +370,8 @@ impl ListenerManager {
             return Vec::new();
         }
         let mut bound = self.bound.lock().await;
-        let mut wanted: HashMap<BindKey, Vec<(ListenerId, (String, &'static str))>> = HashMap::new();
+        let mut wanted: HashMap<BindKey, Vec<(ListenerId, (String, &'static str))>> =
+            HashMap::new();
         for l in &snap.listeners {
             wanted
                 .entry(BindKey::of(&l.ir))
@@ -381,12 +382,7 @@ impl ListenerManager {
             self.ctx
                 .metrics
                 .listener_bound
-                .get_or_create(&l2(
-                    "listener",
-                    name.clone(),
-                    "protocol",
-                    *protocol,
-                ))
+                .get_or_create(&l2("listener", name.clone(), "protocol", *protocol))
                 .set(v);
         };
         let removed: Vec<BindKey> = bound
@@ -814,8 +810,7 @@ fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&CompiledListener, 
 
 /// Whether the CIDR lists of at least one listener on the socket let `ip` in.
 fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
-    key.listeners(snap)
-        .any(|l| cidr_allowed(&l.ir.limits, ip))
+    key.listeners(snap).any(|l| cidr_allowed(&l.ir.limits, ip))
 }
 
 /// Admission before any read (GW-10, GW-25), up to the connection slot. On a port shared by
@@ -1219,11 +1214,22 @@ async fn serve_http(
             .clone()
     };
     let (up, down) = (bytes("up"), bytes("down"));
+    // A client may reuse the connection for another host of the certificate (RFC 9110 §7.4);
+    // one that belongs to another listener has to come on a connection of its own.
+    let tls_scope = matches!(a.client, Client::Tls(_)).then(|| {
+        let (ctx, port, own) = (Arc::clone(ctx), conn.key.port, a.listener);
+        TlsScope::new(move |host: &str| {
+            ctx.store.load().is_some_and(|s| {
+                s.tls_listener_for(port, Some(host))
+                    .is_some_and(|l| l.ir.id == own)
+            })
+        })
+    });
     let info = ConnectionInfo {
         peer: client,
         local_port: conn.key.port,
         tls: matches!(a.client, Client::Tls(_)),
-        tls_scope: None,
+        tls_scope,
     };
     let drain = conn.drain.clone();
     let summary = match a.client {

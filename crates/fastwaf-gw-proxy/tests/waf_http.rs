@@ -140,8 +140,6 @@ async fn env(route: &str, with_policy: bool) -> Env {
             body: BodyMode::Inspect {
                 max_bytes: 1024 * 1024,
             },
-            index: None,
-            connect_attempts: None,
         }],
     }])
     .expect("routes");

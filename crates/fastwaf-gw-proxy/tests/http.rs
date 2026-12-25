@@ -2,20 +2,21 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use fastwaf_core::RouteKind;
-use fastwaf_gw_model::ir::*;
+use fastwaf_core::{Digest, RouteKind};
 use fastwaf_gw_model::http::*;
+use fastwaf_gw_model::ir::*;
 use fastwaf_gw_model::{ListenerId, RouteId};
 use fastwaf_ir::{
     BindingTableIr, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
     UnmappedBindingIr, to_canonical_vec,
 };
-use fastwaf_snapshot::ObjectKind;
+use fastwaf_snapshot::{Manifest, ObjectKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -55,6 +56,8 @@ async fn web(name: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
 
 struct Site {
     world: World,
+    /// The policy names a rule set that is not in the snapshot.
+    broken: bool,
     bound: Vec<&'static str>,
 }
 
@@ -62,6 +65,7 @@ impl Site {
     fn new() -> Self {
         Site {
             world: World::new(),
+            broken: false,
             bound: Vec::new(),
         }
     }
@@ -128,7 +132,11 @@ impl Site {
         .unwrap()
         .rule_set;
         let rules = add(ObjectKind::Ruleset, to_canonical_vec(&rules).unwrap());
-        let policy = PolicyIr::with_defaults(rules);
+        let policy = PolicyIr::with_defaults(if self.broken {
+            Digest::from_bytes([7; 32])
+        } else {
+            rules
+        });
         let policy = add(ObjectKind::Policy, to_canonical_vec(&policy).unwrap());
         let mut names = self.bound.clone();
         names.sort_unstable();
@@ -161,9 +169,17 @@ impl Site {
         });
     }
 
-    async fn apply(&mut self, proxy: &fastwaf_gw_proxy::Proxy) {
+    fn seal(&mut self) -> (Manifest, HashMap<Digest, Arc<[u8]>>) {
+        let without_waf = self.world.builder.clone();
         self.policies();
-        assert!(self.world.apply(proxy).await.is_empty());
+        let sealed = self.world.seal();
+        self.world.builder = without_waf;
+        sealed
+    }
+
+    async fn apply(&mut self, proxy: &fastwaf_gw_proxy::Proxy) {
+        let (manifest, objects) = self.seal();
+        assert!(proxy.apply(&manifest, &objects).await.unwrap().is_empty());
     }
 }
 
@@ -220,21 +236,40 @@ async fn serves_a_route_with_its_policy_and_switches_both_on_an_open_connection(
     site.apply(&proxy).await;
 
     let mut c = connect(port).await;
-    assert_eq!(ask(&mut c, "shop.example.com", "/orders?id=1").await, (200, "one".into()));
+    assert_eq!(
+        ask(&mut c, "shop.example.com", "/orders?id=1").await,
+        (200, "one".into())
+    );
     assert_eq!(ask(&mut c, "other.example.com", "/").await.0, 404);
     let mut attacker = connect(port).await;
     assert_eq!(ask(&mut attacker, "shop.example.com", ATTACK).await.0, 403);
-    assert_eq!(seen.lock().unwrap().len(), 1, "only the clean request reached the backend");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "only the clean request reached the backend"
+    );
 
     site.route(1, "orders", 1, "shop.example.com", two);
     site.apply(&proxy).await;
-    assert_eq!(ask(&mut c, "shop.example.com", "/").await, (200, "two".into()));
+    assert_eq!(
+        ask(&mut c, "shop.example.com", "/").await,
+        (200, "two".into())
+    );
 
     // The connection settings change: new connections get them, the open one the new routes.
-    site.world.listener_mut(1).http.as_mut().unwrap().timeouts.keep_alive_ms = 5_000;
+    site.world
+        .listener_mut(1)
+        .http
+        .as_mut()
+        .unwrap()
+        .timeouts
+        .keep_alive_ms = 5_000;
     site.route(1, "orders", 1, "shop.example.com", one);
     site.apply(&proxy).await;
-    assert_eq!(ask(&mut c, "shop.example.com", "/").await, (200, "one".into()));
+    assert_eq!(
+        ask(&mut c, "shop.example.com", "/").await,
+        (200, "one".into())
+    );
 
     // A route no policy is bound to is refused, not served unprotected.
     site.bound.clear();
@@ -278,17 +313,27 @@ async fn https_shares_a_port_with_tls_passthrough() {
     site.http_listener(1, port, L4Protocol::Https, Some("a.example.com"));
     let cert = site.world.cert("a");
     site.world.terminate(1, vec![cert]);
-    site.world.listener(2, "raw", port, L4Protocol::Tls).hostname = Some("b.example.com".into());
+    site.world
+        .listener(2, "raw", port, L4Protocol::Tls)
+        .hostname = Some("b.example.com".into());
     site.world.passthrough(2);
     let to = site.world.endpoints("raw", raw);
-    site.world.route(9, RouteKindIr::Tls, &[2], &[(to, 1)], &["b.example.com"]);
+    site.world
+        .route(9, RouteKindIr::Tls, &[2], &[(to, 1)], &["b.example.com"]);
     site.route(1, "shop", 1, "a.example.com", shop);
     site.apply(&proxy).await;
 
-    let mut tls = tls_connect(port, "a.example.com", client_config(None)).await.unwrap();
-    assert_eq!(ask(&mut tls, "a.example.com", "/").await, (200, "shop".into()));
+    let mut tls = tls_connect(port, "a.example.com", client_config(None))
+        .await
+        .unwrap();
+    assert_eq!(
+        ask(&mut tls, "a.example.com", "/").await,
+        (200, "shop".into())
+    );
     assert!(seen.lock().unwrap()[0].contains("x-forwarded-proto: https"));
-    let mut other = tls_connect(port, "b.example.com", client_config(None)).await.unwrap();
+    let mut other = tls_connect(port, "b.example.com", client_config(None))
+        .await
+        .unwrap();
     assert_eq!(read_tag(&mut other, 3).await.unwrap(), b"raw");
     assert_eq!(ask(&mut tls, "b.example.com", "/").await.0, 421);
 }
@@ -311,20 +356,40 @@ async fn proxy_protocol_gives_the_client_address() {
     site.apply(&proxy).await;
 
     let mut c = connect(port).await;
-    c.write_all(b"PROXY TCP4 203.0.113.5 198.51.100.1 4000 80\r\n").await.unwrap();
+    c.write_all(b"PROXY TCP4 203.0.113.5 198.51.100.1 4000 80\r\n")
+        .await
+        .unwrap();
     assert_eq!(ask(&mut c, "shop.example.com", "/").await.0, 200);
     assert!(seen.lock().unwrap()[0].contains("x-forwarded-for: 203.0.113.5"));
 
     let mut denied = connect(port).await;
-    denied.write_all(b"PROXY TCP4 203.0.113.66 198.51.100.1 4000 80\r\n").await.unwrap();
-    assert!(closed_within(&mut denied, Duration::from_secs(5)).await);
+    denied
+        .write_all(b"PROXY TCP4 203.0.113.66 198.51.100.1 4000 80\r\n")
+        .await
+        .unwrap();
+    assert!(
+        closed_within(&mut denied, Duration::from_secs(5))
+            .await
+            .is_some()
+    );
     assert_eq!(audit_count(&log, "l4_refused"), 1);
 
     let mut untrusted = connect_from(2, port).await;
-    assert!(closed_within(&mut untrusted, Duration::from_secs(5)).await);
+    assert!(
+        closed_within(&mut untrusted, Duration::from_secs(5))
+            .await
+            .is_some()
+    );
     let mut without = connect(port).await;
-    without.write_all(b"GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n").await.unwrap();
-    assert!(closed_within(&mut without, Duration::from_secs(5)).await);
+    without
+        .write_all(b"GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(
+        closed_within(&mut without, Duration::from_secs(5))
+            .await
+            .is_some()
+    );
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
@@ -362,18 +427,13 @@ async fn a_snapshot_that_cannot_be_served_changes_nothing() {
     let mut c = connect(port).await;
     assert_eq!(ask(&mut c, "shop.example.com", "/").await.1, "one");
 
-    let good = site.world.settings.waf.clone();
     site.route(1, "shop", 1, "shop.example.com", two);
-    let mut policy = PolicyIr::with_defaults(fastwaf_core::Digest::from_bytes([7; 32]));
-    policy.body.max_body_bytes = 1;
-    let policy = to_canonical_vec(&policy).unwrap();
-    site.world.builder.add_waf(ObjectKind::Policy, policy.into(), None).unwrap();
-    site.world.settings.waf = good;
-    let (manifest, objects) = site.world.seal();
+    site.broken = true;
+    let (manifest, objects) = site.seal();
     assert!(proxy.apply(&manifest, &objects).await.is_err());
     assert_eq!(ask(&mut c, "shop.example.com", "/").await.1, "one");
 }
 
 fn unix_now() -> i64 {
-    chrono::Utc::now().timestamp()
+    i64::try_from(fastwaf_gw_proxy::audit::now_ms() / 1000).unwrap()
 }

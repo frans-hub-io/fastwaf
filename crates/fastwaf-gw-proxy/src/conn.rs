@@ -69,7 +69,9 @@ impl BindKey {
 
     /// The listeners of this socket, by id.
     pub fn listeners(self, snap: &GatewaySnapshot) -> impl Iterator<Item = &CompiledListener> {
-        snap.listeners.iter().filter(move |l| Self::of(&l.ir) == self)
+        snap.listeners
+            .iter()
+            .filter(move |l| Self::of(&l.ir) == self)
     }
 
     /// Metric label of the protocol.
@@ -1289,9 +1291,7 @@ pub fn listener_for_key(
     snapshot: &fastwaf_gw_model::GatewaySnapshot,
     key: BindKey,
 ) -> Option<ListenerId> {
-    key.listeners(snapshot)
-        .next()
-        .map(|l| l.ir.id)
+    key.listeners(snapshot).next().map(|l| l.ir.id)
 }
 
 #[cfg(test)]

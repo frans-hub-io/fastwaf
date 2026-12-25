@@ -57,7 +57,6 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_gw_model::GatewayStore;
-use fastwaf_gw_model::apply::build_gateway_snapshot;
 use fastwaf_gw_model::ir::ListenerMode;
 use fastwaf_snapshot::codec::MAX_MESSAGE_BYTES;
 use fastwaf_snapshot::proto::SYNC_PATH;
@@ -315,11 +314,13 @@ impl Proxy {
         let built = tokio::task::spawn_blocking(move || {
             let mut all = Vec::new();
             let r = store.apply(|current| {
-                crate::sink::build(&target, &plain, &certs, current, Some(&http)).map_err(|errors| {
-                    let first = errors[0].clone();
-                    all = errors;
-                    first
-                })
+                crate::sink::build(&target, &plain, &certs, current, Some(&http)).map_err(
+                    |errors| {
+                        let first = errors[0].clone();
+                        all = errors;
+                        first
+                    },
+                )
             });
             r.map(|_| ())
                 .map_err(|first| if all.is_empty() { vec![first] } else { all })

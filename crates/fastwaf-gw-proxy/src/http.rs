@@ -58,6 +58,8 @@ const BACKEND_SETUP: Duration = Duration::from_secs(10);
 pub struct RouteContext {
     /// The policies delivered with the routes.
     pub policies: Arc<EngineSnapshot>,
+    /// The peer address comes from a PROXY protocol header.
+    pub proxied: bool,
     mode: ListenerMode,
     override_until: Option<i64>,
 }
@@ -67,6 +69,7 @@ impl RouteContext {
     pub fn enforcing(policies: Arc<EngineSnapshot>) -> Self {
         RouteContext {
             policies,
+            proxied: false,
             mode: ListenerMode::Enforce,
             override_until: None,
         }
@@ -75,9 +78,7 @@ impl RouteContext {
     /// Whether the listener is under an `Observe` override now.
     pub fn observes(&self) -> bool {
         self.mode == ListenerMode::Observe
-            && self
-                .override_until
-                .is_some_and(|until| unix_now() < until)
+            && self.override_until.is_some_and(|until| unix_now() < until)
     }
 }
 
@@ -108,6 +109,21 @@ struct Served {
     listener: Arc<Listener>,
     /// Listeners with earlier connection settings that still have connections.
     older: Vec<Weak<Listener>>,
+}
+
+impl Served {
+    /// Every core listener that has or may get connections.
+    fn live(&mut self) -> Vec<Arc<Listener>> {
+        let mut out = vec![Arc::clone(&self.listener)];
+        self.older.retain(|old| match old.upgrade() {
+            Some(l) => {
+                out.push(l);
+                true
+            }
+            None => false,
+        });
+        out
+    }
 }
 
 /// What a connection keeps from its start.
@@ -153,8 +169,29 @@ struct Planned {
     hostname: Option<String>,
     options: Arc<ListenerOptions>,
     routes: Vec<RouteSpec>,
+    proxied: bool,
     mode: ListenerMode,
     override_until: Option<i64>,
+}
+
+impl Planned {
+    /// The scope with its policies; without them it only shows whether it compiles.
+    fn scope(&self, policies: Option<&Arc<EngineSnapshot>>) -> Result<HostScope, SnapshotError> {
+        let mut table = RouteTable::compile(&self.routes).map_err(format_error)?;
+        if let Some(policies) = policies {
+            table = table.with_context(Arc::new(RouteContext {
+                policies: Arc::clone(policies),
+                proxied: self.proxied,
+                mode: self.mode,
+                override_until: self.override_until,
+            }));
+        }
+        Ok(HostScope {
+            hostname: self.hostname.clone(),
+            options: Arc::clone(&self.options),
+            routes: Arc::new(table),
+        })
+    }
 }
 
 impl HttpRuntime {
@@ -238,17 +275,21 @@ impl HttpRuntime {
     ) -> Result<(), Vec<SnapshotError>> {
         let has_http = snapshot.listeners.iter().any(|l| l.ir.protocol.is_http());
         if !has_http {
-            self.swap(HashMap::new());
-            return Ok(());
+            return self.swap(HashMap::new()).map_err(|e| vec![e]);
         }
         let core = self.core().map_err(|e| vec![e])?;
-        let waf = snapshot.waf.as_ref().ok_or_else(|| {
-            vec![format_error("an HTTP listener without a WAF part")]
-        })?;
+        let waf = snapshot
+            .waf
+            .as_ref()
+            .ok_or_else(|| vec![format_error("an HTTP listener without a WAF part")])?;
         let mut used_tls = HashSet::new();
         let mut places: HashMap<Place, (ConnectionSettings, Vec<Planned>)> = HashMap::new();
         let mut errors = Vec::new();
-        for l in snapshot.listeners.iter().filter(|l| l.ir.protocol.is_http()) {
+        for l in snapshot
+            .listeners
+            .iter()
+            .filter(|l| l.ir.protocol.is_http())
+        {
             match self.plan(snapshot, &l.ir, &mut used_tls) {
                 Ok((settings, planned)) => {
                     let place = if l.ir.protocol == L4Protocol::Http {
@@ -268,10 +309,15 @@ impl HttpRuntime {
                 ))),
             }
         }
-        // A route that does not compile must not cost the current policies.
-        for p in places.values().flat_map(|(_, planned)| planned) {
-            if let Err(e) = RouteTable::compile(&p.routes) {
-                errors.push(format_error(e));
+        // Routes that cannot be served must not cost the current policies.
+        for (settings, planned) in places.values() {
+            let tried = planned
+                .iter()
+                .map(|p| p.scope(None))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(|scopes| core_listener(settings, scopes));
+            if let Err(e) = tried {
+                errors.push(e);
             }
         }
         if !errors.is_empty() {
@@ -301,72 +347,55 @@ impl HttpRuntime {
         let mut next = HashMap::new();
         for (place, (settings, planned)) in places {
             let scopes = planned
-                .into_iter()
-                .map(|p| {
-                    let context = RouteContext {
-                        policies: Arc::clone(&policies),
-                        mode: p.mode,
-                        override_until: p.override_until,
-                    };
-                    let table = RouteTable::compile(&p.routes).map_err(|e| vec![format_error(e)])?;
-                    Ok(HostScope {
-                        hostname: p.hostname,
-                        options: p.options,
-                        routes: Arc::new(table.with_context(Arc::new(context))),
-                    })
-                })
-                .collect::<Result<Vec<_>, Vec<SnapshotError>>>()?;
+                .iter()
+                .map(|p| p.scope(Some(&policies)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| vec![e])?;
             next.insert(place, (settings, scopes));
         }
-        self.swap(next);
+        self.swap(next).map_err(|e| vec![e])?;
         lock(&self.tls).retain(|key, _| used_tls.contains(key));
         Ok(())
     }
 
-    fn swap(&self, mut next: HashMap<Place, (ConnectionSettings, Vec<HostScope>)>) {
+    fn swap(
+        &self,
+        next: HashMap<Place, (ConnectionSettings, Vec<HostScope>)>,
+    ) -> Result<(), SnapshotError> {
         let mut served = lock(&self.served);
         served.retain(|place, s| {
             let keep = next.contains_key(place);
             if !keep {
                 // Its connections drain; until then no route answers them.
-                s.listener.set_scopes(Vec::new());
-                for old in s.older.iter().filter_map(Weak::upgrade) {
-                    old.set_scopes(Vec::new());
+                for l in s.live() {
+                    l.set_routes(RouteTable::default());
                 }
             }
             keep
         });
-        for (place, (settings, scopes)) in next.drain() {
-            match served.get_mut(&place) {
-                Some(s) => {
-                    s.older.retain(|old| match old.upgrade() {
-                        Some(old) => {
-                            old.set_scopes(scopes.clone());
-                            true
-                        }
-                        None => false,
-                    });
-                    s.listener.set_scopes(scopes.clone());
-                    if s.settings != settings {
-                        let fresh = core_listener(&settings, scopes);
-                        let old = std::mem::replace(&mut s.listener, fresh);
-                        s.older.push(Arc::downgrade(&old));
-                        s.settings = settings;
-                    }
-                }
-                None => {
-                    let listener = core_listener(&settings, scopes);
-                    served.insert(
-                        place,
-                        Served {
-                            settings,
-                            listener,
-                            older: Vec::new(),
-                        },
-                    );
-                }
+        for (place, (settings, scopes)) in next {
+            let Some(s) = served.get_mut(&place) else {
+                let listener = core_listener(&settings, scopes)?;
+                served.insert(
+                    place,
+                    Served {
+                        settings,
+                        listener,
+                        older: Vec::new(),
+                    },
+                );
+                continue;
+            };
+            for l in s.live() {
+                l.set_scopes(scopes.clone()).map_err(format_error)?;
+            }
+            if s.settings != settings {
+                let old = std::mem::replace(&mut s.listener, core_listener(&settings, scopes)?);
+                s.older.push(Arc::downgrade(&old));
+                s.settings = settings;
             }
         }
+        Ok(())
     }
 
     fn plan(
@@ -390,8 +419,9 @@ impl HttpRuntime {
                 .rules
                 .iter()
                 .map(|rule| {
-                    self.rule(snapshot, http, r, rule, used_tls)
-                        .map_err(|e| format!("route {}/{} rule {}: {e}", r.namespace, r.name, rule.index))
+                    self.rule(snapshot, http, r, rule, used_tls).map_err(|e| {
+                        format!("route {}/{} rule {}: {e}", r.namespace, r.name, rule.index)
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let kind = r.kind.binding_kind().ok_or("not an HTTP route")?;
@@ -406,6 +436,7 @@ impl HttpRuntime {
             hostname: l.hostname.clone(),
             options: Arc::new(listener_options(&settings)),
             routes,
+            proxied: http.client_address.proxy_protocol,
             mode: l.mode,
             override_until: l.override_until,
         };
@@ -440,7 +471,9 @@ impl HttpRuntime {
                     backends.push(self.backend(snapshot, b, used_tls)?);
                 }
             }
-            HttpActionIr::Redirect { redirect } => filters.push(Filter::Redirect(redirect_of(redirect)?)),
+            HttpActionIr::Redirect { redirect } => {
+                filters.push(Filter::Redirect(redirect_of(redirect)?))
+            }
             // Without a backend the core answers 500, or UNAVAILABLE to gRPC.
             HttpActionIr::Refuse { .. } => {}
         }
@@ -449,7 +482,11 @@ impl HttpRuntime {
             ms => Some(Duration::from_millis(u64::from(ms))),
         };
         Ok(RuleSpec {
-            matches: rule.matches.iter().map(match_spec).collect::<Result<_, _>>()?,
+            matches: rule
+                .matches
+                .iter()
+                .map(match_spec)
+                .collect::<Result<_, _>>()?,
             filters,
             backends,
             timeouts: RuleTimeouts {
@@ -525,7 +562,10 @@ impl HttpRuntime {
         let config = match configs.get(&key) {
             Some(c) => Arc::clone(c),
             None => {
-                let roots = snapshot.backend_cas.get(&tls.ca).ok_or("backend CA missing")?;
+                let roots = snapshot
+                    .backend_cas
+                    .get(&tls.ca)
+                    .ok_or("backend CA missing")?;
                 let c = client_config(Arc::clone(roots), &tls.sans)?;
                 configs.insert(key.clone(), Arc::clone(&c));
                 c
@@ -539,10 +579,13 @@ impl HttpRuntime {
     }
 }
 
-fn core_listener(settings: &ConnectionSettings, scopes: Vec<HostScope>) -> Arc<Listener> {
+fn core_listener(
+    settings: &ConnectionSettings,
+    scopes: Vec<HostScope>,
+) -> Result<Arc<Listener>, SnapshotError> {
     let listener = Listener::new(listener_options(settings), RouteTable::default());
-    listener.set_scopes(scopes);
-    listener
+    listener.set_scopes(scopes).map_err(format_error)?;
+    Ok(listener)
 }
 
 /// Attempts to reach a backend: the rule's retries, or the Gateway's, as far as they fit into
@@ -577,7 +620,7 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
             head: ms(http.timeouts.request_header_ms),
             idle: ms(http.timeouts.keep_alive_ms),
             stream_idle: ms(s.idle_ms.max(1)),
-            body_idle: ms(http.timeouts.body_idle_ms),
+            body_idle: Some(ms(http.timeouts.body_idle_ms)),
             request: None,
             drain: ms(s.drain_ms),
             ..Timeouts::default()
@@ -603,8 +646,10 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
                     }
                     ClientAddressHeader::Custom { name } => {
                         // The snapshot validation admits lowercase tokens only.
-                        HeaderName::from_bytes(name.as_bytes())
-                            .map_or(ClientAddressSource::XForwardedFor, ClientAddressSource::Single)
+                        HeaderName::from_bytes(name.as_bytes()).map_or(
+                            ClientAddressSource::XForwardedFor,
+                            ClientAddressSource::Single,
+                        )
                     }
                 },
             },
@@ -628,7 +673,11 @@ fn header_changes(c: &HeaderChangesIr) -> Result<HeaderChanges, String> {
             .collect::<Result<Vec<_>, String>>()
     };
     Ok(HeaderChanges {
-        remove: c.remove.iter().map(|n| header_name(n)).collect::<Result<_, _>>()?,
+        remove: c
+            .remove
+            .iter()
+            .map(|n| header_name(n))
+            .collect::<Result<_, _>>()?,
         set: values(&c.set)?,
         add: values(&c.add)?,
     })

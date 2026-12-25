@@ -263,6 +263,7 @@ pub fn run_gateway(cmd: GatewayCommand) -> ExitCode {
                     uid: args.pod_uid,
                 },
                 memory_limit_bytes: args.memory_limit_bytes,
+                waf: fastwaf_gw_proxy::WafOptions::default(),
                 gateway: Some(fastwaf_gw_proxy::GatewayIdentity {
                     namespace: args.gateway_namespace,
                     name: args.gateway_name,
