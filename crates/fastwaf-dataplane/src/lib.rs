@@ -7,6 +7,7 @@
 //! - [`ext_authz`]: `envoy.service.auth.v3.Authorization` on 9002 (request-only);
 //! - [`forward_auth`]: `ANY /v1/check/{namespace}/{name}[/{*original}]` on 8081 (Traefik
 //!   ForwardAuth, Gateway API `ExternalAuth`);
+//! - [`embedded`]: the same lifecycle in the process of FastWAF's own HTTP proxy;
 //! - [`admin`]: `/metrics`, `/healthz`, `/readyz` on 9090.
 //!
 //! Requests map to policies only through gateway-provided data ([`mapping`]) and the snapshot's
@@ -23,6 +24,7 @@ pub mod audit;
 pub mod client_ip;
 pub mod config;
 pub mod detail;
+pub mod embedded;
 pub mod exchange;
 pub mod ext_authz;
 pub mod ext_proc;

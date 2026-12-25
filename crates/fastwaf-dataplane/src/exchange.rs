@@ -555,7 +555,8 @@ impl Exchange {
     /// The verdict without a snapshot, and whether the gateway decides. Under `gateway` the
     /// gRPC adapters record `log` (FastWAF itself neither allows nor blocks; the gateway's fail
     /// mode does) and forward-auth answers 503, which Traefik passes on and Envoy's HTTP
-    /// ext_authz treats as a server error.
+    /// ext_authz treats as a server error. The embedded WAF has no gateway to defer to and
+    /// refuses the request.
     fn no_snapshot_verdict(&self) -> (Verdict, bool) {
         match self.shared.cfg.snapshot.no_snapshot_action {
             NoSnapshotAction::Gateway => match self.adapter {
@@ -563,6 +564,7 @@ impl Exchange {
                 AdapterKind::ExtProc | AdapterKind::ExtAuthz => {
                     (Verdict::log(Reason::NoSnapshot, 0, 0), true)
                 }
+                AdapterKind::Embedded => (self.closed_verdict(Reason::NoSnapshot), false),
             },
             NoSnapshotAction::FailClosed => (self.closed_verdict(Reason::NoSnapshot), false),
             NoSnapshotAction::Allow => (Verdict::log(Reason::NoSnapshot, 0, 0), false),

@@ -137,7 +137,7 @@ pub struct TxMeta {
     pub started: Instant,
 }
 
-/// Adapter kind. Metric label: `ext_proc` | `ext_authz` | `forward_auth`.
+/// Adapter kind. Metric label: `ext_proc` | `ext_authz` | `forward_auth` | `embedded`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterKind {
@@ -147,6 +147,8 @@ pub enum AdapterKind {
     ExtAuthz,
     /// HTTP forward-auth (Traefik ForwardAuth, Gateway API `ExternalAuth`).
     ForwardAuth,
+    /// In the process of FastWAF's own HTTP proxy.
+    Embedded,
 }
 
 impl AdapterKind {
@@ -156,12 +158,13 @@ impl AdapterKind {
             AdapterKind::ExtProc => "ext_proc",
             AdapterKind::ExtAuthz => "ext_authz",
             AdapterKind::ForwardAuth => "forward_auth",
+            AdapterKind::Embedded => "embedded",
         }
     }
 }
 
 /// Gateway kind. Serialized as in config and the binding table: `envoy-gateway`, `kgateway`,
-/// `istio`, `traefik`, `external-auth`, `unknown`.
+/// `istio`, `traefik`, `external-auth`, `fastwaf`, `unknown`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GatewayKind {
@@ -175,6 +178,8 @@ pub enum GatewayKind {
     Traefik,
     /// Gateway API `ExternalAuth` (HTTP).
     ExternalAuth,
+    /// FastWAF's own HTTP proxy.
+    Fastwaf,
     /// Not identified.
     Unknown,
 }
@@ -188,6 +193,7 @@ impl GatewayKind {
             GatewayKind::Istio => "istio",
             GatewayKind::Traefik => "traefik",
             GatewayKind::ExternalAuth => "external-auth",
+            GatewayKind::Fastwaf => "fastwaf",
             GatewayKind::Unknown => "unknown",
         }
     }
