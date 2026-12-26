@@ -1,0 +1,58 @@
+[package]
+name = "fastwaf-inspect-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+base64 = "=0.23.1"
+fastwaf-core = { path = "../../fastwaf-core" }
+fastwaf-engine = { path = "../../fastwaf-engine" }
+fastwaf-inspect = { path = ".." }
+fastwaf-ir = { path = "../../fastwaf-ir" }
+fastwaf-testkit = { path = "../../fastwaf-testkit" }
+libfuzzer-sys = "=0.4.13"
+prost-reflect = "=0.16.5"
+serde_json = "=1.0.157"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "graphql"
+path = "fuzz_targets/graphql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc"
+path = "fuzz_targets/grpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "websocket"
+path = "fuzz_targets/websocket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "response_dlp"
+path = "fuzz_targets/response_dlp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ai_traffic"
+path = "fuzz_targets/ai_traffic.rs"
+test = false
+doc = false
+bench = false

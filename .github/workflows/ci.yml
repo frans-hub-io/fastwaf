@@ -172,7 +172,9 @@ jobs:
           - fastwaf-crs
           - fastwaf-dataplane
           - fastwaf-engine
+          - fastwaf-gw-proxy
           - fastwaf-http-core
+          - fastwaf-inspect
           - fastwaf-libinjection
           - fastwaf-mqtt
           - fastwaf-openapi

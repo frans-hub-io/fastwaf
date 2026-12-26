@@ -99,6 +99,21 @@ jobs:
           - crate: fastwaf-http-core
             target: path_normalize
             dict: ""
+          - crate: fastwaf-inspect
+            target: graphql
+            dict: ""
+          - crate: fastwaf-inspect
+            target: grpc
+            dict: ""
+          - crate: fastwaf-inspect
+            target: websocket
+            dict: ""
+          - crate: fastwaf-inspect
+            target: response_dlp
+            dict: ""
+          - crate: fastwaf-inspect
+            target: ai_traffic
+            dict: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
