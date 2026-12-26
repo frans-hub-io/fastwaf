@@ -111,6 +111,13 @@ pub fn build_snapshot(
     }
 
     let mut store = ObjectStore::new();
+    if !to_compile.is_empty()
+        && let Some(current) = current
+    {
+        for policy in current.policies.values().chain([&current.unmapped]) {
+            store.reuse(policy, limits, |d| index.refs.contains_key(d));
+        }
+    }
     let mut loaded: HashSet<Digest> = HashSet::new();
     for (_, ir) in &to_compile {
         let mut refs: Vec<(Digest, ObjectKind)> =
@@ -122,7 +129,10 @@ pub fn build_snapshot(
                 .map(|e| (e.digest, ObjectKind::Extension)),
         );
         for (digest, kind) in refs {
-            if loaded.contains(&digest) || !index.has(&digest, kind) {
+            if loaded.contains(&digest)
+                || !index.has(&digest, kind)
+                || (kind != ObjectKind::Extension && store.is_compiled(&digest))
+            {
                 continue;
             }
             loaded.insert(digest);

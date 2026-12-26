@@ -98,8 +98,8 @@ impl CompileLimits {
     }
 }
 
-type ApiEntry = (Arc<CompiledApi>, Vec<Diagnostic>);
-type RuleSetEntry = (Arc<RulesSet>, Vec<Diagnostic>);
+type ApiEntry = (Arc<CompiledApi>, Arc<[Diagnostic]>);
+type RuleSetEntry = (Arc<RulesSet>, Arc<[Diagnostic]>);
 
 /// The snapshot objects a policy refers to, by digest. The `CompiledApi` cache shares one
 /// compiled positive model between policies that reference the same `ApiModel`.
@@ -175,6 +175,54 @@ impl ObjectStore {
         self.extensions.get(digest)
     }
 
+    /// Takes over the compiled rule set and positive model of a policy that is already in use, so
+    /// that a policy compiled later shares them instead of compiling its own copy. A policy
+    /// compiled with other limits is left out, and so are objects that `wanted` refuses.
+    pub fn reuse(
+        &mut self,
+        policy: &CompiledPolicy,
+        limits: &CompileLimits,
+        wanted: impl Fn(&Digest) -> bool,
+    ) {
+        let same = CompileLimits {
+            rate_limit_max_keys: limits.rate_limit_max_keys,
+            ..policy.limits.clone()
+        };
+        if same != *limits {
+            return;
+        }
+        let (rules, api) = &policy.shared_warnings;
+        if let (Some(set), Ok(cache)) = (
+            policy.signatures.rule_set(),
+            self.compiled_rule_sets.get_mut(),
+        ) && wanted(&policy.ir.signatures.rule_set)
+        {
+            cache
+                .entry(policy.ir.signatures.rule_set)
+                .or_insert_with(|| (Arc::clone(set), Arc::clone(rules)));
+        }
+        if let (Some(digest), Some(model), Ok(cache)) =
+            (policy.ir.api, &policy.api, self.compiled_apis.get_mut())
+            && wanted(&digest)
+        {
+            cache
+                .entry(digest)
+                .or_insert_with(|| (Arc::clone(model), Arc::clone(api)));
+        }
+    }
+
+    /// Whether the compiled form of this `RULESET` or `API_MODEL` is at hand, so the object itself
+    /// is not needed.
+    pub fn is_compiled(&self, digest: &Digest) -> bool {
+        self.compiled_rule_sets
+            .lock()
+            .is_ok_and(|c| c.contains_key(digest))
+            || self
+                .compiled_apis
+                .lock()
+                .is_ok_and(|c| c.contains_key(digest))
+    }
+
     /// The compiled `RULESET`, compiled once per digest and shared by every policy that uses
     /// it. The cache assumes one detector registry per process.
     fn compiled_rule_set(
@@ -219,7 +267,7 @@ impl ObjectStore {
         let mut diags = model.validate();
         if !diags.iter().any(Diagnostic::is_error) {
             let api = CompiledApi::compile(model, limits.pattern_limits(), &mut diags);
-            let entry = (Arc::new(api), diags);
+            let entry: ApiEntry = (Arc::new(api), diags.into());
             if let Ok(mut cache) = self.compiled_apis.lock() {
                 cache.insert(*digest, entry.clone());
             }
@@ -231,7 +279,7 @@ impl ObjectStore {
                 limits.pattern_limits(),
                 &mut Vec::new(),
             )),
-            diags,
+            diags.into(),
         ))
     }
 }
@@ -418,6 +466,9 @@ pub struct CompiledPolicy {
     pub limits: CompileLimits,
     /// Warnings from compiling (route conflicts, dropped patterns).
     pub warnings: Vec<Diagnostic>,
+    /// The part of `warnings` that belongs to the shared rule set and to the shared positive
+    /// model, for a policy that takes them over ([`ObjectStore::reuse`]).
+    shared_warnings: (Arc<[Diagnostic]>, Arc<[Diagnostic]>),
 }
 
 impl fmt::Debug for CompiledPolicy {
@@ -758,11 +809,13 @@ pub fn compile_policy(
             return Err(diags);
         }
     };
+    let mut shared_warnings: (Arc<[Diagnostic]>, Arc<[Diagnostic]>) = Default::default();
     let api = match &ir.api {
         None => None,
         Some(d) => match objects.compiled_api(d, limits) {
-            Some((api, mut api_diags)) => {
-                diags.append(&mut api_diags);
+            Some((api, api_diags)) => {
+                diags.extend_from_slice(&api_diags);
+                shared_warnings.1 = api_diags;
                 Some(api)
             }
             None => {
@@ -795,8 +848,9 @@ pub fn compile_policy(
             diags.append(&mut errs);
             CompiledRuleSet::default()
         }
-        Some(Ok((set, mut rule_diags))) => {
-            diags.append(&mut rule_diags);
+        Some(Ok((set, rule_diags))) => {
+            diags.extend_from_slice(&rule_diags);
+            shared_warnings.0 = rule_diags;
             let view = CompiledRuleSet::new(set, &RuleFilter::from_signature_ir(&ir.signatures));
             for id in view
                 .selection()
@@ -887,6 +941,7 @@ pub fn compile_policy(
         needs,
         limits: limits.clone(),
         warnings: diags,
+        shared_warnings,
     })
 }
 

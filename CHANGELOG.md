@@ -112,6 +112,8 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Fixed
 
+- Policies added after the start share the compiled rule set and OpenAPI model that are already in use. Each batch used to
+  keep a copy of its own, about 20 MiB for the CRS rules.
 - Envoy Gateway: CORS preflight requests of a route with a `CORS` filter run the policy of the route.
 - A policy attached only to one rule of a route (`sectionName`) was not bound when neither the route nor its Gateway had a
   policy; the rule got the action for requests without a policy.
