@@ -84,15 +84,48 @@ pub struct Decoded {
     pub findings: Findings,
     /// Set when the request must be refused; the first one stays.
     pub denial: Option<Denial>,
+    /// Decoded bytes that may still be produced; `None`: any number.
+    room: Option<usize>,
 }
 
+/// What a field costs besides its name and value.
+const FIELD_BYTES: usize = 64;
+
 impl Decoded {
+    /// With room for `bytes` of decoded data; whatever needs more is refused.
+    pub fn with_room(bytes: usize) -> Self {
+        Decoded {
+            room: Some(bytes),
+            ..Decoded::default()
+        }
+    }
+
+    /// The room that is left.
+    pub fn room(&self) -> Option<usize> {
+        self.room
+    }
+
+    /// Takes `bytes` of the room, for data that was decompressed or copied. False, and the
+    /// request is refused, when they do not fit.
+    pub fn spend(&mut self, bytes: usize) -> bool {
+        let Some(room) = self.room else {
+            return true;
+        };
+        if let Some(left) = room.checked_sub(bytes) {
+            self.room = Some(left);
+            return true;
+        }
+        self.room = Some(0);
+        self.deny(Reason::LimitExceeded, "decoded.size");
+        false
+    }
+
     /// Adds a field for the signature scan.
     pub fn field(&mut self, name: impl Into<String>, value: impl Into<Bytes>) {
-        self.fields.push(DecodedField {
-            name: name.into(),
-            value: value.into(),
-        });
+        let (name, value) = (name.into(), value.into());
+        if self.spend(name.len() + value.len() + FIELD_BYTES) {
+            self.fields.push(DecodedField { name, value });
+        }
     }
 
     /// Adds a finding.
@@ -117,5 +150,11 @@ pub trait BodySession: Send {
     /// CPU budget.
     fn unbounded_stream(&self) -> bool {
         false
+    }
+
+    /// Decoded bytes the session needs room for: per request, or per part of a message stream.
+    /// The engine gives at least its own default.
+    fn decoded_bytes(&self) -> usize {
+        0
     }
 }

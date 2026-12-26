@@ -1,7 +1,7 @@
 //! Responses against the documented responses of the matched operation: status, media type and
 //! JSON body. The body is validated while it streams, so nothing is held back for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use fastwaf_core::{
@@ -15,6 +15,7 @@ use fastwaf_engine::{
     CompileLimits, CompiledSchemas, JsonErrorKind, JsonLimits, JsonTokenizer, ValidatorConfig,
     ValidatorState,
 };
+use fastwaf_ir::SchemaNode;
 use fastwaf_ir::plugins::{CheckAction, ResponseValidationIr, ids};
 
 use crate::response::invalid;
@@ -33,6 +34,25 @@ struct Entry {
 struct Model {
     schemas: CompiledSchemas,
     operations: BTreeMap<String, Vec<Entry>>,
+    /// Property names the document has. Other names are data of the response.
+    names: HashSet<String>,
+}
+
+impl Model {
+    /// A JSON pointer with the names that the document does not have replaced by `*`.
+    fn shown(&self, pointer: &str) -> String {
+        let known = |s: &str| {
+            s.bytes().all(|b| b.is_ascii_digit()) && s.len() < 8
+                || self
+                    .names
+                    .contains(s.replace("~1", "/").replace("~0", "~").as_str())
+        };
+        let parts: Vec<&str> = pointer
+            .split('/')
+            .map(|s| if s.is_empty() || known(s) { s } else { "*" })
+            .collect();
+        parts.join("/")
+    }
 }
 
 struct Compiled {
@@ -78,6 +98,11 @@ impl ResponseProcessor for ResponseValidation {
             if !m.is_consistent() {
                 return Err(invalid("a response names a schema outside the model"));
             }
+            let objects = m.schemas.iter().filter_map(|n| match n {
+                SchemaNode::Schema(s) => s.object.as_ref(),
+                _ => None,
+            });
+            let names = objects.flat_map(|o| o.properties.keys().cloned()).collect();
             let schemas = CompiledSchemas::compile(
                 &m.schemas,
                 &m.patterns,
@@ -103,6 +128,7 @@ impl ResponseProcessor for ResponseValidation {
                 })
                 .collect();
             models.push(Model {
+                names,
                 schemas,
                 operations,
             });
@@ -285,10 +311,10 @@ impl ResponseSession for Session {
         let class = Some(ViolationClass::BodySchema);
         let code = "response.body";
         if let Err(e) = fed {
-            if e.kind.is_limit() || e.kind == JsonErrorKind::Stopped {
-                return Err(InspectError::Limit);
-            }
-            report(out, policy.body, class, "json", Some(String::new()), code);
+            // A document over a limit ends only this check; other inspections go on.
+            let limit = e.kind.is_limit() || e.kind == JsonErrorKind::Stopped;
+            let keyword = if limit { "limit" } else { "json" };
+            report(out, policy.body, class, keyword, Some(String::new()), code);
             return Ok(());
         }
         if !end {
@@ -301,7 +327,7 @@ impl ResponseSession for Session {
                 report(out, policy.body, class, "schema", Some(String::new()), code);
             }
             for v in all.iter().take(MAX_VIOLATIONS) {
-                let at = Some(v.pointer.clone());
+                let at = Some(policy.models[body.model].shown(&v.pointer));
                 report(out, policy.body, class, v.keyword, at, code);
             }
         }

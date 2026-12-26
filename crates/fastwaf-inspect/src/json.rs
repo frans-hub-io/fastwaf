@@ -13,7 +13,7 @@ const MAX_NODES: u32 = 200_000;
 const MAX_PATH: usize = 512;
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Json {
+pub(crate) enum Json {
     /// `null`, `true`, `false`.
     Other,
     Number(f64),
@@ -24,16 +24,16 @@ pub(super) enum Json {
 
 /// Why a document was not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unreadable {
+pub(crate) enum Unreadable {
     Syntax,
     TooMany,
 }
 
 /// A key that occurs more than once, in any case: parsers differ in which one they take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Ambiguous;
+pub(crate) struct Ambiguous;
 
-pub(super) fn parse(data: &[u8]) -> Result<Json, Unreadable> {
+pub(crate) fn parse(data: &[u8]) -> Result<Json, Unreadable> {
     let left = Cell::new(MAX_NODES);
     let mut d = serde_json::Deserializer::from_slice(data);
     let r = Seed(&left).deserialize(&mut d).and_then(|v| {
@@ -121,7 +121,7 @@ impl<'de> Visitor<'de> for Seed<'_> {
 
 impl Json {
     /// The member `name` of an object.
-    pub(super) fn get(&self, name: &str) -> Result<Option<&Json>, Ambiguous> {
+    pub(crate) fn get(&self, name: &str) -> Result<Option<&Json>, Ambiguous> {
         let Json::Object(all) = self else {
             return Ok(None);
         };
@@ -133,7 +133,7 @@ impl Json {
         Ok(first.map(|(_, v)| v))
     }
 
-    pub(super) fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Json::Text(s) => Some(s),
             _ => None,
@@ -141,7 +141,7 @@ impl Json {
     }
 
     /// Calls `f` with every string, object keys excluded.
-    pub(super) fn each_text<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
+    pub(crate) fn each_text<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
         match self {
             Json::Text(s) => f(s),
             Json::List(all) => all.iter().for_each(|v| v.each_text(f)),
@@ -151,7 +151,7 @@ impl Json {
     }
 
     /// About the length of the value as compact JSON.
-    pub(super) fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         match self {
             Json::Other | Json::Number(_) => 4,
             Json::Text(s) => s.len() + 2,
@@ -166,7 +166,7 @@ impl Json {
     }
 
     /// Adds strings and keys as fields for the signature scan.
-    pub(super) fn fields(&self, at: &mut String, out: &mut Decoded) {
+    pub(crate) fn fields(&self, at: &mut String, out: &mut Decoded) {
         let len = at.len();
         match self {
             Json::Text(s) if !s.is_empty() => out.field(at.clone(), s.clone().into_bytes()),

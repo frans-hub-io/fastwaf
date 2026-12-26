@@ -18,6 +18,73 @@ use std::collections::HashMap;
 use std::collections::hash_map::{Entry, RandomState};
 use std::hash::BuildHasher;
 
+/// `text` with JSON string escapes decoded, or `None` when it has none. Lenient: `\"`, `\\`,
+/// `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX` (a surrogate pair as one character, a lone
+/// surrogate as U+FFFD) are decoded wherever they appear, inside or outside JSON strings;
+/// any other backslash stays as written.
+pub fn unescaped(text: &[u8]) -> Option<Vec<u8>> {
+    fn hex4(b: &[u8]) -> Option<u32> {
+        let s = std::str::from_utf8(b.get(..4)?).ok()?;
+        if !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(s, 16).ok()
+    }
+    let first = memchr::memchr(b'\\', text)?;
+    let mut out = Vec::with_capacity(text.len());
+    out.extend_from_slice(&text[..first]);
+    let mut i = first;
+    let mut changed = false;
+    while i < text.len() {
+        let b = text[i];
+        if b != b'\\' || i + 1 >= text.len() {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        let simple = match text[i + 1] {
+            b'"' => Some(b'"'),
+            b'\\' => Some(b'\\'),
+            b'/' => Some(b'/'),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b't' => Some(b'\t'),
+            _ => None,
+        };
+        if let Some(c) = simple {
+            out.push(c);
+            i += 2;
+            changed = true;
+            continue;
+        }
+        let Some(hi) = (text[i + 1] == b'u')
+            .then(|| hex4(&text[i + 2..]))
+            .flatten()
+        else {
+            out.push(b);
+            i += 1;
+            continue;
+        };
+        i += 6;
+        changed = true;
+        let mut cp = hi;
+        if (0xd800..0xdc00).contains(&hi)
+            && text.get(i..i + 2) == Some(b"\\u")
+            && let Some(lo) = hex4(&text[i + 2..])
+            && (0xdc00..0xe000).contains(&lo)
+        {
+            cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+            i += 6;
+        }
+        let c = char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER);
+        let mut tmp = [0_u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+    }
+    changed.then_some(out)
+}
+
 /// Tokenizer limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsonLimits {
@@ -884,5 +951,25 @@ mod key_store_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn json_escapes_are_decoded_leniently() {
+        let u = |s: &str| {
+            super::unescaped(s.as_bytes()).map(|v| String::from_utf8_lossy(&v).into_owned())
+        };
+        assert_eq!(u("plain text"), None);
+        assert_eq!(u(r"C:\Users\x"), None);
+        assert_eq!(u(r#"a\tb\nc\/d\"e\\f"#).as_deref(), Some("a\tb\nc/d\"e\\f"));
+        assert_eq!(u(r"\u0027 OR \u00271\u0027").as_deref(), Some("' OR '1'"));
+        assert_eq!(u(r"\ud83d\ude00").as_deref(), Some("\u{1f600}"));
+        assert_eq!(u(r"\ud83dx").as_deref(), Some("\u{fffd}x"));
+        assert_eq!(u(r"\u00zz\t").as_deref(), Some("\\u00zz\t"));
+        assert_eq!(u(r"\\t").as_deref(), Some("\\t"));
+        assert_eq!(u("end\\").as_deref(), None);
+        assert_eq!(u(r"\u12").as_deref(), None);
     }
 }

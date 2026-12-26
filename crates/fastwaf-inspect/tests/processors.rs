@@ -9,7 +9,7 @@ use fastwaf_ir::plugins::{
     CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, LeakActionIr, LeaksIr,
     ResponseValidationIr, ids,
 };
-use fastwaf_ir::{ApiModel, ResponseBodyMode, ResponseIr};
+use fastwaf_ir::{ApiModel, ExtensionIr, ResponseBodyMode, ResponseIr};
 use fastwaf_openapi::{ImportOptions, import, import_responses};
 use fastwaf_testkit::{Answer, object, policy, request, respond, rules};
 
@@ -191,6 +191,10 @@ paths:
 "##;
 
 fn validated(action: CheckAction) -> Arc<CompiledPolicy> {
+    validated_with(action, Vec::new())
+}
+
+fn validated_with(action: CheckAction, more: Vec<ExtensionIr>) -> Arc<CompiledPolicy> {
     let opts = ImportOptions::new("orders");
     let (model, _) = import_responses(SPEC.as_bytes(), &opts).expect("responses");
     let spec = import(SPEC.as_bytes(), &opts).expect("spec").spec;
@@ -203,7 +207,7 @@ fn validated(action: CheckAction) -> Arc<CompiledPolicy> {
     fastwaf_testkit::policy_with_api(
         &registry(),
         ApiModel { specs: vec![spec] },
-        vec![object(ids::RESPONSE_VALIDATION, &ir)],
+        [vec![object(ids::RESPONSE_VALIDATION, &ir)], more].concat(),
         |p| p.response = Some(ResponseIr::new(ResponseBodyMode::Buffered)),
     )
 }
@@ -237,5 +241,46 @@ fn responses_are_checked_against_their_documentation() {
             run(CheckAction::Log, status, media, body),
             (vec![id.to_owned()], false)
         );
+    }
+}
+
+#[test]
+fn a_limit_of_the_validation_leaves_the_other_checks_running() {
+    let more = vec![object(ids::RESPONSE_DLP, &mask_cards())];
+    let p = validated_with(CheckAction::Log, more);
+    let (mut tx, _) = request(&p, "GET", "/orders", &[], None);
+    let body = format!("{}\"4111111111111111\"{}", "[".repeat(80), "]".repeat(80));
+    let head = [("content-type", "application/json")];
+    let a = respond(&mut tx, 200, &head, &[body.as_bytes()]);
+    assert_eq!(a.text(), body.replace("411111111111", "************"));
+    assert_eq!(rules(&tx), ["response.body", "dlp.cards"]);
+}
+
+#[test]
+fn names_that_are_data_are_not_logged() {
+    let p = validated(CheckAction::Log);
+    let (mut tx, _) = request(&p, "GET", "/orders", &[], None);
+    let body = br#"[{"id":1,"ann@example.com":"x"}]"#;
+    respond(
+        &mut tx,
+        200,
+        &[("content-type", "application/json")],
+        &[body],
+    );
+    let fields: Vec<_> = tx.findings().iter().map(|f| f.field.clone()).collect();
+    assert_eq!(fields, [Some("/0/*".to_owned())]);
+}
+
+#[test]
+fn a_card_after_an_escape_is_masked_and_the_document_stays_valid() {
+    let p = dlp(ResponseBodyMode::Streamed, &mask_cards());
+    let body =
+        r#"{"t":"Card:\n4111 1111 1111 1111","u":"\u00a04111111111111111","n":-4111111111111111}"#;
+    let want =
+        r#"{"t":"Card:\n**** **** **** 1111","u":"\u00a0************1111","n":-9999999999991111}"#;
+    for i in 0..=body.len() {
+        let (x, y) = body.as_bytes().split_at(i);
+        let (_, a) = get(&p, 200, "application/json", &[x, y, b""]);
+        assert_eq!(a.text(), want, "split at {i}");
     }
 }

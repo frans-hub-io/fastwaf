@@ -14,7 +14,8 @@ Gateway, its other listeners included.
 ## Connections to backends
 
 Connections to HTTP/1.1 backends are kept for 4 seconds and reused. A connection is not shared after a login that belongs
-to the connection (NTLM, Negotiate). Only a `GET`, `HEAD` or `OPTIONS` without a body is sent again when the backend closes
+to the connection (NTLM, Negotiate), after a request with a body other than `POST`, `PUT` and `PATCH`, and after a
+request with a body that did not get a 2xx response. Only a `GET`, `HEAD` or `OPTIONS` without a body is sent again when the backend closes
 a kept connection before it answers.
 
 ## How a policy takes effect

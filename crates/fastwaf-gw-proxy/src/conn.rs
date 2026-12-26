@@ -178,6 +178,8 @@ pub struct ConnInfo {
     pub listener: String,
     /// Peer address.
     pub source: IpAddr,
+    /// The client a trusted proxy named in its PROXY header.
+    proxied: OnceLock<IpAddr>,
     listener_id: AtomicU32,
     selected: Mutex<Option<String>>,
     route: AtomicU64,
@@ -228,6 +230,17 @@ impl ConnInfo {
     /// selected on a shared port.
     pub fn listener_id(&self) -> ListenerId {
         ListenerId(self.listener_id.load(Ordering::Acquire))
+    }
+
+    /// The address the CIDR lists of the serving listener judge: the client that a trusted
+    /// proxy named, otherwise the peer.
+    pub fn client_ip(&self) -> IpAddr {
+        self.proxied.get().copied().unwrap_or(self.source)
+    }
+
+    /// Records the client a trusted proxy named.
+    pub fn set_proxied(&self, client: IpAddr) {
+        let _ = self.proxied.set(client);
     }
 
     /// Records the listener the SNI selected on a shared port.
@@ -1255,6 +1268,7 @@ impl ConnTable {
             service: Mutex::new(None),
             silent: AtomicBool::new(true),
             owner: OnceLock::new(),
+            proxied: OnceLock::new(),
             raw_on_parsed: AtomicBool::new(false),
             drain_scheduled: AtomicBool::new(false),
             buffered: AtomicU64::new(0),

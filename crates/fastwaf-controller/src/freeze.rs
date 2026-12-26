@@ -255,7 +255,19 @@ impl EnterpriseSubset {
         if bytes.len() > MAX_SUBSET_BYTES {
             return None;
         }
-        let form: StoredForm = serde_json::from_slice(bytes).ok()?;
+        let mut form: Value = serde_json::from_slice(bytes).ok()?;
+        // Another version may have stored features this one does not have (they need no license
+        // any more): the rest of the entry still counts.
+        if let Some(entries) = form.get_mut("entries").and_then(Value::as_array_mut) {
+            entries.retain_mut(|e| {
+                let Some(features) = e.get_mut("features").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                features.retain(|f| Feature::deserialize(f).is_ok());
+                !features.is_empty()
+            });
+        }
+        let form: StoredForm = serde_json::from_value(form).ok()?;
         if form.format != SUBSET_FORMAT {
             return None;
         }
@@ -828,5 +840,25 @@ mod tests {
         assert!(EnterpriseSubset::from_stored(&vec![b' '; MAX_SUBSET_BYTES + 1]).is_none());
         let empty = EnterpriseSubset::from_stored(br#"{"format":1,"entries":[]}"#).unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn a_stored_subset_with_features_of_another_version_is_read() {
+        let entry = |pointer: &str, features: &[&str]| {
+            serde_json::json!({"section": "defaults", "pointer": pointer,
+                "features": features, "value": {}})
+        };
+        let stored = serde_json::json!({"format": 1, "entries": [
+            entry("/a", &["openapi.violationActions", "openapi.remoteSources"]),
+            entry("/b", &["response.dlp"]),
+        ]});
+        let s = EnterpriseSubset::from_stored(stored.to_string().as_bytes()).unwrap();
+        let kept: Vec<_> = s
+            .entries
+            .values()
+            .map(|e| (&*e.pointer, &e.features))
+            .collect();
+        let features = BTreeSet::from([Feature::OpenapiRemoteSources]);
+        assert_eq!(kept, [("/a", &features)]);
     }
 }

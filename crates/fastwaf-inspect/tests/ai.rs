@@ -137,6 +137,9 @@ fn llm_limits() {
         Some("llm.prompt")
     );
     assert_eq!(chat("small-1", 2, "hello", 101).1, Some("llm.outputTokens"));
+    let many = json!({"model": "small-1", "messages": [], "max_tokens": 50, "n": 3});
+    let path = "/V1/chat/completions/";
+    assert_eq!(send(&p, path, &many).1, Some("llm.outputTokens"));
 }
 
 #[test]

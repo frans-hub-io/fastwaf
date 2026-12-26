@@ -22,6 +22,7 @@ use fastwaf_core::{
 use fastwaf_ir::MediaRange;
 use fastwaf_ir::plugins::{GraphQlIr, ids};
 
+use crate::endpoints::Endpoints;
 use crate::graphql::request::{Operation, Totals};
 use crate::graphql::schema::Schema;
 
@@ -36,7 +37,7 @@ pub struct GraphQl;
 struct Config {
     ir: GraphQlIr,
     schema: Option<Schema>,
-    paths: Vec<Vec<u8>>,
+    paths: Endpoints,
 }
 
 struct Compiled(Arc<Config>);
@@ -64,31 +65,13 @@ impl Detector for GraphQl {
             .map(Schema::parse)
             .transpose()
             .map_err(|e| invalid(format!("graphql schema: {e}")))?;
-        let paths = ir
-            .paths
-            .iter()
-            .map(|p| trim(p.as_bytes()).to_vec())
-            .collect();
+        let paths = Endpoints::new(&ir.paths);
         Ok(Box::new(Compiled(Arc::new(Config { ir, schema, paths }))))
     }
 }
 
-fn trim(mut path: &[u8]) -> &[u8] {
-    while let [rest @ .., b'/'] = path {
-        path = rest;
-    }
-    path
-}
-
 fn is_graphql(media: Option<&MediaRange>) -> bool {
     media.is_some_and(|m| m.main_type() == "application" && m.subtype() == "graphql")
-}
-
-impl Config {
-    fn is_endpoint(&self, path: &[u8]) -> bool {
-        let path = trim(path);
-        self.paths.iter().any(|p| p == path)
-    }
 }
 
 impl CompiledDetector for Compiled {
@@ -107,7 +90,7 @@ impl CompiledDetector for Compiled {
     }
 
     fn inspect_head(&self, head: &HeadFacts<'_>, out: &mut Decoded) -> Result<(), InspectError> {
-        if !self.0.is_endpoint(head.tx.path) {
+        if !self.0.paths.contains(head.tx.path) {
             return Ok(());
         }
         if let Some(op) = Operation::from_query(head.query, out) {
@@ -126,7 +109,7 @@ impl CompiledDetector for Compiled {
         media: Option<&MediaRange>,
     ) -> Option<Box<dyn BodySession>> {
         let document = is_graphql(media);
-        if !document && !self.0.is_endpoint(tx.path) {
+        if !document && !self.0.paths.contains(tx.path) {
             return None;
         }
         let kind = if document {

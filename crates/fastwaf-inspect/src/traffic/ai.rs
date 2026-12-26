@@ -15,13 +15,18 @@ use fastwaf_core::{
 use fastwaf_ir::MediaRange;
 use fastwaf_ir::plugins::{AiTrafficIr, LlmIr, McpIr, PromptInjectionIr, ids};
 
-use crate::traffic::json::{self, Ambiguous, Json, Unreadable};
+use crate::endpoints::Endpoints;
+use crate::json::{self, Ambiguous, Json, Unreadable};
 use crate::traffic::signals;
 
 /// The `ai-traffic` plugin.
 pub struct AiTraffic;
 
-struct Compiled(Arc<AiTrafficIr>);
+struct Compiled {
+    ir: Arc<AiTrafficIr>,
+    mcp: Endpoints,
+    llm: Endpoints,
+}
 
 type Refusal = (Reason, &'static str);
 
@@ -40,7 +45,14 @@ impl Detector for AiTraffic {
     ) -> Result<Box<dyn CompiledDetector>, CompileError> {
         signals::prepare();
         serde_json::from_value(config.clone())
-            .map(|ir| Box::new(Compiled(Arc::new(ir))) as Box<dyn CompiledDetector>)
+            .map(|ir: AiTrafficIr| {
+                let none: &[String] = &[];
+                Box::new(Compiled {
+                    mcp: Endpoints::new(ir.mcp.as_ref().map_or(none, |m| &m.paths)),
+                    llm: Endpoints::new(ir.llm.as_ref().map_or(none, |l| &l.paths)),
+                    ir: Arc::new(ir),
+                }) as Box<dyn CompiledDetector>
+            })
             .map_err(|e| {
                 CompileError::from_diagnostic(Diagnostic::error(
                     codes::POLICY_INVALID,
@@ -54,15 +66,6 @@ impl Detector for AiTraffic {
 enum Protocol {
     Mcp,
     Llm,
-}
-
-fn on_path(paths: &[String], path: &[u8]) -> bool {
-    let trim = |p: &[u8]| {
-        let end = p.iter().rposition(|b| *b != b'/').map_or(0, |i| i + 1);
-        p[..end].to_vec()
-    };
-    let path = trim(path);
-    paths.iter().any(|p| trim(p.as_bytes()) == path)
 }
 
 /// `*` at the end of an entry makes it a prefix; an empty list allows everything.
@@ -94,10 +97,10 @@ impl CompiledDetector for Compiled {
         tx: &TxView<'_>,
         media: Option<&MediaRange>,
     ) -> Option<Box<dyn BodySession>> {
-        let ir = &self.0;
+        let ir = &self.ir;
         let (protocol, max) = match (&ir.mcp, &ir.llm) {
-            (Some(m), _) if on_path(&m.paths, tx.path) => (Protocol::Mcp, m.max_body_bytes),
-            (_, Some(l)) if on_path(&l.paths, tx.path) => (Protocol::Llm, l.max_body_bytes),
+            (Some(m), _) if self.mcp.contains(tx.path) => (Protocol::Mcp, m.max_body_bytes),
+            (_, Some(l)) if self.llm.contains(tx.path) => (Protocol::Llm, l.max_body_bytes),
             _ => return None,
         };
         Some(Box::new(Session {
@@ -121,6 +124,15 @@ struct Session {
 impl BodySession for Session {
     fn feed(&mut self, data: &[u8], end: bool, out: &mut Decoded) -> Result<(), InspectError> {
         let mcp = self.protocol == Protocol::Mcp;
+        if !self.json && !data.is_empty() {
+            let code = if mcp {
+                "mcp.contentType"
+            } else {
+                "llm.contentType"
+            };
+            out.deny(Reason::ContentPolicy, code);
+            return Ok(());
+        }
         if data.len() > self.max.saturating_sub(self.body.len()) {
             let code = if mcp { "mcp.size" } else { "llm.size" };
             out.deny(Reason::LimitExceeded, code);
@@ -128,15 +140,6 @@ impl BodySession for Session {
         }
         self.body.extend_from_slice(data);
         if !end || self.body.is_empty() {
-            return Ok(());
-        }
-        if !self.json {
-            let code = if mcp {
-                "mcp.contentType"
-            } else {
-                "llm.contentType"
-            };
-            out.deny(Reason::ContentPolicy, code);
             return Ok(());
         }
         let mut found = Vec::new();
@@ -303,8 +306,15 @@ fn llm_body(ir: &LlmIr, v: &Json) -> Result<(), Refusal> {
             }
         }
     }
+    // Every requested answer may use the limit.
+    let mut answers = 1.0_f64;
+    for k in ["n", "best_of"] {
+        if let Some(Json::Number(n)) = member(k)? {
+            answers = answers.max(*n);
+        }
+    }
     let over = |v: &&Json| match v {
-        Json::Number(n) => *n > f64::from(ir.max_output_tokens),
+        Json::Number(n) => *n * answers > f64::from(ir.max_output_tokens),
         Json::Other => false,
         _ => true,
     };

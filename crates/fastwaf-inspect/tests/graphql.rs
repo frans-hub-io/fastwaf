@@ -269,3 +269,23 @@ fn a_broken_schema_is_a_compile_error() {
     ir.schema = Some("type Query {".into());
     assert!(try_policy(&registry(), vec![object(ids::GRAPHQL, &ir)], |_| {}).is_err());
 }
+
+#[test]
+fn other_spellings_of_the_endpoint_are_covered() {
+    let p = waf(|_| {});
+    let body = json!({"query": "{ __schema { types { name } } }"}).to_string();
+    for path in ["/GraphQL", "/graphql/", "/graphql;a=1", "/graphql%2F"] {
+        let v = post_json(&p, path, &body).1;
+        assert_ne!(v.reason, Reason::Allowed, "{path}");
+    }
+    assert_eq!(post_json(&p, "/graphs", &body).1.reason, Reason::Allowed);
+}
+
+#[test]
+fn a_stored_query_in_the_url_needs_the_permission() {
+    let p = waf(|_| {});
+    for path in ["/graphql?documentId=ab", "/graphql?id=ab"] {
+        let (tx, _) = request(&p, "GET", path, &[], None);
+        assert_eq!(tx.detail(), Some("graphql.persistedQuery"), "{path}");
+    }
+}

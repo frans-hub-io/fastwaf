@@ -94,19 +94,24 @@ impl Transaction {
         }
         let skip = self.skip_inspection;
         let mut decisions: Vec<GuardDecision> = Vec::with_capacity(policy.guards.len());
+        let mut admitted = Vec::new();
         self.with_facts(head, |facts| {
-            for g in &policy.guards {
+            for (i, g) in policy.guards.iter().enumerate() {
                 if skip && g.honours_allow() {
                     continue;
                 }
                 let d = g.check(facts);
                 let stop = matches!(d, GuardDecision::Deny { .. });
+                if !stop && g.wants_outcome() {
+                    admitted.push(i);
+                }
                 decisions.push(d);
                 if stop {
                     break;
                 }
             }
         });
+        self.admitted_by = admitted;
         for d in decisions {
             match d {
                 GuardDecision::Pass => {}
@@ -130,6 +135,18 @@ impl Transaction {
             }
         }
         false
+    }
+
+    /// Tells the guards that learn from outcomes that the request does not reach the backend.
+    pub(super) fn release_guards(&mut self) {
+        let admitted = std::mem::take(&mut self.admitted_by);
+        let Some(policy) = self.policy.as_ref() else {
+            return;
+        };
+        let route = self.route_key.as_deref().unwrap_or("");
+        for g in admitted.iter().filter_map(|i| policy.guards.get(*i)) {
+            g.on_refused(route);
+        }
     }
 
     fn guard_hit(&mut self, hit: GuardHit) {

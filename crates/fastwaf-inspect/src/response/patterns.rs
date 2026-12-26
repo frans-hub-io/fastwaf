@@ -22,29 +22,83 @@ const MAX_PEM: usize = 16 * 1024;
 
 const PEM_BEGIN: &[u8] = b"-----BEGIN ";
 
-/// Access keys with a fixed prefix, and private key blocks (also with escaped line ends).
-const KEYS: &str = concat!(
-    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
-    r"|\bgh[pousr]_[A-Za-z0-9]{36,255}",
-    r"|\bgithub_pat_[A-Za-z0-9_]{36,255}",
-    r"|\bglpat-[A-Za-z0-9_-]{20,64}",
-    r"|\bxox[abeoprs]-[A-Za-z0-9-]{10,250}",
-    r"|\bAIza[0-9A-Za-z_-]{35}",
-    r"|\b[rs]k_live_[0-9A-Za-z]{20,200}",
-    r"|\bsk-(?:ant|proj|svcacct)-[A-Za-z0-9_-]{20,250}",
-    r"|\bnpm_[A-Za-z0-9]{36}",
-    r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----",
-    r"(?:[A-Za-z0-9+/=:,. \r\n\t-]|\\[nrt/]){0,16000}?-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----",
-);
+/// An access key: a fixed prefix and a run of `class` characters.
+struct Key {
+    prefix: &'static [u8],
+    class: fn(u8) -> bool,
+    min: usize,
+    max: usize,
+    /// Nothing that belongs to a word may follow.
+    whole: bool,
+}
 
-const TOKENS: &str =
-    r"\beyJ[A-Za-z0-9_-]{8,8192}\.eyJ[A-Za-z0-9_-]{8,16384}\.[A-Za-z0-9_-]{16,2048}";
+fn alnum(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+}
+
+fn upper(b: u8) -> bool {
+    b.is_ascii_uppercase() || b.is_ascii_digit()
+}
+
+fn word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn dashed(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-'
+}
+
+fn url_safe(b: u8) -> bool {
+    word(b) || b == b'-'
+}
+
+const fn key(prefix: &'static [u8], class: fn(u8) -> bool, min: usize, max: usize) -> Key {
+    Key {
+        prefix,
+        class,
+        min,
+        max,
+        whole: false,
+    }
+}
+
+const KEYS: &[Key] = &[
+    Key {
+        whole: true,
+        ..key(b"AKIA", upper, 16, 16)
+    },
+    Key {
+        whole: true,
+        ..key(b"ASIA", upper, 16, 16)
+    },
+    key(b"ghp_", word, 36, 255),
+    key(b"gho_", word, 36, 255),
+    key(b"ghu_", word, 36, 255),
+    key(b"ghs_", word, 36, 255),
+    key(b"ghr_", word, 36, 255),
+    key(b"github_pat_", word, 36, 255),
+    key(b"glpat-", url_safe, 20, 64),
+    key(b"xoxa-", dashed, 10, 250),
+    key(b"xoxb-", dashed, 10, 250),
+    key(b"xoxe-", dashed, 10, 250),
+    key(b"xoxo-", dashed, 10, 250),
+    key(b"xoxp-", dashed, 10, 250),
+    key(b"xoxr-", dashed, 10, 250),
+    key(b"xoxs-", dashed, 10, 250),
+    key(b"AIza", url_safe, 35, 35),
+    key(b"rk_live_", alnum, 20, 200),
+    key(b"sk_live_", alnum, 20, 200),
+    key(b"sk-ant-", url_safe, 20, 250),
+    key(b"sk-proj-", url_safe, 20, 250),
+    key(b"sk-svcacct-", url_safe, 20, 250),
+    key(b"npm_", alnum, 36, 36),
+];
 
 /// One compiled detector.
 pub(super) enum Detector {
     Card,
-    Keys(Regex),
-    Tokens(Regex),
+    Keys,
+    Tokens,
     Custom { regex: Regex, max: usize },
 }
 
@@ -61,8 +115,8 @@ impl Detector {
     pub(super) fn new(ir: &DlpDetectIr) -> Result<Self, CompileError> {
         Ok(match ir {
             DlpDetectIr::CardNumber => Detector::Card,
-            DlpDetectIr::Secrets => Detector::Keys(compile(KEYS, 32 << 20)?),
-            DlpDetectIr::SignedTokens => Detector::Tokens(compile(TOKENS, 32 << 20)?),
+            DlpDetectIr::Secrets => Detector::Keys,
+            DlpDetectIr::SignedTokens => Detector::Tokens,
             DlpDetectIr::Pattern { regex, max_length } => {
                 if !(1..=MAX_CUSTOM).contains(max_length) || regex.len() > 4096 {
                     return Err(invalid("a data pattern allows maxLength 1-4096"));
@@ -85,27 +139,197 @@ impl Detector {
             Detector::Card => run(w, MAX_CARD, |b| {
                 b.is_ascii_digit() || matches!(b, b' ' | b'-')
             }),
-            Detector::Keys(_) => {
+            Detector::Keys => {
                 let pem = open_pem(w);
                 let key = run(w, MAX_KEY, |b| {
                     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
                 });
                 pem.max(key)
             }
-            Detector::Tokens(_) => run(w, MAX_TOKEN, |b| {
+            Detector::Tokens => run(w, MAX_TOKEN, |b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
             }),
             Detector::Custom { max, .. } => (*max).min(w.len()),
         }
     }
 
-    /// Every match, in order. `before` is the byte in front of the window.
-    pub(super) fn find(&self, w: &[u8], before: Option<u8>, out: &mut Vec<Range<usize>>) {
+    /// Matches in `w`. `before` is the end of what was in front of the window. Linear in the
+    /// length of the window.
+    pub(super) fn find(&self, w: &[u8], before: &[u8], out: &mut Vec<Range<usize>>) {
         match self {
             Detector::Card => cards(w, before, out),
-            Detector::Keys(r) | Detector::Tokens(r) | Detector::Custom { regex: r, .. } => {
-                out.extend(r.find_iter(w).filter(|m| !m.is_empty()).map(|m| m.range()));
+            Detector::Keys => {
+                pem(w, out);
+                keys(w, before, out);
             }
+            Detector::Tokens => tokens(w, before, out),
+            Detector::Custom { regex, .. } => {
+                out.extend(regex.find_iter(w).filter_map(|m| {
+                    // The letter of an escape is not part of the text.
+                    let start = m.start() + inside_escape(w, m.start(), before);
+                    (start < m.end()).then_some(start..m.end())
+                }));
+            }
+        }
+    }
+}
+
+/// Bytes in front of a window that decide how its first bytes are read.
+pub(super) const LOOK_BEHIND: usize = 8;
+
+/// The bytes in front of `w[at]`, the nearest first.
+fn behind<'a>(w: &'a [u8], at: usize, before: &'a [u8]) -> impl Iterator<Item = u8> + Clone + 'a {
+    let all = w[..at].iter().rev().chain(before.iter().rev());
+    all.take(LOOK_BEHIND).copied()
+}
+
+/// True when an odd number of backslashes is next.
+fn escaping(bytes: impl Iterator<Item = u8>) -> bool {
+    bytes.take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+/// Bytes from `at` to the end of the JSON escape that starts in front of it; 0 outside one.
+fn inside_escape(w: &[u8], at: usize, before: &[u8]) -> usize {
+    let back = behind(w, at, before);
+    if escaping(back.clone()) {
+        return match w.get(at) {
+            Some(b'u') => 5,
+            Some(b'n' | b'r' | b't' | b'b' | b'f' | b'"' | b'\\' | b'/') => 1,
+            _ => 0,
+        };
+    }
+    for digits in 0..4 {
+        let mut b = back.clone();
+        if !b.by_ref().take(digits).all(|c| c.is_ascii_hexdigit()) {
+            break;
+        }
+        if b.next() == Some(b'u') && escaping(b) {
+            return 4 - digits;
+        }
+    }
+    0
+}
+
+/// True when a word may start at `at`: no letter, digit or `_` is in front of it, except as
+/// the end of a JSON escape.
+fn starts_word(w: &[u8], at: usize, before: &[u8]) -> bool {
+    let mut back = behind(w, at, before);
+    let Some(prev) = back.next().filter(|b| word(*b)) else {
+        return true;
+    };
+    if matches!(prev, b'n' | b'r' | b't' | b'b' | b'f') && escaping(back) {
+        return true;
+    }
+    let mut back = behind(w, at, before);
+    back.by_ref().take(4).filter(u8::is_ascii_hexdigit).count() == 4
+        && back.next() == Some(b'u')
+        && escaping(back)
+}
+
+fn keys(w: &[u8], before: &[u8], out: &mut Vec<Range<usize>>) {
+    let mut at = 0;
+    while at < w.len() {
+        let found = matches!(w[at], b'A' | b'g' | b'x' | b'r' | b's' | b'n')
+            .then(|| KEYS.iter().find_map(|k| k.at(w, at)))
+            .flatten()
+            .filter(|_| starts_word(w, at, before));
+        if let Some(end) = found {
+            out.push(at..end);
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+}
+
+impl Key {
+    /// The end of a key that starts at `at`.
+    fn at(&self, w: &[u8], at: usize) -> Option<usize> {
+        let rest = w[at..].strip_prefix(self.prefix)?;
+        let run = rest.iter().take(self.max).take_while(|b| (self.class)(**b));
+        let n = run.count();
+        let ends = !self.whole || rest.get(n).is_none_or(|b| !word(*b));
+        (n >= self.min && ends).then_some(at + self.prefix.len() + n)
+    }
+}
+
+/// `eyJ<8 or more>.eyJ<8 or more>.<16 or more>`, all base64url.
+fn tokens(w: &[u8], before: &[u8], out: &mut Vec<Range<usize>>) {
+    const HEAD: &[u8] = b"eyJ";
+    const PART: usize = 3 + 8;
+    let part = |from: usize| from + w[from..].iter().take_while(|b| url_safe(**b)).count();
+    let mut at = 0;
+    while at < w.len() {
+        if !url_safe(w[at]) {
+            at += 1;
+            continue;
+        }
+        let first = part(at);
+        let start = (at..first).find(|i| w[*i..].starts_with(HEAD) && starts_word(w, *i, before));
+        let start = start.filter(|i| first - i >= PART && w.get(first) == Some(&b'.'));
+        let Some(start) = start.filter(|_| w[first + 1..].starts_with(HEAD)) else {
+            at = first + 1;
+            continue;
+        };
+        let second = part(first + 1);
+        if second - (first + 1) < PART || w.get(second) != Some(&b'.') {
+            at = second + 1;
+            continue;
+        }
+        let end = part(second + 1);
+        if end - (second + 1) >= 16 {
+            out.push(start..end);
+            at = end;
+        } else {
+            // The second part may be the first one of another token.
+            at = first + 1;
+        }
+    }
+}
+
+const PEM_END: &[u8] = b"-----END ";
+
+/// The end of `<label>-----` when the label names a private key.
+fn private_key_label(w: &[u8], from: usize) -> Option<usize> {
+    let rest = &w[from..w.len().min(from + 64)];
+    let n = rest
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase() || **b == b' ')
+        .count();
+    let label = &rest[..n];
+    let label = label.strip_suffix(b" BLOCK").unwrap_or(label);
+    (label.ends_with(b"PRIVATE KEY") && rest[n..].starts_with(b"-----")).then_some(from + n + 5)
+}
+
+/// Private key blocks, also with escaped line ends.
+fn pem(w: &[u8], out: &mut Vec<Range<usize>>) {
+    let text = |i: usize| match w[i] {
+        b'\\' => matches!(w.get(i + 1), Some(b'n' | b'r' | b't' | b'/')),
+        b => b.is_ascii_alphanumeric() || b"+/=:,. \r\n\t-".contains(&b),
+    };
+    let mut at = 0;
+    while let Some(start) = find(&w[at..], PEM_BEGIN).map(|i| at + i) {
+        let Some(body) = private_key_label(w, start + PEM_BEGIN.len()) else {
+            at = start + PEM_BEGIN.len();
+            continue;
+        };
+        let mut i = body;
+        let mut end = None;
+        while i < w.len() && text(i) {
+            if w[i..].starts_with(PEM_END) {
+                end = private_key_label(w, i + PEM_END.len());
+                if end.is_some() {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if let Some(end) = end {
+            out.push(start..end);
+            at = end;
+        } else {
+            // Nothing up to `i` ends a key, so no block that starts there does.
+            at = i.max(body);
         }
     }
 }
@@ -142,15 +366,20 @@ fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Card numbers: starts at a digit group, single separators, 13 to 19 digits.
-fn cards(w: &[u8], before: Option<u8>, out: &mut Vec<Range<usize>>) {
+fn cards(w: &[u8], before: &[u8], out: &mut Vec<Range<usize>>) {
     let mut i = 0;
     while i < w.len() {
         if !w[i].is_ascii_digit() {
             i += 1;
             continue;
         }
-        let prev = if i == 0 { before } else { Some(w[i - 1]) };
-        if prev.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_')) {
+        let escape = inside_escape(w, i, before);
+        if escape > 0 {
+            i += escape;
+            continue;
+        }
+        let prev = behind(w, i, before).next();
+        if prev == Some(b'.') || !starts_word(w, i, before) {
             i += w[i..].iter().take_while(|b| b.is_ascii_digit()).count();
             continue;
         }
@@ -259,7 +488,7 @@ mod tests {
 
     fn found(d: &Detector, text: &str) -> Vec<String> {
         let mut r = Vec::new();
-        d.find(text.as_bytes(), None, &mut r);
+        d.find(text.as_bytes(), b"", &mut r);
         r.into_iter().map(|r| text[r].to_owned()).collect()
     }
 
@@ -278,6 +507,10 @@ mod tests {
             ("41111111111111110000000", 0),
             ("12 4111 1111 1111 1111", 1),
             ("4111  1111 1111 1111", 0),
+            (r"Card:\n4111 1111 1111 1111", 1),
+            (r"\u00a04111111111111111", 1),
+            (r"\\n4111111111111111", 0),
+            ("n4111111111111111", 0),
         ] {
             assert_eq!(found(&d, text).len(), n, "{text}");
         }
@@ -303,6 +536,43 @@ mod tests {
         let t = Detector::new(&DlpDetectIr::SignedTokens).expect("tokens");
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLWJ5dGVz";
         assert_eq!(found(&t, &format!("Bearer {jwt}\"")), vec![jwt]);
+        assert_eq!(found(&t, &format!("a\\t{jwt}")), vec![jwt]);
+        assert_eq!(found(&t, &format!("x{jwt}")), Vec::<String>::new());
+        assert_eq!(found(&t, &format!("eyJ.{jwt} {jwt}")), vec![jwt, jwt]);
+        assert_eq!(found(&d, &format!("a\\n{aws}")), vec![aws]);
+        assert_eq!(found(&d, &format!("x{aws} {aws}Z")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn escapes_in_front_of_a_custom_match_stay() {
+        let d = Detector::new(&DlpDetectIr::Pattern {
+            regex: "[a-z0-9]+@[a-z]+".into(),
+            max_length: 40,
+        })
+        .expect("pattern");
+        for text in [r"\nbob@example", r"\u00e9bob@example", r" bob@example"] {
+            assert_eq!(found(&d, text), ["bob@example"], "{text}");
+        }
+        assert_eq!(found(&d, r"\\nbob@example"), ["nbob@example"]);
+        let mut split = Vec::new();
+        d.find(b"0e9bob@example", br"\u0", &mut split);
+        assert_eq!(split, vec![3..14]);
+    }
+
+    #[test]
+    fn repeated_starts_cost_linear_time() {
+        let start = std::time::Instant::now();
+        for (d, unit) in [
+            (Detector::Tokens, "-eyJ"),
+            (Detector::Tokens, "eyJabcdefgh.eyJabcdefgh.x "),
+            (Detector::Keys, "-sk-ant-AIza."),
+            (Detector::Keys, concat!("-----BEGIN PRIVATE", " KEY-----")),
+            (Detector::Keys, "-----END "),
+        ] {
+            let text = unit.repeat((1 << 20) / unit.len());
+            assert_eq!(found(&d, &text).len(), 0, "{unit}");
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

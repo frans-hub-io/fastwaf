@@ -24,7 +24,7 @@ pub struct Diagnostic {
     pub code: &'static str,
     /// `openapi:orders/0`, `rules:crs`, `policy`.
     pub source: Option<String>,
-    /// JSON pointer inside the source.
+    /// JSON pointer inside the source, at most [`Diagnostic::MAX_POINTER_BYTES`] bytes.
     pub pointer: Option<String>,
     /// At most [`Diagnostic::MAX_MESSAGE_BYTES`] bytes.
     pub message: String,
@@ -33,6 +33,8 @@ pub struct Diagnostic {
 impl Diagnostic {
     /// Message length limit; longer messages are truncated at a character boundary.
     pub const MAX_MESSAGE_BYTES: usize = 256;
+    /// Longer pointers are cut: they repeat keys of the document, and one key may be megabytes.
+    pub const MAX_POINTER_BYTES: usize = 512;
 
     /// A diagnostic with the given severity.
     pub fn new(severity: Severity, code: &'static str, message: impl Into<String>) -> Self {
@@ -63,7 +65,7 @@ impl Diagnostic {
 
     /// Sets the JSON pointer.
     pub fn with_pointer(mut self, pointer: impl Into<String>) -> Self {
-        self.pointer = Some(pointer.into());
+        self.pointer = Some(truncate(pointer.into(), Self::MAX_POINTER_BYTES));
         self
     }
 

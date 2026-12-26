@@ -296,7 +296,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `protocols` | object |  |  |  |  |
-| `protocols.ai` | object |  |  |  | Model Context Protocol servers and LLM APIs (feature `ai.traffic`). |
+| `protocols.ai` | object |  |  |  | Model Context Protocol servers and LLM APIs. |
 | `protocols.ai.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `protocols.ai.llm` | object |  |  |  | LLM APIs with a JSON body in the common chat, messages or completion form. |
 | `protocols.ai.llm.maxBodyBytes` | int or string |  |  |  | Longest request body (default 4Mi). |
@@ -304,18 +304,18 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.llm.maxOutputTokens` | integer (int64) |  |  | min 0; max 1000000000 | Most output tokens a request may ask for; 0 is no limit (default). |
 | `protocols.ai.llm.maxPromptChars` | integer (int64) |  |  | min 1; max 100000000 | Most characters of prompt text (default 1000000). |
 | `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
-| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`). |
+| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`); `/*` at the end covers everything below. |
 | `protocols.ai.mcp` | object |  |  |  | Model Context Protocol servers. |
 | `protocols.ai.mcp.maxArgumentBytes` | int or string |  |  |  | Longest `arguments` of a tool call (default 256Ki). |
 | `protocols.ai.mcp.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most messages in a batch (default 20). |
 | `protocols.ai.mcp.maxBodyBytes` | int or string |  |  |  | Longest request body (default 1Mi). |
 | `protocols.ai.mcp.methods` | []string |  |  | minItems 1; maxItems 256 | Allowed methods; an entry that ends with `*` is a prefix (default every method). |
-| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`). |
+| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below. |
 | `protocols.ai.mcp.tools` | []string |  |  | minItems 1; maxItems 256 | Tools a `tools/call` may name; same form (default every tool). |
 | `protocols.ai.promptInjection` | object |  |  |  | Signals of prompt injection in tool arguments and prompts. |
 | `protocols.ai.promptInjection.action` | string |  |  | one of: `ignore`, `count`, `score` | What a prompt-injection signal does. |
 | `protocols.ai.promptInjection.score` | integer (int64) |  |  | min 1; max 1000 | Score of a finding. |
-| `protocols.graphql` | object |  |  |  | GraphQL endpoints (feature `graphql.schema`). |
+| `protocols.graphql` | object |  |  |  | GraphQL endpoints. |
 | `protocols.graphql.defaultListSize` | integer (int64) |  |  | min 1; max 100000 | Items assumed for a list field without a `first`, `last` or `limit` argument (default 10). |
 | `protocols.graphql.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `protocols.graphql.fieldCosts` | map[string]integer (int64) |  |  | maxProperties 256 | Cost of single fields as `Type.field`, or `field` without a schema (default 1 each). |
@@ -325,13 +325,13 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.graphql.maxCost` | integer (int64) |  |  | min 1; max 1000000000 | Highest total cost (default 10000). |
 | `protocols.graphql.maxDepth` | integer (int64) |  |  | min 1; max 1000 | Deepest field nesting with fragments expanded (default 15). |
 | `protocols.graphql.maxTokens` | integer (int64) |  |  | min 1; max 1000000 | Most tokens in one document (default 10000). |
-| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql` are inspected on every path. |
+| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below. Bodies with the type `application/graphql` are inspected on every path. |
 | `protocols.graphql.persistedQueries` | boolean |  |  |  | Allow requests that name a stored query by its hash without its text (default false). |
 | `protocols.graphql.schemaRef` | object |  |  |  | `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and list sizes come only from `first`, `last` and `limit` arguments. |
 | `protocols.graphql.schemaRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
 | `protocols.graphql.schemaRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `protocols.graphql.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
-| `protocols.grpc` | object |  |  |  | gRPC, gRPC-Web and Connect messages (feature `grpc.schema`). |
+| `protocols.grpc` | object |  |  |  | gRPC, gRPC-Web and Connect messages. |
 | `protocols.grpc.descriptorSetRef` | object |  |  |  | `FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy. |
 | `protocols.grpc.descriptorSetRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
 | `protocols.grpc.descriptorSetRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
@@ -342,7 +342,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.grpc.maxMessages` | integer (int64) |  |  | min 0; max 1000000000 | Most messages in one request; 0 is no limit (default). |
 | `protocols.grpc.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
 | `protocols.grpc.unknownMethod` | string |  |  | one of: `log`, `block` | What a failed check does. |
-| `protocols.websocket` | object |  |  |  | Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own gateway passes them. |
+| `protocols.websocket` | object |  |  |  | Messages of WebSocket connections. Only FastWAF's own gateway passes them. |
 | `protocols.websocket.binary` | boolean |  |  |  | Allow binary messages from the client (default true). |
 | `protocols.websocket.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `protocols.websocket.maxMessageBytes` | int or string |  |  |  | Longest message, decompressed (default 1Mi). |
@@ -419,7 +419,7 @@ prevention, error details.
 | `responseInspection` | object |  |  |  |  |
 | `responseInspection.bodyMode` | string |  |  | one of: `buffered`, `streamed` | Delivery of response bodies. |
 | `responseInspection.contentTypes` | []string |  |  | minItems 1; maxItems 32 | Media ranges whose bodies are inspected; replaces the built-in list of text types (text, JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole. |
-| `responseInspection.dlp` | object |  |  |  | Data that must not leave, and error details of the application (feature `response.dlp`). |
+| `responseInspection.dlp` | object |  |  |  | Data that must not leave, and error details of the application . |
 | `responseInspection.dlp.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `responseInspection.dlp.leaks` | object |  |  |  | Stack traces and database errors. |
 | `responseInspection.dlp.leaks.action` | string |  |  | one of: `log`, `replace`, `block` | What a response with error details does. |
@@ -437,7 +437,7 @@ prevention, error details.
 | `responseInspection.maxBodyBytes` | int or string |  |  |  | `buffered`: the longest body that is held back, as sent and after decompression, 1Ki–16Mi (default 1Mi). |
 | `responseInspection.maxRatio` | integer (int64) |  |  | min 1; max 100000 | Largest ratio of decompressed to compressed size (default 100). |
 | `responseInspection.oversizeAction` | string |  |  | one of: `block`, `allowUninspected` | Oversize action. |
-| `responseInspection.validation` | object |  |  |  | Check responses against the policy's OpenAPI documents (feature `response.validation`). |
+| `responseInspection.validation` | object |  |  |  | Check responses against the policy's OpenAPI documents. |
 | `responseInspection.validation.body` | string |  |  | one of: `log`, `block` | What a failed check does. |
 | `responseInspection.validation.contentType` | string |  |  | one of: `log`, `block` | What a failed check does. |
 | `responseInspection.validation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |

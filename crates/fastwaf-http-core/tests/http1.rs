@@ -521,7 +521,16 @@ async fn a_backend_connection_is_not_reused_when_another_client_could_be_harmed(
     const ASKS: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"a\", NTLM\r\nContent-Length: 0\r\n\r\n";
     const CLOSES: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
 
+    const GET_BODY: &str =
+        "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi";
+    const POST: &str =
+        "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi";
+    const REFUSES: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+    const NOT_MODIFIED: &str = "HTTP/1.1 304 Not Modified\r\nContent-Length: 6\r\n\r\n";
+
     let (_, counts) = answers_in_turn(&[PLAIN, PLAIN, PLAIN], &[OK, OK, OK]).await;
+    assert_eq!(counts, [3]);
+    let (_, counts) = answers_in_turn(&[PLAIN, POST, PLAIN], &[REFUSES, OK, OK]).await;
     assert_eq!(counts, [3]);
     for (first, answer) in [
         (PLAIN, EXTRA),
@@ -529,6 +538,9 @@ async fn a_backend_connection_is_not_reused_when_another_client_could_be_harmed(
         (LOGIN, OK),
         (PLAIN, ASKS),
         (PLAIN, CLOSES),
+        (GET_BODY, OK),
+        (POST, REFUSES),
+        (PLAIN, NOT_MODIFIED),
     ] {
         let answers: &'static [&'static str] = Box::leak(Box::new([answer, OK]));
         let (got, counts) = answers_in_turn(&[first, PLAIN], answers).await;

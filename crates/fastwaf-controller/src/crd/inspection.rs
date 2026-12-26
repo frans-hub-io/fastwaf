@@ -51,11 +51,10 @@ pub struct ResponseInspectionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 100000))]
     pub max_ratio: Option<i64>,
-    /// Check responses against the policy's OpenAPI documents (feature `response.validation`).
+    /// Check responses against the policy's OpenAPI documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<ResponseValidationSpec>,
-    /// Data that must not leave, and error details of the application (feature
-    /// `response.dlp`).
+    /// Data that must not leave, and error details of the application .
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlp: Option<DlpSpec>,
 }
@@ -307,17 +306,17 @@ pub struct ApiKeySpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolsSpec {
-    /// GraphQL endpoints (feature `graphql.schema`).
+    /// GraphQL endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphql: Option<GraphQlSpec>,
-    /// gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+    /// gRPC, gRPC-Web and Connect messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcSpec>,
-    /// Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+    /// Messages of WebSocket connections. Only FastWAF's own
     /// gateway passes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub websocket: Option<WebSocketSpec>,
-    /// Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+    /// Model Context Protocol servers and LLM APIs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiTrafficSpec>,
 }
@@ -329,7 +328,8 @@ pub struct GraphQlSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+    /// Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+    /// Bodies with the type `application/graphql`
     /// are inspected on every path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
@@ -469,7 +469,7 @@ pub struct AiTrafficSpec {
     {"rule": "!has(self.maxArgumentBytes) || (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxArgumentBytes must be between 1 and 16Mi"}
 ]))]
 pub struct McpSpec {
-    /// Paths of the endpoints (default `/mcp`).
+    /// Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
     #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
@@ -504,7 +504,7 @@ pub struct McpSpec {
 ]))]
 pub struct LlmSpec {
     /// Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-    /// `/v1/completions`).
+    /// `/v1/completions`); `/*` at the end covers everything below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
     #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]

@@ -1,7 +1,8 @@
 //! WebSocket messages (`websocket`).
 //!
 //! JSON messages are scanned value by value, so that an escape cannot hide an attack; a short
-//! prefix as Socket.IO puts in front of its JSON is skipped. Everything else is scanned as text.
+//! prefix as Socket.IO puts in front of its JSON is skipped. Everything else is scanned as text,
+//! once more with JSON escapes decoded.
 
 use std::time::Instant;
 
@@ -10,9 +11,10 @@ use fastwaf_core::{
     CompileError, CompiledMessageInspector, Decoded, Diagnostic, Feature, InspectError, Message,
     MessageDirection, MessageInspector, MessageKind, MessageSession, PluginContext, Reason, TxView,
 };
+use fastwaf_engine::json::unescaped;
 use fastwaf_ir::plugins::{WebSocketIr, ids};
 
-use crate::traffic::json::{self, Unreadable};
+use crate::json::{self, Unreadable};
 
 /// Where the JSON of a prefixed message starts at most.
 const MAX_JSON_PREFIX: usize = 128;
@@ -89,6 +91,18 @@ impl Session {
     }
 }
 
+/// Adds data that is not read as JSON: as it is, and with JSON escapes decoded, for a backend
+/// that reads more forms of JSON than FastWAF.
+fn raw(data: &[u8], out: &mut Decoded) {
+    if data.is_empty() {
+        return;
+    }
+    out.field("/message", data.to_vec());
+    if let Some(plain) = unescaped(data) {
+        out.field("/message", plain);
+    }
+}
+
 impl MessageSession for Session {
     fn on_message(&mut self, m: &Message<'_>, out: &mut Decoded) -> Result<(), InspectError> {
         let client = m.direction == MessageDirection::ToBackend;
@@ -102,8 +116,11 @@ impl MessageSession for Session {
         if m.kind == MessageKind::Binary {
             if client && !self.ir.binary {
                 out.deny(Reason::ContentPolicy, "websocket.binary");
-            } else if !m.data.is_empty() {
-                out.field("/message", m.data.to_vec());
+            } else if let Ok(v) = json::parse(m.data) {
+                // Backends often parse binary messages as JSON too.
+                v.fields(&mut "/message".to_owned(), out);
+            } else {
+                raw(m.data, out);
             }
             return Ok(());
         }
@@ -134,10 +151,10 @@ impl MessageSession for Session {
         if let Some(at) = start.filter(|at| *at > 0)
             && let Ok(v) = json::parse(&m.data[at..])
         {
-            out.field("/message", m.data[..at].to_vec());
+            raw(&m.data[..at], out);
             v.fields(&mut "/message".to_owned(), out);
-        } else if !m.data.is_empty() {
-            out.field("/message", m.data.to_vec());
+        } else {
+            raw(m.data, out);
         }
         Ok(())
     }

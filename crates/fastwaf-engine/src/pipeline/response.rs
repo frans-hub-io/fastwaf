@@ -449,7 +449,8 @@ impl Transaction {
         state: &mut ResponseState,
         head: &ResponseHead<'_>,
     ) -> Step {
-        if state.progress != Progress::Head || head.status < 200 {
+        // 101 is the last answer of an upgraded connection.
+        if state.progress != Progress::Head || (head.status < 200 && head.status != 101) {
             return Step::Continue;
         }
         let Some(policy) = self.policy.clone() else {
@@ -463,7 +464,7 @@ impl Transaction {
             }
         }
         state.progress = Progress::Done;
-        if state.stages.is_empty() || self.skip_inspection {
+        if state.stages.is_empty() || self.skip_inspection || head.status == 101 {
             return Step::Continue;
         }
         let mut findings = Vec::new();

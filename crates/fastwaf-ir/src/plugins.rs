@@ -1,8 +1,7 @@
 //! Configuration objects of the data-plane plugins ([`crate::ExtensionIr::config`]).
 //!
-//! The types are public so that the controller can lower the CRD fields to them; the plugins
-//! that read them are not part of the Community edition, whose data plane refuses a policy that
-//! names one. A field a plugin does not know makes its object invalid, so a newer restriction
+//! The controller lowers the CRD fields to these types. A data plane refuses a policy that names
+//! a plugin it does not have. A field a plugin does not know makes its object invalid, so a newer restriction
 //! is never ignored silently by an older data plane.
 
 use std::collections::BTreeMap;

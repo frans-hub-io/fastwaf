@@ -13,6 +13,9 @@ use crate::policy::CompiledPolicy;
 
 /// Findings kept of a message stream that goes on.
 const MAX_STREAM_FINDINGS: usize = 64;
+/// Decoded bytes held at once for one request, one part of a message stream or one message,
+/// unless a decoder needs more.
+pub(super) const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 
 impl Transaction {
     pub(super) fn detector_error(&mut self, e: InspectError) {
@@ -53,7 +56,7 @@ impl Transaction {
         if self.skip_inspection || !policy.detectors.iter().any(|d| d.wants_head()) {
             return false;
         }
-        let mut out = Decoded::default();
+        let mut out = Decoded::with_room(MAX_DECODED_BYTES);
         let r = self.with_facts(head, |facts| {
             policy
                 .detectors
@@ -119,8 +122,12 @@ impl Transaction {
                 ok = false;
                 break;
             }
-            let mut out = Decoded::default();
+            let room = MAX_DECODED_BYTES.max(s.decoded_bytes());
+            let left = room.saturating_sub(self.decoded_bytes);
+            let mut out = Decoded::with_room(left);
             let r = s.feed(data, end, &mut out);
+            let used = left - out.room().unwrap_or(left);
+            self.decoded_bytes = self.decoded_bytes.saturating_add(used);
             self.body_text
                 .extend(out.fields.drain(..).map(|f| (f.name, f.value.to_vec())));
             if self.take_decoded(&mut out) {
@@ -129,6 +136,10 @@ impl Transaction {
             }
             if let Err(e) = r {
                 self.detector_error(e);
+                ok = false;
+                break;
+            }
+            if !self.charge(used) {
                 ok = false;
                 break;
             }
@@ -160,6 +171,7 @@ impl Transaction {
         };
         let from = self.scored_until;
         let fields = std::mem::take(&mut self.body_text);
+        self.decoded_bytes = 0;
         let skip = self
             .operation
             .and_then(|i| policy.api.as_ref()?.operations.get(i))

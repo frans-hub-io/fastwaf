@@ -193,3 +193,25 @@ fn the_guard_sees_responses_through_the_engine() {
     let a = respond(&mut tx, 503, &[], &[b"busy"]);
     assert_eq!((a.refused, a.body), (None, b"busy".to_vec()));
 }
+
+#[test]
+fn requests_that_never_reached_the_backend_are_no_distress() {
+    let mut l = Load::new(true);
+    l.learn();
+    for _ in 0..20 {
+        l.now += 1;
+        for i in 0..600_u32 {
+            let ip = IpAddr::V4(Ipv4Addr::from(0xc633_6400 + i % 200));
+            assert!(!matches!(
+                l.p.request(ROUTE, Some(ip), l.now),
+                Outcome::Shed(_)
+            ));
+            if i % 6 == 0 {
+                l.p.response(ROUTE, 200, Duration::from_millis(20), l.now);
+            } else {
+                l.p.refused(ROUTE, l.now);
+            }
+        }
+    }
+    assert_eq!(l.p.stage(ROUTE), Stage::Watch);
+}

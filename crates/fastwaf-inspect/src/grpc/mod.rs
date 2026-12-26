@@ -3,7 +3,7 @@
 //! The body is cut into its messages; each is decompressed and walked field by field with the
 //! message type the descriptor set gives for the method. Strings and bytes go through the
 //! policy's signatures. Covered are gRPC, gRPC-Web (binary and text) and the Connect protocol
-//! with protobuf messages.
+//! with protobuf and JSON messages.
 //!
 //! The walk reads the wire format in place: nothing is built from a message, and nesting, size
 //! and number of fields are limited. Only one message is held at a time, so a stream may be of
@@ -11,21 +11,23 @@
 
 mod frames;
 mod walk;
+mod walk_json;
 
 use std::sync::Arc;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
     BodySession, CompileError, CompiledDetector, Decoded, Detector, Diagnostic, Feature, FieldRef,
-    Finding, FindingKind, Findings, InspectError, Location, PluginRegistry, Reason, TxView,
+    Finding, FindingKind, Findings, HeadFacts, InspectError, Location, PluginRegistry, Reason,
+    TxView,
 };
 use fastwaf_ir::MediaRange;
 use fastwaf_ir::plugins::{CheckAction, GrpcIr, ids};
 use prost_reflect::{DescriptorPool, MessageDescriptor};
 
-use crate::grpc::frames::{Coding, Frames, Text};
+use crate::grpc::frames::{Coding, Frames, Refusal, Text};
 
 /// Registers the plugin.
 pub fn register(registry: &mut PluginRegistry) {
@@ -82,6 +84,36 @@ fn input(pool: &DescriptorPool, path: &[u8]) -> Option<MessageDescriptor> {
     Some(method.input())
 }
 
+/// True for `/package.Service/Method`.
+fn names_method(path: &[u8]) -> bool {
+    let mut parts = path.split(|b| *b == b'/');
+    parts.next() == Some(b"")
+        && parts.next().is_some_and(|s| s.contains(&b'.'))
+        && parts.next().is_some_and(|m| !m.is_empty())
+        && parts.next().is_none()
+}
+
+/// How a message is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Codec {
+    Proto,
+    Json,
+    /// FastWAF cannot read it.
+    Unknown,
+}
+
+impl Codec {
+    fn from_name(name: &str) -> Self {
+        if name.eq_ignore_ascii_case("proto") {
+            Codec::Proto
+        } else if name.eq_ignore_ascii_case("json") {
+            Codec::Json
+        } else {
+            Codec::Unknown
+        }
+    }
+}
+
 /// How a request carries its messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carrier {
@@ -104,6 +136,24 @@ impl CompiledDetector for Compiled {
         Ok(())
     }
 
+    fn wants_head(&self) -> bool {
+        true
+    }
+
+    /// A Connect GET request carries its message in the URL.
+    fn inspect_head(&self, head: &HeadFacts<'_>, out: &mut Decoded) -> Result<(), InspectError> {
+        if head.tx.method != b"GET" {
+            return Ok(());
+        }
+        let Some(ty) = input(&self.0.pool, head.tx.path) else {
+            return Ok(());
+        };
+        if let Err((reason, code)) = get(&self.0, &ty, head.query, out) {
+            out.deny(reason, code);
+        }
+        Ok(())
+    }
+
     fn decodes_bodies(&self) -> bool {
         true
     }
@@ -123,8 +173,16 @@ impl CompiledDetector for Compiled {
             "grpc" | "grpc-web" => Carrier::Frames("grpc-encoding"),
             "grpc-web-text" => Carrier::Text,
             "connect" => Carrier::Frames("connect-content-encoding"),
-            "proto" | "protobuf" | "x-protobuf" if ty.is_some() => Carrier::Whole,
+            "proto" | "protobuf" | "x-protobuf" if ty.is_some() || names_method(tx.path) => {
+                Carrier::Whole
+            }
+            "json" if ty.is_some() => Carrier::Whole,
             _ => return None,
+        };
+        let codec = if base == "json" {
+            Codec::Json
+        } else {
+            Codec::from_name(codec)
         };
         let coding = match carrier {
             Carrier::Whole => Coding::Identity,
@@ -140,7 +198,10 @@ impl CompiledDetector for Compiled {
             ),
             method: Method {
                 known: ty.is_some(),
-                ty: ty.filter(|_| codec == "proto"),
+                ty,
+                codec,
+                // The engine scans a body of the type `application/json` itself.
+                scan: base != "json",
                 reported: false,
             },
             config: Arc::clone(&self.0),
@@ -149,12 +210,65 @@ impl CompiledDetector for Compiled {
     }
 }
 
+/// The message of a Connect GET request.
+fn get(
+    config: &Config,
+    ty: &MessageDescriptor,
+    query: &[(&[u8], &[u8])],
+    out: &mut Decoded,
+) -> Result<(), Refusal> {
+    let one = |name: &[u8]| {
+        let mut all = query.iter().filter(|(n, _)| *n == name).map(|(_, v)| *v);
+        let first = all.next();
+        match all.next() {
+            Some(_) => Err((Reason::ParseError, "grpc.query")),
+            None => Ok(first),
+        }
+    };
+    let (Some(message), Some(codec)) = (one(b"message")?, one(b"encoding")?) else {
+        return Ok(());
+    };
+    let mut message = if one(b"base64")? == Some(b"1") {
+        let end = message
+            .iter()
+            .rposition(|b| *b != b'=')
+            .map_or(0, |i| i + 1);
+        URL_SAFE_NO_PAD
+            .decode(&message[..end])
+            .map_err(|_| (Reason::ParseError, "grpc.base64"))?
+    } else {
+        message.to_vec()
+    };
+    let max = usize::try_from(config.ir.max_message_bytes).unwrap_or(usize::MAX);
+    let coding = match one(b"compression")? {
+        None | Some(b"" | b"identity") => Coding::Identity,
+        Some(b"gzip") => Coding::Gzip,
+        Some(_) => Coding::Unknown,
+    };
+    if coding != Coding::Identity {
+        message = coding.inflate(&message, max)?;
+        if !out.spend(message.len()) {
+            return Ok(());
+        }
+    }
+    match Codec::from_name(&String::from_utf8_lossy(codec)) {
+        Codec::Proto => walk::message(config, ty, &message, out),
+        Codec::Json => walk_json::message(config, Some(ty), &message, true, out),
+        Codec::Unknown => Err((Reason::ContentPolicy, "grpc.codec")),
+    }
+}
+
 struct Method {
     known: bool,
-    /// `None`: messages are scanned as raw bytes.
+    /// `None`: messages are scanned without their field names.
     ty: Option<MessageDescriptor>,
+    codec: Codec,
+    scan: bool,
     reported: bool,
 }
+
+/// Ends the walk over the messages when [`Decoded`] holds the refusal already.
+const FULL: Refusal = (Reason::LimitExceeded, "decoded.size");
 
 struct Session {
     config: Arc<Config>,
@@ -196,20 +310,31 @@ impl BodySession for Session {
             },
             None => data,
         };
-        let (config, ty) = (&self.config, self.method.ty.as_ref());
+        if self.method.codec == Codec::Unknown {
+            out.deny(Reason::ContentPolicy, "grpc.codec");
+            return Ok(());
+        }
+        let (config, method) = (&self.config, &self.method);
         let messages = &mut self.messages;
-        let r = self.frames.feed(data, end, &mut |message| {
+        let r = self.frames.feed(data, end, &mut |message, compressed| {
             *messages = messages.saturating_add(1);
             if config.ir.max_messages > 0 && *messages > config.ir.max_messages {
                 return Err((Reason::LimitExceeded, "grpc.messages"));
             }
-            match ty {
-                Some(ty) => walk::message(config, ty, message, out),
-                None => {
-                    out.field("/message", message.to_vec());
-                    Ok(())
-                }
+            if compressed && !out.spend(message.len()) {
+                return Err(FULL);
             }
+            match (method.codec, method.ty.as_ref()) {
+                (Codec::Json, ty) => {
+                    walk_json::message(config, ty, message, method.scan, out)?;
+                }
+                (_, Some(ty)) => walk::message(config, ty, message, out)?,
+                (_, None) => out.field("/message", message.to_vec()),
+            }
+            if out.denial.is_some() {
+                return Err(FULL);
+            }
+            Ok(())
         });
         if let Err((reason, code)) = r {
             out.deny(reason, code);
@@ -219,5 +344,12 @@ impl BodySession for Session {
 
     fn unbounded_stream(&self) -> bool {
         self.frames.framed()
+    }
+
+    fn decoded_bytes(&self) -> usize {
+        // One message, decompressed, and its fields.
+        usize::try_from(self.config.ir.max_message_bytes)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(4)
     }
 }

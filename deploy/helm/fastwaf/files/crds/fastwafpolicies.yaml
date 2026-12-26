@@ -907,7 +907,7 @@ spec:
                     nullable: true
                     properties:
                       ai:
-                        description: Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+                        description: Model Context Protocol servers and LLM APIs.
                         nullable: true
                         properties:
                           enabled:
@@ -956,7 +956,7 @@ spec:
                               paths:
                                 description: |-
                                   Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-                                  `/v1/completions`).
+                                  `/v1/completions`); `/*` at the end covers everything below.
                                 items:
                                   maxLength: 1024
                                   minLength: 1
@@ -1000,7 +1000,9 @@ spec:
                                 nullable: true
                                 type: array
                               paths:
-                                description: Paths of the endpoints (default `/mcp`).
+                                description: >-
+                                  Paths of the endpoints (default `/mcp`); `/*` at the end covers everything
+                                  below.
                                 items:
                                   maxLength: 1024
                                   minLength: 1
@@ -1051,7 +1053,7 @@ spec:
                               rule: (has(self.action) && self.action == 'score') == has(self.score)
                         type: object
                       graphql:
-                        description: GraphQL endpoints (feature `graphql.schema`).
+                        description: GraphQL endpoints.
                         nullable: true
                         properties:
                           defaultListSize:
@@ -1118,7 +1120,8 @@ spec:
                             type: integer
                           paths:
                             description: |-
-                              Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+                              Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+                              Bodies with the type `application/graphql`
                               are inspected on every path.
                             items:
                               maxLength: 1024
@@ -1166,7 +1169,7 @@ spec:
                             type: string
                         type: object
                       grpc:
-                        description: gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+                        description: gRPC, gRPC-Web and Connect messages.
                         nullable: true
                         properties:
                           descriptorSetRef:
@@ -1238,7 +1241,7 @@ spec:
                           rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
                       websocket:
                         description: |-
-                          Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+                          Messages of WebSocket connections. Only FastWAF's own
                           gateway passes them.
                         nullable: true
                         properties:
@@ -1508,9 +1511,7 @@ spec:
                         nullable: true
                         type: array
                       dlp:
-                        description: |-
-                          Data that must not leave, and error details of the application (feature
-                          `response.dlp`).
+                        description: Data that must not leave, and error details of the application .
                         nullable: true
                         properties:
                           enabled:
@@ -1633,9 +1634,7 @@ spec:
                         nullable: true
                         type: string
                       validation:
-                        description: >-
-                          Check responses against the policy's OpenAPI documents (feature
-                          `response.validation`).
+                        description: Check responses against the policy's OpenAPI documents.
                         nullable: true
                         properties:
                           body:
@@ -2974,7 +2973,7 @@ spec:
                     nullable: true
                     properties:
                       ai:
-                        description: Model Context Protocol servers and LLM APIs (feature `ai.traffic`).
+                        description: Model Context Protocol servers and LLM APIs.
                         nullable: true
                         properties:
                           enabled:
@@ -3023,7 +3022,7 @@ spec:
                               paths:
                                 description: |-
                                   Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-                                  `/v1/completions`).
+                                  `/v1/completions`); `/*` at the end covers everything below.
                                 items:
                                   maxLength: 1024
                                   minLength: 1
@@ -3067,7 +3066,9 @@ spec:
                                 nullable: true
                                 type: array
                               paths:
-                                description: Paths of the endpoints (default `/mcp`).
+                                description: >-
+                                  Paths of the endpoints (default `/mcp`); `/*` at the end covers everything
+                                  below.
                                 items:
                                   maxLength: 1024
                                   minLength: 1
@@ -3118,7 +3119,7 @@ spec:
                               rule: (has(self.action) && self.action == 'score') == has(self.score)
                         type: object
                       graphql:
-                        description: GraphQL endpoints (feature `graphql.schema`).
+                        description: GraphQL endpoints.
                         nullable: true
                         properties:
                           defaultListSize:
@@ -3185,7 +3186,8 @@ spec:
                             type: integer
                           paths:
                             description: |-
-                              Paths of the endpoints (default `/graphql`). Bodies with the type `application/graphql`
+                              Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+                              Bodies with the type `application/graphql`
                               are inspected on every path.
                             items:
                               maxLength: 1024
@@ -3233,7 +3235,7 @@ spec:
                             type: string
                         type: object
                       grpc:
-                        description: gRPC, gRPC-Web and Connect messages (feature `grpc.schema`).
+                        description: gRPC, gRPC-Web and Connect messages.
                         nullable: true
                         properties:
                           descriptorSetRef:
@@ -3305,7 +3307,7 @@ spec:
                           rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
                       websocket:
                         description: |-
-                          Messages of WebSocket connections (feature `websocket.messages`). Only FastWAF's own
+                          Messages of WebSocket connections. Only FastWAF's own
                           gateway passes them.
                         nullable: true
                         properties:
@@ -3575,9 +3577,7 @@ spec:
                         nullable: true
                         type: array
                       dlp:
-                        description: |-
-                          Data that must not leave, and error details of the application (feature
-                          `response.dlp`).
+                        description: Data that must not leave, and error details of the application .
                         nullable: true
                         properties:
                           enabled:
@@ -3700,9 +3700,7 @@ spec:
                         nullable: true
                         type: string
                       validation:
-                        description: >-
-                          Check responses against the policy's OpenAPI documents (feature
-                          `response.validation`).
+                        description: Check responses against the policy's OpenAPI documents.
                         nullable: true
                         properties:
                           body:

@@ -10,7 +10,7 @@ use crate::grpc::{Config, finding};
 const BAD: Refusal = (Reason::ParseError, "grpc.message");
 const DEPTH: Refusal = (Reason::LimitExceeded, "grpc.depth");
 /// Findings per message.
-const MAX_FINDINGS: u32 = 16;
+pub(super) const MAX_FINDINGS: u32 = 16;
 
 struct Walk<'a> {
     config: &'a Config,

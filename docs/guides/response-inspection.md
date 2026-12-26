@@ -70,6 +70,9 @@ Only text types (JSON, XML, HTML, plain text and similar) are inspected. `conten
 own action, `log` by default: `undocumentedStatus`, `contentType` and `body`. The policy needs an OpenAPI document;
 without one the policy status has a warning and validation does nothing.
 
+A body that is too deep to compare counts as a finding of `body`. In findings, names that the document does not have
+appear as `*`.
+
 Start with `log`, correct the document or the application, then switch to `block`.
 
 ## Data-loss prevention

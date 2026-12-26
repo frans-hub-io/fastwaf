@@ -1,5 +1,5 @@
 //! Response bodies through masking of card numbers, buffered and streamed: no panics, a masked
-//! JSON body stays JSON, and masking a masked body changes nothing.
+//! JSON body stays JSON, and a body keeps its length.
 
 #![no_main]
 
@@ -50,10 +50,7 @@ fuzz_target!(|data: &[u8]| {
         {
             serde_json::from_slice::<serde_json::Value>(&first.body).expect("still JSON");
         }
-        if !first.body.is_empty() {
-            let again = answer(&BUFFERED, media, &[&first.body]);
-            assert_eq!(again.body, first.body, "masked twice");
-        }
+        assert_eq!(first.body.len(), body.len(), "the length changed");
     }
     let parts: Vec<&[u8]> = body.chunks(usize::from(*piece) + 1).collect();
     let _ = answer(&STREAMED, media, &parts);

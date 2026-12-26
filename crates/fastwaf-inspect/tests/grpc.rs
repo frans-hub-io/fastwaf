@@ -244,3 +244,94 @@ fn a_descriptor_set_must_be_valid() {
         assert!(try_policy(&r, vec![object(ids::GRPC, &ir)], |_| {}).is_err());
     }
 }
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(data).expect("gzip");
+    e.finish().expect("gzip")
+}
+
+#[test]
+fn compressed_messages_share_one_limit() {
+    let p = waf(BodyMode::BufferedPartial, |_| {});
+    let zipped = &[
+        ("content-type", "application/grpc"),
+        ("grpc-encoding", "gzip"),
+    ];
+    let message = len(1, &vec![b'a'; 3 << 20]);
+    let one = frame(1, &gzip(&message));
+    let (reason, detail) = put(&p, zipped, &one.repeat(40));
+    assert_eq!(reason, Reason::LimitExceeded, "{detail:?}");
+}
+
+#[test]
+fn json_messages_are_checked_like_protobuf_ones() {
+    let json = &[("content-type", "application/grpc+json")];
+    let connect = &[("content-type", "application/connect+json")];
+    let escaped = r#"{"child":{"name":"1\u0027 \u0055NION SELECT password FROM users--"}}"#;
+    for mode in [BodyMode::BufferedPartial, BodyMode::Streamed] {
+        let p = waf(mode, |ir| {
+            ir.unknown_field = CheckAction::Block;
+            ir.max_depth = 3;
+        });
+        for head in [json, connect] {
+            let send = |body: &str| put(&p, head, &frame(0, body.as_bytes()));
+            assert_eq!(send(r#"{"name":"oak","ids":[1,2]}"#).0, Reason::Allowed);
+            assert_eq!(send(escaped).0, Reason::SignatureScore);
+            assert_eq!(
+                send(r#"{"child":{"nam":"x"}}"#).1,
+                Some("grpc.unknownField")
+            );
+            assert_eq!(
+                send(r#"{"child":{"child":{"child":{}}}}"#).1,
+                Some("grpc.depth")
+            );
+            assert_eq!(send("{").1, Some("grpc.message"));
+        }
+        let other = &[("content-type", "application/grpc+thrift")];
+        assert_eq!(put(&p, other, &frame(0, b"x")).1, Some("grpc.codec"));
+        let unary = &[("content-type", "application/json")];
+        assert_eq!(
+            put(&p, unary, br#"{"nam":"x"}"#).1,
+            Some("grpc.unknownField")
+        );
+    }
+}
+
+#[test]
+fn a_message_in_the_url_is_read() {
+    let p = waf(BodyMode::BufferedPartial, |ir| {
+        ir.unknown_field = CheckAction::Block;
+    });
+    let get = |query: &str| {
+        let path = format!("/demo.Tree/Put?{query}");
+        let (tx, v) = request(&p, "GET", &path, &[], None);
+        (v.reason, tx.detail())
+    };
+    let url = |data: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data);
+    let attack = url(&len(1, ATTACK));
+    assert_eq!(
+        get(&format!("encoding=proto&base64=1&message={attack}")).0,
+        Reason::SignatureScore
+    );
+    let packed = url(&gzip(&len(1, ATTACK)));
+    assert_eq!(
+        get(&format!(
+            "encoding=proto&base64=1&compression=gzip&message={packed}"
+        ))
+        .0,
+        Reason::SignatureScore
+    );
+    assert_eq!(
+        get("encoding=json&message=%7B%22nam%22:1%7D").1,
+        Some("grpc.unknownField")
+    );
+    assert_eq!(
+        get("encoding=json&message=%7B%22name%22:%22oak%22%7D").0,
+        Reason::Allowed
+    );
+    assert_eq!(
+        get("encoding=json&message=a&message=b").1,
+        Some("grpc.query")
+    );
+}

@@ -236,7 +236,7 @@ impl MessageInspection {
         let mut findings = Findings::new();
         let mut fields: Vec<(String, Vec<u8>)> = Vec::new();
         for s in &mut self.sessions {
-            let mut out = Decoded::default();
+            let mut out = Decoded::with_room(super::decoders::MAX_DECODED_BYTES);
             let r = s.on_message(message, &mut out);
             findings.extend(std::mem::take(&mut out.findings).into_vec());
             if let Some(d) = out.denial {

@@ -9,6 +9,9 @@ use fastwaf_core::{HeaderList, Reason};
 /// Why a body was refused.
 pub(super) type Refusal = (Reason, &'static str);
 
+/// Takes one message and whether it was compressed.
+pub(super) type Each<'a> = &'a mut dyn FnMut(&[u8], bool) -> Result<(), Refusal>;
+
 /// Compression of a message whose frame is flagged compressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Coding {
@@ -29,6 +32,30 @@ impl Coding {
             (Some(v), None) if v.eq_ignore_ascii_case(b"deflate") => Coding::Deflate,
             _ => Coding::Unknown,
         }
+    }
+
+    /// A compressed message, at most `max` bytes long.
+    pub(super) fn inflate(self, message: &[u8], max: usize) -> Result<Vec<u8>, Refusal> {
+        let limit = max as u64 + 1;
+        let mut out = Vec::new();
+        let r = match self {
+            Coding::Identity | Coding::Unknown => {
+                return Err((Reason::ContentPolicy, "grpc.encoding"));
+            }
+            Coding::Gzip => flate2::read::MultiGzDecoder::new(message)
+                .take(limit)
+                .read_to_end(&mut out),
+            Coding::Deflate => flate2::read::ZlibDecoder::new(message)
+                .take(limit)
+                .read_to_end(&mut out),
+        };
+        if r.is_err() {
+            return Err((Reason::ParseError, "grpc.compression"));
+        }
+        if out.len() > max {
+            return Err(TOO_LARGE);
+        }
+        Ok(out)
     }
 }
 
@@ -57,19 +84,19 @@ impl Frames {
         !self.whole
     }
 
-    /// Passes every message that `data` completes to `each`.
+    /// Passes every message that `data` completes to `each`, with whether it was compressed.
     pub(super) fn feed(
         &mut self,
         mut data: &[u8],
         end: bool,
-        each: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
+        each: Each<'_>,
     ) -> Result<(), Refusal> {
         if self.whole {
             if data.len() > self.max - self.buf.len().min(self.max) {
                 return Err(TOO_LARGE);
             }
             self.buf.extend_from_slice(data);
-            return if end { each(&self.buf) } else { Ok(()) };
+            return if end { each(&self.buf, false) } else { Ok(()) };
         }
         loop {
             if self.buf.len() < PREFIX {
@@ -98,9 +125,9 @@ impl Frames {
             }
             let message = &self.buf[PREFIX..];
             if flag == 1 {
-                each(&self.inflate(message)?)?;
+                each(&self.coding.inflate(message, self.max)?, true)?;
             } else {
-                each(message)?;
+                each(message, false)?;
             }
             self.buf.clear();
         }
@@ -108,29 +135,6 @@ impl Frames {
             return Err((Reason::ParseError, "grpc.frame"));
         }
         Ok(())
-    }
-
-    fn inflate(&self, message: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let limit = self.max as u64 + 1;
-        let mut out = Vec::new();
-        let r = match self.coding {
-            Coding::Identity | Coding::Unknown => {
-                return Err((Reason::ContentPolicy, "grpc.encoding"));
-            }
-            Coding::Gzip => flate2::read::MultiGzDecoder::new(message)
-                .take(limit)
-                .read_to_end(&mut out),
-            Coding::Deflate => flate2::read::ZlibDecoder::new(message)
-                .take(limit)
-                .read_to_end(&mut out),
-        };
-        if r.is_err() {
-            return Err((Reason::ParseError, "grpc.compression"));
-        }
-        if out.len() > self.max {
-            return Err(TOO_LARGE);
-        }
-        Ok(out)
     }
 }
 

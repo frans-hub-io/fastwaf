@@ -53,8 +53,17 @@ jobs:
         run: |
           set -euo pipefail
           oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
+          if tags="$(oras repo tags "$GHCR_FEED" 2> "$RUNNER_TEMP/tags.err")"; then
+            newest="$(grep -E '^[0-9]+$' <<<"$tags" | sort -n | tail -1 || true)"
+          elif [ "$FIRST" = true ] && grep -qiE 'name unknown|name_unknown|not found|404' "$RUNNER_TEMP/tags.err"; then
+            newest=""
+          else
+            cat "$RUNNER_TEMP/tags.err"
+            echo "::error::the published feeds cannot be listed"
+            exit 1
+          fi
           if [ "$FIRST" = true ]; then
-            if oras manifest fetch "$GHCR_FEED:stable" > /dev/null 2>&1; then
+            if [ -n "$newest" ]; then
               echo "::error::a feed is already published"
               exit 1
             fi
@@ -63,6 +72,11 @@ jobs:
             base64 -d "$RUNNER_TEMP/previous/feed.json.sig" > "$RUNNER_TEMP/previous.sig"
             openssl pkeyutl -verify -rawin -pubin -inkey rules/feed.pub \
               -in "$RUNNER_TEMP/previous/feed.json" -sigfile "$RUNNER_TEMP/previous.sig"
+            sequence="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["sequence"])' "$RUNNER_TEMP/previous/feed.json")"
+            if [ "$sequence" != "$newest" ]; then
+              echo "::error::stable is feed $sequence, but feed $newest is published"
+              exit 1
+            fi
           fi
       - name: build and sign
         env:

@@ -29,9 +29,22 @@ pub fn valid_category(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+/// IPv4 networks written as IPv6 (`::ffff:198.51.100.0/120`) as IPv4: clients are compared so.
+fn canonical(net: IpNet) -> IpNet {
+    if let IpNet::V6(n) = net
+        && let Some(bits) = n.prefix_len().checked_sub(96)
+        && let Some(v4) = n.network().to_ipv4_mapped()
+        && let Ok(n) = ipnet::Ipv4Net::new(v4, bits)
+    {
+        return IpNet::V4(n);
+    }
+    net
+}
+
 fn net(category: &str, text: &str) -> Result<IpNet, String> {
     text.parse::<IpNet>()
         .or_else(|_| text.parse::<IpAddr>().map(IpNet::from))
+        .map(canonical)
         .map_err(|_| {
             let shown: String = text.chars().take(64).collect();
             format!("category {category}: {shown:?} is not an address or network")
@@ -174,6 +187,18 @@ mod tests {
             json!({"a": []}),
         ] {
             assert!(lists(&json!({"kind": KIND, "addresses": bad})).is_err());
+        }
+    }
+
+    #[test]
+    fn mapped_addresses_become_ipv4() {
+        for (text, want) in [
+            ("::ffff:203.0.113.7", "203.0.113.7/32"),
+            ("::ffff:198.51.100.0/120", "198.51.100.0/24"),
+            ("2001:db8::/32", "2001:db8::/32"),
+            ("::/0", "::/0"),
+        ] {
+            assert_eq!(net("c", text), Ok(want.parse().unwrap()), "{text}");
         }
     }
 

@@ -19,7 +19,7 @@ use fastwaf_ir::plugins::{DlpActionIr, DlpIr, LeakActionIr, ids};
 
 use crate::response::invalid;
 use crate::response::leaks::{Leaks, generic_body};
-use crate::response::patterns::{Detector, mask};
+use crate::response::patterns::{Detector, LOOK_BEHIND, mask};
 
 /// Rules per policy.
 const MAX_RULES: usize = 64;
@@ -48,8 +48,8 @@ struct Session {
     leaks: bool,
     /// Rules reported already.
     reported: Vec<String>,
-    /// Byte in front of the next window.
-    before: Option<u8>,
+    /// The last bytes in front of the next window.
+    before: Vec<u8>,
     /// The last byte that is not white space in front of the next window.
     before_text: Option<u8>,
     previous: Vec<u8>,
@@ -126,7 +126,7 @@ impl CompiledResponseProcessor for Processor {
             events: false,
             leaks: false,
             reported: Vec::new(),
-            before: None,
+            before: Vec::new(),
             before_text: None,
             previous: Vec::new(),
             started: false,
@@ -204,14 +204,17 @@ impl Session {
         if !self.json || !window[at.clone()].iter().all(u8::is_ascii_digit) {
             return b'*';
         }
-        let before = window[..at.start]
+        // The minus sign of a number stands right in front of its digits.
+        let front = &window[..at.start];
+        let front = front.strip_suffix(b"-").unwrap_or(front);
+        let before = front
             .iter()
             .rev()
             .find(|b| !b.is_ascii_whitespace())
             .copied()
             .or(self.before_text);
         match before {
-            Some(b':' | b'[' | b',') | None => b'9',
+            Some(b':' | b'[' | b',' | b'-') | None => b'9',
             _ => b'*',
         }
     }
@@ -268,7 +271,7 @@ impl ResponseSession for Session {
         let mut matches: Vec<Match> = Vec::new();
         let mut ranges = Vec::new();
         for (rule, r) in policy.rules.iter().enumerate() {
-            r.detector.find(window, self.before, &mut ranges);
+            r.detector.find(window, &self.before, &mut ranges);
             matches.extend(ranges.drain(..).map(|at| Match { at, rule }));
         }
         matches.sort_by_key(|m| (m.at.start, m.rule));
@@ -306,7 +309,9 @@ impl ResponseSession for Session {
         if !end {
             out.hold(window.len() - release);
             if release > 0 {
-                self.before = Some(window[release - 1]);
+                self.before.extend_from_slice(&window[..release]);
+                let old = self.before.len().saturating_sub(LOOK_BEHIND);
+                self.before.drain(..old);
                 if let Some(b) = window[..release]
                     .iter()
                     .rev()

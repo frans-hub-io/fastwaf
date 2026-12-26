@@ -32,6 +32,9 @@ A sale or a campaign raises the rate, but as long as the backend answers well no
 
 Start with `mode: monitor`, which records what would be refused. Switch to `mode: enforce` when the findings look right.
 
+Requests that other checks refuse do not count as missing responses. During a flood from very many addresses, clients can
+share a counter, so a normal client may get `429` as well until the flood ends.
+
 Each data-plane pod learns and decides on its own share of the traffic. A new pod learns first, so
 `minRequestsPerSecond` is per pod.
 

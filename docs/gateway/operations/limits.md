@@ -257,7 +257,8 @@ allowed; a rollout then has one draining pod and one new pod, and no PodDisrupti
 
 ## Client addresses
 
-Per-source limits and CIDR lists use the socket peer. With `serviceType: LoadBalancer` the controller sets
+Per-source limits and CIDR lists use the socket peer. With `proxyProtocol`, the CIDR lists of the listener that serves the
+connection judge the client in the PROXY header. With `serviceType: LoadBalancer` the controller sets
 `externalTrafficPolicy: Local`, so the load balancer keeps the client address; a load balancer that rewrites source
 addresses makes every client look like a few sources, so per-source caps would then limit the load balancer. HTTP
 and HTTPS listeners can take the client address from the PROXY protocol or a header of a trusted proxy, see

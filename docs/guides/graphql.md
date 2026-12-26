@@ -42,6 +42,9 @@ spec:
 
 A request over a limit is refused.
 
+`paths` are compared without case, `;` parameters and a `/` at the end. An entry that ends with `/*` also covers
+everything below it.
+
 ## Schema
 
 The schema is optional. With it FastWAF knows which fields are lists and reports fields that do not exist

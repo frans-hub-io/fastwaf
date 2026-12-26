@@ -40,7 +40,11 @@ keeps its last valid version in force.
 - `maxDepth` (32), `maxMessageBytes` (4Mi, as sent and decompressed), `maxMessages` per request (no limit) and
   `maxFields` per message (100000): a message over a limit is refused;
 - `unknownMethod`: a method that the descriptors do not have, `log` (default) or `block`;
-- `unknownField`: a field number that the message type does not have, `log` (default) or `block`.
+- `unknownField`: a field that the message type does not have, `log` (default) or `block`.
+
+Messages may be protobuf or JSON (`application/grpc+json`, Connect with JSON); a Connect `GET` request is read from its
+URL. A framed message in another codec is refused. The decompressed messages of one request, or of one part of a stream,
+may take 32 MiB together, or four times `maxMessageBytes` if that is more.
 
 Set `bodyLimits.bodyMode: streamed` for methods with long client streams, so that the gateway does not wait for the end
 of the request.

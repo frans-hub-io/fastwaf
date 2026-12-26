@@ -113,13 +113,15 @@ impl Operation {
     /// The operation in the URL, if there is one.
     pub(super) fn from_query(query: &[(&[u8], &[u8])], out: &mut Decoded) -> Option<Self> {
         let mut op = Operation::default();
-        let mut seen = [false; 4];
+        let mut seen = [false; 5];
         for (name, value) in query {
             let i = match name.to_ascii_lowercase().as_slice() {
                 b"query" => 0,
                 b"operationname" => 1,
                 b"variables" => 2,
                 b"extensions" => 3,
+                // A stored query by its name.
+                b"documentid" | b"id" => 4,
                 _ => continue,
             };
             if std::mem::replace(&mut seen[i], true) {
@@ -143,7 +145,7 @@ impl Operation {
                 _ => {}
             }
         }
-        (seen[0] || seen[3]).then_some(op)
+        (seen[0] || seen[3] || seen[4]).then_some(op)
     }
 }
 

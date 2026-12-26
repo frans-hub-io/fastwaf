@@ -75,6 +75,11 @@ pub trait CompiledGuard: Send + Sync {
     fn on_outcome(&self, route: &str, status: u16, latency: Duration) {
         let _ = (route, status, latency);
     }
+    /// A request this guard let through was refused by a later check and never reached the
+    /// backend. Called only when [`CompiledGuard::wants_outcome`] is true.
+    fn on_refused(&self, route: &str) {
+        let _ = route;
+    }
 }
 
 /// Derives rate-limit keys from who sent the request.

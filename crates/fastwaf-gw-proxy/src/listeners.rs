@@ -240,14 +240,15 @@ fn cidr_still_allowed(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
     let Some(l) = snap.listener(conn.listener_id()) else {
         return true;
     };
-    if cidr_allowed(&l.ir.limits, conn.source) {
+    let ip = conn.client_ip();
+    if cidr_allowed(&l.ir.limits, ip) {
         return true;
     }
     !conn.is_selected()
         && conn
             .key
             .listeners(snap)
-            .any(|o| cidr_allowed(&o.ir.limits, conn.source))
+            .any(|o| cidr_allowed(&o.ir.limits, ip))
 }
 
 /// Whether a connection forwarded raw on a route that inspects MQTT should now be parsed:
@@ -1144,6 +1145,7 @@ async fn http_client(
         refuse(ctx, &adm.name, client.ip().to_canonical(), Refusal::Denied);
         return Err("denied");
     }
+    conn.set_proxied(client.ip().to_canonical());
     Ok(client)
 }
 
@@ -1380,10 +1382,10 @@ async fn accept_tls(
                     handshake(HandshakeResult::Ok);
                     return Err("sni");
                 };
-                if !cidr_allowed(&l.ir.limits, conn.source) {
+                if !cidr_allowed(&l.ir.limits, conn.client_ip()) {
                     ctx.metrics.connection(&l.ir.name, Refusal::Denied.label());
                     ctx.audit
-                        .refused(&l.ir.name, conn.source, Refusal::Denied.label());
+                        .refused(&l.ir.name, conn.client_ip(), Refusal::Denied.label());
                     return Err("denied");
                 }
                 conn.set_listener(l.ir.id, &l.ir.name);

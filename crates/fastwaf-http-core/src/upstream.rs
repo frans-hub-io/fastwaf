@@ -461,7 +461,7 @@ impl Upstream {
     ) -> Result<Answer, SendError> {
         let websocket = request.head.websocket;
         // A backend may answer HEAD with a body by mistake, which the next request would get.
-        let single = request.head.method == Method::HEAD
+        let mut single = request.head.method == Method::HEAD
             || has_connection_login(&request.headers, &header::AUTHORIZATION);
         let attempts = selected.rule.connect_attempts;
         let attempts = attempts.unwrap_or(self.options.connect_attempts).max(1);
@@ -469,6 +469,14 @@ impl Upstream {
         let over = CancellationToken::new();
         let mut request = build(request, selected, reference, backend, &over)?;
         let over = over.drop_guard();
+        // Servers that ignore a body leave it on the connection, in front of the next request.
+        // They do so for methods that rarely have one, and in answers given before the handler.
+        let body = !request.body().is_end_stream();
+        single |= body
+            && !matches!(
+                *request.method(),
+                Method::POST | Method::PUT | Method::PATCH
+            );
         let mut again = (backend.protocol == BackendProtocol::Http1
             && !websocket
             && matches!(
@@ -501,7 +509,9 @@ impl Upstream {
                             let lease = Lease::H1 {
                                 active,
                                 conn,
-                                reuse: reuse.filter(|_| !single),
+                                reuse: reuse.filter(|_| {
+                                    !single && (!body || response.status().is_success())
+                                }),
                             };
                             return answer(response, lease, over, websocket).await;
                         }
@@ -717,6 +727,19 @@ fn has_connection_login(headers: &HeaderMap, name: &HeaderName) -> bool {
     })
 }
 
+/// Whether a response that cannot have a body has the headers of one. A backend that also sends
+/// it would put it in front of the next response.
+fn announces_missing_body<B>(response: &Response<B>) -> bool {
+    matches!(
+        response.status(),
+        StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+    ) && (response.headers().contains_key(header::TRANSFER_ENCODING)
+        || response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .is_some_and(|v| v.as_bytes() != b"0"))
+}
+
 fn failure(state: &BodyState) -> SendError {
     match state.failure() {
         Some(e) => SendError::Client(e),
@@ -751,8 +774,7 @@ async fn answer(
         return Ok(Answer::Upgraded(response.map(|_| ()), upgraded));
     }
     if let Lease::H1 { reuse, .. } = &mut lease
-        && (response.headers().contains_key(header::TRANSFER_ENCODING)
-            && response.headers().contains_key(header::CONTENT_LENGTH)
+        && (announces_missing_body(&response)
             || has_connection_login(response.headers(), &header::WWW_AUTHENTICATE))
     {
         *reuse = None;

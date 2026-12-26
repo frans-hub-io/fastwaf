@@ -24,6 +24,9 @@ spec:
         promptInjection: {action: count}
 ```
 
+`paths` are compared without case, `;` parameters and a `/` at the end. An entry that ends with `/*` also covers
+everything below it.
+
 ## MCP
 
 `methods` and `tools` are lists of allowed names; an entry that ends with `*` is a prefix. Without a list every name is
@@ -34,6 +37,7 @@ size.
 
 The body must be JSON in the common chat, messages or completion form. `models` lists the allowed models.
 `maxBodyBytes` (4Mi), `maxMessages` (1000), `maxPromptChars` (1000000) and `maxOutputTokens` (no limit) limit the size.
+`maxOutputTokens` counts for all answers a request asks for together (`n`, `best_of`).
 
 ## Prompt injection
 

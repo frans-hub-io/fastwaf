@@ -6,10 +6,12 @@
 //! - [`guard`]: IP reputation and adaptive layer-7 protection;
 //! - [`identity`]: rate-limit keys from a verified JWT claim or an API key.
 
+mod endpoints;
 pub mod graphql;
 pub mod grpc;
 pub mod guard;
 pub mod identity;
+mod json;
 pub mod response;
 pub mod traffic;
 

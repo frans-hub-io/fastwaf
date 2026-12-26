@@ -287,6 +287,14 @@ impl Protection {
         }
     }
 
+    /// A request that was let through did not go to the backend.
+    pub fn refused(&self, route: &str, now: u64) {
+        let route = self.route(route);
+        let mut r = route.lock().unwrap_or_else(PoisonError::into_inner);
+        r.advance(now, &self.ir);
+        r.admitted = r.admitted.saturating_sub(1);
+    }
+
     /// Takes a response into account.
     pub fn response(&self, route: &str, status: u16, latency: Duration, now: u64) {
         let route = self.route(route);
@@ -371,5 +379,9 @@ impl CompiledGuard for Compiled {
 
     fn on_outcome(&self, route: &str, status: u16, latency: Duration) {
         self.0.response(route, status, latency, self.0.now());
+    }
+
+    fn on_refused(&self, route: &str) {
+        self.0.refused(route, self.0.now());
     }
 }

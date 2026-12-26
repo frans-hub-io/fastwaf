@@ -28,5 +28,8 @@ spec:
 - `requireJson` (false): text messages of clients must be JSON;
 - `toClient` (false): inspect messages of the backend too.
 
-Text messages go through the signatures of the policy; the values of JSON messages are inspected one by one. When a
-message is refused, FastWAF closes the connection. With `mode: monitor` it only records the finding.
+Text and binary messages go through the signatures of the policy; the values of JSON messages are inspected one by one.
+When a message is refused, FastWAF closes the connection. With `mode: monitor` it only records the finding.
+
+The limits of [GraphQL](graphql.md) apply to HTTP requests. GraphQL operations inside WebSocket messages are inspected as
+JSON, without limits on depth and cost.

@@ -1182,6 +1182,8 @@ pub(crate) struct BackendTlsPlans<'a> {
     /// CA ConfigMaps over the Gateway's limit; they are not read.
     over: BTreeSet<NsName>,
     room: usize,
+    /// Bytes of CA certificates by the namespace of the policy.
+    used: BTreeMap<String, usize>,
     evals: BTreeMap<NsName, PolicyEval>,
     /// Policies that lost a target to an older one, with that one.
     conflicts: BTreeMap<NsName, (i64, NsName)>,
@@ -1286,6 +1288,7 @@ impl<'a> BackendTlsPlans<'a> {
             by_target: index(world),
             over: backend_cas(world, gw).1,
             room: MAX_GATEWAY_CA_BYTES,
+            used: BTreeMap::new(),
             evals: BTreeMap::new(),
             conflicts: BTreeMap::new(),
             unread: BTreeSet::new(),
@@ -1399,10 +1402,12 @@ impl<'a> BackendTlsPlans<'a> {
             ));
         }
         let size: usize = certs.iter().map(|c| c.len()).sum();
-        if size > self.room {
+        // A namespace gets no more than what is still free for the others.
+        let used = self.used.get(&key.namespace).copied().unwrap_or(0);
+        if used + size > self.room {
             problems.push((
                 reasons::INVALID_CA_CERTIFICATE_REF,
-                format!("the CA certificates of the Gateway's backends are larger than {MAX_GATEWAY_CA_BYTES} bytes together"),
+                format!("the CA certificates of the Gateway's backends are larger than {MAX_GATEWAY_CA_BYTES} bytes together, or those of namespace {} take more than its share", key.namespace),
             ));
             certs.clear();
         }
@@ -1457,6 +1462,7 @@ impl<'a> BackendTlsPlans<'a> {
         let tls = match (refused, host) {
             (None, Some(hostname)) => {
                 self.room -= size;
+                *self.used.entry(key.namespace.clone()).or_default() += size;
                 Ok(Arc::new(BackendTls {
                     policy: key.clone(),
                     ca: Arc::new(ClientCaIr {

@@ -448,6 +448,47 @@ async fn proxy_protocol_gives_the_client_address() {
 }
 
 #[tokio::test]
+async fn a_tls_listener_judges_the_client_a_trusted_proxy_names() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let raw = tls_backend("b", b"raw").await;
+    let mut site = Site::new();
+    site.http_listener(1, port, L4Protocol::Https, Some("a.example.com"));
+    let cert = site.world.cert("a");
+    site.world.terminate(1, vec![cert]);
+    let a = &mut site
+        .world
+        .listener_mut(1)
+        .http
+        .as_mut()
+        .unwrap()
+        .client_address;
+    a.proxy_protocol = true;
+    a.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    site.world
+        .listener(2, "raw", port, L4Protocol::Tls)
+        .hostname = Some("b.example.com".into());
+    site.world.passthrough(2);
+    site.world.listener_mut(2).limits.deny_cidrs = vec!["203.0.113.66/32".parse().unwrap()];
+    let to = site.world.endpoints("raw", raw);
+    site.world
+        .route(9, RouteKindIr::Tls, &[2], &[(to, 1)], &["b.example.com"]);
+    site.apply(&proxy).await;
+
+    for (client, served) in [("203.0.113.5", true), ("203.0.113.66", false)] {
+        let mut tcp = connect(port).await;
+        let header = format!("PROXY TCP4 {client} 198.51.100.1 4000 443\r\n");
+        tcp.write_all(header.as_bytes()).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("b.example.com").unwrap();
+        let tls = tokio_rustls::TlsConnector::from(client_config(None));
+        let got = tokio::time::timeout(Duration::from_secs(5), tls.connect(name, tcp))
+            .await
+            .unwrap();
+        assert_eq!(got.is_ok(), served, "{client}");
+    }
+}
+
+#[tokio::test]
 async fn an_observe_override_records_and_forwards() {
     let (proxy, _) = start_proxy();
     let port = free_port();

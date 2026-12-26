@@ -379,6 +379,24 @@ pub const MAX_POLICY_OBJECT_BYTES: usize = 24 * 1024 * 1024;
 /// The most the different API models of one namespace may take together.
 pub const MAX_NAMESPACE_MODEL_BYTES: usize = 96 * 1024 * 1024;
 
+/// Objects the policies of all namespaces may put into one snapshot. A snapshot with more than
+/// [`fastwaf_snapshot::MAX_OBJECTS`] is refused as a whole; the rest is for the installation's
+/// own objects and those of a policy that is being built.
+const MAX_POLICY_OBJECTS: usize = fastwaf_snapshot::MAX_OBJECTS - 500;
+
+/// About how much memory a list of diagnostics takes.
+fn diagnostics_size(list: &[Diagnostic]) -> usize {
+    list.iter()
+        .map(|d| {
+            let text = [&d.source, &d.pointer]
+                .into_iter()
+                .flatten()
+                .map(String::len);
+            size_of::<Diagnostic>() + d.message.len() + text.sum::<usize>()
+        })
+        .sum()
+}
+
 /// The canonical bytes of an object of a policy, unless they would not fit a snapshot.
 fn object_bytes<T: serde::Serialize>(
     what: &str,
@@ -520,6 +538,10 @@ pub struct Resolver {
     model_limits: (usize, usize),
     /// Sizes of the API models built in the current pass, by namespace.
     model_bytes: HashMap<String, HashMap<Digest, usize>>,
+    /// The most objects of policies in a snapshot.
+    max_objects: usize,
+    /// Objects added in the current pass, by the namespace of the policy that needed them first.
+    object_counts: HashMap<String, usize>,
     /// Byte limits of the remote document cache: per namespace and overall.
     remote_quota: (u64, u64),
     /// Installation keys of payload capture (policies' `keyId` is checked against them).
@@ -765,6 +787,8 @@ impl Resolver {
             passes: 0,
             model_limits: (MAX_POLICY_OBJECT_BYTES, MAX_NAMESPACE_MODEL_BYTES),
             model_bytes: HashMap::new(),
+            max_objects: MAX_POLICY_OBJECTS,
+            object_counts: HashMap::new(),
             remote_quota,
             payload_keys: crate::payload::PayloadKeys::default(),
             distributed: DistributedRateLimits::default(),
@@ -1059,6 +1083,7 @@ impl Resolver {
         self.objects.clear();
         self.built_api.clear();
         self.model_bytes.clear();
+        self.object_counts.clear();
         self.wanted.clear();
         self.last_good.retain(|uid, _| live_uids.contains(uid));
         self.stored.retain(|uid, _| live_uids.contains(uid));
@@ -1357,7 +1382,10 @@ impl Resolver {
         let r = import_responses(&doc.bytes, &self.import_options(src, strict))
             .map(Arc::new)
             .map_err(|e| e.diagnostics);
-        let size = r.as_ref().map_or(0, |r| PARSED_FACTOR * json_size(&r.0));
+        let size = r.as_ref().map_or_else(
+            |d| diagnostics_size(d),
+            |r| PARSED_FACTOR * json_size(&r.0) + diagnostics_size(&r.1),
+        );
         self.responses.insert(key, r.clone(), size);
         r
     }
@@ -1379,7 +1407,10 @@ impl Resolver {
                 (Arc::new(i), size)
             })
             .map_err(|e| e.diagnostics);
-        let size = r.as_ref().map_or(0, |r| r.1.saturating_mul(PARSED_FACTOR));
+        let size = r.as_ref().map_or_else(
+            |d| diagnostics_size(d),
+            |(i, size)| size.saturating_mul(PARSED_FACTOR) + diagnostics_size(&i.diagnostics),
+        );
         self.imports.insert(key, r.clone(), size);
         r
     }
@@ -1403,7 +1434,8 @@ impl Resolver {
             }
             Err(e) => Err(e.diagnostics),
         };
-        let size = PARSED_FACTOR * doc.bytes.len();
+        let size = PARSED_FACTOR * doc.bytes.len()
+            + r.as_ref().map_or_else(|d| diagnostics_size(d), |_| 0);
         self.rule_docs.insert(doc.digest, r.clone(), size);
         r
     }
@@ -1431,8 +1463,9 @@ impl Resolver {
             }
             Err(e) => Err(e.diagnostics),
         };
-        self.pack_docs
-            .insert(digest, r.clone(), PARSED_FACTOR * bytes.len());
+        let size =
+            PARSED_FACTOR * bytes.len() + r.as_ref().map_or_else(|d| diagnostics_size(d), |_| 0);
+        self.pack_docs.insert(digest, r.clone(), size);
         r
     }
 
@@ -1740,7 +1773,9 @@ impl Resolver {
                 } else {
                     Err(errors)
                 };
-                let size = r.as_ref().map_or(0, |(_, b)| b.len());
+                let size = r
+                    .as_ref()
+                    .map_or_else(|d| diagnostics_size(d), |(_, b)| b.len());
                 self.combined.insert(key, r.clone(), size);
                 r
             }
@@ -2477,7 +2512,47 @@ impl Resolver {
         }
     }
 
+    /// Whether the policies of `namespace` may add objects to the snapshot. A namespace gets no
+    /// more than what is still free for the others, so none of them can fill it.
+    fn check_objects(&self, namespace: &str) -> Result<(), Diagnostic> {
+        let own = self.object_counts.get(namespace).copied().unwrap_or(0);
+        if own + self.objects.len() < self.max_objects {
+            return Ok(());
+        }
+        Err(Diagnostic::error(
+            codes::POLICY_INVALID,
+            format!("the policies of namespace {namespace} need too many different objects"),
+        ))
+    }
+
+    /// Counts the objects added since there were `before`.
+    fn count_objects(&mut self, namespace: &str, before: usize) {
+        let added = self.objects.len().saturating_sub(before);
+        if added > 0 {
+            *self.object_counts.entry(namespace.to_owned()).or_default() += added;
+        }
+    }
+
     async fn resolve_spec(
+        &mut self,
+        p: &PolicyView,
+        spec: FastWafPolicySpec,
+        owner: RefOwner<'_>,
+        env: &FetchEnv,
+        now: DateTime<Utc>,
+    ) -> Resolution {
+        if let Err(d) = self.check_objects(&p.key.namespace) {
+            return Resolution::Invalid {
+                diagnostics: vec![d],
+            };
+        }
+        let before = self.objects.len();
+        let resolved = self.resolve_spec_objects(p, spec, owner, env, now).await;
+        self.count_objects(&p.key.namespace, before);
+        resolved
+    }
+
+    async fn resolve_spec_objects(
         &mut self,
         p: &PolicyView,
         spec: FastWafPolicySpec,
@@ -2577,6 +2652,25 @@ impl Resolver {
     /// [`Self::effective`] with `last` merged after every layer of the chain (it wins over all
     /// of them). The controller uses it for the policy of a route it refuses to serve.
     pub async fn effective_with(
+        &mut self,
+        chain: &[(Level, &ResolvedPolicy)],
+        last: Option<&PolicySettings>,
+        env: &FetchEnv,
+        now: DateTime<Utc>,
+    ) -> Result<(Effective, PolicyIr, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let namespace = chain.last().map(|(_, rp)| rp.key.namespace.as_str());
+        if let Some(ns) = namespace {
+            self.check_objects(ns).map_err(|d| vec![d])?;
+        }
+        let before = self.objects.len();
+        let built = self.effective_objects(chain, last, env, now).await;
+        if let Some(ns) = namespace {
+            self.count_objects(ns, before);
+        }
+        built
+    }
+
+    async fn effective_objects(
         &mut self,
         chain: &[(Level, &ResolvedPolicy)],
         last: Option<&PolicySettings>,
@@ -3336,6 +3430,51 @@ mod tests {
             }
             assert_eq!(r.objects.len(), before);
         }
+    }
+
+    #[tokio::test]
+    async fn one_namespace_cannot_fill_the_snapshot_with_objects() {
+        let mut r = resolver();
+        r.begin(&HashSet::new());
+        r.max_objects = 41;
+        let ent = EntitlementState::community();
+        let mut built = async |ns: &str, i: i64| {
+            let settings = PolicySettings {
+                limits: Some(crate::crd::LimitsSpec {
+                    max_headers: Some(50 + i),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let target = target("HTTPRoute", "orders", None);
+            let p = policy(ns, &format!("p{i}"), 1, vec![target], settings);
+            let r = &mut r;
+            let current = r
+                .resolve_policy(&p, &ent, None, &env(), crate::now())
+                .await
+                .current;
+            let Resolution::Ok(rp) = current else {
+                return false;
+            };
+            r.effective(&[(Level::Route, &*rp)], &env(), crate::now())
+                .await
+                .is_ok()
+        };
+        let mut shop = 0;
+        for i in 0..60 {
+            shop += usize::from(built("shop", i).await);
+        }
+        assert!((15..=25).contains(&shop), "{shop}");
+        assert!(built("team-b", 100).await);
+        assert!(r.objects.len() <= 41);
+    }
+
+    #[test]
+    fn a_failed_import_is_counted_with_its_diagnostics() {
+        let d = Diagnostic::error(codes::POLICY_INVALID, "x".repeat(200))
+            .with_pointer("/a".repeat(4 * 1024 * 1024));
+        assert!(d.pointer.as_ref().is_some_and(|p| p.len() <= 512));
+        assert!(diagnostics_size(&vec![d; 1000]) > 700_000);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -99,3 +99,22 @@ fn monitor_mode_only_reports() {
     assert_eq!((v.action, v.would_be), (Action::Log, Some(Action::Block)));
     assert!(!v.findings.is_empty());
 }
+
+#[test]
+fn escapes_do_not_hide_an_attack() {
+    let mut i = open(&WebSocketIr::default(), |_| {});
+    let escaped = ATTACK
+        .replace('\'', "\\u0027")
+        .replace("UNION", "\\u0055NION");
+    for m in [
+        format!(r#"{{"q":"{escaped}"}}"#),
+        format!(r#"{{"q":"{escaped}","x":"\ud800"}}"#),
+        format!(r#"{{"q":"{escaped}","x":1e999}}"#),
+        format!("{}\"{escaped}\"{}", "[".repeat(200), "]".repeat(200)),
+    ] {
+        for kind in [MessageKind::Text, MessageKind::Binary] {
+            let v = send(&mut i, kind, m.as_bytes());
+            assert_eq!(v.reason, Reason::SignatureScore, "{kind:?} {m}");
+        }
+    }
+}

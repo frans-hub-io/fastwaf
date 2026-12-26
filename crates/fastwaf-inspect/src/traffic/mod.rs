@@ -4,7 +4,6 @@
 //! - [`ai`]: Model Context Protocol servers and LLM APIs (`ai-traffic`).
 
 pub mod ai;
-mod json;
 mod signals;
 pub mod websocket;
 
