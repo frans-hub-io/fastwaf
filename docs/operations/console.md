@@ -13,6 +13,10 @@ coverage, the license, and its own audit log. Users sign in with OIDC; roles com
 
 It is never in the request path. When the console is down, protection and the data plane's audit log are unchanged.
 
+![FastWAF console overview: inspected and blocked requests, block rate, latency and health of the cluster](../assets/screens/console-overview.webp)
+
+![FastWAF console event: why a request was blocked, step by step, and what to do next](../assets/screens/console-event.webp)
+
 ## How it fits
 
 - **Own namespace and identity.** The console runs as its own Deployment (two replicas by default) in
@@ -39,6 +43,10 @@ It is never in the request path. When the console is down, protection and the da
 - **Policy digests** always come from the pods: rule sets, specifications and the installation's settings enter the digest,
   and the console does not have all of them. It compares the pods, and an event with the policies it ran under, by
   contributing policies and generations.
+
+![FastWAF console events: top rules, routes, clients and reasons, and the list of decisions](../assets/screens/console-events.webp)
+
+![FastWAF console OpenAPI coverage: operations seen in traffic and violations by class](../assets/screens/console-coverage.webp)
 
 ## The entitlement summary
 
@@ -273,6 +281,8 @@ the right to edit the policy, and the signature shows them that two people agree
 `update` and `patch` on `fastwafpolicies` with RBAC only to those who apply approved changes.
 
 ## Compliance evidence
+
+![FastWAF console compliance evidence for PCI DSS 4.0 requirement 6.4](../assets/screens/console-evidence.webp)
 
 **Compliance evidence** (permission `evidence:read`, license feature `compliance.evidence`) reports on one cluster and a
 period of up to 400 days: coverage, policy modes, rule versions, decision totals, changes with their approvals. The
