@@ -87,7 +87,7 @@ name it in `overrides.virtualPatchOverrides.enforcedPacks` and set `overrides.mo
 packs](cve-packs.md#keep-packs-on-for-every-route)). In the same way, `overrides.mode: strict` does not stop a route
 policy from setting `openapi.violationActions` of a class to `log` or `ignore`: to enforce the positive model on every
 route, pin `overrides.openapi.violationActions` for every violation class as well (see [Per-class
-actions](positive-model.md#per-class-actions-enterprise)).
+actions](positive-model.md#per-class-actions)).
 
 ## Re-validation
 
